@@ -6,7 +6,9 @@ Each form reads one incident with its evidence document (`_Look`) and gives the 
 is shown only from a field the detector emitted. What the incident does not carry is said to be absent: the record at
 which a drift or a rise of zeros began, the probe before the first one that met an attention rule, the step inside a
 frozen-weight interval, how often anything was recorded. A probe's reading is shown at the probe's own step and never
-as the current one.
+as the current one. Wherever a measurement this module builds, a fact or the location's entities show a list or
+object with fewer entries than the value they are made from holds there, that place is said to be cut, with both
+lengths and its path (`_marks`).
 
 Imports `evidence_guidance_common` and the detectors' constants."""
 
@@ -52,16 +54,64 @@ def _score_note(look: "_guide._Look", entry: Mapping[str, Any], notes: list[str]
                               words=words if isinstance(words, str) else "the reason is not one this reader knows"))
 
 
+def _marks(look: "_guide._Look", raw: Any, shown: Any, name: str, top: bool = True) -> str:
+    """The cut marks of one shown value: `shown`, what `_Look.value` made of `raw`, is walked beside `raw`, and at each
+    place `shown` has, a list or object shown with fewer entries than `raw` holds there is said to be cut, with both
+    lengths, under its path from `name`; nothing is said of a place `shown` does not have, nor of `raw`'s own place
+    where `top` is false or `name` is empty."""
+    if isinstance(shown, Mapping) and isinstance(raw, Mapping):
+        held: dict[str, Any] = {}
+        for key, item in list(raw.items())[:_guide._LIST_LIMIT]:
+            held[look.text(key)] = item
+        inner = [(key, held[key], item) for key, item in shown.items() if key in held]
+    elif isinstance(shown, list) and isinstance(raw, (list, tuple)):
+        inner = [(str(index), raw[index], item) for index, item in enumerate(shown)]
+    else:
+        return ""
+    words = (look.say(" Only {shown} of {count} are listed under ", shown=len(shown), count=len(raw)) + name + "."
+             if top and name and len(shown) < len(raw) else "")
+    return words + "".join(_marks(look, item, below, ".".join(part for part in (name, key) if part))
+                           for key, item, below in inner)
+
+
+def _cut(look: "_guide._Look", raw: Any, name: str = "") -> str:
+    """The cut marks of `raw` as a measurement shows it (`_marks` of `raw` beside `_Look.value(raw)`), `raw`'s own
+    place named `name`."""
+    return _marks(look, raw, look.value(raw), name)
+
+
+def _facts(look: "_guide._Look", notes: list[str], *named: tuple[str, str]) -> list[dict[str, Any]]:
+    """`look.facts`, with a note of the cut marks inside each fact's shown value (`_marks`); the fact's own label
+    says where its value itself is cut."""
+    found = look.facts(*named)
+    for fact in found:
+        words = _marks(look, _guide._at(look.incident, fact["source_field"])[1], fact["value"], fact["source_field"],
+                       top=False)
+        if words:
+            notes.append(words.strip())
+    return found
+
+
+def _entities(look: "_guide._Look", notes: list[str], **named: list[Any]) -> dict[str, Any]:
+    """`_guide._entities`, with a note for each list of names it shows shorter than it is given."""
+    shown = _guide._entities(look, **named)
+    for key, names in named.items():
+        if len(shown[key]) < len(names):
+            notes.append(look.say("Only {shown} of {count} are listed under ", shown=len(shown[key]), count=len(names))
+                         + f"location.entities.{key}.")
+    return shown
+
+
 def _kind_check(look: "_guide._Look", *keys: str) -> dict[str, Any]:
     """The kind's own entry of `kind_checks` as a supporting measurement, with the named keys it carries."""
     found, check = _guide._at(look.evidence, f"kind_checks.{look.kind}")
     if not found or not isinstance(check, Mapping):
         return look.measured(f"kind_checks.{look.kind}", status="missing",
                              note="The document carries no entry for this kind's check.")
-    return look.measured(f"kind_checks.{look.kind}",
-                         {key: check[key] for key in ("records", "records_needed", *keys) if key in check},
+    held = {key: check[key] for key in ("records", "records_needed", *keys) if key in check}
+    return look.measured(f"kind_checks.{look.kind}", held,
                          note="How many records the check read, how many it needs, and what it names as not judged"
-                              + _run_s(look) + ".")
+                              + _run_s(look) + "." + _cut(look, held))
 
 
 def _activation_spike(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str, Any]:
@@ -78,10 +128,10 @@ def _activation_spike(look: "_guide._Look", microbatch: Mapping[str, Any]) -> di
                             " step.", step=step, stat=first.get("stat"), module=first.get("module"),
                             value=first.get("value"), ratio=first.get("ratio"), baseline=first.get("baseline"),
                             affected=look.incident.get("affected")),
-        "facts": look.facts(("modules that met the rule", "modules"), ("modules that met it at this step", "affected"),
+        "facts": _facts(look, notes, ("modules that met the rule", "modules"), ("modules that met it at this step", "affected"),
                             ("steps on which the rule was met", "affected_steps")),
         "measured": [*look.scalars(), _kind_check(look, "modules_not_judged")],
-        "entities": _guide._entities(look, modules=names),
+        "entities": _entities(look, notes, modules=names),
         "timing": _guide._timing(
             step, step, "immediate",
             look.say("A module's largest absolute output (abs_max), or else its spread (std), is compared with {factor}"
@@ -129,10 +179,10 @@ def _activation_drift(look: "_guide._Look", microbatch: Mapping[str, Any]) -> di
                             module=first.get("module"), recent=recent, now=first.get("recent"),
                             ratio=first.get("ratio"), baseline=first.get("baseline"), window=window,
                             affected=look.incident.get("affected")),
-        "facts": look.facts(("modules that met the rule", "modules"), ("modules that met it at this step", "affected"),
+        "facts": _facts(look, notes, ("modules that met the rule", "modules"), ("modules that met it at this step", "affected"),
                             ("steps on which the rule was met", "affected_steps")),
         "measured": [_kind_check(look, "modules_not_judged")],
-        "entities": _guide._entities(look, modules=names),
+        "entities": _entities(look, notes, modules=names),
         "timing": _guide._timing(
             None, step, "sliding_window",
             look.say("The median of a module's last {recent} records of std, or else of abs_max over std, is compared"
@@ -172,19 +222,27 @@ def _dead_activations(look: "_guide._Look", microbatch: Mapping[str, Any]) -> di
     notes: list[str] = []
     names, first = _listed(look, "modules", "module", "affected", notes)
     rise, window, recent = _ev_common.ACT_DEAD_RISE, _ev_common.ACT_WINDOW, _ev_common.ACT_RECENT
+    tokens = _guide._at(look.block("batch_plan"), "observed.tokens")[1]
+    counted = _guide._whole(tokens.get("updates_counted")) if isinstance(tokens, Mapping) else None
+    padding = _guide._whole(tokens.get("padding")) if isinstance(tokens, Mapping) and counted else None
     return {
         "summary": look.say("By step {step} the median share of zeros (zero_frac) in the output of {module} over its"
                             " last {recent} records was {now}, against {baseline} over its first {window} records;"
                             " {affected} module(s) met the rule at that step.", step=step, module=first.get("module"),
                             recent=recent, now=first.get("recent"), baseline=first.get("baseline"), window=window,
                             affected=look.incident.get("affected")),
-        "facts": look.facts(("modules that met the rule", "modules"), ("modules that met it at this step", "affected"),
+        "facts": _facts(look, notes, ("modules that met the rule", "modules"), ("modules that met it at this step", "affected"),
                             ("steps on which the rule was met", "affected_steps")),
         "measured": [_kind_check(look, "modules_not_judged"),
                      look.measured("counts of padded or masked positions", status="unavailable",
                                    note="The incident and this evidence carry no count of padded or masked positions"
-                                        " for the module's inputs.")],
-        "entities": _guide._entities(look, modules=names),
+                                        " for the module's inputs." if padding is None else
+                                        look.say("The incident carries no count of padded or masked positions for the"
+                                                 " module's inputs; the batch plan's count of padded positions,"
+                                                 " {padding}, is a total over the updates it counted"
+                                                 " (batch_plan.observed.tokens.padding), not a count at the records"
+                                                 " the rule compared.", padding=padding))],
+        "entities": _entities(look, notes, modules=names),
         "timing": _guide._timing(
             None, step, "sliding_window",
             look.say("The median zero_frac of a module's last {recent} records is compared with its median over the"
@@ -216,7 +274,9 @@ def _dead_activations(look: "_guide._Look", microbatch: Mapping[str, Any]) -> di
             " without padding and the gradients that reach the module.",
             "The rise is not attributed to the step named, which is only where the last records first lay that far"
             " above the first ones.",
-            "Padding is not excluded: no count of padded or masked positions is in this evidence.",
+            "Padding is not excluded: no count of padded or masked positions is in this evidence." if padding is None
+            else "Padding is not excluded: the batch plan's count of padded positions is a total over the updates it"
+                 " counted, not a count at the records the rule compared.",
         ],
         "notes": notes,
     }
@@ -277,31 +337,38 @@ def _attention(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str,
                                             if look.all_ranks else "The document lists no probe series for this module")
                                            + ", so its last probe step is not shown."))
     else:
+        shown = {key: trend.get(key) for key in ("points", "first_step", "last_step", "first", "last")}
         measured.append(look.measured(
-            "evidence.attention_trends", {key: trend.get(key) for key in ("points", "first_step", "last_step", "first", "last")},
+            "evidence.attention_trends", shown,
             step=last_probe, note="The module's largest logit at its first and its last probe; the step given is that"
-                                  " of its last probe, not of the run's last record."))
+                                  " of its last probe, not of the run's last record." + _cut(look, shown)))
     run_last = _guide._whole((look.block("gradient_trend") or {}).get("last_step"))
     if run_last is not None:
         measured.append(look.measured("evidence.gradient_trend.last_step", run_last, step=run_last,
                                       note="The last step of this rank's gradient series, to set beside the last probe."))
-    if last_probe is not None and run_last is not None and run_last > last_probe:
-        notes.append(look.say("The last probe that read {module} was at step {last}, and this rank's records run to step"
-                              " {run_last}: the values shown are those of the probe at step {step}, not a current"
-                              " reading, and attention after step {last} is not shown.", module=first.get("module"),
-                              last=last_probe, run_last=run_last, step=step))
+    records_last = _guide._whole(look.evidence.get("last_step"))
+    if records_last is None:
+        records_last = _guide._whole((look.block("compute_at_risk") or {}).get("until_step"))
+    shown_last = records_last if records_last is not None else run_last
+    if last_probe is not None and shown_last is not None and shown_last > last_probe:
+        notes.append(look.say("The last probe that read {module} was at step {last}, and this rank's ",
+                              module=first.get("module"), last=last_probe)
+                     + ("records" if records_last is not None else "gradient norms")
+                     + look.say(" run to step {run_last}: the values shown are those of the probe at step {step}, not a"
+                                " current reading, and attention after step {last} is not shown.", run_last=shown_last,
+                                step=step, last=last_probe))
     return {
         "summary": look.say("At the probe of step {step} " + what + " was {value}, " + against + ", and the rule was met"
-                            " again at the next probe, step {confirmed}; {affected} module(s) began there.",
+                            " again at the next probe, step {confirmed}; {affected} module(s) met it at both probes.",
                             step=step, module=first.get("module"), value=first.get("value"),
                             baseline=first.get("baseline"), confirmed=incident.get("confirmed_step"),
                             affected=incident.get("affected"), **{third: first.get(third)}),
-        "facts": look.facts(("probe that met the rule again", "confirmed_step"), ("modules that met the rule", "modules"),
+        "facts": _facts(look, notes, ("probe that met the rule again", "confirmed_step"), ("modules that met the rule", "modules"),
                             ("modules whose run began at this probe", "affected"),
                             ("probes inside a run that met the rule", "affected_probes"),
                             ("probes that recorded attention", "probes")),
         "measured": measured,
-        "entities": _guide._entities(look, modules=names),
+        "entities": _entities(look, notes, modules=names),
         "timing": _guide._timing(
             step, confirmed, "periodic_sample",
             look.say("Read at probes only: " + rule + ". A module is judged against the median of its last {window}"
@@ -358,12 +425,13 @@ def _stalled_weights(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dic
         notes.append(look.say("{n} later onset(s) are not listed.", n=incident["onsets_omitted"]))
     onsets = [o for o in incident.get("onsets") or () if isinstance(o, Mapping)] \
         if isinstance(incident.get("onsets"), list) else []
+    listed = [{key: o.get(key) for key in ("step", "stalled", "trained_before")} for o in onsets]
     return {
         "summary": look.say("At step {step}, {count} parameter(s), first {name}, had a gradient and had not changed for"
                             " {run} weight checks in a row; {graded} parameters had a gradient at that check.",
                             step=step, count=incident.get("stalled"), name=names[0] if names else None,
                             run=incident.get("consecutive"), graded=incident.get("with_gradients")),
-        "facts": look.facts(("stalled parameters", "parameters"), ("parameters stalled at this check", "stalled"),
+        "facts": _facts(look, notes, ("stalled parameters", "parameters"), ("parameters stalled at this check", "stalled"),
                             ("parameters with a gradient at this check", "with_gradients"),
                             ("unchanged checks in a row required", "consecutive"),
                             ("optimizer record", "optimizer.state"), ("stalled parameters no optimizer holds", "optimizer.not_held"),
@@ -371,20 +439,20 @@ def _stalled_weights(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dic
                             ("how many an optimizer holds", "optimizer.held_count"),
                             ("why the optimizer record is absent", "optimizer.reason"),
                             ("weights by dtype", "weight_dtypes"), ("weight checks with a stalled parameter", "stalled_steps"),
-                            ("parameters that stalled in all", "stalled_total"), ("later onsets not listed", "onsets_omitted"),
+                            ("parameters that stalled in all", "stalled_total"),
+                            ("later onsets the incident does not hold", "onsets_omitted"),
                             ("stalls below a reduced dtype's precision", "below_precision_count"),
                             ("parameters whose dtype was not read", "dtype_not_read")),
         "measured": [
             _kind_check(look, "below_precision", "parameters_not_judged"),
-            look.measured("onsets", [{key: o.get(key) for key in ("step", "stalled", "trained_before")} for o in onsets],
-                          status="present" if onsets else "missing",
+            look.measured("onsets", listed, status="present" if onsets else "missing",
                           note="Each check at which a parameter first read as stalled, how many did, and how many of"
-                               " them had changed before."),
+                               " them had changed before." + _cut(look, listed, "onsets")),
             look.measured("learning rate of the group that holds each parameter", status="unavailable",
                           note="The incident carries no learning rate; a span in which every learning rate was zero is"
                                " listed as not checked (zero_lr) and not judged."),
         ],
-        "entities": _guide._entities(look, parameters=names),
+        "entities": _entities(look, notes, parameters=names),
         "timing": _guide._timing(
             None, step, "confirmation_streak",
             look.say("A parameter is reported when its gradient was not zero and its values were unchanged on {needed}"
@@ -437,7 +505,7 @@ def _frozen_weights_changed(look: "_guide._Look", microbatch: Mapping[str, Any])
         "summary": look.say("{changed} tensor(s) declared frozen, first {name}, held other values at the check of step"
                             " {step} than at the check of step {since}.", changed=incident.get("changed"),
                             name=names[0] if names else None, step=step, since=incident.get("since_step")),
-        "facts": look.facts(("step of the earlier check", "since_step"), ("frozen tensors that changed", "parameters"),
+        "facts": _facts(look, notes, ("step of the earlier check", "since_step"), ("frozen tensors that changed", "parameters"),
                             ("tensors changed at this check", "changed"), ("what differed for each", "evidence"),
                             ("how tensors are compared", "method"), ("positions sampled a tensor", "samples"),
                             ("positions compared at this check", "positions_compared"),
@@ -446,12 +514,13 @@ def _frozen_weights_changed(look: "_guide._Look", microbatch: Mapping[str, Any])
                             ("later checks at which other tensors first differed", "later")),
         "measured": [look.measured(f"kind_checks.{look.kind}.coverage", coverage,
                                    note="What the checks covered: the method, the tensors watched, the checks made and"
-                                        " compared, and any tensor refused" + _run_s(look) + ".")
+                                        " compared, and any tensor refused" + _run_s(look) + "."
+                                        + _cut(look, coverage, f"kind_checks.{look.kind}.coverage"))
                      if isinstance(coverage, Mapping) else
                      look.measured(f"kind_checks.{look.kind}.coverage", status="missing",
                                    note="The document does not say what the frozen-parameter checks covered"
                                         + (" on this rank." if look.all_ranks else "."))],
-        "entities": _guide._entities(look, parameters=names),
+        "entities": _entities(look, notes, parameters=names),
         "timing": _guide._timing(
             None, step, "periodic_sample",
             look.say("Each check compares the sampled positions and the norm of every watched frozen tensor with their"
@@ -464,7 +533,8 @@ def _frozen_weights_changed(look: "_guide._Look", microbatch: Mapping[str, Any])
         "scope_limit": look.say("The tensors declared frozen and watched on this rank, compared at sampled positions and"
                                 " by norm (method {method}, {samples} positions a tensor): a change at a position that"
                                 " was not sampled, which leaves the norm as it was, is not seen.",
-                                method=incident.get("method"), samples=incident.get("samples")),
+                                method=incident.get("method"), samples=incident.get("samples"))
+                       + " " + _guide._NO_ATTEMPT,
         "cadence": "The evidence does not state how often the check ran; the interval of a change is the one between"
                    " two checks of the tensor.",
         "checks": (_ev_frozen.FROZEN_CHECK,),
@@ -501,6 +571,8 @@ def _replica_activation_mismatch(look: "_guide._Look", microbatch: Mapping[str, 
     across = look.evidence.get("activation_across_ranks")
     across = across if isinstance(across, Mapping) else None
     differ = across.get("differ") if across is not None and isinstance(across.get("differ"), Mapping) else {}
+    counted = ({key: across.get(key) for key in ("steps", "compared", "agree")}
+               | {"differ": {key: differ.get(key) for key in ("count", "first", "last")}} if across is not None else None)
     entries = differ.get("entries") if isinstance(differ.get("entries"), list) else []
     entry = next((e for e in entries if isinstance(e, Mapping)
                   and all(e.get(key) == incident.get(key) for key in ("step", "launch", "group"))), None)
@@ -512,12 +584,23 @@ def _replica_activation_mismatch(look: "_guide._Look", microbatch: Mapping[str, 
         notes.append(look.say("The document does not list the comparison of this incident's launch and group at step"
                               " {step}, so the ranks compared are those the incident gives numbers for, and a rank of"
                               " the group without a probe is not named.", step=step))
-    if absent:
+    why = entry.get("missing_why") if entry is not None and isinstance(entry.get("missing_why"), Mapping) else {}
+    failed = [rank for rank in absent if str(rank) in why]
+    if absent and not failed:
         notes.append(look.say("Rank(s) {absent} of the group have no probe at step {step} and were not compared; the"
                               " comparison is among rank(s) {compared}.", absent=absent, step=step, compared=compared))
-    if not compared:
+    elif absent:
+        notes.append(look.say("Rank(s) {absent} of the group have no probe reading at step {step} and were not"
+                              " compared, the probe of rank(s) {failed} having failed there; the comparison is among"
+                              " rank(s) {compared}.", absent=absent, step=step, failed=failed, compared=compared))
+    if not compared and not group:
+        notes.append("The incident's group is not a list of ranks and the document lists no entry for this step, so no"
+                     " rank is shown as compared.")
+    elif not compared:
         notes.append("The incident's numbers were cut for size and the document lists no entry for this step, so the"
-                     " ranks compared are shown as the declared group.")
+                     " ranks compared are shown as the declared group." if "numbers" not in incident else
+                     "The incident gives no numbers for the ranks of its group and the document lists no entry for this"
+                     " step, so the ranks compared are shown as the declared group.")
     total = _guide._whole(incident.get("blocks_total"))
     if total is not None and total > len(blocks):
         notes.append(look.say("Only {shown} of {total} differing blocks are listed.", shown=len(blocks), total=total))
@@ -536,17 +619,15 @@ def _replica_activation_mismatch(look: "_guide._Look", microbatch: Mapping[str, 
                             " block(s), first {block}, on the same probe input (launch {launch}, group {group}).",
                             step=step, total=incident.get("blocks_total"), block=blocks[0] if blocks else None,
                             launch=incident.get("launch"), group=incident.get("group")),
-        "facts": look.facts(("launch", "launch"), ("replica group declared", "group"), ("blocks that differ", "blocks"),
+        "facts": _facts(look, notes, ("launch", "launch"), ("replica group declared", "group"), ("blocks that differ", "blocks"),
                             ("blocks that differ in all", "blocks_total"), ("which rank stands apart", "attribution"),
                             ("each rank's numbers for a block", "numbers"), ("numerical settings", "numerical_settings"),
                             ("source", "source"), ("last probe step with this difference", "last_step"),
                             ("probe steps with this difference", "steps")),
         "measured": [
-            look.measured("evidence.activation_across_ranks",
-                          {key: across.get(key) for key in ("steps", "compared", "agree")}
-                          | {"differ": {key: differ.get(key) for key in ("count", "first", "last")}},
+            look.measured("evidence.activation_across_ranks", counted,
                           note="Probe steps compared across ranks: how many could raise an incident, how many were kept"
-                               " as evidence only, how many agreed and how many differed.")
+                               " as evidence only, how many agreed and how many differed." + _cut(look, counted))
             if across is not None else
             look.measured("evidence.activation_across_ranks", status="missing",
                           note="The document carries no count of the probe steps compared."),
@@ -555,12 +636,13 @@ def _replica_activation_mismatch(look: "_guide._Look", microbatch: Mapping[str, 
                           else "missing", note="The comparison of the same ranks' weights in this document, to read"
                                                " beside this incident."),
         ],
-        "entities": _guide._entities(look, modules=blocks, replica_group=group),
+        "entities": _entities(look, notes, modules=blocks, replica_group=group),
         "timing": timing,
         "scope_limit": "A comparison across the ranks of one replica group at probe steps, for ranks that ran the probe"
-                       " on CPU with equal inputs. It does not say which rank is right unless attribution names"
-                       " outliers, and it says nothing for a rank without a probe at that step. The numbers are each"
-                       " rank's spread, largest value and count of values that are not finite for a block.",
+                       " on CPU with equal inputs. It does not say which rank is right: where attribution names"
+                       " outliers, they are the ranks that stand apart from the others, which need not be the wrong"
+                       " ones, and it says nothing for a rank without a probe reading at that step. The numbers are"
+                       " each rank's spread, largest value and count of values that are not finite for a block.",
         "cadence": "Compared at probe steps only: the document gives their count and their first and last step"
                    " (activation_across_ranks.steps), not their spacing.",
         "checks": ("replica_probe",),
@@ -581,7 +663,7 @@ def _replica_activation_mismatch(look: "_guide._Look", microbatch: Mapping[str, 
             " differ with equal weights.",
             "The absence of this incident on GPU ranks does not show that their outputs agree: there a difference is"
             " kept as evidence only.",
-            "Nothing follows for a rank of the group that has no probe at this step.",
+            "Nothing follows for a rank of the group that has no probe reading at this step.",
         ],
         "notes": notes,
     }

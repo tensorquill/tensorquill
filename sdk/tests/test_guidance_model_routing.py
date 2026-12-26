@@ -7,6 +7,7 @@ guidance or the detector."""
 import copy
 import json
 import math
+import re
 import statistics
 
 import pytest
@@ -74,6 +75,15 @@ def reasons(guidance):
 
 def text_of(guidance):
     return json.dumps(guidance, ensure_ascii=False)
+
+
+def worded(document, incident=None):
+    """The guidance of a document, or of one incident of it, made with the marking sanitizer, holds to the contract
+    and the wording gate."""
+    made = (guide._read_guidance(document, sanitize=marked) if incident is None else
+            [guide._incident_guidance(incident, document, sanitize=marked, rank=document.get("rank"))])
+    for guidance in made:
+        assert contract_problems(guidance) == [] and wording_problems(guidance) == [], guidance["kind"]
 
 
 def test_each_of_the_twelve_forms_has_a_complete_and_an_incomplete_case_that_keep_the_incidents_own_fields():
@@ -491,7 +501,8 @@ def test_in_an_all_ranks_document_a_rank_gets_its_own_probes_and_thresholds_and_
                                                     "last_step": 4321, "first": 1.0, "last": 1.0}]}
         document["gradient_trend"] = {"last_step": 4321}
         found, _ = one(document, kind)
-        assert len(stale) == 1 and stale[0] in found["incomplete_evidence_notes"] and "4321" not in text_of(found)
+        assert len(stale) == 1 and "4321" not in text_of(found)
+        assert stale[0].replace("records run to", "gradient norms run to") in found["incomplete_evidence_notes"]
         for name in ("evidence.attention_trends", "evidence.gradient_trend.last_step"):
             assert measured(found)[name] == measured(alone)[name], (kind, name)
         del document["attention_trends_by_rank"], document["gradient_trend_by_rank"]
@@ -744,3 +755,410 @@ def test_the_overload_summary_names_only_the_rule_the_incident_s_own_sample_give
     assert bare["observed"]["summary"].startswith(
         f"At step 5 router {model.ROUTER} had expert(s) 1 listed as overloaded and no assignment to expert(s) 6, 7, 8; ")
     assert "overload_rule" not in bare["observed"]["summary"]
+
+
+def test_an_imbalance_after_a_short_flagged_start_is_not_called_the_first_sample_flagged():
+    rows = [model.routed(s, model.imbalance_counts() if s < 3 or s >= 15 else model.even()) for s in range(20)]
+    evidence = tq.build_evidence(rows)
+    assert [sample["step"] for sample in evidence["samples"] if sample["overloaded"]][:4] == [0, 1, 2, 15]
+    guidance, incident = one(evidence, "moe_imbalance")
+    assert incident["step"] == 15 and "since_start" not in incident
+    assert guidance["timing"]["interval_note"] == (
+        "The first affected step and the detection step are the same sample: the router's first flagged sample after 3"
+        " flagged sample(s) from step 0, fewer than the 10 flagged samples in a row from step 0 the rule needs to report"
+        " a router flagged from its start (MOE_START_GRACE=10), so those are not reported; the incident's values are"
+        " those of step 15, not of the router's last sample.")
+    assert "the first one flagged" not in text_of(one(model.COMPLETE["moe_imbalance"](), "moe_imbalance")[0])
+    worded(evidence)
+
+
+def test_the_padding_sentences_of_dead_activations_hold_where_the_document_counts_padded_positions():
+    evidence = model.COMPLETE["dead_activations"]()
+    bare, _ = one(evidence, "dead_activations")
+    assert measured(bare)["counts of padded or masked positions"]["note"] == (
+        "The incident and this evidence carry no count of padded or masked positions for the module's inputs.")
+    evidence["batch_plan"] = {"observed": {"tokens": {"input": 9000, "padding": 700, "supervised": 8000,
+                                                      "updates_counted": 40, "updates_not_counted": 0}}}
+    guidance, _ = one(evidence, "dead_activations")
+    entry = measured(guidance)["counts of padded or masked positions"]
+    assert (entry["status"], entry["value"]) == ("unavailable", None)
+    assert entry["note"] == (
+        "The incident carries no count of padded or masked positions for the module's inputs; the batch plan's count of"
+        " padded positions, 700, is a total over the updates it counted (batch_plan.observed.tokens.padding), not a"
+        " count at the records the rule compared.")
+    assert guidance["cannot_conclude"][-1] == (
+        "Padding is not excluded: the batch plan's count of padded positions is a total over the updates it counted,"
+        " not a count at the records the rule compared.")
+    assert "in this evidence" not in text_of(guidance)
+    document = combine_rank_evidence({0: evidence})
+    document["batch_plan_by_rank"] = [{"rank": 0, "batch_plan": evidence["batch_plan"]}]
+    across, _ = one(document, "dead_activations")
+    assert measured(across)["counts of padded or masked positions"]["note"] == entry["note"]
+    worded(evidence)
+    worded(document)
+
+
+def test_replica_guidance_says_attribution_names_ranks_apart_and_a_failed_probe_is_not_called_no_probe():
+    rows = model.replica_records(ranks=(0, 1, 2), group=(0, 1, 2))
+    for row in rows:
+        if row["rank"] == 2 and row["step"] == model.REPLICA_STEP:
+            row["replica_probe"] = {"v": 1, "launch": "L1", "group": [0, 1, 2], "error": "the probe ran out of memory"}
+    document = combine_rank_evidence({rank: tq.build_evidence([row for row in rows if row["rank"] == rank])
+                                      for rank in (0, 1, 2)}, replica_records=rows)
+    (entry,) = document["activation_across_ranks"]["differ"]["entries"]
+    assert entry["missing"] == [2] and entry["missing_why"] == {"2": "its probe failed: the probe ran out of memory"}
+    guidance, _ = one(document, "replica_activation_mismatch")
+    assert guidance["incomplete_evidence_notes"] == [
+        "Rank(s) 2 of the group have no probe reading at step 11 and were not compared, the probe of rank(s) 2 having"
+        " failed there; the comparison is among rank(s) 0, 1."]
+    scope = guidance["coverage_limits"]["scope_limit"]
+    assert "unless attribution names outliers" not in scope
+    assert ("It does not say which rank is right: where attribution names outliers, they are the ranks that stand apart"
+            " from the others, which need not be the wrong ones, and it says nothing for a rank without a probe reading"
+            " at that step.") in scope
+    assert guidance["cannot_conclude"][-1] == "Nothing follows for a rank of the group that has no probe reading at this step."
+    worded(document)
+
+
+@pytest.mark.parametrize("kind", ATTENTION_KINDS)
+def test_the_attention_summary_says_how_many_modules_met_the_rule_at_both_probes_and_not_that_they_began(kind):
+    guidance, incident = one(model.COMPLETE[kind](), kind)
+    summary = guidance["observed"]["summary"]
+    assert "began there" not in summary and incident["affected"] == 1
+    assert summary.endswith("and the rule was met again at the next probe, step 70; 1 module(s) met it at both probes.")
+    worded(model.COMPLETE[kind]())
+
+
+@pytest.mark.parametrize("kind", ATTENTION_KINDS)
+def test_the_old_probe_note_reads_the_rank_s_last_record_also_where_gradient_norms_stop_or_are_absent(kind):
+    expected = (f"The last probe that read {model.ATTENTION} was at step 80, and this rank's records run to step 300: the"
+                " values shown are those of the probe at step 60, not a current reading, and attention after step 80 is"
+                " not shown.")
+    for stop in (0, 201):
+        rows = model.attention_records(kind)
+        for row in rows[stop:]:
+            del row["grad_norm"]
+        evidence = tq.build_evidence(rows)
+        assert evidence.get("gradient_trend", {}).get("last_step") == (200 if stop else None)
+        guidance, _ = one(evidence, kind)
+        assert guidance["incomplete_evidence_notes"] == [expected], stop
+        worded(evidence)
+    report = model.COMPLETE[kind]()
+    report["last_step"] = 450
+    guidance, _ = one(report, kind)
+    assert guidance["incomplete_evidence_notes"] == [expected.replace("step 300", "step 450")]
+    document = combine_rank_evidence({0: tq.build_evidence(model.attention_records(kind))})
+    guidance, _ = one(document, kind)
+    assert guidance["incomplete_evidence_notes"] == [expected.replace("records run", "gradient norms run")]
+    worded(report)
+    worded(document)
+
+
+def test_a_list_cut_to_ten_in_model_and_router_guidance_says_so_with_its_length():
+    experts = 32
+    rows = [cases.row(s, batch=False, grad_norm=1.0, moe={model.ROUTER: [100] * experts if s < 20 else
+                                                          [100] * 11 + [3000] + [100] * 3 + [0] * 17},
+                      moe_top_k={model.ROUTER: 1}) for s in range(30)]
+    guidance, incident = one(tq.build_evidence(rows), "moe_imbalance")
+    assert incident["overloaded"] == [12] and len(incident["dead"]) == 17
+    sample = measured(guidance)["evidence.samples at the incident's step"]
+    assert len(sample["value"]["counts"]) == 10 and sample["note"].endswith(" Only 10 of 32 are listed under counts.")
+    last = measured(guidance)["evidence.samples, the router's last sample"]
+    assert last["note"].endswith(" Only 10 of 32 are listed under counts. Only 10 of 17 are listed under dead.")
+    assert len(guidance["location"]["entities"]["experts"]) == 10
+    assert "Only 10 of 18 are listed under location.entities.experts." in guidance["incomplete_evidence_notes"]
+    worded(tq.build_evidence(rows))
+
+    rows = model.activation_spike_records()
+    rows[2]["layers_not_read"] = {f"blocks.{n}": "its output is a tuple" for n in range(2, 14)}
+    rows[model.ACT_SPIKE_STEP]["layers"].update({f"head.{n}": model.stats(peak=60.0) for n in range(12)})
+    for row in rows[:model.ACT_SPIKE_STEP]:
+        row["layers"].update({f"head.{n}": model.steady(row["step"], 2) for n in range(12)})
+    guidance, incident = one(tq.build_evidence(rows), "activation_spike")
+    assert incident["affected"] == 14 and len(incident["modules"]) == 14
+    check = measured(guidance)["kind_checks.activation_spike"]
+    assert len(check["value"]["modules_not_judged"]) == 10
+    assert check["note"].endswith(" Only 10 of 12 are listed under modules_not_judged.")
+    assert len(guidance["location"]["entities"]["modules"]) == 10
+    assert "Only 10 of 14 are listed under location.entities.modules." in guidance["incomplete_evidence_notes"]
+    worded(tq.build_evidence(rows))
+    for kind in (*MODEL_KINDS, *ROUTER_KINDS):
+        assert "Only 10 of" not in text_of(one(model.COMPLETE[kind](), kind)[0]), kind
+
+
+def test_frozen_weight_guidance_says_so_where_the_incident_names_no_attempt():
+    evidence = model.COMPLETE["frozen_weights_changed"]()
+    (incident,) = [hit for hit in evidence["incidents"] if hit["kind"] == "frozen_weights_changed"]
+    named = guide._incident_guidance(incident, evidence, sanitize=str, rank=0)
+    assert named["location"]["attempt"] == 1 and "names no attempt" not in named["coverage_limits"]["scope_limit"]
+    bare = guide._incident_guidance({k: v for k, v in incident.items() if k != "attempt"}, evidence, sanitize=str, rank=0)
+    assert bare["location"]["attempt"] is None
+    assert bare["coverage_limits"]["scope_limit"] == named["coverage_limits"]["scope_limit"] + " " + (
+        "The incident names no attempt, so this guidance does not scope it to one attempt; where a run wrote the same step"
+        " in more than one attempt, the step number alone does not say which.")
+    worded(evidence, {k: v for k, v in incident.items() if k != "attempt"})
+
+
+def test_starved_guidance_names_experts_of_its_own_router_only_and_no_router_that_is_missing():
+    other = [3, 114, 114, 114, 114, 114, 114, 226]
+    rows = [model.routed(s, model.starved_counts(), more={model.OTHER_ROUTER: other}) for s in range(60)]
+    guidance, incident = one(tq.build_evidence(rows), "starved_experts")
+    assert [(e["router"], e["expert"]) for e in incident["experts"]] == [(model.ROUTER, 8), (model.OTHER_ROUTER, 1)]
+    entities = guidance["location"]["entities"]
+    assert (entities["routers"], entities["experts"]) == ([model.ROUTER, model.OTHER_ROUTER], ["8"])
+    assert guidance["incomplete_evidence_notes"] == [
+        f"Of the 2 starved expert(s) the incident lists, 1 are not of router {model.ROUTER}, so location.entities.experts"
+        " leaves them out."]
+    worded(tq.build_evidence(rows))
+    evidence = model.COMPLETE["starved_experts"]()
+    (incident,) = [hit for hit in evidence["incidents"] if hit["kind"] == "starved_experts"]
+    lost = {**incident, "experts": [{k: v for k, v in incident["experts"][0].items() if k != "router"}]}
+    guidance = guide._incident_guidance(lost, evidence, sanitize=str, rank=0)
+    assert guidance["location"]["entities"]["routers"] == [] and "None" not in text_of(guidance)
+    worded(evidence, lost)
+
+
+def test_records_after_a_refusal_for_a_negative_count_are_not_said_to_hold_no_counts():
+    rows = model.imbalance_records(missing=[22])
+    rows[25]["moe"][model.ROUTER] = [5, -3, 1, 1, 1, 1, 1, 1]
+    evidence = tq.build_evidence(rows)
+    assert [s["step"] for s in evidence["samples"] if s.get("missing")] == [22, 25, 26, 27, 28, 29]
+    assert all(model.ROUTER in row["moe"] for row in rows[25:])
+    guidance, incident = one(evidence, "moe_imbalance")
+    assert incident["step"] == model.IMBALANCE_STEP
+    found = measured(guidance)["evidence.samples marked missing"]
+    assert found["value"] == 6 and found["note"] == (
+        "Records whose sample of this router is marked missing: the record held no counts for the router, or counts"
+        " that sum to zero. They were not judged. From step 25 on the router is not counted (not_checked: router), so"
+        " its records from then on are marked missing whatever they held.")
+    assert guidance["incomplete_evidence_notes"][:2] == [
+        f"1 record(s) are marked missing for router {model.ROUTER}, the first at step 22: each held no counts for the"
+        " router, or counts that sum to zero; they were not judged, and no expert is read as unused from them.",
+        f"5 record(s) of router {model.ROUTER} from step 25 on are marked missing, whatever they held: the router is not"
+        " counted from step 25 (not_checked: router); they were not judged, and no expert is read as unused from them."]
+    worded(evidence)
+
+
+def test_a_replica_group_of_the_wrong_type_is_not_said_to_have_its_numbers_cut():
+    evidence = model.COMPLETE["replica_activation_mismatch"]()
+    (incident,) = evidence["run_incidents"]
+    for group in ("0,1", 3, {"0": 1}):
+        guidance = guide._incident_guidance({**incident, "group": group}, evidence, sanitize=str)
+        assert "numbers" in incident and "cut for size" not in text_of(guidance), group
+        assert guidance["incomplete_evidence_notes"] == [
+            "The incident's group is not a list of ranks and the document lists no entry for this step, so no rank is"
+            " shown as compared."], group
+        assert guidance["location"]["ranks"] == [] and contract_problems(guidance) == []
+        worded(evidence, {**incident, "group": group})
+    other = guide._incident_guidance({**incident, "launch": "L2", "numbers": {model.FIRST: {"7": {"std": 1.0}}}},
+                                     evidence, sanitize=str)
+    assert other["incomplete_evidence_notes"] == [
+        "The incident gives no numbers for the ranks of its group and the document lists no entry for this step, so the"
+        " ranks compared are shown as the declared group."]
+    cut = guide._incident_guidance({k: v for k, v in {**incident, "launch": "L2"}.items() if k != "numbers"}, evidence,
+                                   sanitize=str)
+    assert cut["incomplete_evidence_notes"] == [
+        "The incident's numbers were cut for size and the document lists no entry for this step, so the ranks compared"
+        " are shown as the declared group."]
+    worded(evidence, {**incident, "launch": "L2", "numbers": {model.FIRST: {"7": {"std": 1.0}}}})
+
+
+def test_the_thresholds_path_names_only_a_place_read_as_the_rank_s_thresholds():
+    evidence = model.COMPLETE["starved_experts"]()
+    (incident,) = [hit for hit in evidence["incidents"] if hit["kind"] == "starved_experts"]
+
+    def path(document):
+        guidance = guide._incident_guidance(incident, document, sanitize=str, rank=0)
+        return [name for name in guidance["next_check"]["inspect"] if "thresholds" in name or "starve" in name]
+
+    assert path(evidence) == ["evidence.starve_window"]
+    for odd in ({"thresholds": [1, 2]}, {"thresholds": "x"}, {"detection": {"thresholds": 7}},
+                {"thresholds_by_rank": {"ranks": [0]}}, {"thresholds_by_rank": [{"ranks": [5], "thresholds": {}}]},
+                {"thresholds_by_rank": [{"ranks": [0], "thresholds": [1]}]}):
+        assert path({**evidence, **odd}) == ["evidence.starve_window"], odd
+    assert path({**evidence, "starve_window": "50"}) == []
+    assert path({**evidence, "detection": {"thresholds": {"starve_window": 30}}}) == ["evidence.detection.thresholds"]
+    assert path({**evidence, "thresholds_by_rank": [{"ranks": [0], "thresholds": {}}]}) == ["evidence.thresholds_by_rank"]
+
+
+def test_the_start_grace_is_not_named_where_the_router_s_samples_show_no_earlier_flagged_sample():
+    evidence = model.COMPLETE["moe_imbalance"]()
+    assert [sample["step"] for sample in evidence["samples"] if sample["overloaded"]][0] == model.IMBALANCE_STEP
+    guidance, _ = one(evidence, "moe_imbalance")
+    assert guidance["timing"]["interval_note"] == (
+        "The first affected step and the detection step are the same sample: the router's first flagged sample; the"
+        " incident's values are those of step 20, not of the router's last sample.")
+    worded(evidence)
+
+
+def test_the_start_grace_is_worded_as_a_condition_where_the_document_holds_no_samples_of_the_router():
+    document = combine_rank_evidence({0: model.COMPLETE["moe_imbalance"]()})
+    assert "samples" not in document
+    guidance, _ = one(document, "moe_imbalance")
+    assert guidance["timing"]["interval_note"] == (
+        "The first affected step and the detection step are the same sample: the router's first flagged sample, or, if"
+        " the router was flagged from step 0 for fewer than 10 flagged samples in a row (MOE_START_GRACE=10), which the"
+        " rule does not report, the first flagged sample after them; the document holds no samples of the router to"
+        " tell which; the incident's values are those of step 20, not of the router's last sample.")
+    worded(document)
+
+
+def test_stalled_weight_onsets_cut_to_ten_say_so_and_the_later_onsets_fact_says_what_it_counts():
+    names = [f"p{n}" for n in range(15)]
+    rows = [cases.row(s, batch=False, grad_norm=1.0, grad_norms={name: 0.5 for name in names}, lr=[1e-3],
+                      weights_unchanged=[name for n, name in enumerate(names) if s >= 3 + n], weight_dtypes={"float32": 15},
+                      optimizer_ownership={"state": "known", "unheld": [], "unheld_count": 0}) for s in range(30)]
+    evidence = tq.build_evidence(rows)
+    guidance, incident = one(evidence, "stalled_weights")
+    assert (len(incident["onsets"]), incident["onsets_omitted"]) == (15, 0)
+    onsets = measured(guidance)["onsets"]
+    assert len(onsets["value"]) == 10 and onsets["note"].endswith(" Only 10 of 15 are listed under onsets.")
+    labels = {fact["source_field"]: fact["label"] for fact in guidance["observed"]["facts"]}
+    assert labels["onsets_omitted"] == "later onsets the incident does not hold"
+    worded(evidence)
+
+
+def test_a_list_inside_a_fact_or_a_measurement_cut_to_ten_says_so_with_its_path():
+    evidence = model.COMPLETE["replica_activation_mismatch"]()
+    (incident,) = evidence["run_incidents"]
+    wide = {**incident, "attribution": {"verdict": "attributed", "outliers": list(range(1, 13))}}
+    guidance = guide._incident_guidance(wide, evidence, sanitize=str)
+    assert len(facts(guidance)["attribution"]["outliers"]) == 10
+    assert "Only 10 of 12 are listed under attribution.outliers." in guidance["incomplete_evidence_notes"]
+    worded(evidence, wide)
+    frozen = model.COMPLETE["frozen_weights_changed"]()
+    coverage = frozen["kind_checks"]["frozen_weights_changed"]["coverage"]
+    coverage.update({f"extra_{n}": n for n in range(12 - len(coverage))})
+    assert len(coverage) == 12
+    guidance, _ = one(frozen, "frozen_weights_changed")
+    entry = measured(guidance)["kind_checks.frozen_weights_changed.coverage"]
+    assert len(entry["value"]) == 10 and entry["note"].endswith(
+        " Only 10 of 12 are listed under kind_checks.frozen_weights_changed.coverage.")
+    worded(frozen)
+
+
+def test_a_batch_plan_that_counted_no_update_is_not_read_as_zero_padded_positions():
+    evidence = model.COMPLETE["dead_activations"]()
+    evidence["batch_plan"] = {"observed": {"tokens": {"input": 0, "padding": 0, "supervised": 0, "updates_counted": 0,
+                                                      "updates_not_counted": 40}}}
+    guidance, _ = one(evidence, "dead_activations")
+    assert measured(guidance)["counts of padded or masked positions"]["note"] == (
+        "The incident and this evidence carry no count of padded or masked positions for the module's inputs.")
+    assert guidance["cannot_conclude"][-1] == (
+        "Padding is not excluded: no count of padded or masked positions is in this evidence.")
+    evidence["batch_plan"]["observed"]["tokens"]["updates_counted"] = 40
+    counted, _ = one(evidence, "dead_activations")
+    assert ", 0, is a total over the updates it counted" in measured(counted)["counts of padded or masked positions"]["note"]
+    worded(evidence)
+
+
+def stalled_together(count):
+    """`count` parameters with a gradient that all stall at the same weight check."""
+    names = [f"p{n}" for n in range(count)]
+    return [cases.row(s, batch=False, grad_norm=1.0, grad_norms={name: 0.5 for name in names}, lr=[1e-3],
+                      weights_unchanged=names if s >= 3 else [], weight_dtypes={"float32": count},
+                      optimizer_ownership={"state": "known", "unheld": [], "unheld_count": 0}) for s in range(12)]
+
+
+def test_no_cut_mark_is_said_of_a_place_the_measurement_does_not_show():
+    evidence = tq.build_evidence(stalled_together(15))
+    guidance, incident = one(evidence, "stalled_weights")
+    (onset,) = incident["onsets"]
+    assert len(onset["parameters"]) == 15 and onset["stalled"] == 15
+    shown = measured(guidance)["onsets"]
+    assert shown["value"] == [{"step": onset["step"], "stalled": 15, "trained_before": onset["trained_before"]}]
+    assert "Only" not in shown["note"] and "onsets.0" not in text_of(guidance)
+    worded(evidence)
+
+
+def test_a_list_of_exactly_ten_gets_no_mark_and_one_of_eleven_shown_nested_is_marked_at_its_path():
+    evidence = tq.build_evidence(model.stalled_records())
+    check = evidence["kind_checks"]["stalled_weights"]
+    for count, said in ((10, None), (11, "Only 10 of 11")):
+        names = [f"layer.{n}.weight" for n in range(count)]
+        check["parameters_not_judged"] = names
+        check["below_precision"] = {"state": "known", "parameters": names, "count": count}
+        guidance, _ = one(evidence, "stalled_weights")
+        entry = measured(guidance)["kind_checks.stalled_weights"]
+        assert len(entry["value"]["parameters_not_judged"]) == len(entry["value"]["below_precision"]["parameters"]) == 10
+        if said is None:
+            assert "Only" not in entry["note"], count
+        else:
+            assert entry["note"].endswith(" Only 10 of 11 are listed under below_precision.parameters. Only 10 of 11 are"
+                                          " listed under parameters_not_judged.")
+        for shown, place in re.findall(r"Only (\d+) of \d+ are listed under (\S+?)\.(?= |$)", entry["note"]):
+            found = entry["value"]
+            for part in place.split("."):
+                found = found[part]
+            assert len(found) == int(shown), place
+        worded(evidence)
+    replica = model.COMPLETE["replica_activation_mismatch"]()
+    (incident,) = replica["run_incidents"]
+    for count in (10, 11):
+        wide = {**incident, "attribution": {"verdict": "attributed", "outliers": list(range(1, count + 1))}}
+        guidance = guide._incident_guidance(wide, replica, sanitize=str)
+        assert len(facts(guidance)["attribution"]["outliers"]) == 10
+        said = [note for note in guidance["incomplete_evidence_notes"] if "attribution.outliers" in note]
+        assert said == ([] if count == 10 else ["Only 10 of 11 are listed under attribution.outliers."]), count
+    ten = [f"block.{n}" for n in range(10)]
+    guidance = guide._incident_guidance({**incident, "blocks": ten}, replica, sanitize=str)
+    assert guidance["location"]["entities"]["modules"] == ten
+    assert not [note for note in guidance["incomplete_evidence_notes"] if "location.entities" in note]
+    check["below_precision"] = {"state": "known", "by": {"group": {"names": [f"x{n}" for n in range(11)]}}}
+    check["parameters_not_judged"] = []
+    guidance, _ = one(evidence, "stalled_weights")
+    entry = measured(guidance)["kind_checks.stalled_weights"]
+    assert isinstance(entry["value"]["below_precision"]["by"]["group"], str) and "Only" not in entry["note"]
+
+
+def frozen_later(count):
+    """A frozen-parameter check on every step: head.weight changes at step 3, and `count` other declared-frozen
+    tensors first change at the later check of step 6."""
+    names = [f"enc.{n}.weight" for n in range(count)]
+    rows = []
+    for s in range(10):
+        entry = {"v": 1, "method": "sampled_positions", "samples": 64, "watched": count + 1,
+                 "compared": count + 1 if s else 0, "baselined": 0 if s else count + 1, "changed": 0, "positions": 128,
+                 "elements": 4096}
+        changed = ["head.weight"] if s == 3 else names if s == 6 else []
+        if changed:
+            entry.update(changed=len(changed), parameters={name: {
+                "since": 0, "positions_changed": 3, "positions_compared": 64, "norm_changed": True,
+                "max_abs_diff": 0.001} for name in changed})
+        rows.append(cases.row(s, batch=False, grad_norm=1.0, frozen_weights=entry))
+    return rows
+
+
+def resolved(value, place):
+    for part in place.split("."):
+        value = value[int(part)] if isinstance(value, list) else value[part]
+    return value
+
+
+def test_a_list_inside_an_entry_of_a_list_of_objects_is_marked_at_eleven_and_not_at_ten_in_model_guidance():
+    for count in (10, 11):
+        evidence = tq.build_evidence(frozen_later(count))
+        guidance, incident = one(evidence, "frozen_weights_changed")
+        (later,) = incident["later"]
+        assert (later["step"], len(later["parameters"])) == (6, count)
+        assert len(facts(guidance)["later"][0]["parameters"]) == 10
+        said = [note for note in guidance["incomplete_evidence_notes"] if note.startswith("Only")]
+        assert said == ([] if count == 10 else ["Only 10 of 11 are listed under later.0.parameters."]), count
+        assert len(resolved(facts(guidance)["later"], "0.parameters")) == 10
+        assert len(resolved(incident["later"], "0.parameters")) == count
+        worded(evidence)
+
+
+def test_a_list_inside_an_entry_of_a_list_of_objects_is_marked_at_eleven_and_not_at_ten_in_router_guidance():
+    evidence = model.COMPLETE["starved_experts"]()
+    (incident,) = [hit for hit in incidents_of(evidence) if hit["kind"] == "starved_experts"]
+    for count in (10, 11):
+        shares = [0.001 * n for n in range(count)]
+        wide = {**incident, "experts": [{**incident["experts"][0], "shares": shares}, *incident["experts"][1:]]}
+        guidance = guide._incident_guidance(wide, evidence, sanitize=str)
+        assert len(facts(guidance)["experts"][0]["shares"]) == 10
+        said = [note for note in guidance["incomplete_evidence_notes"] if note.startswith("Only")]
+        assert said == ([] if count == 10 else ["Only 10 of 11 are listed under experts.0.shares."]), count
+        assert len(resolved(facts(guidance)["experts"], "0.shares")) == 10
+        assert len(resolved(wide["experts"], "0.shares")) == count
+        worded(evidence, wide)
