@@ -264,10 +264,36 @@ export const tests = {
     equal(text(".verdict"), sentence(["summary"]));
     equal(text(".verdict-next"), "Nothing fired in 2 kinds checked over steps 0 to 9.");
     equal(text(".under-verdict p"), "");
+    // The logic decides it: the lines under the verdict hold the sentence only when the verdict does not say it.
+    const said = sentence(["summary"]);
+    const read = L.readStatus(structuredClone(status));
+    equal(JSON.stringify(L.serverLines({ status: read.status, ranks: [], shown: [said, "Nothing fired."], notRead: read.notRead })), "[]");
+    equal(JSON.stringify(L.serverLines({ status: read.status, ranks: [], shown: ["Nothing fired."], notRead: read.notRead })), JSON.stringify([said]));
     page.serve(answersWith("said-once", healthy("said-once")));
     await shell.refresh();
     equal(text(".verdict"), "Nothing fired in 2 kinds checked over steps 0 to 9.");
     equal(text(".under-verdict p"), "");
+  }),
+
+  "a rank entry of the status that names no rank is counted as no rank and listed as no row": onOpenPage(async (page) => {
+    const status = healthy("no-rank");
+    delete status.ranks[1].rank;
+    const read = L.readStatus(structuredClone(status));
+    equal(read.notRead.join(), "");
+    equal(read.status.ranks.length, 2, "the entry is kept");
+    const listed = [0, 1].map((rank) => ({ rank, state: "finished" }));
+    equal(L.knownRanks(listed, read.status).map((rank) => rank.rank).join(), "0,1");
+    equal(L.knownRanks(listed, { ranks: [{ rank: 0, state: "finished" }, { rank: "1", state: "silent" }] }).map((rank) => rank.rank).join(), "0,1");
+    equal(L.ranksHeadline(listed, read.status, false, read.notRead), "All of the 2 ranks listed finished.");
+    const seen = await views(page, "no-rank", status);
+    equal(seen.failed, "");
+    equal(seen.headline, "All of the 2 ranks listed finished.");
+    check(!/\b3 ranks\b|\bof 3\b|undefined/.test(seen.page), "a third rank is counted or shown: " + seen.page.slice(0, 400));
+    const ranks = await page.open({ view: "ranks", run: "no-rank" }, { polls: false });
+    const rows = Array.from(ranks.main.querySelectorAll(".rank-row")).filter((row) => !row.classList.contains("rank-head"));
+    equal(rows.map((row) => row.children[0].textContent).join(), "rank 0,rank 1");
+    const opened = await page.open({ view: "run", run: "no-rank" }, { polls: false });
+    check(opened.main.textContent.includes("Ranks2, each rank's state"), "the run view's count of ranks: " + opened.main.textContent.slice(0, 400));
   }),
 
   "an incident of the status whose kind is not a text, or that has none, is not listed and is named": onOpenPage(async (page) => {

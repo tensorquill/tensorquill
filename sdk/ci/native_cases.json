@@ -2067,6 +2067,7 @@
     "every status the page's own fixtures and a real server wrote goes through the page unchanged, with no name",
     "the run view, the runs list and the ranks view on a status damaged field by field: none fails, the sentence is said and nothing reads healthy",
     "the run view says what of the status was not read once, among the status's facts or as its lead, and no more when it is read whole again",
+    "a rank entry of the status that names no rank is counted as no rank and listed as no row",
     "an incident of the status whose kind is not a text, or that has none, is not listed and is named"
   ]
 }

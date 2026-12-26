@@ -227,8 +227,13 @@ function lowerFirst(text) {
   return /^(All|Its) /.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 }
 
+// Whether a rank entry of a status names its rank. One whose `rank` is absent (`readStatus` keeps it) stands for no rank.
+function namesRank(entry) {
+  return Boolean(entry) && typeof entry.rank === "number";
+}
+
 export function knownRanks(listed, status) {
-  const watched = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
+  const watched = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).filter(namesRank).map((rank) => [rank.rank, rank]));
   const ranks = listed.filter((rank) => !leftOut(rank.rank, watched.has(rank.rank), status))
     .map((rank) => Object.assign({}, rank, { state: (watched.get(rank.rank) || rank).state }));
   for (const rank of listed) watched.delete(rank.rank);
@@ -239,11 +244,12 @@ export function knownRanks(listed, status) {
 // ranks the status counts beside its entries.
 const COUNT_NOT_READ = ["missing_ranks", "missing_ranks_omitted", "ranks[]", "ranks[].rank", "world_size"];
 
-// `notRead`, the names of the run's status not read: when one of them leaves the ranks uncounted, the sentence speaks for the
-// ranks listed alone.
+// `notRead`, the names of the run's status not read: when one of them leaves the ranks uncounted, or a rank entry names no rank,
+// the sentence speaks for the ranks listed alone.
 export function ranksHeadline(listed, status, more, notRead) {
   const ranks = knownRanks(listed, status);
-  const uncounted = (notRead || []).some((name) => COUNT_NOT_READ.includes(name));
+  const uncounted = (notRead || []).some((name) => COUNT_NOT_READ.includes(name)) ||
+    (status && Array.isArray(status.ranks) ? status.ranks : []).some((entry) => !namesRank(entry));
   return ranksSentence(ranks, more && ranks.length === listed.length, neverConnected(status, ranks), uncounted);
 }
 

@@ -192,8 +192,11 @@ export function serverStateSentence(status, ranks) {
   return "The server does not call this run healthy (" + (state || "no state") + "): " + (status ? "it gives no reason" : "the run has no status yet") + ".";
 }
 
+// The lines said under the verdict of what the server says and of the status: first the sentence of what of the status was not
+// read (`notRead`, `readStatus`'s names), unless the verdict already says it in `shown`.
 export function serverLines(options) {
   const { status, ranks, shown, stopped, old } = options;
+  const notRead = statusNotReadSentence(options.notRead);
   const said = (shown || []).filter(Boolean).join(" ");
   const lines = old && !said.includes(unwatchedLine(status, true)) ? [unwatchedLine(status, true)] : [];
   let older = false;
@@ -210,7 +213,7 @@ export function serverLines(options) {
     if (!lines.includes(line)) lines.push(line);
   }
   if (older && !said.includes(NOT_YET_TAKEN)) lines.push(NOT_YET_TAKEN);
-  return lines;
+  return notRead && !(shown || []).includes(notRead) ? [notRead, ...lines] : lines;
 }
 
 // The run's last step comes with its status. Before the first one the page knows what the store holds of the lowest rank alone.

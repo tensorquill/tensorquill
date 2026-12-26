@@ -2,7 +2,7 @@ import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
   batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
-  setupView, statusNotReadSentence, stepText, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
+  setupView, stepText, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
@@ -97,9 +97,8 @@ function build(data, route, live, known, expanded) {
   const hint = judgeHint(data.ranks);
   if (hint && hint.command) out.push(h("div", { class: "commands" }, command(hint.text, "python -m tensorquill serve --ui <this server's flags>")));
   else if (hint) out.push(h("p", { class: "under-verdict small" }, hint.text));
-  const notRead = statusNotReadSentence(data.notRead);
-  const notes = [notRead === verdict.lead || notRead === verdict.second ? null : notRead,
-    ...serverLines({ status: data.status, ranks: data.ranks, shown: [verdict.lead, verdict.second], stopped: Boolean(verdict.standing.stopped), old: data.old }),
+  const notes = [...serverLines({ status: data.status, ranks: data.ranks, shown: [verdict.lead, verdict.second], stopped: Boolean(verdict.standing.stopped),
+    old: data.old, notRead: data.notRead }),
     ...raisedLines(data.status), ...notStoredLines(data.status)].filter(Boolean);
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
   out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
