@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import math
 import sys
@@ -294,10 +295,14 @@ def test_a_run_id_is_refused_or_fitted_by_its_bytes_and_characters():
 
     assert manifest.RUN_ID_MAX_BYTES == 171
     assert manifest.run_id_problem("a" * 172) and manifest.run_id_problem("a" * 171) is None
-    assert manifest.run_id_problem("x" + chr(0xDCFF)) and manifest.conform_run_id("x" + chr(0xDCFF)) == "x-"
+    def suffix(raw):  # every replaced ID ends with `-` and 8 hex digits of the SHA-256 of the ID as given
+        return "-" + hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+
+    assert manifest.run_id_problem("x" + chr(0xDCFF))
+    assert manifest.conform_run_id("x" + chr(0xDCFF)) == "x-" + suffix("x" + chr(0xDCFF))
     for refused, fitted in (("a/b", "a-b"), ("a\\b", "a-b"), ("C:x", "C-x"), ("a\nb", "a-b"), ("a\x00b", "a-b"),
-                            (".", "-"), ("..", "-")):
-        assert manifest.run_id_problem(refused) and manifest.conform_run_id(refused) == fitted
+                            (".", ""), ("..", "")):
+        assert manifest.run_id_problem(refused) and manifest.conform_run_id(refused) == fitted + suffix(refused)
     for taken in ("a..b", "exp 1", "résumé_7"):
         assert manifest.run_id_problem(taken) is None
 

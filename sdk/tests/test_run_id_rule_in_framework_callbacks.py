@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import warnings
 from types import SimpleNamespace
 
@@ -22,9 +23,9 @@ import pytest
 
 
 # (e) Lane AO-1's `run_id` rule (BUG-06) against the callbacks: an explicit `run_id` that breaks it is
-# refused at `init`, one from the environment is fitted with a warning. The Lightning callback passes
-# its logger's run ID to `init` as an explicit one, so such an ID would stop the fit; MLflow's IDs
-# (32 hex digits) and W&B's (letters and digits) never break it. Pinned as it is today, for the owner.
+# refused at `init`, one from the environment is fitted with a warning. The Lightning callback hands
+# its logger's run ID over as a tracker's: fitted with a warning, never refused, so the fit goes on;
+# MLflow's IDs (32 hex digits) and W&B's (letters and digits) never break the rule.
 
 class _MLflowLoggerStandIn:
     run_id = "exp/1"  # no real MLflow run ID has a '/': a stand-in for one that breaks the rule
@@ -34,17 +35,30 @@ def _lightning_trainer(loggers: list) -> SimpleNamespace:
     return SimpleNamespace(loggers=loggers, is_global_zero=True, precision_plugin=SimpleNamespace(), global_step=0)
 
 
-def test_today_a_lightning_loggers_run_id_that_breaks_the_rule_stops_the_fit_at_its_start(tmp_path, monkeypatch):
+def test_a_lightning_loggers_run_id_that_breaks_the_rule_is_fitted_as_a_trackers(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("lightning")
     from tensorquill import manifest
     from tensorquill.integrations.lightning import TensorQuillCallback
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MLFLOW_RUN_ID", raising=False)
+    fitted = "exp-1-" + hashlib.sha256(b"exp/1").hexdigest()[:8]
     callback = TensorQuillCallback(heartbeat_seconds=None)
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        callback.on_fit_start(_lightning_trainer([_MLflowLoggerStandIn()]), torch.nn.Linear(2, 2))
+    callback.session.close()
+    assert any(str(w.message).startswith("the trainer's logger gives the run ID 'exp/1', which cannot name "
+                                         "TensorQuill's files (it holds '/'") and f"recorded under '{fitted}'"
+               in str(w.message) for w in said)
+    assert (callback.session.run.run_id, callback.session.run.source) == (fitted, "explicit")
+    assert (tmp_path / "tensorquill-out" / f"{fitted}.rank0.jsonl").exists()
+    # A run ID given to the callback is the user's own, and refused as `init` refuses it.
+    callback = TensorQuillCallback(run_id="exp/1", heartbeat_seconds=None)
     with pytest.raises(ValueError, match="run_id 'exp/1' cannot be used: it holds '/'"):
         callback.on_fit_start(_lightning_trainer([_MLflowLoggerStandIn()]), torch.nn.Linear(2, 2))
-    assert callback.session is None and not list(tmp_path.iterdir())  # nothing opened, nothing written
+    assert callback.session is None
     # The same ID from the environment is fitted, with a warning (lane AO-1's rule).
     monkeypatch.setenv("MLFLOW_RUN_ID", "exp/1")
     callback = TensorQuillCallback(heartbeat_seconds=None)
@@ -53,7 +67,7 @@ def test_today_a_lightning_loggers_run_id_that_breaks_the_rule_stops_the_fit_at_
         callback.on_fit_start(_lightning_trainer([]), torch.nn.Linear(2, 2))
     callback.session.close()
     assert any("MLFLOW_RUN_ID gives the run ID 'exp/1'" in str(w.message) for w in said)
-    assert (tmp_path / "tensorquill-out" / "exp-1.rank0.jsonl").exists()
+    assert (tmp_path / "tensorquill-out" / f"{fitted}.rank0.jsonl").exists()
     for real in ("0123456789abcdef0123456789abcdef", "3k9x2m1q"):  # an MLflow and a W&B run ID
         assert manifest.run_id_problem(real) is None
 

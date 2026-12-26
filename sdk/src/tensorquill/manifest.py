@@ -25,7 +25,7 @@ import json
 
 from .identity import MAX_EXPECTED_RANKS
 from .jsontext import DEPTH_LIMIT, loads as _json_loads
-from .readers import _CREDENTIAL_TOKEN
+from .readers import _CREDENTIAL_SEARCH, _CREDENTIAL_TOKEN
 import math
 import os
 import platform
@@ -215,21 +215,39 @@ def _run_id_bytes(text: str) -> int:
 
 
 def conform_run_id(run_id: str) -> str:
-    """`run_id` with each character `run_id_problem` refuses replaced by `-`, and `-` for `.` or `..`.
-    One over `RUN_ID_MAX_BYTES` keeps its first whole characters and ends in `-` and 8 hex digits of the
-    SHA-256 of the whole ID, `RUN_ID_MAX_BYTES` bytes at most, so two long IDs that share their start are
-    still two runs. It depends on `run_id` alone, so every rank makes the same ID of the one rank 0 shared."""
-    cleaned = "".join("-" if _run_id_forbidden(c) else c for c in run_id)
-    if _run_id_bytes(cleaned) > RUN_ID_MAX_BYTES:
-        mark = "-" + hashlib.sha256(run_id.encode("utf-8", "surrogatepass")).hexdigest()[:8]
-        room, kept = RUN_ID_MAX_BYTES - len(mark), []
-        for c in cleaned:
-            room -= _run_id_bytes(c)
-            if room < 0:
-                break
-            kept.append(c)
-        cleaned = "".join(kept) + mark
-    return "-" if cleaned in ("", ".", "..") else cleaned
+    """`run_id` as it is when it can name a run's files (`run_id_problem`) and the shared cleaner keeps it
+    (`sanitize_text`); else what the cleaner makes of it, each of the cleaner's marks written so a file may hold it
+    (`<redacted:credential>` as `redacted-credential`), each character `run_id_problem` refuses as `-`, its first
+    whole characters kept (a text of nothing, `.` or `..` is left out), and then `-` and 8 hex digits of the
+    SHA-256 of the whole `run_id` as given: `RUN_ID_MAX_BYTES` bytes at most, never refused by `run_id_problem` or
+    changed by the cleaner, and given back as it is when made to fit again. Where a `-` put for a character, the cut
+    or those digits make a text the cleaner would change (`sk:` and 20 letters gives `sk-` and 20), the same is done
+    once more to that text, which gives the cleaner's mark and the same digits. It depends on `run_id` alone, so
+    every rank and every resume makes the same ID of one ID, two different raw IDs (`a/b` and `a:b`, two keys the
+    cleaner replaces whole) give two, and an ID and its own replaced form name one run (`a/b` gives
+    `a-b-c14cddc0`, which is taken as it is)."""
+    if run_id_problem(run_id) is None and sanitize_text(run_id) == run_id:
+        return run_id
+    mark = "-" + hashlib.sha256(run_id.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    fitted = _fitted_run_id(run_id, mark)
+    if sanitize_text(fitted) != fitted:
+        fitted = _fitted_run_id(fitted, mark)
+    return fitted
+
+
+def _fitted_run_id(text: str, mark: str) -> str:
+    cleaned = sanitize_text(text)
+    for redacted in _REDACTIONS:
+        cleaned = cleaned.replace(redacted, redacted[1:-1].replace(":", "-"))
+    cleaned = "".join("-" if _run_id_forbidden(c) else c for c in cleaned)
+    room, kept = RUN_ID_MAX_BYTES - len(mark), []
+    for c in cleaned:
+        room -= _run_id_bytes(c)
+        if room < 0:
+            break
+        kept.append(c)
+    cleaned = "".join(kept)
+    return ("" if cleaned in (".", "..") else cleaned) + mark
 
 
 RUN_ID_TAKES_PATHS = True
@@ -258,27 +276,52 @@ def check_run_id(run_id: Any) -> str | None:
         raise ValueError(f"run_id must be {wanted}, not {type(run_id).__name__}")
     run_id = str.__str__(run_id)
     if run_id:
+        rule = _cleaner_rule(run_id)
+        if rule is not None:
+            raise ValueError(_cleaned_run_id_refusal(run_id, rule))
         problem = run_id_problem(run_id)
         if problem:
             raise ValueError(f"run_id {run_id!r} cannot be used: {problem}")
     return run_id
 
 
+_RUN_ID_CLEANED = ("TensorQuill takes no run ID that its cleaner of private text would change, since a run ID names "
+                   "files and is written into records, logs and the server's store; the ID is not repeated here.")
+
+
+def _cleaned_run_id_refusal(run_id: str, rule: tuple[str, int, str]) -> str:
+    """The refusal of an explicit `run_id` the shared cleaner would change: the shape and where it begins, and the
+    ID's other problems, in words that hold nothing of the ID."""
+    also = ""
+    if any(_run_id_forbidden(c) for c in run_id):
+        also += (" It also holds a character a run ID may not hold ('/', '\\', ':', a control character or a lone "
+                 "surrogate).")
+    if _run_id_bytes(run_id) > RUN_ID_MAX_BYTES:
+        also += f" It is also longer than the {RUN_ID_MAX_BYTES} bytes of UTF-8 a run ID may hold."
+    return (f"run_id cannot be used: it has the shape of {_cleaner_shape(rule)}. {_RUN_ID_CLEANED}{also} Choose "
+            "another run_id.")
+
+
 _RUN_ID_SOURCES = {
     "explicit": "rank 0's run_id", "env": "MLFLOW_RUN_ID", "mlflow": "the MLflow run", "wandb": "the W&B run",
-    "launcher": "the launcher's job ID", "generated": "the generated run ID",
+    "launcher": "the launcher's job ID", "generated": "the generated run ID", "logger": "the trainer's logger",
+    "saved": "saved progress",
 }
 
 
-def fit_run_id(run_id: Any, source: str) -> Any:
-    """A run ID TensorQuill was not given (the environment's, a tracker's, a launcher's, or one rank 0
-    shared from an older TensorQuill) made to fit (`conform_run_id`) when `run_id_problem` refuses it,
-    with a warning, as `resolve_project` fits a project name from there: an ID TensorQuill was never
-    given must not stop a run from starting, nor name a file outside the output folder.
+def fit_run_id(run_id: Any, source: str, stacklevel: int = 4) -> Any:
+    """A run ID TensorQuill was not given (the environment's, a tracker's, a launcher's, a trainer's logger's, the
+    one saved progress holds, or one rank 0 shared from an older TensorQuill) made to fit (`conform_run_id`) when `run_id_problem` refuses it or
+    the shared cleaner would change it, with a warning, as `resolve_project` fits a project name from there: an ID
+    TensorQuill was never given must not stop a run from starting, nor name a file outside the output folder, nor
+    write a credential or a private path into a file name. The warning for one the cleaner would change names the
+    shape and where it begins, never the ID (`_cleaner_rule`).
 
     One that is not a string (a rank 0 on an older TensorQuill given `run_id=123` shares the integer,
     and a stand-in tracker may give any object) is taken by its text, with a warning, and then fitted
-    the same way: what comes back is a string, unless `run_id` is None or empty."""
+    the same way: what comes back is a string, unless `run_id` is None or empty. `stacklevel` is the
+    warning's, counted from this function's caller."""
+    where = _RUN_ID_SOURCES.get(source, source)
     if run_id is not None and not isinstance(run_id, str):
         try:
             text = os.fspath(run_id) if isinstance(run_id, os.PathLike) else str(run_id)
@@ -286,20 +329,25 @@ def fit_run_id(run_id: Any, source: str) -> Any:
             text = type(run_id).__name__
         if not isinstance(text, str):
             text = type(run_id).__name__
-        _say(f"{_RUN_ID_SOURCES.get(source, source)} gives a run ID that is not a string "
-             f"({type(run_id).__name__}); the run is recorded under its text, {text!r}. Pass run_id= to choose "
-             "the ID.", stacklevel=4)
+        shown = f", {text!r}" if sanitize_text(text) == text else ", made to fit as the next warning says"
+        _say(f"{where} gives a run ID that is not a string ({type(run_id).__name__}); the run is recorded under "
+             f"its text{shown}. Pass run_id= to choose the ID.", stacklevel=stacklevel)
         run_id = text or "-"
     if not isinstance(run_id, str) or not run_id:
         return run_id
-    problem = run_id_problem(run_id)
-    if problem is None:
-        return run_id
     fitted = conform_run_id(run_id)
+    if fitted == run_id:
+        return run_id
+    rule = _cleaner_rule(run_id)
+    if rule is not None:
+        _say(f"{where} gives a run ID that has the shape of {_cleaner_shape(rule)}. "
+             f"TensorQuill does not write it: the run is recorded under {fitted!r}, the same on every rank and at "
+             "every resume; the ID is not repeated here. Pass run_id= to choose the ID.", stacklevel=stacklevel)
+        return fitted
     _say(
-        f"{_RUN_ID_SOURCES.get(source, source)} gives the run ID {run_id!r}, which cannot name TensorQuill's files "
-        f"({problem}); the run is recorded under {fitted!r}. Pass run_id= to choose the ID.",
-        stacklevel=4,
+        f"{where} gives the run ID {run_id!r}, which cannot name TensorQuill's files "
+        f"({run_id_problem(run_id)}); the run is recorded under {fitted!r}. Pass run_id= to choose the ID.",
+        stacklevel=stacklevel,
     )
     return fitted
 
@@ -320,13 +368,14 @@ _ABSOLUTE_PATH = "(?:" + _PRIVATE_ROOT + r"|[a-zA-Z]:[\\/]|\\\\|~[\\/])"
 _PATH_LIST = re.compile(":" + _ABSOLUTE_PATH)
 _PATH_BOUNDARY = r"""(?:^|[\s="'([{,;`<>|“”‘’])"""
 _PATH = re.compile(
-    _PATH_BOUNDARY + "(?:" + _ABSOLUTE_PATH + "|//|-[A-Za-z]" + _PRIVATE_ROOT + r")|(?:^|[\\/])\.\.[\\/]")
+    _PATH_BOUNDARY + "(?P<private_path>" + _ABSOLUTE_PATH + "|//|-[A-Za-z]" + _PRIVATE_ROOT
+    + r")|(?:^|[\\/])(?P<parent_folder>\.\.[\\/])")
 # A path after a colon is looked for from the first such colon between two boundaries, which reaches every home
 # folder a later colon reaches and keeps the search linear.
 _GLUED_PATH = re.compile(
-    "/(?:Users|mnt|Volumes)/|" + _PATH_BOUNDARY
-    + r"""(?:(?:-[A-Za-z])?/|(?:[^\s="'([{,;`<>|“”‘’:]|:(?!/[^/\s="'([{,;`<>|“”‘’]))*"""
-    + r""":/[^/\s="'([{,;`<>|“”‘’])[^\s="'([{,;`<>|“”‘’]*/(?:home|root|private)/""")
+    "(?P<glued_path>/(?:Users|mnt|Volumes)/)|" + _PATH_BOUNDARY
+    + r"""(?P<home_path>(?:(?:-[A-Za-z])?/|(?:[^\s="'([{,;`<>|“”‘’:]|:(?!/[^/\s="'([{,;`<>|“”‘’]))*"""
+    + r""":/[^/\s="'([{,;`<>|“”‘’])[^\s="'([{,;`<>|“”‘’]*/(?:home|root|private)/)""")
 
 
 def sanitize_url(url: str) -> str:
@@ -564,18 +613,89 @@ def _urls_in_text(text: str) -> tuple[str, str | None]:
 
 
 def _metadata_text(text: str, counts: dict[str, int] | None) -> str:
-    text = re.sub("[\ud800-\udfff]", "-", str.__str__(text))
+    return _metadata_text_rule(text, counts)[0]
+
+
+_URL_RULES = {_PRIVATE_PATH: "url_private_path", _BAD_URI: "url_unparseable", _CREDENTIAL: "url_credential",
+              None: "url_signed"}
+
+
+def _metadata_text_rule(text: str, counts: dict[str, int] | None = None) -> tuple[str, tuple[str, int, str] | None]:
+    """`_metadata_text`, and the rule that decides what it gives (`_cleaner_rule`): None exactly when it gives
+    `text` back as it is."""
+    raw = str.__str__(text)
+    text = re.sub("[\ud800-\udfff]", "-", raw)
+    rule = None if text == raw else ("surrogate", re.search("[\ud800-\udfff]", raw).start(), "")
     if text.isalnum() and not any(prefix in text for prefix in ("AKIA", "ASIA", "AIza")):
-        return text
+        return text, rule
     safe, marker = _urls_in_text(text) if ":" in text or "//" in text else (text, None)
-    if _PATH.search(safe) or _GLUED_PATH.search(_URI.sub(" ", safe)):
-        safe = _PRIVATE_PATH
-    elif _has_credential(safe):
-        safe = _CREDENTIAL
+    limit = len(text)
+    if safe != text:
+        limit = len(os.path.commonprefix((text, safe)))
+        if safe in _REDACTIONS:
+            found = [m.start() for m in (_URI.search(text), _FILE_URI.search(text), _MALFORMED_SCHEME.search(text),
+                                         _PATH_LIST.search(text)) if m] + [i for i in (text.find("://"),) if i >= 0]
+            limit = min(found, default=0)
+        rule = (_URL_RULES.get(marker, "url_signed"), limit, "")
+    path = _PATH.search(safe)
+    glued = None if path else _GLUED_PATH.search(_URI.sub(" ", safe))
+    if path or glued:
+        found = path or glued
+        at = found.start(found.lastgroup or 0)
+        if glued and (url := _URI.search(safe)):
+            at = min(at, url.start())
+        safe, rule = _PRIVATE_PATH, (found.lastgroup or "private_path", min(at, limit), "")
+    elif (credential := _credential_rule(safe)) is not None:
+        safe, rule = _CREDENTIAL, (credential[0], min(credential[1], limit), credential[2])
     if counts is not None and safe != text:
         reason = _REDACTIONS.get(safe, _REDACTIONS[marker] if marker else "redacted_signed_url")
         counts[reason] = counts.get(reason, 0) + 1
-    return safe
+    return safe, rule
+
+
+def _cleaner_rule(text: str) -> tuple[str, int, str] | None:
+    """Which rule of the shared cleaner (`sanitize_text`) changes `text`, and where: (its key in `_CLEANER_RULES`,
+    the index of the character where what that rule found begins, the secret's name of an assignment or ""), or
+    None when the cleaner gives `text` back as it is. It is the cleaner's own reading, by its own compiled patterns
+    and in its own order, so the rule named is the one that decides what the cleaner gives."""
+    return _metadata_text_rule(text)[1]
+
+
+_CLEANER_RULES = {
+    "github": "a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` or `github_pat_`, not after a letter or digit)",
+    "hugging_face": "a Hugging Face token (`hf_` and 17 or more letters, digits, `_` or `-`)",
+    "sk": "an API key (`sk-` and 17 or more letters, digits, `_` or `-`)",
+    "aws": "an AWS access key ID (`AKIA` or `ASIA` and 16 capital letters or digits)",
+    "google": "a Google API key (`AIza` and 35 letters, digits, `_` or `-`)",
+    "slack": "a Slack token (`xoxb-`, `xoxa-`, `xoxp-`, `xoxr-` or `xoxs-`, not after a letter or digit)",
+    "gitlab": "a GitLab token (`glpat-`, not after a letter or digit)",
+    "wandb": "a W&B API key (`wandb_` and 20 or more letters, digits, `_` or `-`)",
+    "private_key": "a private key (`-----BEGIN`, a kind, `PRIVATE KEY-----`)",
+    "jwt": "a JSON Web Token (three parts of 10 or more characters joined by `.`, the first two beginning `eyJ`)",
+    "authorization": "an authorization header (`Bearer` or `Basic`, in any case, then a space and a word)",
+    "makers_signature": "a signed URL's signature (`X-Amz-Signature=`, `X-Goog-Signature=`, `X-OSS-Signature=` or "
+                        "`q-signature=`, in any case, and a value)",
+    "query_signature": "a signed URL's signature (`sig=` or `signature=` and a value, directly after a `?` or `&`)",
+    "assignment": "an assignment to a name that holds `{name}` (`name=value` or `name: value`)",
+    "private_path": "a private path (`/home`, `/Users`, `/root`, `/mnt`, `/Volumes`, `/scratch`, `/workspace`, "
+                    "`/data`, `/tmp`, `/var`, `/private` or `/opt` at the start or after a space, `=`, a quote or a "
+                    "bracket; a drive letter such as `C:/`; `~/`; `//` or two backslashes)",
+    "parent_folder": "a step out of the folder (`../` at the start or after a slash)",
+    "glued_path": "a private folder inside a word (`/Users/`, `/mnt/` or `/Volumes/`)",
+    "home_path": "a path through a home folder (`/home/`, `/root/` or `/private/` further on, as in `/gpfs/home/x`)",
+    "url_private_path": "a local file address (`file:`) or a private path after a `:`",
+    "url_unparseable": "an address that cannot be read safely as a URL",
+    "url_credential": "an address with a user name or a password in it",
+    "url_signed": "a URL whose query, fragment or user part is left out",
+    "surrogate": "a character UTF-8 cannot encode (a lone surrogate)",
+}
+
+
+def _cleaner_shape(rule: tuple[str, int, str]) -> str:
+    """The words for a rule `_cleaner_rule` names and where it begins, counted from 1, never the text itself."""
+    key, at, name = rule
+    words = _CLEANER_RULES.get(key, "a credential or a private path").replace("{name}", name)
+    return f"{words}, beginning at character {at + 1} of the ID (the first character is 1)"
 
 
 def _config_text(text: str, counts: dict[str, int] | None) -> str | dict[str, str]:
@@ -658,38 +778,53 @@ _TRAINING_TOKEN = re.compile(
 
 def _secret_key(key: str) -> bool:
     """Check both the literal segments and camel case, including APIKey and webhookURL."""
+    return _secret_name(key) is not None
+
+
+def _secret_name(key: str) -> str | None:
+    """The secret's name `_secret_key` finds in `key`, as it reads it (`token` in `max_token_len`), or None."""
     split = re.sub(r"([A-Z])([A-Z][a-z])", r"\1_\2", key)
     split = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", split)
     for form in (key, split):
         normalized = re.sub("[^a-z0-9]+", "_", form.lower()).strip("_")
         if _TRAINING_TOKEN.fullmatch(normalized):
-            return False
-        if _SECRET_KEY.search(normalized):
-            return True
-    return False
+            return None
+        found = _SECRET_KEY.search(normalized)
+        if found:
+            return found.group().strip("_")
+    return None
 
 
 _ASSIGNMENT = re.compile(r"""(?<![\w.-])([\w.-]+)(?:\\*["'])?\s*([:=])\s*(?=\S)""")
 _QUERY_KEY = re.compile(r"(?:&[Aa][Mm][Pp];|[?&])([A-Za-z-]+)=[A-Za-z0-9%+/_.~-]")
 _MAKERS_SIGNATURE = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:[Xx]-(?:[Aa][Mm][Zz]|[Gg][Oo][Oo][Gg]|[Oo][Ss][Ss])-|[Qq]-)"
-    r"[Ss][Ii][Gg][Nn][Aa][Tt][Uu][Rr][Ee]=[A-Za-z0-9%+/_.~-]")
+    r"(?:^|[^A-Za-z0-9])(?P<makers_signature>(?:[Xx]-(?:[Aa][Mm][Zz]|[Gg][Oo][Oo][Gg]|[Oo][Ss][Ss])-|[Qq]-)"
+    r"[Ss][Ii][Gg][Nn][Aa][Tt][Uu][Rr][Ee]=[A-Za-z0-9%+/_.~-])")
 _SIGNATURE_KEYS = ("sig", "signature")
 
 
 def _has_credential(text: str) -> bool:
+    return _credential_rule(text) is not None
+
+
+def _credential_rule(text: str) -> tuple[str, int, str] | None:
+    """The first rule of `_has_credential` that finds a credential in `text`, as (its key in `_CLEANER_RULES`, the
+    index where what it found begins, the secret's name an assignment's name holds or "" for another rule)."""
     # Treat an inline assignment like the same key in a config dictionary.
-    if _CREDENTIAL_TOKEN.search(text) or _MAKERS_SIGNATURE.search(text):
-        return True
+    found = _CREDENTIAL_SEARCH.search(text)
+    found = _CREDENTIAL_TOKEN.match(text, found.start()) if found else _MAKERS_SIGNATURE.search(text)
+    if found:
+        return found.lastgroup or "credential", found.start(found.lastgroup or 0), ""
     for match in _QUERY_KEY.finditer(text):
         if match.start() and text[match.start() - 1] not in " \t\n\r\v\f" and match[1].lower() in _SIGNATURE_KEYS:
-            return True
+            return "query_signature", match.start(1), ""
     for match in _ASSIGNMENT.finditer(text):
         if match[2] == ":" and text.endswith("://", 0, match.start()):
             continue  # A host followed by its port.
-        if _secret_key(match[1]):
-            return True
-    return False
+        name = _secret_name(match[1])
+        if name is not None:
+            return "assignment", match.start(1), name
+    return None
 
 
 def _metadata_string(value: Any) -> str:

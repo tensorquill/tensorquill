@@ -105,8 +105,11 @@ class TensorQuillCallback(L.Callback):
       `mlflow.active_run()` is empty and the other ranks know nothing of it. The callback
       reads the run ID from the trainer's logger (`MLFlowLogger.run_id`, `WandbLogger`'s run)
       on rank 0 and passes it to `init`, which shares rank 0's run ID with every rank through
-      the process group's store, so every rank writes under the tracker's run. A `run_id=`
-      given to the callback wins over the logger's; with several ranks, rank 0's wins.
+      the process group's store, so every rank writes under the tracker's run. The logger's ID
+      is a tracker's: one that cannot name a file, or that the shared cleaner would change, is
+      made to fit with a warning (`manifest.fit_run_id`), never refused. A `run_id=` given to the
+      callback wins over the logger's and is checked as `init` checks it; with several ranks,
+      rank 0's wins.
     - **Steps** use an explicit `start_step=`, then saved callback progress,
       then a verified single-optimizer checkpoint counter.
       Strategies that restore after setup (FSDP, DeepSpeed and model parallel) start
@@ -255,7 +258,9 @@ class TensorQuillCallback(L.Callback):
     def _start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         kwargs = dict(self.init_kwargs)
         if kwargs.get("run_id") is None and self._progress is None and trainer.is_global_zero:
-            kwargs["run_id"] = _logger_run_id(trainer)
+            from ..manifest import fit_run_id
+
+            kwargs["run_id"] = fit_run_id(_logger_run_id(trainer), "logger", stacklevel=3)
         try:
             scaler = getattr(trainer.precision_plugin, "scaler", None)
         except Exception:

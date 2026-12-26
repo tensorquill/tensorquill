@@ -241,6 +241,8 @@ def _labels(node, parents):
     if isinstance(parent, ast.Dict):
         if isinstance(parents[parent], ast.Assign) and ast.unparse(parents[parent].targets[0]) == "_RUN_ID_SOURCES":
             return node.value in {"MLFLOW_RUN_ID", "mlflow", "the MLflow run", "wandb"}
+        if isinstance(parents[parent], ast.Assign) and ast.unparse(parents[parent].targets[0]) == "_CLEANER_RULES":
+            return True  # the words of the shared cleaner's rules, said in a refusal or a warning of a run ID
         if isinstance(parents[parent], ast.Subscript):
             return ast.unparse(parent) == "{'mlflow': 'MLflow', 'wandb': 'W&B'}"
     if not re.search(r"\w+ \w+", node.value):

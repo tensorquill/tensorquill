@@ -10,6 +10,7 @@ from the environment, a tracker or a launcher is made to fit (`conform_run_id`) 
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -232,16 +233,18 @@ def test_every_writer_names_its_scratch_file_through_the_function_the_bound_is_h
 def test_a_run_id_from_the_environment_with_bytes_that_are_not_utf8_is_made_to_fit(tmp_path, monkeypatch):
     work = _work_folder(tmp_path, monkeypatch)
     monkeypatch.setenv("MLFLOW_RUN_ID", "x" + chr(0xDCFF))  # what `os.environ` gives for MLFLOW_RUN_ID=x\xff
-    with pytest.warns(RuntimeWarning, match=r"is recorded under 'x-'"):
+    fitted = "x--" + hashlib.sha256(("x" + chr(0xDCFF)).encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    with pytest.warns(RuntimeWarning, match=rf"is recorded under '{fitted}'"):
         with tensorquill.init(nn.Linear(2, 2), project="p") as session:
             pass
-    assert session.run.run_id == "x-"
-    assert (work / "tensorquill-out" / "x-.rank0.jsonl").is_file()
-    assert (work / "tensorquill-out" / "x-.rank0.end.json").is_file()
+    assert session.run.run_id == fitted
+    assert (work / "tensorquill-out" / f"{fitted}.rank0.jsonl").is_file()
+    assert (work / "tensorquill-out" / f"{fitted}.rank0.end.json").is_file()
 
 
 def test_an_explicit_run_id_with_a_character_utf8_cannot_encode_is_refused(tmp_path, monkeypatch):
     _work_folder(tmp_path, monkeypatch)
-    with pytest.raises(ValueError, match=r"^run_id .* cannot be used: it holds .*character UTF-8 cannot encode"):
+    with pytest.raises(ValueError, match=r"^run_id (.* )?cannot be used: it (holds|has the shape of) .*character UTF-8 "
+                                         r"cannot encode"):
         tensorquill.init(nn.Linear(2, 2), run_id="x" + chr(0xD800), project="p", heartbeat_seconds=None)
     assert _files_under(tmp_path) == []

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -57,7 +58,7 @@ def _work_folder(tmp_path, monkeypatch):
 def test_an_explicit_run_id_that_could_leave_the_folder_is_refused_before_anything_is_opened(
         tmp_path, monkeypatch, run_id):
     _work_folder(tmp_path, monkeypatch)
-    with pytest.raises(ValueError, match=r"^run_id .* cannot be used: "):
+    with pytest.raises(ValueError, match=r"^run_id (.* )?cannot be used: "):
         tensorquill.init(nn.Linear(2, 2), run_id=run_id, project="p", heartbeat_seconds=None)
     assert _files_under(tmp_path) == []
 
@@ -68,15 +69,21 @@ def test_an_explicit_run_id_that_could_leave_the_folder_is_refused_with_a_sink_g
     path = tmp_path / "given.rank0.jsonl"
     sink = tensorquill.JsonlSink(path)  # the caller's sink, which the caller closes: init refused it
     try:
-        with pytest.raises(ValueError, match=r"^run_id .* cannot be used: "):
+        with pytest.raises(ValueError, match=r"^run_id (.* )?cannot be used: "):
             tensorquill.init(nn.Linear(2, 2), run_id=run_id, sink=sink, heartbeat_seconds=None)
     finally:
         sink.close()
     assert [p for p in tmp_path.rglob("*") if p.is_file() and p.stat().st_size] == []
 
 
-_FITTED = [("../../escaped", "..-..-escaped"), ("sweep1/trial2", "sweep1-trial2"), ("a\\b:c", "a-b-c"),
-           ("a\nb", "a-b"), ("..", "-")]
+def _suffix(raw):
+    return "-" + hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+
+
+# Each replaced ID ends with `-` and 8 hex digits of the SHA-256 of the ID as given; one of a private path's shape
+# is the cleaner's mark, written so a file may hold it.
+_FITTED = [("../../escaped", "redacted-private_path"), ("sweep1/trial2", "sweep1-trial2"), ("a\\b:c", "a-b-c"),
+           ("a\nb", "a-b"), ("..", "")]
 
 
 # MLflow's ID is taken as it is; torchrun's rendezvous ID becomes `run-<id>` (`tracker._launcher_run_id`),
@@ -84,14 +91,16 @@ _FITTED = [("../../escaped", "..-..-escaped"), ("sweep1/trial2", "sweep1-trial2"
 @pytest.mark.parametrize("run_id", [Path("../../escaped"), Path("sweep1") / "trial2"])
 def test_an_explicit_run_id_that_is_not_a_string_is_judged_by_its_text(tmp_path, monkeypatch, run_id):
     _work_folder(tmp_path, monkeypatch)
-    with pytest.raises(ValueError, match=r"^run_id .* cannot be used: "):
+    with pytest.raises(ValueError, match=r"^run_id (.* )?cannot be used: "):
         tensorquill.init(nn.Linear(2, 2), run_id=run_id, project="p", heartbeat_seconds=None)
     assert _files_under(tmp_path) == []
 
 
 @pytest.mark.parametrize("variable, value, found, fitted", [
-    *(("MLFLOW_RUN_ID", value, value, fitted) for value, fitted in _FITTED),
-    *(("TORCHELASTIC_RUN_ID", value, f"run-{value}", f"run-{fitted}") for value, fitted in _FITTED if value != ".."),
+    *(("MLFLOW_RUN_ID", value, value, base + _suffix(value)) for value, base in _FITTED),
+    *(("TORCHELASTIC_RUN_ID", value, f"run-{value}",
+       (base if base.startswith("redacted-") else f"run-{base}") + _suffix(f"run-{value}"))
+      for value, base in _FITTED if value != ".."),
 ])
 def test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning(tmp_path, monkeypatch, variable, value, found,
                                                                        fitted):
@@ -101,7 +110,11 @@ def test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning(tmp_path, m
         with tensorquill.init(nn.Linear(2, 2), project="p", heartbeat_seconds=None) as session:
             records_file = session._sink.path
     assert session.run.run_id == fitted
-    assert any(repr(found) in str(w.message) and repr(fitted) in str(w.message) for w in said)
+    if manifest.sanitize_text(found) == found:
+        assert any(repr(found) in str(w.message) and repr(fitted) in str(w.message) for w in said)
+    else:  # of a private path's shape: the warning names the shape and never the ID
+        assert any("has the shape of" in str(w.message) and repr(fitted) in str(w.message) for w in said)
+        assert not any("escaped" in str(w.message) for w in said)
     out = work / "tensorquill-out"
     assert records_file == Path("tensorquill-out") / f"{fitted}.rank0.jsonl"
     assert _files_under(tmp_path) == sorted(
@@ -250,9 +263,9 @@ def test_a_path_whose_text_cannot_be_read_is_refused_with_value_error(tmp_path, 
 @pytest.mark.parametrize("text", ["a/b", "../x", "..", ".", "/abs"])
 def test_a_path_run_id_is_refused_like_its_text(tmp_path, monkeypatch, text):
     work = _work(tmp_path, monkeypatch)
-    with pytest.raises(ValueError, match=r"^run_id .* cannot be used: "):
+    with pytest.raises(ValueError, match=r"^run_id (.* )?cannot be used: "):
         tensorquill.init(nn.Linear(2, 2), run_id=text, project="p", heartbeat_seconds=None)
-    with pytest.raises(ValueError, match=r"^run_id .* cannot be used: "):
+    with pytest.raises(ValueError, match=r"^run_id (.* )?cannot be used: "):
         tensorquill.init(nn.Linear(2, 2), run_id=Path(text), project="p", heartbeat_seconds=None)
     assert not (work / "tensorquill-out").exists()
 
@@ -413,7 +426,7 @@ class _Text:
         return "<stand-in id>"
 
 
-@pytest.mark.parametrize("given, text, fitted", [(123, "123", "123"), (_Text("abc/def"), "abc/def", "abc-def")])
+@pytest.mark.parametrize("given, text, fitted", [(123, "123", "123"), (_Text("abc/def"), "abc/def", "abc-def" + _suffix("abc/def"))])
 def test_a_tracker_run_id_that_is_not_a_string_is_recorded_under_its_text(tmp_path, monkeypatch, given, text, fitted):
     import types
     work = _work(tmp_path, monkeypatch)

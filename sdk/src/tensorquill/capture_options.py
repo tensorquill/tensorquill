@@ -78,7 +78,7 @@ def _resume_start(given: Any, start: Any, run_id: str | None) -> tuple[str | Non
             elif run_id and saved_id != run_id:
                 facts["reason"] = "saved progress belongs to a different run"
             else:
-                run_id = saved_id
+                run_id = _manifest.fit_run_id(saved_id, "saved")
                 facts["saved_next_step"] = step
     except Exception:
         facts["reason"] = "saved progress could not be read"

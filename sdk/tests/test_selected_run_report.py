@@ -237,14 +237,16 @@ def test_rank_of_a_folder_carries_the_rank_in_the_name_where_the_report_says_it_
         tied(out)
 
 
-@pytest.mark.parametrize("run_id, stem", [("job password=hunter2", "<redacted-credential>"),
-                                          ("exp-X-Amz-Signature=abcd1234", "<redacted-credential>"),
+@pytest.mark.parametrize("run_id, stem", [("job password=hunter2", "redacted-credential-5b675aa8"),
+                                          ("exp-X-Amz-Signature=abcd1234", "redacted-credential-5b675aa8"),
                                           ("plain-run", "plain-run")], ids=["password", "signed_query", "kept"])
 def test_one_run_gets_one_default_name_from_its_records_file_its_saved_evidence_and_its_folder(
         tmp_path, run_id, stem):
     """A run of one rank reported from its records file, from its evidence saved beside it and from its folder, with
     and without `--rank 0`, and again once the resumed job wrote a file of its own name for the rank: the two files
-    are named from the report's own run ID, which the sanitizer replaces whole for an ID of a credential's shape.
+    are named from the report's own run ID through `manifest.conform_run_id`. For an ID of a credential's shape,
+    which `init` refuses and a file written by hand or by an older TensorQuill can hold, the report's ID is the
+    sanitizer's mark, so the name is the mark written so a file may hold it and 8 hex digits of the mark's SHA-256.
     An ID the sanitizer keeps names them as before. `-o` names them as given."""
     folder = tmp_path / "tensorquill-out"
     folder.mkdir()

@@ -11,12 +11,29 @@ import re
 # Credential formats are recognized by their text alone, regardless of the active tracker.
 # `hf_` or `sk-` and 17 or more letters, digits, `_` and `-` is read as a key. A name of that shape (a module or
 # a run named so) is replaced too: a key chosen by hand or issued with a separator cannot be told from a name.
-_CREDENTIAL_TOKEN = re.compile(
-    r"(?<![a-zA-Z0-9])(?:gh[pousr]_|github_pat_|(?:hf_|sk-)[a-zA-Z0-9_-]{17,}"
-    r"|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}"
-    r"|xox[baprs]-|glpat-|wandb_[a-zA-Z0-9_-]{20,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
-    r"|(?<![\w-])eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}|(?i:\b(?:Bearer|Basic)\s+\S+)"
+# Each shape is a named group, so that a refused run ID can be told which shape it has (`manifest._CLEANER_RULES`
+# holds the words of each); the shapes are tried in this order, as one pattern.
+_CREDENTIAL_SHAPES = (
+    ("github", r"(?<![a-zA-Z0-9])(?:gh[pousr]_|github_pat_)"),
+    ("hugging_face", r"(?<![a-zA-Z0-9])hf_[a-zA-Z0-9_-]{17,}"),
+    ("sk", r"(?<![a-zA-Z0-9])sk-[a-zA-Z0-9_-]{17,}"),
+    ("aws", r"(?<![a-zA-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}"),
+    ("google", r"(?<![a-zA-Z0-9])AIza[\w-]{35}"),
+    ("slack", r"(?<![a-zA-Z0-9])xox[baprs]-"),
+    ("gitlab", r"(?<![a-zA-Z0-9])glpat-"),
+    ("wandb", r"(?<![a-zA-Z0-9])wandb_[a-zA-Z0-9_-]{20,}"),
+    ("private_key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+    ("jwt", r"(?<![\w-])eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}"),
+    ("authorization", r"(?i:\b(?:Bearer|Basic)\s+\S+)"),
 )
+_CREDENTIAL_TOKEN = re.compile("|".join(f"(?P<{name}>{shape})" for name, shape in _CREDENTIAL_SHAPES))
+# The same shapes as one search, quicker than the named groups' own look-behinds: it finds where the first credential
+# begins, and `_CREDENTIAL_TOKEN.match` there names it (`manifest._credential_rule`). Right while every shape with
+# that look-behind comes before the others, as above.
+_NOT_AFTER = r"(?<![a-zA-Z0-9])"
+_CREDENTIAL_SEARCH = re.compile(
+    _NOT_AFTER + "(?:" + "|".join(s[len(_NOT_AFTER):] for _, s in _CREDENTIAL_SHAPES if s.startswith(_NOT_AFTER))
+    + ")|" + "|".join(s for _, s in _CREDENTIAL_SHAPES if not s.startswith(_NOT_AFTER)))
 
 
 def _reader_error(error: Exception) -> str:

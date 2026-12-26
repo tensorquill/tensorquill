@@ -7144,10 +7144,14 @@ def init(
             in the output folder, so it may hold no `/`, `\\`, `:` or control character and may
             not be `.` or `..`, may hold no character UTF-8 cannot encode, and holds at most
             171 bytes in UTF-8 (`manifest.RUN_ID_MAX_BYTES`), so that every file named for it
-            fits in 255: a `run_id` given here that breaks a rule raises `ValueError`, and one
-            from the environment, a tracker or a launcher is made to fit, each such character
-            replaced by `-` and a longer one cut to its first characters and 8 hex digits of
-            its hash, with a warning (`manifest.run_id_problem`).
+            fits in 255; and the shared cleaner of private text (`manifest.sanitize_text`) must
+            keep it as it is, so it has no credential's or private path's shape. A `run_id`
+            given here that breaks a rule raises `ValueError`, which for the cleaner's rule names
+            the shape and where it begins and never the ID; one from the environment, a tracker,
+            a launcher or the Lightning callback's logger is made to fit with a warning: the
+            cleaner's text, its mark written so a file may hold it, each such character replaced
+            by `-`, a longer one cut to its first characters, and always `-` and 8 hex digits of
+            the SHA-256 of the ID as given (`manifest.conform_run_id`).
             A `Path` (any `os.PathLike`) is taken by its text, and is that string everywhere;
             anything else that is not None or a string (`123`, `0`, `False`) raises `ValueError`.
             None or `""` means not given.

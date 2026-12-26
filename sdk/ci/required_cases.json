@@ -5742,7 +5742,8 @@
     "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[False]",
     "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[True]",
     "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself",
-    "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back"
+    "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back",
+    "tests/test_run_id_cleaner_rule.py::test_the_raw_value_is_in_no_file_no_output_and_no_store_and_the_run_is_stored_under_the_replaced_id"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

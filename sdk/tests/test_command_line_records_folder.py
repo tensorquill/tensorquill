@@ -115,15 +115,37 @@ def test_a_run_of_several_ranks_reads_rank_zero_or_the_rank_given(folder, monkey
                                            ("exp-X-Amz-Signature=abcd1234", "<redacted:credential>"),
                                            ("plain-run", "plain-run")], ids=["password", "signed_query", "kept"])
 def test_a_rank_the_run_lacks_is_refused_with_the_run_id_through_the_sanitizer(folder, run_id, shown):
-    """`init` takes a run ID of a credential's shape; the refusal names it as the sanitizer gives it, as the line that
-    says which run is read does. An ID the sanitizer keeps is named as before."""
-    _run(run_id)
+    """`init` refuses a run ID of a credential's shape, but a file written by hand or by an older TensorQuill can hold
+    one: the files are planted so here. The refusal names it as the sanitizer gives it, as the line that says which
+    run is read does. An ID the sanitizer keeps is named as before."""
+    _planted(run_id)
     absent = _cli("tensorquill-out", "--rank", "3", cwd=folder)
     assert absent.returncode == 2
     assert absent.stderr.strip().splitlines()[-1].split("error: ", 1)[1] == (
         f"the run written to last in tensorquill-out, {shown}, has records of rank 0, not of rank 3: choose a rank it"
         " has with --rank N, or pass a records file")
     assert not any(planted in absent.stderr for planted in ("hunter2", "password=", "abcd1234", "Signature="))
+
+
+def _planted(run_id):
+    """A run recorded under a stand-in ID of the same length, then its files renamed and rewritten to `run_id`."""
+    stand_in = "q" * len(run_id)
+    _run(stand_in)
+    out = Path("tensorquill-out")
+    for path in list(out.iterdir()):
+        text = path.read_text(encoding="utf-8")
+        assert stand_in in path.name
+        (out / path.name.replace(stand_in, run_id)).write_text(text.replace(stand_in, run_id), encoding="utf-8")
+        path.unlink()
+
+
+@pytest.mark.parametrize("run_id", ["job password=hunter2", "exp-X-Amz-Signature=abcd1234"],
+                         ids=["password", "signed_query"])
+def test_init_refuses_a_run_id_of_a_credentials_shape_and_writes_nothing(folder, run_id):
+    with pytest.raises(ValueError, match=r"^run_id cannot be used: it has the shape of ") as raised:
+        _run(run_id)
+    assert not any(planted in str(raised.value) for planted in ("hunter2", "password=", "abcd1234", "Signature=abc"))
+    assert not (folder / "tensorquill-out").exists()
 
 
 def test_a_rank_the_run_lacks_is_refused_with_a_format_character_escaped(folder):

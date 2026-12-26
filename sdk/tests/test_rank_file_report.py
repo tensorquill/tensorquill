@@ -923,8 +923,8 @@ def test_a_file_whose_rows_name_two_runs_is_refused_with_the_evidence_command_s_
     ("plain-run", "'ok', 'plain-run'"),
 ], ids=["password", "signed_query", "kept"])
 def test_the_refusal_of_a_file_of_two_runs_names_each_run_through_the_sanitizer(tmp_path, run_id, listed):
-    """`init` takes a run ID of a credential's shape, and the sanitizer replaces it whole: the refusal of a file that
-    holds two runs names it so, in the report, in the evidence command and for every other caller of
+    """`init` refuses a run ID of a credential's shape, but a file written by hand or by an older TensorQuill can hold
+    one, and the sanitizer replaces it whole: the refusal of a file that holds two runs names it so, in the report, in the evidence command and for every other caller of
     `check_one_run`. An ID the sanitizer keeps is named as before."""
     folder = _folder(tmp_path)
     path = _lines(folder, [{**_row(0, 1, 0.0), "run_id": run_id}, {**_row(1, 1, 1.0), "run_id": "ok"}])

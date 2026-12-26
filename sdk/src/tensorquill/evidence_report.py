@@ -1277,7 +1277,9 @@ def _read_sources(path: Path) -> tuple[Any, Any, Path | None, list[str]]:
 def _stem(evidence: Mapping[str, Any], path: Path, scope: Mapping[str, Any]) -> str:
     """The name the files are given: the run's ID through `manifest.sanitize_text`, as the report's `scope.run_id`
     gives it, for every kind of input, or for a document without one the input's name less
-    `.evidence.json`, made safe by `manifest.conform_run_id`, then `.rank<N>` where the report's `scope` says it
+    `.evidence.json`, made safe by `manifest.conform_run_id` (one that holds a character a file name cannot hold, or
+    is the sanitizer's mark, ends in `-` and 8 hex digits of the SHA-256 of that text), then `.rank<N>` where the
+    report's `scope` says it
     covers rank N alone (`single_rank_disclaimer`, with `rank` a number). A report of every rank, or of a job of one
     rank whose report is the run's, keeps the run's name alone. No rank is added for a rank the evidence does not
     name: a records file that holds no record names no run either, so its report keeps the input's name. A run

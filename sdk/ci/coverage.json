@@ -8897,15 +8897,6 @@
       "tests/test_run_id_text.py::test_a_path_whose_text_cannot_be_read_is_refused_with_value_error[bytes]",
       "tests/test_run_id_text.py::test_a_path_whose_text_cannot_be_read_is_refused_with_value_error[gives2]",
       "tests/test_run_id_text.py::test_a_path_with_a_leading_dot_is_taken_like_its_text",
-      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[MLFLOW_RUN_ID-..-..--]",
-      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[MLFLOW_RUN_ID-../../escaped-../../escaped-..-..-escaped]",
-      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[MLFLOW_RUN_ID-a\\\\b:c-a\\\\b:c-a-b-c]",
-      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[MLFLOW_RUN_ID-a\\nb-a\\nb-a-b]",
-      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[MLFLOW_RUN_ID-sweep1/trial2-sweep1/trial2-sweep1-trial2]",
-      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[TORCHELASTIC_RUN_ID-../../escaped-run-../../escaped-run-..-..-escaped]",
-      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[TORCHELASTIC_RUN_ID-a\\\\b:c-run-a\\\\b:c-run-a-b-c]",
-      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[TORCHELASTIC_RUN_ID-a\\nb-run-a\\nb-run-a-b]",
-      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[TORCHELASTIC_RUN_ID-sweep1/trial2-run-sweep1/trial2-run-sweep1-trial2]",
       "tests/test_run_id_text.py::test_a_run_id_that_is_neither_a_string_nor_a_path_is_refused_before_anything_is_opened[0]",
       "tests/test_run_id_text.py::test_a_run_id_that_is_neither_a_string_nor_a_path_is_refused_before_anything_is_opened[1.5]",
       "tests/test_run_id_text.py::test_a_run_id_that_is_neither_a_string_nor_a_path_is_refused_before_anything_is_opened[123]",
@@ -8925,7 +8916,6 @@
       "tests/test_run_id_text.py::test_a_shared_or_tracker_run_id_that_is_not_a_string_is_fitted_to_its_text[123-123]",
       "tests/test_run_id_text.py::test_a_shared_or_tracker_run_id_that_is_not_a_string_is_fitted_to_its_text[shared2-p]",
       "tests/test_run_id_text.py::test_a_tracker_run_id_that_is_not_a_string_is_recorded_under_its_text[123-123-123]",
-      "tests/test_run_id_text.py::test_a_tracker_run_id_that_is_not_a_string_is_recorded_under_its_text[given1-abc/def-abc-def]",
       "tests/test_run_id_text.py::test_an_explicit_run_id_that_could_leave_the_folder_is_refused_before_anything_is_opened[../../escaped]",
       "tests/test_run_id_text.py::test_an_explicit_run_id_that_could_leave_the_folder_is_refused_before_anything_is_opened[..]",
       "tests/test_run_id_text.py::test_an_explicit_run_id_that_could_leave_the_folder_is_refused_before_anything_is_opened[.]",
@@ -13034,7 +13024,87 @@
       "tests/test_docs_guide_blocks.py::test_every_skip_on_a_page_gives_its_reason[sdk/WRITING_AN_INTEGRATION.md]",
       "tests/test_docs_guide_blocks.py::test_the_front_page_names_no_framework_before_the_plain_loop",
       "tests/test_docs_guide_blocks.py::test_the_privacy_limits_the_page_states_are_the_cleaners",
-      "tests/test_docs_guide_blocks.py::test_without_torch_init_says_in_one_line_what_to_install"
+      "tests/test_docs_guide_blocks.py::test_without_torch_init_says_in_one_line_what_to_install",
+      "tests/test_command_line_records_folder.py::test_init_refuses_a_run_id_of_a_credentials_shape_and_writes_nothing[password]",
+      "tests/test_command_line_records_folder.py::test_init_refuses_a_run_id_of_a_credentials_shape_and_writes_nothing[signed_query]",
+      "tests/test_run_id_cleaner_rule.py::test_a_launchers_id_is_replaced_where_it_is_resolved",
+      "tests/test_run_id_cleaner_rule.py::test_a_report_is_named_from_its_run_id_through_the_sanitizer_and_conform_run_id",
+      "tests/test_run_id_cleaner_rule.py::test_a_resume_from_saved_progress_whose_run_id_needs_no_change_goes_on_under_it_with_no_warning",
+      "tests/test_run_id_cleaner_rule.py::test_a_resume_from_saved_progress_whose_run_id_the_cleaner_would_change_goes_on_under_the_replaced_id",
+      "tests/test_run_id_cleaner_rule.py::test_a_tracker_id_that_is_no_string_and_whose_text_the_cleaner_changes_is_not_shown",
+      "tests/test_run_id_cleaner_rule.py::test_a_trackers_id_is_replaced_where_it_is_resolved_and_the_warning_that_it_is_not_shared_names_the_new_id",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[assignment]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[authorization]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[aws]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[github]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[gitlab]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[glued_path]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[google]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[home_path]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[hugging_face]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[jwt]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[makers_signature]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[parent_folder]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[private_key]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[private_path]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[query_signature]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[sk]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[slack]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[surrogate]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[url_credential]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[url_private_path]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[url_signed]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[url_unparseable]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_id_each_rule_changes_is_refused_with_that_rules_words_and_place[wandb]",
+      "tests/test_run_id_cleaner_rule.py::test_an_explicit_init_refuses_it_and_a_disabled_init_still_swallows_the_refusal",
+      "tests/test_run_id_cleaner_rule.py::test_every_rule_of_the_cleaner_has_an_example_here",
+      "tests/test_run_id_cleaner_rule.py::test_every_rule_of_the_cleaner_has_its_words",
+      "tests/test_run_id_cleaner_rule.py::test_the_refusal_says_the_shape_and_where_it_begins[also_a_character]",
+      "tests/test_run_id_cleaner_rule.py::test_the_refusal_says_the_shape_and_where_it_begins[also_over_long]",
+      "tests/test_run_id_cleaner_rule.py::test_the_refusal_says_the_shape_and_where_it_begins[hugging_face]",
+      "tests/test_run_id_cleaner_rule.py::test_the_refusal_says_the_shape_and_where_it_begins[non_ascii]",
+      "tests/test_run_id_cleaner_rule.py::test_the_refusal_says_the_shape_and_where_it_begins[password]",
+      "tests/test_run_id_cleaner_rule.py::test_the_refusal_says_the_shape_and_where_it_begins[token_assignment]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[colon]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[credential]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[dot]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[empty]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[legal]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[made_a_key]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[over_long]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[over_long_credential]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[private_path]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[slash]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[two_dots]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[unparseable_uri]",
+      "tests/test_run_id_cleaner_rule.py::test_the_replaced_id[url_kept_in_part]",
+      "tests/test_run_id_cleaner_rule.py::test_the_warning_for_a_replaced_id_names_the_shape_and_never_the_id[env-MLFLOW_RUN_ID]",
+      "tests/test_run_id_cleaner_rule.py::test_the_warning_for_a_replaced_id_names_the_shape_and_never_the_id[explicit-rank 0's run_id]",
+      "tests/test_run_id_cleaner_rule.py::test_the_warning_for_a_replaced_id_names_the_shape_and_never_the_id[generated-the generated run ID]",
+      "tests/test_run_id_cleaner_rule.py::test_the_warning_for_a_replaced_id_names_the_shape_and_never_the_id[launcher-the launcher's job ID]",
+      "tests/test_run_id_cleaner_rule.py::test_the_warning_for_a_replaced_id_names_the_shape_and_never_the_id[logger-the trainer's logger]",
+      "tests/test_run_id_cleaner_rule.py::test_the_warning_for_a_replaced_id_names_the_shape_and_never_the_id[mlflow-the MLflow run]",
+      "tests/test_run_id_cleaner_rule.py::test_the_warning_for_a_replaced_id_names_the_shape_and_never_the_id[saved-saved progress]",
+      "tests/test_run_id_cleaner_rule.py::test_the_warning_for_a_replaced_id_names_the_shape_and_never_the_id[wandb-the W&B run]",
+      "tests/test_run_id_cleaner_rule.py::test_the_warning_for_an_id_replaced_for_its_characters_alone_names_it_as_before_and_ends_in_the_suffix",
+      "tests/test_run_id_cleaner_rule.py::test_two_ids_that_were_one_id_before_are_two",
+      "tests/test_run_id_cleaner_rule.py::test_two_ranks_given_one_raw_id_from_the_environment_record_under_one_id_and_share_only_the_fitted_one",
+      "tests/test_run_id_cleaner_rule.py::test_two_ranks_resumed_from_saved_progress_whose_run_id_the_cleaner_would_change_share_only_the_replaced_one",
+      "tests/test_run_id_cleaner_rule.py::test_two_raw_ids_of_a_credentials_shape_that_clean_to_one_text_record_under_two_ids",
+      "tests/test_run_id_cleaner_rule_property.py::test_a_refusal_and_a_warning_repeat_nothing_the_cleaner_removed",
+      "tests/test_run_id_cleaner_rule_property.py::test_a_replaced_id_is_legal_kept_by_the_cleaner_within_the_bound_a_fixed_point_and_never_random",
+      "tests/test_run_id_cleaner_rule_property.py::test_an_explicit_id_is_taken_exactly_when_it_is_legal_and_the_cleaner_keeps_it",
+      "tests/test_run_id_cleaner_rule_property.py::test_the_rule_reader_names_a_rule_exactly_when_the_cleaner_changes_the_text",
+      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[MLFLOW_RUN_ID-..-..--5ec1f7e7]",
+      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[MLFLOW_RUN_ID-../../escaped-../../escaped-redacted-private_path-ea03bc47]",
+      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[MLFLOW_RUN_ID-a\\\\b:c-a\\\\b:c-a-b-c-c4b70e9a]",
+      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[MLFLOW_RUN_ID-a\\nb-a\\nb-a-b-7e18f737]",
+      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[MLFLOW_RUN_ID-sweep1/trial2-sweep1/trial2-sweep1-trial2-f06bdd56]",
+      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[TORCHELASTIC_RUN_ID-../../escaped-run-../../escaped-redacted-private_path-0d90dac9]",
+      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[TORCHELASTIC_RUN_ID-a\\\\b:c-run-a\\\\b:c-run-a-b-c-337b5c8a]",
+      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[TORCHELASTIC_RUN_ID-a\\nb-run-a\\nb-run-a-b-2a98c423]",
+      "tests/test_run_id_text.py::test_a_run_id_from_the_environment_is_made_to_fit_with_a_warning[TORCHELASTIC_RUN_ID-sweep1/trial2-run-sweep1/trial2-run-sweep1-trial2-d5c97592]",
+      "tests/test_run_id_text.py::test_a_tracker_run_id_that_is_not_a_string_is_recorded_under_its_text[given1-abc/def-abc-def-3c56f209]"
     ],
     "cpu-3.11-2.6 extras server": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x04\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"
@@ -13644,7 +13714,6 @@
       "tests/test_run_id_ranks.py::test_every_rank_gets_rank_zeros_run_id[plan3-launcher3-wandb-abc-wandb]",
       "tests/test_run_id_ranks.py::test_every_rank_gets_rank_zeros_run_id[plan8-launcher8-given-0-explicit]",
       "tests/test_run_id_rule_in_framework_callbacks.py::test_a_run_id_given_to_the_hugging_face_callback_is_the_users_and_refused_when_it_breaks_the_rule",
-      "tests/test_run_id_rule_in_framework_callbacks.py::test_today_a_lightning_loggers_run_id_that_breaks_the_rule_stops_the_fit_at_its_start",
       "tests/test_runs_compare.py::test_a_healthy_run_and_a_seeded_run_compare_as_one_incident_in_the_second_only_on_the_seeded_parameter[grad_spike-250]",
       "tests/test_runs_compare.py::test_a_healthy_run_and_a_seeded_run_compare_as_one_incident_in_the_second_only_on_the_seeded_parameter[stalled_weights-249]",
       "tests/test_runs_compare.py::test_the_seeded_runs_are_found_by_name_in_one_folder_and_the_command_writes_compare_json",
@@ -13732,7 +13801,8 @@
       "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[rollback]",
       "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Accelerate, in your own loop:1]",
       "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Hugging Face Trainer (and TRL):1]",
-      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:PyTorch Lightning:1]"
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:PyTorch Lightning:1]",
+      "tests/test_run_id_rule_in_framework_callbacks.py::test_a_lightning_loggers_run_id_that_breaks_the_rule_is_fitted_as_a_trackers"
     ],
     "extras server": [
       "tests/test_trl_sft_lora.py::test_tensorquill_import_without_sft_packages",
@@ -20167,7 +20237,7 @@
         "tests/test_framework_harnesses.py::test_lightning_fsdp_without_cuda_stops_with_lightnings_own_refusal",
         "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.lightning]",
         "tests/test_phases.py::test_the_lightning_callback_marks_validation",
-        "tests/test_run_id_rule_in_framework_callbacks.py::test_today_a_lightning_loggers_run_id_that_breaks_the_rule_stops_the_fit_at_its_start"
+        "tests/test_run_id_rule_in_framework_callbacks.py::test_a_lightning_loggers_run_id_that_breaks_the_rule_is_fitted_as_a_trackers"
       ]
     },
     {
@@ -20622,7 +20692,8 @@
         "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
         "tests/test_training_loss.py::test_training_loss_survives_the_real_store",
         "tests/test_loss_weighting.py::test_real_store_weighting_and_duplicate_flight_delivery",
-        "tests/test_packed_targets.py::test_packed_real_store_and_duplicate_delivery"
+        "tests/test_packed_targets.py::test_packed_real_store_and_duplicate_delivery",
+        "tests/test_run_id_cleaner_rule.py::test_the_raw_value_is_in_no_file_no_output_and_no_store_and_the_run_is_stored_under_the_replaced_id"
       ]
     },
     {
@@ -22646,7 +22717,7 @@
         "tests/test_framework_harnesses.py::test_lightning_fsdp_without_cuda_stops_with_lightnings_own_refusal",
         "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.lightning]",
         "tests/test_phases.py::test_the_lightning_callback_marks_validation",
-        "tests/test_run_id_rule_in_framework_callbacks.py::test_today_a_lightning_loggers_run_id_that_breaks_the_rule_stops_the_fit_at_its_start"
+        "tests/test_run_id_rule_in_framework_callbacks.py::test_a_lightning_loggers_run_id_that_breaks_the_rule_is_fitted_as_a_trackers"
       ]
     },
     {
@@ -23063,7 +23134,8 @@
         "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
         "tests/test_training_loss.py::test_training_loss_survives_the_real_store",
         "tests/test_loss_weighting.py::test_real_store_weighting_and_duplicate_flight_delivery",
-        "tests/test_packed_targets.py::test_packed_real_store_and_duplicate_delivery"
+        "tests/test_packed_targets.py::test_packed_real_store_and_duplicate_delivery",
+        "tests/test_run_id_cleaner_rule.py::test_the_raw_value_is_in_no_file_no_output_and_no_store_and_the_run_is_stored_under_the_replaced_id"
       ]
     },
     {
@@ -24880,7 +24952,8 @@
         "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
         "tests/test_training_loss.py::test_training_loss_survives_the_real_store",
         "tests/test_loss_weighting.py::test_real_store_weighting_and_duplicate_flight_delivery",
-        "tests/test_packed_targets.py::test_packed_real_store_and_duplicate_delivery"
+        "tests/test_packed_targets.py::test_packed_real_store_and_duplicate_delivery",
+        "tests/test_run_id_cleaner_rule.py::test_the_raw_value_is_in_no_file_no_output_and_no_store_and_the_run_is_stored_under_the_replaced_id"
       ]
     },
     {
@@ -26544,7 +26617,7 @@
         "tests/test_framework_harnesses.py::test_lightning_fsdp_without_cuda_stops_with_lightnings_own_refusal",
         "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.lightning]",
         "tests/test_phases.py::test_the_lightning_callback_marks_validation",
-        "tests/test_run_id_rule_in_framework_callbacks.py::test_today_a_lightning_loggers_run_id_that_breaks_the_rule_stops_the_fit_at_its_start"
+        "tests/test_run_id_rule_in_framework_callbacks.py::test_a_lightning_loggers_run_id_that_breaks_the_rule_is_fitted_as_a_trackers"
       ]
     },
     {

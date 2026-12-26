@@ -16,6 +16,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -413,19 +414,28 @@ def test_the_destination_check_reads_a_link_that_loops_as_no_folder_and_no_link(
 
 
 def _expected_stem(run_id):
-    """The rule written out here: '/', '\\', ':' and control characters become '-', '.', '..' and '' become '-',
-    and an ID over 171 bytes keeps its first whole characters within 162 bytes and ends in '-' and 8 hex digits of
-    the SHA-256 of the whole ID."""
-    cleaned = "".join("-" if c in "/\\:" or ord(c) < 32 or ord(c) == 127 else c for c in run_id)
-    if len(cleaned.encode()) > 171:
-        kept, room = "", 162
-        for c in cleaned:
-            room -= len(c.encode())
-            if room < 0:
-                break
-            kept += c
-        cleaned = kept + "-" + hashlib.sha256(run_id.encode()).hexdigest()[:8]
-    return "-" if cleaned in ("", ".", "..") else cleaned
+    """The rule written out here: an ID that holds no '/', '\\', ':' or control character, is none of '', '.' and
+    '..', is 171 bytes at most and that the sanitizer keeps is taken as it is. Any other is the sanitizer's text, its
+    mark `<redacted:x>` written `redacted-x`, '/', '\\', ':' and control characters made '-', its first whole
+    characters within 162 bytes kept ('.' and '..' left out), then '-' and 8 hex digits of the SHA-256 of the
+    whole ID as given."""
+    def bad(c):
+        return c in "/\\:" or ord(c) < 32 or ord(c) == 127
+
+    if not any(map(bad, run_id)) and run_id not in ("", ".", "..") and len(run_id.encode()) <= 171 \
+            and sanitize_text(run_id) == run_id:
+        return run_id
+    cleaned = re.sub(r"<redacted:([a-z_]+)>", r"redacted-\1", sanitize_text(run_id))
+    cleaned = "".join("-" if bad(c) else c for c in cleaned)
+    kept, room = "", 162
+    for c in cleaned:
+        room -= len(c.encode())
+        if room < 0:
+            break
+        kept += c
+    stem = ("" if kept in (".", "..") else kept) + "-" + hashlib.sha256(run_id.encode()).hexdigest()[:8]
+    assert sanitize_text(stem) == stem
+    return stem
 
 
 @pytest.mark.parametrize("run_id", ["../../escape", "a/b\\c:d", "..", ".", "tab\there", "\u00e9" * 150,
@@ -462,7 +472,8 @@ def test_a_missing_run_id_names_the_files_after_the_input(tree, run_id):
     (tree / "src" / "legacy:one.evidence.json").write_text(json.dumps(evidence(run_id=run_id)), encoding="utf-8")
     done = run([tree / "src" / "legacy:one.evidence.json"], tree / "out")
     assert done.returncode == 0, done.stderr
-    assert sorted(os.listdir(tree / "out")) == ["legacy-one.rank0.report.json", "legacy-one.rank0.report.md"]
+    stem = "legacy-one-" + hashlib.sha256(b"legacy:one").hexdigest()[:8]
+    assert sorted(os.listdir(tree / "out")) == [f"{stem}.rank0.report.json", f"{stem}.rank0.report.md"]
 
 
 # Faults during publication, simulated in the child process

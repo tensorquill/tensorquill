@@ -323,8 +323,10 @@ def resolve_run(run_id: str | None = None) -> RunInfo:
     those setups must pass `run_id` explicitly.
 
     `run_id` is checked first as `init` checks it (`manifest.check_run_id`): a `Path` is taken as its
-    text, and anything else that is not a string, or a string that could name a file outside the
-    output folder, raises `ValueError`. Before, a `Path` came back unchanged as the run ID.
+    text, and anything else that is not a string, a string that could name a file outside the
+    output folder, or one the shared cleaner would change, raises `ValueError`. Before, a `Path` came
+    back unchanged as the run ID. An ID it was not given is returned made to fit
+    (`manifest.fit_run_id`), as it is shared and written.
     """
     from .manifest import check_run_id
 
@@ -596,7 +598,13 @@ def _resolve_here(rank: int, run_id: str | None = None, *, stacklevel: int = 5) 
     """(run ID, source) by the whole order, on this rank alone: what one process resolves, what
     rank 0 shares, and what another rank falls back to. Never raises: the other ranks may be
     waiting for this one, so a tracker that fails is passed over, with one warning.
-    `stacklevel`: the warning's, counted from this function."""
+    `stacklevel`: the warning's, counted from this function.
+
+    An ID it was not given is made to fit here (`manifest.fit_run_id`), with its warning, before it is shared or
+    said, so that what rank 0 puts in the store, and every rank writes, is the fitted ID and never the raw one. A
+    generated ID always fits as it is."""
+    from .manifest import fit_run_id
+
     if run_id:
         return run_id, "explicit"
     try:
@@ -609,10 +617,10 @@ def _resolve_here(rank: int, run_id: str | None = None, *, stacklevel: int = 5) 
         )
         found = None
     if found is not None:
-        return found
+        return fit_run_id(found[0], found[1], stacklevel=stacklevel + 1), found[1]
     shared = _launcher_run_id()
     if shared is not None:
-        return shared, "launcher"
+        return fit_run_id(shared, "launcher", stacklevel=stacklevel + 1), "launcher"
     return generate_run_id(), "generated"
 
 
