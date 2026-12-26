@@ -1067,3 +1067,28 @@ fn a_store_whose_reports_the_old_engine_wrote_is_read_and_served() {
     }
     harness.stop();
 }
+
+/// serde_json's reserved key nested fifty times in a small key of a report: serde_json 1.0.154 read each layer with a
+/// reader of its own and ended the server with a stack overflow (debug build, Dec 26, 2026). It is refused as not JSON
+/// and the server takes the next report.
+#[test]
+fn a_report_nesting_serde_jsons_reserved_key_is_refused_and_the_server_goes_on() {
+    let mut nested = "1".to_string();
+    for _ in 0..50 {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    let raw = format!(
+        r#"{{"schema_version":{nested},"source":"tensorquill-server","run_id":"{}","rank":0,"attempt":1,"last_step":9,"incidents":[],"not_checked":[],"kind_checks":{{}}}}"#,
+        document()["run"].as_str().unwrap()
+    );
+    own_case(
+        json!({"token": "ok"}),
+        json!([
+            {"do": "put_report", "rank": 0, "raw": raw, "expect": {"status": 400, "names": "not JSON"}},
+            {"do": "put_report", "rank": 0, "expect": {"status": 204}},
+        ]),
+    );
+}
