@@ -331,6 +331,30 @@ def test_a_ceiling_that_is_not_a_size_is_met_by_nothing(ceiling):
     assert found["ceilings"]["vram"]["verdict"] == "cannot tell" and found["verdict"] == "cannot tell"
 
 
+def test_a_ceiling_that_is_not_a_size_says_so_and_a_delta_read_in_one_round_of_two_says_that():
+    """Planted: a delta of zero in both rounds against a ceiling of NaN, then a 3 MiB ceiling with the arm's peak
+    not reset in the second round. Both cannot be told, each for its own reason."""
+    nan = judged(block(capture=True), max_vram_delta_mib=float("nan"))
+    assert "the vram ceiling nan is not a size in MiB, so nothing is met against it" in nan["why"]
+    assert "not read in every round" not in nan["why"]
+    partial = rounds(block(capture=True))
+    partial[1]["default"] = block(capture=True, peak_reset=False)
+    found = om.judge_memory(partial, ARMS, planned_rounds=2, max_vram_delta_mib=3.0)["default"]
+    assert found["why"] == "the vram delta against off was not read in every round, so its ceiling cannot be told"
+
+
+def test_a_leak_beside_a_baseline_that_grew_but_not_after_every_window_says_so_not_that_it_grew_by_0():
+    """Planted: capture off rises by 400 bytes with one level window, which the rule counts as no growth, and the arm
+    rises after every window by 400. Beside a capture off that rose after every window by 300, its figure is said."""
+    off = block(allocated=(1000, 1100, 1100, 1300, 1400))
+    found = judged(block(capture=True, allocated=(1000, 1100, 1200, 1300, 1400)), off=off, twin=off)
+    assert found["verdict"] == "not met" and "(off: 0)" not in found["why"]
+    assert "by 400 bytes in all (off did not rise after every window, so its growth counts as 0)" in found["why"]
+    rising = block(allocated=(1000, 1100, 1200, 1250, 1300))
+    found = judged(block(capture=True, allocated=(1000, 1100, 1200, 1300, 1400)), off=rising, twin=rising)
+    assert found["verdict"] == "not met" and "by 400 bytes in all (off: 300)" in found["why"]
+
+
 def test_a_peak_that_was_not_reset_or_not_read_cannot_meet_a_ceiling():
     assert judged(block(capture=True, peak_reset=False), max_vram_delta_mib=64.0)["verdict"] == "cannot tell"
     assert judged(block(capture=True, peak=None), max_vram_delta_mib=64.0)["verdict"] == "cannot tell"
@@ -366,6 +390,18 @@ def test_a_block_that_puts_process_memory_under_the_pinned_counters_fails_the_sc
     del unlabelled["supplementary_process_memory"]["note"]
     assert om.schema_problems(unlabelled) != []
     assert judged(swapped, max_host_pinned_delta_mib=2.0)["verdict"] == "cannot tell"
+
+
+def test_a_schema_problem_of_the_pinned_counters_is_named_without_a_host_ceiling_and_the_verdict_stays():
+    """Planted: the process's locked bytes kept among the host allocator's counters, and no host ceiling given, so
+    no host figure is judged: the verdict stays met and the why names the problem."""
+    relabelled = block(capture=True, vmlck=MIB)
+    relabelled["host_pinned"]["end"] = {"VmLck_bytes": MIB}
+    found = judged(relabelled)
+    assert found["verdict"] == "met"
+    assert found["why"] == "; ".join(f"round {r}: host_pinned holds a figure of the process (VmRSS or VmLck)"
+                                     for r in (1, 2))
+    assert judged(block(capture=True, vmlck=MIB))["why"] == "no out-of-memory error, no excess retry, no leak"
 
 
 def test_a_transfer_that_fell_back_before_close_is_not_the_capture_asked_for():

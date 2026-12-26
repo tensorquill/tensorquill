@@ -509,6 +509,7 @@ def judge_memory(rounds: Mapping[int, Mapping[str, Any]], arms: list[dict], *, p
                         why.append(f"{said}: the transfer fell back from what the session resolved, so this arm did "
                                    "not measure the capture asked for")
                         fell_back = True
+            why += [f"{said}: {problem}" for problem in schema_problems(mine)]
             unread = mine.get("device")
             if not isinstance(unread, Mapping) or not unread.get("available"):
                 reason = unread.get("reason") if isinstance(unread, Mapping) else None
@@ -544,8 +545,9 @@ def judge_memory(rounds: Mapping[int, Mapping[str, Any]], arms: list[dict], *, p
                 why.append(f"{said}: allocated bytes rose after every window and {base}'s own growth was not read")
             elif grew > (base_grew or 0):
                 growth.append(NOT_MET)
-                why.append(f"{said}: allocated bytes rose after every window, by {grew} bytes in all "
-                           f"({base}: {base_grew or 0})")
+                why.append(f"{said}: allocated bytes rose after every window, by {grew} bytes in all ("
+                           + (f"{base} did not rise after every window, so its growth counts as 0" if base_grew is False
+                              else f"{base}: {base_grew}") + ")")
             else:
                 growth.append(MET)
             reset = (mine.get("device") or {}).get("peak_reset") if isinstance(mine.get("device"), Mapping) else None
@@ -563,6 +565,8 @@ def judge_memory(rounds: Mapping[int, Mapping[str, Any]], arms: list[dict], *, p
         for key, entry in ceilings.items():
             if entry["verdict"] == NOT_MET:
                 why.append(f"the {key} delta is over its ceiling of {entry['ceiling_mib']:g} MiB")
+            elif entry["verdict"] == CANNOT_TELL and _amount(entry["ceiling_mib"]) is None:
+                why.append(f"the {key} ceiling {entry['ceiling_mib']!r} is not a size in MiB, so nothing is met against it")
             elif entry["verdict"] == CANNOT_TELL:
                 why.append(f"the {key} delta against {base} was not read in every round, so its ceiling cannot be told")
         parts = list(invariants.values()) + [e["verdict"] for e in ceilings.values() if e["verdict"] != REPORTED]

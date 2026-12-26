@@ -940,6 +940,32 @@ def test_max_vram_delta_mib_is_judged_from_the_command_line_on_both_sides_of_it(
     assert f"against 3 MiB: {said}" in (out / "table.txt").read_text()
 
 
+def test_a_delta_over_its_ceiling_by_less_than_the_table_shows_is_printed_in_bytes(tmp_path):
+    """Planted: the arm's allocated peak one byte over a 3 MiB ceiling, which three decimals of a MiB would print as
+    the ceiling itself; at the ceiling the MiB figure is printed."""
+    argv, out = _finished(tmp_path / "over", _memory(peak=5000 + 3 * MIB + 1), "--max-vram-delta-mib", "3")
+    assert oh.main(argv) == 1
+    assert "; vram delta +3145729 bytes against 3 MiB: not met" in (out / "table.txt").read_text()
+    argv, out = _finished(tmp_path / "at", _memory(peak=5000 + 3 * MIB), "--max-vram-delta-mib", "3")
+    assert oh.main(argv) == 0
+    assert "; vram delta +3.000 MiB against 3 MiB: met" in (out / "table.txt").read_text()
+
+
+def test_a_delta_read_in_one_round_of_two_is_said_not_read_in_every_round_in_the_table(tmp_path):
+    """Planted: the arm's peak read in the first of two rounds and not reset in the second, so no worst delta is
+    given. The table says the delta was not read in every round, not that it was not read."""
+    from test_overhead_memory import block, rounds
+
+    argv, out = _finished(tmp_path, _memory(), "--max-vram-delta-mib", "3")
+    assert oh.main(argv) == 0
+    result = json.loads((out / "result.json").read_text())
+    partial = rounds(block(capture=True))
+    partial[1]["default"] = block(capture=True, peak_reset=False)
+    result["memory"] = oh.om.judge_memory(partial, result["arms"], planned_rounds=2, max_vram_delta_mib=3.0)
+    [line] = [text for text in oh.table(result).splitlines() if text.startswith("Memory: default:")]
+    assert line.endswith("; vram delta not read in every round against 3 MiB: cannot tell; host_pinned delta +0.000 MiB")
+
+
 @pytest.mark.parametrize(("planted", "said", "code"), [
     ({"host_peak": 2 * MIB}, "met", 0), ({"host_peak": 2 * MIB + 1}, "not met", 1), ({"host": False}, "cannot tell", 0),
 ], ids=["at", "one_byte_over", "no_host_counters"])

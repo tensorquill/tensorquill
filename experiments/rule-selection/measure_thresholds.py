@@ -256,7 +256,7 @@ def read_inputs(traincheck_from: Path | None, no_traincheck: bool) -> tuple[list
                 continue
         try:
             sets = inputs.load(entry_id)
-        except Exception as error:  # noqa: BLE001: a missing file is reported, not raised
+        except Exception as error:  # noqa: BLE001  a missing file is reported, not raised
             unread.append((entry_id, f"{type(error).__name__}: {error}"))
             continue
         if not sets:

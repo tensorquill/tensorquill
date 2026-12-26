@@ -311,7 +311,7 @@ def test_the_three_kinds_read_cpu_and_cite_the_script_and_its_recorded_run():
     assert "python sdk/examples/cpu_controls_check.py" in page
     for kind in KINDS:
         assert ks.KIND_PROVEN[kind] == "cpu", kind
-        assert {path for path, _ in ks.KIND_EVIDENCE[kind]} == {SCRIPT, "sdk/VERIFICATION.md"}, kind
+        assert [path for path, _ in ks.KIND_EVIDENCE[kind]] == [SCRIPT, SCRIPT, "sdk/VERIFICATION.md"], kind
         assert "written by hand" in ks.KIND_SOURCE[kind], kind
         assert f"PASS {kind}: " in page, kind
     assert {kind for kind, quoted in ks.KIND_EVIDENCE.items() if any(path == SCRIPT for path, _ in quoted)} == set(KINDS)
@@ -320,6 +320,21 @@ def test_the_three_kinds_read_cpu_and_cite_the_script_and_its_recorded_run():
 def test_the_kinds_no_check_plants_stay_untested_and_the_other_rows_keep_their_value():
     assert {kind for kind, value in ks.KIND_PROVEN.items() if value == "untested"} == {"gpu_throttled", "hardware_errors"}
     assert collections.Counter(ks.KIND_PROVEN.values()) == {"gpu": 27, "cpu": 15, "untested": 2}
+    tiers = collections.defaultdict(set)
+    for kind, value in ks.KIND_PROVEN.items():
+        tiers[value].add(kind)
+    assert tiers == {
+        "gpu": {"activation_drift", "activation_spike", "allocator_retries", "attention_collapse", "attention_logit_growth",
+                "attention_uniform", "collective_hang", "data_stalled", "dead_activations", "frozen_weights_changed",
+                "grad_spike", "input_starvation", "loss_mask_empty", "loss_scale_trouble", "memory_growth",
+                "memory_pressure", "moe_imbalance", "non_finite", "repeated_steps", "replica_drift",
+                "reply_terminator_masked", "resume_config_mismatch", "resume_lr_change", "routing_entropy_collapse",
+                "stalled_weights", "starved_experts", "update_spike"},
+        "cpu": {"batch_plan_mismatch", "collective_desync", "duplicate_batches", "epoch_order_repeated", "job_stalled",
+                "loss_weighting_mismatch", "memory_imbalance", "packed_first_token_supervised",
+                "packed_padding_supervised", "packed_position_mismatch", "rank_silent", "replica_activation_mismatch",
+                "resume_data_mismatch", "resume_incomplete", "traincheck_violation"},
+        "untested": {"gpu_throttled", "hardware_errors"}}
     assert "gpu_throttled" not in ks.KIND_EVIDENCE and "hardware_errors" not in ks.KIND_EVIDENCE
     loss = {"kind": "non_finite", "step": 4, "layers": [], "gradients": [], "training_loss": {"value": "nan"}}
     report = jd.report_from_evidence({"run_id": "r", "rank": 0, "incidents": [loss, {k: v for k, v in loss.items() if k != "training_loss"}]},
@@ -354,6 +369,28 @@ def test_the_command_line_the_report_and_the_mcp_tools_say_cpu_only_for_the_two_
         assert (got["proven"], got["proven_meaning"]) == ("cpu", CPU_ONLY)
 
 
+def test_the_command_line_the_report_and_the_mcp_tools_say_cpu_only_for_a_planted_violation_without_the_analyzer(
+        tmp_path, capsys, monkeypatch):
+    """The TrainCheck proof text, held where PyTorch's Flight Recorder analyzer is missing too (PyTorch 2.6 to 2.9),
+    where the test of the two kinds read from files skips."""
+    monkeypatch.setitem(sys.modules, ANALYZER, None)
+    controls.plant("traincheck_violation", tmp_path, planted=True)
+    out = tmp_path / "one.evidence.json"
+    monkeypatch.setattr(sys, "argv", ["tensorquill", str(tmp_path / f"{controls.RUN}.rank0.jsonl"),
+                                      "--traincheck", str(tmp_path / "traincheck"), "-o", str(out)])
+    ev.main()
+    evidence = json.loads(out.read_text(encoding="utf-8"))
+    assert _proof_lines(capsys.readouterr().out, evidence) == {"traincheck_violation": "  " + CPU_ONLY}
+    steps = controls.TRAINCHECK_STEPS
+    report = json.loads(jd.report_body(jd.report_from_evidence(evidence, attempt=1, last_step=steps - 1, steps=steps)))
+    assert [(i["kind"], i["step"], i["proven"]) for i in report["incidents"]] == [("traincheck_violation", 3, "cpu")]
+    source = mcp_server.Source(out)
+    assert [(i["id"], i["proven"]) for i in mcp_server.list_incidents(source, {})["incidents"]] == [
+        ("traincheck_violation@3", "cpu")]
+    got = mcp_server.get_incident(source, {"id": "traincheck_violation@3"})
+    assert (got["proven"], got["proven_meaning"]) == ("cpu", CPU_ONLY)
+
+
 def test_the_all_ranks_command_line_and_the_mcp_tools_say_cpu_only_for_a_planted_memory_peak(tmp_path, capsys, monkeypatch):
     folder = controls.plant("memory_imbalance", tmp_path / "run", planted=True)
     out = tmp_path / "all.evidence.json"
@@ -375,14 +412,14 @@ def test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incid
     from test_run_manifest import real_server
 
     server = real_server(tmp_path / "store")
-    _needs("collective_desync")
-    from tensorquill.flight import send_file
-
-    folder = controls.plant("memory_imbalance", tmp_path / "run", planted=True)
-    controls.plant("collective_desync", tmp_path / "sources", planted=True)
-    controls.plant("traincheck_violation", tmp_path / "sources", planted=True)
-    run = tmp_path / "store" / "runs" / controls.RUN
     try:
+        _needs("collective_desync")
+        from tensorquill.flight import send_file
+
+        folder = controls.plant("memory_imbalance", tmp_path / "run", planted=True)
+        controls.plant("collective_desync", tmp_path / "sources", planted=True)
+        controls.plant("traincheck_violation", tmp_path / "sources", planted=True)
+        run = tmp_path / "store" / "runs" / controls.RUN
         for rank in controls.RANKS:
             assert send_file(folder / f"{controls.RUN}.rank{rank}.jsonl", server.endpoint, controls.RUN, rank, timeout=30.0)
         deadline = time.monotonic() + 30

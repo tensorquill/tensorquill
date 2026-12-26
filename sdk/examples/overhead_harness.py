@@ -64,8 +64,8 @@ itself fails a check against `off`; else **met**. `--max-vram-delta-mib` and `--
 ceiling on the arm's peak of allocated device bytes, and of pinned host bytes, over its baseline's in the worst
 round. Neither has a default: with no ceiling the delta is reported and not judged. An arm with a limit that is not
 met fails the run (a dry run too); off a dry run, one that cannot be told leaves it not proven, and so does `off-again`
-when it is not met, which never fails the run. An arm with no limit is judged in memory for itself and does not move
-the run's status. `--memray` traces each arm's host
+when its memory verdict is other than met (not met, cannot tell, or none), which never fails the run. An arm with no
+limit is judged in memory for itself and does not move the run's status. `--memray` traces each arm's host
 heap with memray during the timed steps, in a run whose timings are not judged, and is refused where memray is not
 installed or does not run (it runs on Linux and macOS). Nothing here has been read on a GPU: on Dec 25, 2026 the
 readings and verdicts were run on an Apple M-series CPU with PyTorch 2.15.0, where every device and host counter is
@@ -1128,6 +1128,17 @@ def _pct(x: float | None, signed: bool = True) -> str:
     return f"{100 * x:+.2f}%" if signed else f"{100 * x:.2f}%"
 
 
+def _delta_text(worst: float | None, ceiling: Any) -> str:
+    """A memory delta for the table: in MiB to three decimals, or in bytes where those decimals would put it on the
+    other side of its ceiling (one byte over 1 MiB would read +1.000 MiB)."""
+    if worst is None:
+        return "not read in every round"
+    shown = f"{worst:+.3f} MiB"
+    if isinstance(ceiling, (int, float)) and not isinstance(ceiling, bool) and (worst > ceiling) != (round(worst, 3) > ceiling):
+        shown = f"{round(worst * om.MIB):+d} bytes"
+    return shown
+
+
 def table(result: dict) -> str:
     facts, analysis = result["device"], result["analysis"]
     conf = analysis["confidence"]
@@ -1167,7 +1178,7 @@ def table(result: dict) -> str:
         lines.append("Rounds this noise needs to call an arm at half the limit met (90% power): "
                      + ", ".join(f"{float(k):.1%} limit: {v}" for k, v in noise["rounds_needed"].items()))
     for name, entry in (result.get("memory") or {}).items():
-        ceilings = "".join(f"; {key} delta " + ("not read" if c["worst_delta_mib"] is None else f"{c['worst_delta_mib']:+.3f} MiB")
+        ceilings = "".join(f"; {key} delta {_delta_text(c['worst_delta_mib'], c['ceiling_mib'])}"
                            + ("" if c["ceiling_mib"] is None else f" against {c['ceiling_mib']:g} MiB: {c['verdict']}")
                            for key, c in entry["ceilings"].items())
         lines.append(f"Memory: {name}: {entry['verdict']} ({entry['why']}){ceilings}")
