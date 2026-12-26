@@ -66,6 +66,17 @@ def read_watchdog(source: str | Path | Mapping[str, Any] | None) -> dict[str, An
 
     A missing, half-written or unrecognised file is None, never an error: the status is
     rewritten every few seconds, and a reader may meet it mid-replace.
+
+    Each field the server writes is kept only at the type it writes (`_STATUS_FIELDS`, `_RANK_FIELDS`; a whole number
+    where it writes a float, never a boolean for a number), and the status returned names what was left out as
+    `not_read`, in the server's key order, each name once, from a fixed vocabulary that holds no value of the file: a
+    top-level key by its name, `ranks[]` for a rank entry that is not an object or whose `rank` is not a whole number of
+    at least 0 (`ranks[].rank`), `ranks[].<key>` for a field of an entry (the entry stays), `run_state.reasons`,
+    `duplicate_batches` for one whose own `kind` is another, and `pauses` for an entry without its four numbers. No
+    server writes another type; only a status damaged by hand or by a disk holds one. An absent field is not named, and
+    a key this reader does not know is kept as it is. The texts the server copies from a sender (a rank's `phase`, its
+    `capture_stopped` reason, its `liveness_reason`, the texts of its `ended`, and the phase names of `pauses`) go
+    through the shared cleaner (`manifest.sanitize_text`) here, once.
     """
     if source is None:
         return None
@@ -81,7 +92,151 @@ def read_watchdog(source: str | Path | Mapping[str, Any] | None) -> dict[str, An
     if (not isinstance(document, dict) or document.get("schema_version") != 1
             or not isinstance(document.get("ranks"), (list, tuple))):
         return None
-    return document
+    return document if isinstance(document, _LookedStatus) else _read_fields(document)
+
+
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _from_zero(value: Any) -> bool:
+    return _whole(value) and value >= 0
+
+
+def _or_null(test: Any) -> Any:
+    return lambda value: value is None or test(value)
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _flag(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+def _object(value: Any) -> bool:
+    return isinstance(value, Mapping)
+
+
+def _list(value: Any) -> bool:
+    return isinstance(value, (list, tuple))
+
+
+def _counts(value: Any) -> bool:
+    return isinstance(value, Mapping) and all(_whole(count) for count in value.values())
+
+
+def _stop(value: Any) -> bool:
+    return (isinstance(value, Mapping) and _text(value.get("reason", "")) and _number(value.get("seconds", 0))
+            and _or_null(_from_zero)(value.get("step")))
+
+
+_PAUSE_NUMBERS = ("count", "total_seconds", "max_seconds", "last_seconds")
+# The type of each field of a status as the server writes it: server/src/watchdog/status.rs `run_status`,
+# server/src/ingest/statuses.rs (`refresh_seconds`, `run_state`), server/src/ingest/judge_intake.rs (the judge's keys).
+_STATUS_FIELDS: dict[str, Any] = {
+    "abandoned": _flag, "critical_seconds": _number, "cross_rank_unread": _object,
+    "duplicate_batches": lambda value: _object(value) and value.get("kind", "duplicate_batches") == "duplicate_batches",
+    "incidents": _list, "missing_ranks": lambda value: _list(value) and all(_from_zero(rank) for rank in value),
+    "missing_ranks_omitted": _from_zero, "ranks_compared": lambda value: _list(value) and all(map(_from_zero, value)),
+    "recommended_silent_seconds": _or_null(_number), "refresh_seconds": _number, "replica": _object, "restart": _list,
+    "run_id": _text, "run_state": _object, "server_running": _flag, "silent_factor": _number,
+    "silent_floor_seconds": _number, "start_seconds": _number, "summary": _text, "world_size": _or_null(_whole),
+    "written_at_ms": _number,
+}
+_RANK_FIELDS: dict[str, Any] = {
+    "attempt": _whole, "attempt_without_steps": _flag, "capture_stopped": _stop, "dropped_row_keys": _counts,
+    "dropped_rows": _whole, "ended": _object, "heartbeat_age_seconds": _or_null(_number), "last_step": _or_null(_whole),
+    "late_steps_confirmed": _whole, "lines_left_out": _whole, "lines_skipped": _whole, "liveness": _text,
+    "liveness_reason": _text, "phase": _text, "phase_seconds": _number, "refused_batch_keys": _counts,
+    "refused_batches": _whole, "rows_not_newer": _whole, "scalars_not_newer": _whole, "seconds_since_progress": _number,
+    "severity": _or_null(_text), "stack": _object, "state": _text, "stopped_as": _text, "stream": _text,
+    "superseded_rows": _whole, "work": _or_null(_whole),
+}
+_ENDED_TEXTS = ("state", "outcome", "exception", "reason", "seen")
+
+
+def _read_fields(document: dict[str, Any]) -> "_LookedStatus":
+    """`document` as `read_watchdog` returns it: each field at the server's type, the sender's texts cleaned, and
+    `not_read` naming what was left out. The caller's document and its values are not changed."""
+    named: set[str] = set()
+    status = _LookedStatus(document)
+    for key, test in _STATUS_FIELDS.items():
+        if key in status and not test(status[key]):
+            del status[key]
+            named.add(key)
+    state = status.get("run_state")
+    if isinstance(state, Mapping) and "reasons" in state and not isinstance(state["reasons"], list):
+        status["run_state"] = {key: value for key, value in state.items() if key != "reasons"}
+        named.add("run_state.reasons")
+    if "pauses" in status:
+        pauses = status["pauses"]
+        kept: dict[str, Any] = {}
+        for phase, stats in (pauses.items() if isinstance(pauses, Mapping) else ()):
+            if isinstance(stats, Mapping) and all(_number(stats.get(key)) for key in _PAUSE_NUMBERS):
+                kept.setdefault(_manifest.sanitize_text(str(phase)), stats)
+            else:
+                named.add("pauses")
+        if not isinstance(pauses, Mapping):
+            del status["pauses"]
+            named.add("pauses")
+        else:
+            status["pauses"] = kept
+    entries = []
+    for entry in status["ranks"]:
+        if not isinstance(entry, Mapping):
+            named.add("ranks[]")
+            continue
+        if "rank" in entry and not _from_zero(entry["rank"]):
+            named.add("ranks[].rank")
+            continue
+        kept = {}
+        for key, value in entry.items():
+            test = _RANK_FIELDS.get(key)
+            if test is not None and not test(value):
+                named.add(f"ranks[].{key}")
+                continue
+            kept[key] = value
+        entries.append(_sender_texts_cleaned(kept))
+    status["ranks"] = entries
+    if isinstance(status.get("incidents"), list):
+        status["incidents"] = [_incident_texts_cleaned(incident) if isinstance(incident, Mapping) else incident
+                               for incident in status["incidents"]]
+    status.not_read = tuple(sorted(named))
+    return status
+
+
+def _incident_texts_cleaned(incident: Mapping[str, Any]) -> dict[str, Any]:
+    """An incident of the status with the sender's texts cleaned where the server copied them in: a stall incident
+    holds the entries of the ranks it names (`ranks`) and the stopped rank's `capture_stopped` (server/src/watchdog/
+    run_state.rs `progress_incidents`)."""
+    cleaned = _sender_texts_cleaned(dict(incident))
+    for key in ("ranks", "other_ranks"):
+        if isinstance(cleaned.get(key), list):
+            cleaned[key] = [_sender_texts_cleaned(dict(entry)) if isinstance(entry, Mapping) else entry
+                            for entry in cleaned[key]]
+    return cleaned
+
+
+def _sender_texts_cleaned(entry: dict[str, Any]) -> dict[str, Any]:
+    """A rank's entry, or a stall incident of the status or the copy of an entry it holds (`_incident_texts_cleaned`),
+    with the texts the server copied from the sender through the shared cleaner (`manifest.sanitize_text`): `phase`,
+    `liveness_reason`, the `reason` of `capture_stopped` and the texts of `ended`."""
+    for key in ("phase", "liveness_reason"):
+        if _text(entry.get(key)):
+            entry[key] = _manifest.sanitize_text(entry[key])
+    if isinstance(entry.get("capture_stopped"), Mapping) and _text(entry["capture_stopped"].get("reason")):
+        entry["capture_stopped"] = {**entry["capture_stopped"],
+                                    "reason": _manifest.sanitize_text(entry["capture_stopped"]["reason"])}
+    if isinstance(entry.get("ended"), Mapping):
+        entry["ended"] = {key: _manifest.sanitize_text(value) if key in _ENDED_TEXTS and _text(value) else value
+                          for key, value in entry["ended"].items()}
+    return entry
 
 
 REPORT_GRACE_SECONDS = 30.0
@@ -216,11 +371,24 @@ def _status_incidents(status: Mapping[str, Any] | None) -> tuple[list[dict[str, 
     holds that entry too, so the rank reads degraded; `combine_rank_evidence`, given the status, lists it once, for the
     run, and under no rank."""
     found = status.get("incidents") if status is not None else None
+    unread = _ev_checks._status_kinds_not_read(status)
     if not isinstance(found, list):
-        return _ev_liveness.detect_watchdog_incidents(status), []
+        return ([i for i in _ev_liveness.detect_watchdog_incidents(status) if i.get("kind") not in unread],
+                _status_not_read(status))
     not_read = [shape for i in found if (shape := _not_read_shape(i)) is not None]
-    return ([dict(i) for i in found if _not_read_shape(i) is None],
-            [_incidents_not_read(not_read, _STATUS_WHERE)] if not_read else [])
+    return ([dict(i) for i in found if _not_read_shape(i) is None and i.get("kind") not in unread],
+            [*([_incidents_not_read(not_read, _STATUS_WHERE)] if not_read else []), *_status_not_read(status)])
+
+
+def _status_not_read(status: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The run-level `not_checked` entry (check `status`, no rank, no attempt) for the fields of the status that
+    `read_watchdog` did not read for their type (its `not_read`), or none. Every reader lists it where it lists the
+    status's `incidents_not_read` entry (`_status_incidents`), and the rank's evidence built from its records too, so
+    the run reads degraded; `job_stalled` and `rank_silent` read unavailable with it when a field they are judged from is
+    named, and `duplicate_batches` in the all-ranks view when its object is (`evidence_checks._status_kinds_not_read`),
+    and no incident of such a kind is made of what is left."""
+    entry = _ev_checks._status_not_read_entry(getattr(status, "not_read", ()) if status is not None else ())
+    return [entry] if entry is not None else []
 
 
 def read_server_report(
@@ -1070,10 +1238,12 @@ def _status_clock_off(status: Mapping[str, Any] | None, now: float | None = None
 
 
 class _LookedStatus(dict):
-    """A status read by a single look, with `clock`: None, or what was found of a time that disagreed with this
-    reader's clock (`_status_clock`). A plain dict to everything else; `read_watchdog` hands it on as it is."""
+    """A status as `read_watchdog` returns it, with `not_read`, the names of the fields it did not read for their type,
+    and, read by a single look, `clock`: None, or what was found of a time that disagreed with this reader's clock
+    (`_status_clock`). A plain dict to everything else; `read_watchdog` hands it on as it is."""
 
     clock: dict[str, Any] | None = None
+    not_read: tuple[str, ...] = ()
 
 
 def _status_clock(status: Any) -> dict[str, Any] | None:
@@ -1181,6 +1351,7 @@ def _looked(path: Path, status: dict[str, Any]) -> dict[str, Any]:
 
     def found(what: str, latest: dict[str, Any], ahead: float | None, watched: float, why: str | None = None) -> dict:
         looked = _LookedStatus(latest)
+        looked.not_read = getattr(latest, "not_read", ())
         looked.clock = {"found": what, "reader_ahead_seconds": None if ahead is None else round(ahead, 1),
                         "refresh_seconds": refresh, "watched_seconds": round(watched, 1), **({"why": why} if why else {})}
         return looked

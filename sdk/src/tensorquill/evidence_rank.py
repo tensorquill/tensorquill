@@ -1132,7 +1132,9 @@ def _build_evidence(
     status_expected = watchdog is not None or (
         isinstance(source, (str, Path)) and (Path(source).is_dir() or Path(source).suffix == ".parquet")
     )
-    stream_incidents = _ev_liveness.detect_watchdog_incidents(status)
+    not_checked = [*not_checked, *_ev_status._status_not_read(status)]
+    unread_kinds = _ev_checks._status_kinds_not_read(status)
+    stream_incidents = [i for i in _ev_liveness.detect_watchdog_incidents(status) if i.get("kind") not in unread_kinds]
     incidents.extend(stream_incidents)
     last_step = parts["last_step"]
     newest_ts = parts["newest_ts"]

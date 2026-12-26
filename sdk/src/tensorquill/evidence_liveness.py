@@ -210,7 +210,7 @@ def detect_watchdog_incidents(status: Mapping[str, Any] | None) -> list[dict[str
     Each carries its `class`, as the server's `watchdog.json` writes it.
     """
     duplicates = status.get("duplicate_batches") if status else None
-    found = [{"kind": "duplicate_batches", **duplicates}] if isinstance(duplicates, Mapping) else []
+    found = [{**duplicates, "kind": "duplicate_batches"}] if isinstance(duplicates, Mapping) else []
     found = _progress_incidents(status) + found
     _ev_kinds.with_classes(found)
     return found

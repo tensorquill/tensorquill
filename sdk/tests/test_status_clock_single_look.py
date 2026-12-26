@@ -167,7 +167,8 @@ def test_a_status_that_looks_current_is_never_waited_for(tmp_path, monkeypatch):
         status = json.loads((run / "watchdog.json").read_text())
         status.update(written_at_ms=int((clock.server() - 3600) * 1000), **change)
         (run / "watchdog.json").write_text(json.dumps(status))
-        assert ev.read_status_once(run / "watchdog.json").__class__ is dict and clock.slept == [], change
+        looked = ev.read_status_once(run / "watchdog.json")
+        assert evidence_status._status_clock(looked) is None and clock.slept == [], change
 
 
 @pytest.mark.parametrize("offset", [TEN_MINUTES, -TEN_MINUTES], ids=["ahead", "behind"])

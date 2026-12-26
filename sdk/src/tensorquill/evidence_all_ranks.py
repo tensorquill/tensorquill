@@ -695,6 +695,9 @@ def run_kind_checks(
     unread = _ev_checks._cross_unread(status, "data_json")
     if unread:
         duplicates = _ev_checks._cross_unread_check("duplicate_batches", "data_json", duplicates, unread)
+    if "duplicate_batches" in _ev_checks._status_kinds_not_read(status):
+        duplicates = _ev_checks._unavailable(_ev_status._status_not_read(status)[0], enough_history=False,
+                                             needs=duplicates["needs"])
     checks["duplicate_batches"] = duplicates
     probe = checks["replica_activation_mismatch"]
     checks["replica_activation_mismatch"] = {**probe, "needs": _CROSS_RANK_NEEDS["replica_activation_mismatch"]}

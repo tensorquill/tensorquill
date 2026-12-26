@@ -286,6 +286,32 @@ _STATUS_NEEDS = "the server's progress status (watchdog.json)"
 _NO_STATUS = "no progress status (the server's watchdog.json): whether the job is still making progress is not checked"
 _SERVER_STOPPED = ("the server has stopped (its status's summary is server_stopped) before every rank finished: a stall"
                    " or a silent rank after it stopped is not seen")
+_STATUS_LIVENESS_NAMES = frozenset({"summary", "ranks[]", "ranks[].rank", "ranks[].state", "ranks[].severity",
+                                    "ranks[].last_step", "missing_ranks", "missing_ranks_omitted", "world_size",
+                                    "incidents"})
+
+
+def _status_not_read_entry(names: Iterable[str]) -> dict[str, Any] | None:
+    """The `not_checked` entry (check `status`, no rank) for the fields of a status that `read_watchdog` did not read
+    for their type (`not_read`, names of a fixed vocabulary in the server's key order), or None for none."""
+    names = list(names)
+    if not names:
+        return None
+    if len(names) == 1:
+        reason = (f"a field of the run's progress status (watchdog.json) is not of the type the server writes"
+                  f" ({names[0]}), so it is not read and what it reports is not checked")
+    else:
+        reason = (f"{len(names)} fields of the run's progress status (watchdog.json) are not of the type the server"
+                  f" writes ({', '.join(names)}), so they are not read and what they report is not checked")
+    return {"check": "status", "reason": reason}
+
+
+def _status_kinds_not_read(status: Any) -> tuple[str, ...]:
+    """The kinds a status cannot be judged for since a field they are judged from was not read (`not_read`):
+    `job_stalled` and `rank_silent` for a field of `_STATUS_LIVENESS_NAMES`, `duplicate_batches` for its object."""
+    names = getattr(status, "not_read", ()) if status is not None else ()
+    return ((("job_stalled", "rank_silent") if any(name in _STATUS_LIVENESS_NAMES for name in names) else ())
+            + (("duplicate_batches",) if "duplicate_batches" in names else ()))
 
 
 def _stopped_before_the_end(status: Mapping[str, Any]) -> bool:
@@ -561,8 +587,11 @@ def other_kind_checks(
     named = _kinds_not_checked(not_checked)
     checks: dict[str, dict[str, Any]] = {}
     unjudged, why = _liveness_not_checked(status)
+    unread = _status_kinds_not_read(status)
     for kind in ("job_stalled", "rank_silent"):
-        if status is not None and unjudged:
+        if kind in unread:
+            checks[kind] = _unavailable(_status_not_read_entry(status.not_read), needs=_STATUS_NEEDS)
+        elif status is not None and unjudged:
             checks[kind] = _unavailable({"check": "liveness", "reason": "; ".join(why)}, needs=_STATUS_NEEDS)
         elif status is not None and _stopped_before_the_end(status):
             checks[kind] = _unavailable({"check": "status", "reason": _SERVER_STOPPED}, needs=_STATUS_NEEDS)
