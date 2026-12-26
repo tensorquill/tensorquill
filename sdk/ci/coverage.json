@@ -20921,7 +20921,8 @@
       "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-finished]",
       "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost in the server's incidents]",
       "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost]",
-      "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]"
+      "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]",
+      "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look"
     ]
   },
   "exceptions": [
@@ -23334,7 +23335,8 @@
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-finished]",
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost in the server's incidents]",
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost]",
-        "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]"
+        "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]",
+        "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look"
       ]
     },
     {
@@ -25612,7 +25614,8 @@
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-finished]",
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost in the server's incidents]",
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost]",
-        "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]"
+        "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]",
+        "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look"
       ]
     },
     {
@@ -27318,7 +27321,8 @@
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-finished]",
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost in the server's incidents]",
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost]",
-        "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]"
+        "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]",
+        "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look"
       ]
     },
     {

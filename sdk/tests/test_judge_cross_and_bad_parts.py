@@ -855,34 +855,51 @@ def _two_attempts(first: int, resume_at: int, last: int, launches: dict, every: 
 
 
 def _run_part_by_part(server: Server, records: dict[int, list[dict]], chunk: int, lead: int) -> jd.Judge:
-    """Write the ranks' records a part at a time, the rank `lead` a part ahead, judging after each; at every look the
-    object is the functions' on the files and no remake was made. Returns the judge."""
+    """Write the ranks' records a part at a time, the rank `lead` a part ahead, judging after each; at every look that
+    read rows an object was sent, at every look the object is the functions' on the files, and no remake was made.
+    Returns the judge."""
     chunks = {rank: [own[i:i + chunk] for i in range(0, len(own), chunk)] for rank, own in records.items()}
     for rank in (0, 1):
         (server.records / f"{RUN}.rank{rank}.jsonl").write_text("", encoding="utf-8")
     server.start()
     judge = server.judge()
+    puts: list[str] = []
+    real = judge.put
+
+    def put(path, body):
+        if path.endswith("/cross-rank"):
+            puts.append(path)
+        return real(path, body)
+
+    judge.put = put
     written = {0: 0, 1: 0}
-    for look in range(len(chunks[0]) + 1):
-        for rank in (0, 1):
-            upto = min(look + 1 if rank == lead else look, len(chunks[rank]))
-            for index in range(written[rank], upto):
-                _write(server.records, RUN, rank, chunks[rank][index], mode="a")
-            written[rank] = upto
-        wanted = {rank: sum(len(c) for c in chunks[rank][:written[rank]]) for rank in (0, 1)}
-        _wait(lambda: all(_stored(server, rank) == wanted[rank] for rank in (0, 1)), "the written rows stored")
-        held = judge.runs.get(RUN)
-        if held is not None:
-            # An object that took longer than the judge's interval to make is made no sooner than ten times that long
-            # after, and a look before then sends none: the status keeps the object of the look before. Each look
-            # here is one at which the object's turn came, as in
-            # test_a_resume_with_a_rank_one_part_behind_makes_no_remake_and_sends_the_object_at_every_look.
-            _wait(lambda: time.monotonic() >= held.next_at, "the object's turn", timeout=30)
-        judge.look()
-        assert judge.runs.get(RUN) is None or judge.runs[RUN].remakes == 0, f"look {look}: a remake"
-        assert judge.runs.get(RUN) is None or not judge.runs[RUN].replica.spoiled, f"look {look}: spoiled"
-        if any(wanted.values()):
-            assert not _wait_right(server), f"look {look}: {_object_wrong(server)[:4]}"
+    jd.PART_READS = []
+    try:
+        for look in range(len(chunks[0]) + 1):
+            for rank in (0, 1):
+                upto = min(look + 1 if rank == lead else look, len(chunks[rank]))
+                for index in range(written[rank], upto):
+                    _write(server.records, RUN, rank, chunks[rank][index], mode="a")
+                written[rank] = upto
+            wanted = {rank: sum(len(c) for c in chunks[rank][:written[rank]]) for rank in (0, 1)}
+            _wait(lambda: all(_stored(server, rank) == wanted[rank] for rank in (0, 1)), "the written rows stored")
+            held = judge.runs.get(RUN)
+            if held is not None:
+                # An object that took longer than the judge's interval to make is made no sooner than ten times that
+                # long after, and a look before then sends none: the status keeps the object of the look before. Each
+                # look here is one at which the object's turn came, as in
+                # test_a_resume_with_a_rank_one_part_behind_makes_no_remake_and_sends_the_object_at_every_look.
+                _wait(lambda: time.monotonic() >= held.next_at, "the object's turn", timeout=30)
+            before_puts, before_reads = len(puts), len(jd.PART_READS)
+            judge.look()
+            assert judge.runs.get(RUN) is None or judge.runs[RUN].remakes == 0, f"look {look}: a remake"
+            assert judge.runs.get(RUN) is None or not judge.runs[RUN].replica.spoiled, f"look {look}: spoiled"
+            if len(jd.PART_READS) > before_reads:
+                assert len(puts) > before_puts, f"look {look}: rows came and no object was sent"
+            if any(wanted.values()):
+                assert not _wait_right(server), f"look {look}: {_object_wrong(server)[:4]}"
+    finally:
+        jd.PART_READS = None
     return judge
 
 
@@ -1030,3 +1047,48 @@ def test_a_run_let_go_keeps_no_judge_reads_nothing_more_and_is_judged_from_its_f
         assert puts and puts[0][1]["attempt"] == 2 and puts[0][1]["last_step"] == 49 and puts[0][1]["steps"] == 50
     finally:
         jd.PART_READS = None
+
+
+def test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look(tmp_path, monkeypatch):
+    """A rank judged again from its first part whose evidence then cannot be built at any look: the object of the look
+    that judged it again goes without the finding's guidance, and no later look makes or sends it again while that
+    rank's report is not taken. The look that takes the report sends the object once more and clears the rank's mark
+    (`_Run.unguided`), which would otherwise make the object again at each later report of that rank. The parts are
+    written as the server writes them."""
+    from tensorquill import evidence_rank as ev_rank
+    from test_guidance_cross_rank import _plans
+    from test_judge_listing_work import _part
+
+    store = tmp_path / "store"
+    rows = [dict(r, run_id="plans") for r in _plans()]
+    for rank in (0, 1, 2):
+        own = [r for r in rows if r["rank"] == rank]
+        _part(store, "plans", rank, own[0]["attempt"], own)
+    objects: list = []
+    judge = jd.Judge(store, "127.0.0.1:1", "token", log=lambda line: None, interval=3600.0)
+    judge.put = lambda path, body: (objects.append(path) if path.endswith("/cross-rank") else None, (204, "", ""))[1]
+    judge.look()
+    own = [r for r in rows if r["rank"] == 0]
+    last = max(r["step"] for r in own)
+    _part(store, "plans", 0, own[0]["attempt"], [dict(own[-1], step=step) for step in (last + 1, last + 2)])
+    feed, report = ev_rank.RankJudge.feed, judge.report
+
+    def start_over(self, records):
+        monkeypatch.setattr(ev_rank.RankJudge, "feed", feed)
+        return ev_rank.START_OVER
+
+    def never_built(folder, state):
+        raise RuntimeError("the evidence could not be built")
+
+    monkeypatch.setattr(ev_rank.RankJudge, "feed", start_over)
+    judge.report = never_built
+    judge.look()
+    sent = len(objects)
+    for _ in range(10):
+        judge.look()
+    assert sent == 2 and judge.ranks[("plans", 0)].pending and judge.runs["plans"].unguided == {0}
+    assert len(objects) == sent
+    judge.report = report
+    judge.look()
+    assert not judge.ranks[("plans", 0)].pending and len(objects) == sent + 1
+    assert judge.runs["plans"].unguided == set()

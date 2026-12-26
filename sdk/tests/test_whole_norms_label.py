@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -110,7 +111,8 @@ def _worker(out: Path, arm: str) -> None:
         unfreeze = arm == "fsdp2-unfreeze"
         if unfreeze:
             model[1].weight.requires_grad_(False)
-        session = tensorquill.init(model, run_id="label", sink=tensorquill.JsonlSink(out / f"{arm}.{rank}.jsonl"),
+        path = out / f"{arm}.{rank}.jsonl"
+        session = tensorquill.init(model, run_id="label", sink=tensorquill.JsonlSink(path),
                                    every=1, auto_step=False, heartbeat_seconds=None, stack_seconds=None,
                                    **({"grads": True} if unfreeze else {}))
         with session:
@@ -122,9 +124,30 @@ def _worker(out: Path, arm: str) -> None:
                 if unfreeze:
                     session.record_grads()
                 session.step()
+            # The launch comes from a second read the writer never waits for: on a loaded machine it can come after
+            # the third step, so the fully_shard arms step on until a label written carries it, for at most 200 looks.
+            for _ in range(200 if arm.startswith("fsdp2") else 0):
+                if _labelled(path):
+                    break
+                time.sleep(0.05)
+                if unfreeze:
+                    session.record_grads()
+                session.step()
         dist.barrier()
     finally:
         dist.destroy_process_group()
+
+
+def _labelled(path: Path) -> bool:
+    """Whether a record written to `path` so far carries a slice label with its launch."""
+    for line in path.read_text().splitlines():
+        try:
+            label = json.loads(line).get("slices")
+        except ValueError:  # a line the writer is still writing
+            continue
+        if label and label.get("launch"):
+            return True
+    return False
 
 
 @needs_distributed

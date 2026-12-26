@@ -196,6 +196,27 @@ def wait_status(store: Path, ready: Callable[[dict[str, Any]], bool], seconds: f
     return last
 
 
+def wait_status_while(store: Path, ready: Callable[[dict[str, Any]], bool], act: Callable[[], None],
+                      looks: int = 100, run_id: str = RUN) -> dict[str, Any]:
+    """`act` (a step, a beat), then a look at `watchdog.json`, until `ready` accepts it, for at most `looks` looks:
+    for a state the rank holds only while it works or beats (`--silent-seconds`), which a status pass slower than
+    that would never show after a single act. Returns the last status read, as `wait_status` does."""
+    path, last = run_dir(store, run_id) / "watchdog.json", None
+    for _ in range(looks):
+        act()
+        time.sleep(0.2)
+        status = read_json(path)
+        if status is not None:
+            last = status
+            try:
+                if ready(status):
+                    return status
+            except (KeyError, IndexError, TypeError, StopIteration):
+                pass
+    assert last is not None, f"no watchdog.json under {path.parent}"
+    return last
+
+
 def rank0(status: dict[str, Any]) -> dict[str, Any]:
     return next(r for r in status["ranks"] if r["rank"] == 0)
 
@@ -445,8 +466,8 @@ def test_c03_capture_stopped_lifecycle_close_and_a_new_attempt(tmp_path, servers
         try:
             for _ in range(5):
                 step()
-            status = wait_status(store, lambda s: rank0(s)["state"] == "active"
-                                 and rank0(s).get("capture_stopped") is None, run_id=run_id)
+            status = wait_status_while(store, lambda s: rank0(s)["state"] == "active"
+                                       and rank0(s).get("capture_stopped") is None, step, run_id=run_id)
             entry = rank0(status)
             assert entry["state"] == "active" and "capture_stopped" not in entry, entry
             if first is not None:
@@ -466,8 +487,8 @@ def test_c03_the_stop_and_its_reason_survive_a_restart_while_the_rank_reads_unre
     beat(server.endpoint, attempt, work=0)
     stream = Stream(server.endpoint, attempt)
     stream.send([rec(attempt, s) for s in range(0, 5)])
-    beat(server.endpoint, attempt, work=5, capture_stopped="sink_error")
-    status = wait_status(store, lambda s: rank0(s)["state"] == "capture_stopped")
+    stopped = lambda: beat(server.endpoint, attempt, work=5, capture_stopped="sink_error")  # noqa: E731
+    status = wait_status_while(store, lambda s: rank0(s)["state"] == "capture_stopped", stopped)
     assert rank0(status)["state"] == "capture_stopped", rank0(status)
 
     # The beats stop with the stream open: a frozen process.
@@ -488,6 +509,5 @@ def test_c03_the_stop_and_its_reason_survive_a_restart_while_the_rank_reads_unre
         status["run_state"]
 
     # The process's beats come back: it reads capture_stopped again, not a hang.
-    beat(server.endpoint, attempt, work=5, capture_stopped="sink_error")
-    status = wait_status(store, lambda s: rank0(s)["state"] == "capture_stopped")
+    status = wait_status_while(store, lambda s: rank0(s)["state"] == "capture_stopped", stopped)
     assert rank0(status)["state"] == "capture_stopped", rank0(status)
