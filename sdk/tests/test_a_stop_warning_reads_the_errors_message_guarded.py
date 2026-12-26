@@ -73,6 +73,19 @@ def _raising(error):
 _MADE = []
 
 
+@pytest.fixture(autouse=True)
+def _no_beat_thread_is_left_running():
+    """An interrupt that comes out of `close()` leaves the session's beat file thread running, and a later test of
+    the same process would find it. Each session a test made has its beat file closed here, and a test whose
+    session's thread still runs after that fails."""
+    _MADE.clear()
+    yield
+    beats = [session._beat_file for session in _MADE if session._beat_file is not None]
+    for beat in beats:
+        beat.close()
+    assert not [beat for beat in beats if beat._thread.is_alive()], "a beat file's thread was left running"
+
+
 def _start(folder, auto_step=True, scaler=None):
     torch.manual_seed(0)
     model = nn.Sequential(nn.Linear(4, 4), nn.ReLU(), nn.Linear(4, 1))
@@ -290,7 +303,6 @@ def test_an_interrupt_raised_while_the_text_is_read_comes_out_into_training(site
     """The interrupt is not swallowed. Where the text is read before capture stops (every site but the sink's own
     failure, whose text is read inside the stop), capture has not stopped and `close()` then closes the file as usual;
     where the sink failed, capture has stopped when the interrupt comes out, with no warning given."""
-    _MADE.clear()
     with warnings.catch_warnings(record=True) as shown:
         warnings.simplefilter("always")
         with pytest.raises(KeyboardInterrupt):
