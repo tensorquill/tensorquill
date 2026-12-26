@@ -689,7 +689,7 @@ jobs:
           TENSORQUILL_SERVER_BIN: ${{ github.workspace }}/server/target/debug/tensorquill-server
           CASES_GROUP: olmo-core
         run: |
-          python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra -o junit_family=xunit1 --junitxml="$CASES_REPORT" tests/test_olmo_core_callback.py tests/test_plain_loop_makes_the_olmo_core_callbacks_calls.py tests/test_import_without_torch.py::test_a_plain_import_leaves_olmo_core_unimported_and_only_its_integration_imports_it "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.olmo_core]" tests/test_olmo_core_two_ranks.py tests/test_olmo_core_metrics.py tests/test_olmo_core_evaluations_and_checkpoints.py tests/test_olmo_core_attention_reader.py
+          python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra -o junit_family=xunit1 --junitxml="$CASES_REPORT" tests/test_olmo_core_callback.py tests/test_plain_loop_makes_the_olmo_core_callbacks_calls.py tests/test_import_without_torch.py::test_a_plain_import_leaves_olmo_core_unimported_and_only_its_integration_imports_it "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.olmo_core]" tests/test_olmo_core_two_ranks.py tests/test_olmo_core_metrics.py tests/test_olmo_core_evaluations_and_checkpoints.py tests/test_olmo_core_attention_reader.py tests/test_docs_guide_blocks.py
           python -c "$CASES_CHECK"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

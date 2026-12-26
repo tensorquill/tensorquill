@@ -12982,7 +12982,59 @@
       "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[cpu-3.11-2.6]",
       "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[cpu-3.14-2.15]",
       "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[extras]",
-      "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[server]"
+      "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[server]",
+      "tests/test_docs_guide_blocks.py::test_a_checkpoint_is_recorded_only_where_the_loop_asks[session_checkpoint]",
+      "tests/test_docs_guide_blocks.py::test_a_checkpoint_is_recorded_only_where_the_loop_asks[torch_save_alone]",
+      "tests/test_docs_guide_blocks.py::test_a_disabled_session_runs_the_front_page_and_writes_nothing",
+      "tests/test_docs_guide_blocks.py::test_an_integration_without_its_library_raises_python_s_error_naming_it[accelerate-accelerator]",
+      "tests/test_docs_guide_blocks.py::test_an_integration_without_its_library_raises_python_s_error_naming_it[lightning-lightning]",
+      "tests/test_docs_guide_blocks.py::test_an_integration_without_its_library_raises_python_s_error_naming_it[olmo_core-olmo_core]",
+      "tests/test_docs_guide_blocks.py::test_an_integration_without_its_library_raises_python_s_error_naming_it[transformers-huggingface]",
+      "tests/test_docs_guide_blocks.py::test_each_framework_entry_says_the_support_verification_records[Accelerate]",
+      "tests/test_docs_guide_blocks.py::test_each_framework_entry_says_the_support_verification_records[Hugging Face Trainer]",
+      "tests/test_docs_guide_blocks.py::test_each_framework_entry_says_the_support_verification_records[OLMo-core]",
+      "tests/test_docs_guide_blocks.py::test_each_framework_entry_says_the_support_verification_records[PyTorch Lightning]",
+      "tests/test_docs_guide_blocks.py::test_each_framework_entry_says_the_support_verification_records[TorchTitan 0.4.0]",
+      "tests/test_docs_guide_blocks.py::test_every_page_uses_only_documented_names[README.md]",
+      "tests/test_docs_guide_blocks.py::test_every_page_uses_only_documented_names[sdk/README.md]",
+      "tests/test_docs_guide_blocks.py::test_every_page_uses_only_documented_names[sdk/RUN_ON_YOUR_JOB.md]",
+      "tests/test_docs_guide_blocks.py::test_every_page_uses_only_documented_names[sdk/WRITING_AN_INTEGRATION.md]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[README.md:Quickstart:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Adding automatic routers:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Check parameter expectations:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Declared batch plan:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Declared batch plan:2]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Experimental update rounding:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Frozen parameters:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Gradients kept outside the parameter:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Packed targets:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Probe pass:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Projects, run names and comparing runs:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Quick start:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Quick start:2]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Quick start:3]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Quick start:4]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Reading a run:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Streaming to an ingest server:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:What the training integrations record:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:What the training integrations record:2]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:3. Find your router modules (MoE models only):1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:3. Find your router modules (MoE models only):2]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:DeepSpeed:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Megatron-LM:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Plain PyTorch:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Ray, or several processes outside one process group:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/WRITING_AN_INTEGRATION.md:An integration:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/WRITING_AN_INTEGRATION.md:Prove it:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/WRITING_AN_INTEGRATION.md:The plain loop is the reference:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/WRITING_AN_INTEGRATION.md:When a hook's own code fails:1]",
+      "tests/test_docs_guide_blocks.py::test_every_skip_on_a_page_gives_its_reason[README.md]",
+      "tests/test_docs_guide_blocks.py::test_every_skip_on_a_page_gives_its_reason[sdk/README.md]",
+      "tests/test_docs_guide_blocks.py::test_every_skip_on_a_page_gives_its_reason[sdk/RUN_ON_YOUR_JOB.md]",
+      "tests/test_docs_guide_blocks.py::test_every_skip_on_a_page_gives_its_reason[sdk/WRITING_AN_INTEGRATION.md]",
+      "tests/test_docs_guide_blocks.py::test_the_front_page_names_no_framework_before_the_plain_loop",
+      "tests/test_docs_guide_blocks.py::test_the_privacy_limits_the_page_states_are_the_cleaners",
+      "tests/test_docs_guide_blocks.py::test_without_torch_init_says_in_one_line_what_to_install"
     ],
     "cpu-3.11-2.6 extras server": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x04\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"
@@ -13677,7 +13729,10 @@
       "tests/test_selected_run_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_folder_report_sections",
       "tests/test_mcp_incident_followup.py::test_the_same_incident_from_a_plain_loop_and_from_lightning_is_followed_alike",
       "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[clean]",
-      "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[rollback]"
+      "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[rollback]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Accelerate, in your own loop:1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Hugging Face Trainer (and TRL):1]",
+      "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:PyTorch Lightning:1]"
     ],
     "extras server": [
       "tests/test_trl_sft_lora.py::test_tensorquill_import_without_sft_packages",
@@ -19957,7 +20012,8 @@
       "status": "call skipped",
       "reason": "Accelerate is not installed",
       "ids": [
-        "tests/test_integration_twins.py::test_accelerate_records_match_the_plain_loop"
+        "tests/test_integration_twins.py::test_accelerate_records_match_the_plain_loop",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Accelerate, in your own loop:1]"
       ]
     },
     {
@@ -19969,7 +20025,8 @@
         "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report",
         "tests/test_mcp_incident_followup.py::test_the_same_incident_from_a_plain_loop_and_from_lightning_is_followed_alike",
         "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[clean]",
-        "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[rollback]"
+        "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[rollback]",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:PyTorch Lightning:1]"
       ]
     },
     {
@@ -20004,7 +20061,8 @@
       "ids": [
         "tests/test_integration_twins.py::test_hugging_face_trainer_records_match_the_plain_loop",
         "tests/test_rank_file_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_report_sections",
-        "tests/test_selected_run_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_folder_report_sections"
+        "tests/test_selected_run_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_folder_report_sections",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Hugging Face Trainer (and TRL):1]"
       ]
     },
     {
@@ -20274,7 +20332,8 @@
       "status": "call skipped",
       "reason": "could not import 'olmo_core': No module named 'olmo_core'",
       "ids": [
-        "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.olmo_core]"
+        "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.olmo_core]",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:OLMo-core:1]"
       ]
     },
     {
@@ -22440,7 +22499,8 @@
       "status": "call skipped",
       "reason": "Accelerate is not installed",
       "ids": [
-        "tests/test_integration_twins.py::test_accelerate_records_match_the_plain_loop"
+        "tests/test_integration_twins.py::test_accelerate_records_match_the_plain_loop",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Accelerate, in your own loop:1]"
       ]
     },
     {
@@ -22452,7 +22512,8 @@
         "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report",
         "tests/test_mcp_incident_followup.py::test_the_same_incident_from_a_plain_loop_and_from_lightning_is_followed_alike",
         "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[clean]",
-        "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[rollback]"
+        "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[rollback]",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:PyTorch Lightning:1]"
       ]
     },
     {
@@ -22479,7 +22540,8 @@
       "ids": [
         "tests/test_integration_twins.py::test_hugging_face_trainer_records_match_the_plain_loop",
         "tests/test_rank_file_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_report_sections",
-        "tests/test_selected_run_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_folder_report_sections"
+        "tests/test_selected_run_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_folder_report_sections",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Hugging Face Trainer (and TRL):1]"
       ]
     },
     {
@@ -22749,7 +22811,8 @@
       "status": "call skipped",
       "reason": "could not import 'olmo_core': No module named 'olmo_core'",
       "ids": [
-        "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.olmo_core]"
+        "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.olmo_core]",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:OLMo-core:1]"
       ]
     },
     {
@@ -24722,7 +24785,8 @@
       "status": "call skipped",
       "reason": "could not import 'olmo_core': No module named 'olmo_core'",
       "ids": [
-        "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.olmo_core]"
+        "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.olmo_core]",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:OLMo-core:1]"
       ]
     },
     {
@@ -26341,7 +26405,8 @@
       "status": "call skipped",
       "reason": "Accelerate is not installed",
       "ids": [
-        "tests/test_integration_twins.py::test_accelerate_records_match_the_plain_loop"
+        "tests/test_integration_twins.py::test_accelerate_records_match_the_plain_loop",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Accelerate, in your own loop:1]"
       ]
     },
     {
@@ -26353,7 +26418,8 @@
         "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report",
         "tests/test_mcp_incident_followup.py::test_the_same_incident_from_a_plain_loop_and_from_lightning_is_followed_alike",
         "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[clean]",
-        "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[rollback]"
+        "tests/test_known_update_six_surfaces.py::test_the_lightning_twin_gives_the_plain_loop_s_evidence[rollback]",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:PyTorch Lightning:1]"
       ]
     },
     {
@@ -26371,7 +26437,8 @@
       "ids": [
         "tests/test_integration_twins.py::test_hugging_face_trainer_records_match_the_plain_loop",
         "tests/test_rank_file_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_report_sections",
-        "tests/test_selected_run_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_folder_report_sections"
+        "tests/test_selected_run_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_folder_report_sections",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Hugging Face Trainer (and TRL):1]"
       ]
     },
     {
@@ -26551,7 +26618,8 @@
       "status": "call skipped",
       "reason": "could not import 'olmo_core': No module named 'olmo_core'",
       "ids": [
-        "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.olmo_core]"
+        "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.olmo_core]",
+        "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:OLMo-core:1]"
       ]
     },
     {

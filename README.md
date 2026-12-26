@@ -20,7 +20,7 @@ The package declares version 0.1.0 (`sdk/src/tensorquill/__init__.py`, `server/C
 python -m pip install -e './sdk[torch,flight]'
 ```
 
-`torch` is an extra: without it the package installs the readers alone, and `tensorquill.init` says in one line what to install. Name other extras beside `torch` and `flight` (`lightning`, `huggingface`, `nvml`, `mcp`, `dev`). An install for editing builds no program. A wheel built from the source (`pip install --no-binary tensorquill`, or `python -m build sdk`) compiles it and needs Rust: without `cargo` the build stops and says so, and `TENSORQUILL_BUILD_SKIP_SERVER=1` builds it without the program. The server, needed only to stream or to serve a store, is built with a Rust toolchain:
+`torch` is an extra: without it the package installs the readers alone, and `tensorquill.init` says in one line what to install. Other extras are listed in [sdk/README.md](sdk/README.md#install). An install for editing builds no program. A wheel built from the source (`pip install --no-binary tensorquill`, or `python -m build sdk`) compiles it and needs Rust: without `cargo` the build stops and says so, and `TENSORQUILL_BUILD_SKIP_SERVER=1` builds it without the program. The server, needed only to stream or to serve a store, is built with a Rust toolchain:
 
 ```bash
 cargo build --release --manifest-path server/Cargo.toml
@@ -28,6 +28,30 @@ export TENSORQUILL_SERVER_BIN=$PWD/server/target/release/tensorquill-server
 ```
 
 ## Quickstart
+
+<!-- invisible-code-block: python
+import torch
+from torch import nn
+
+torch.manual_seed(0)
+device = "cpu"
+
+
+class Model(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.blocks = nn.ModuleList(nn.Linear(8, 8) for _ in range(4))
+
+    def forward(self, x):
+        for block in self.blocks:
+            x = torch.relu(block(x))
+        return x.pow(2).mean()
+
+
+model = Model()
+optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+loader = [torch.randn(4, 8) for _ in range(3)]
+-->
 
 ```python
 import torch
@@ -44,7 +68,20 @@ for batch in loader:
 session.close()                            # one JSON line a step in tensorquill-out/<run_id>.rank<rank>.jsonl
 ```
 
-**Resuming from a checkpoint?** Include `"tensorquill": session.state_dict()` when building your training checkpoint. Restore the model and optimizer first, then call `session = tensorquill.init(model, resume_state=checkpoint)`. A save after step 499 continues at 500 under the same run ID. If progress is unavailable, a requested resume leaves capture off unless you supply a trusted `start_step`. See the [checkpoint example](sdk/README.md).
+**Resuming from a checkpoint?** Include `"tensorquill": session.state_dict()` when building your training checkpoint. Restore the model and optimizer first, then call `session = tensorquill.init(model, resume_state=checkpoint)`. A save after step 499 continues at 500 under the same run ID. If progress is unavailable, a requested resume leaves capture off unless you supply a trusted `start_step`. See the [checkpoint example](sdk/README.md). A checkpoint is recorded only where your loop asks for it (`session.checkpoint`) or an integration confirms it, and its folder only where you pass `folder=` (an integration's `record_folder=True`).
+
+A check TensorQuill could not make is listed under `not_checked` with its reason, and its kind reads `unavailable`: a run with no incidents there has not been found clean.
+
+## With a training framework
+
+Each integration makes the calls of the loop above at its framework's own moments, through the same public calls ([what each one records](sdk/README.md#training-frameworks)). Install its extra (`lightning`, or `huggingface` for the Trainer and Accelerate) or, for OLMo-core, the library itself. Importing an integration without its library raises Python's `ModuleNotFoundError`, which names the library.
+
+- **Hugging Face Trainer.** `from tensorquill.integrations.huggingface import TensorQuillCallback`; pass `callbacks=[TensorQuillCallback()]` to `Trainer`. It opens the session when training begins and adds the loss, the norm before clipping, the data wait, evaluation and checkpoint phases and confirmed saves.
+- **PyTorch Lightning.** `from tensorquill.integrations.lightning import TensorQuillCallback`; pass `callbacks=[TensorQuillCallback()]` to `Trainer`. It opens the session when fitting begins and adds the trainer's step count, the accumulated loss, the data wait, validation as a phase and saves of the standard writer.
+- **Accelerate.** `from tensorquill.integrations.accelerator import watch_accelerator`; after `session = tensorquill.init(model, scaler=accelerator.scaler)`, call `watch_accelerator(session, accelerator=accelerator)`. It adds the loss passed to `accelerator.backward`, the norm `clip_grad_norm_` returns, the fetch time and the main writer's saves and loads.
+- **OLMo-core.** `from tensorquill.integrations.olmo_core import TensorQuillCallback`; once the trainer is built, `trainer.add_callback("tensorquill", TensorQuillCallback())`. It opens the session before the first forward and adds OLMo-core's own step numbers and rates, gradients before clipping, its metrics, evaluations and completed saves.
+
+TorchTitan 0.4.0 has an integration too (`tensorquill.integrations.torchtitan.build_trainer`), tested on the CPU only; its hardware proof has not been run on this release ([sdk/README.md](sdk/README.md#training-frameworks)). What has run, and on what, is in [sdk/VERIFICATION.md](sdk/VERIFICATION.md).
 
 ## Reading a run
 

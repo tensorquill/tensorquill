@@ -98,6 +98,9 @@ Always set `top_k` for top-k routers: the overload detector needs it. Check the 
 A shared expert, which takes every token without the router, is not seen.
 
 ```python
+import tensorquill
+
+num_layers = 24  # your model's number of MoE layers
 routers = {
     f"model.layers.{i}.mlp.router": tensorquill.Router(64, top_k=8)  # your names and sizes
     for i in range(num_layers)
@@ -106,33 +109,42 @@ routers = {
 
 ## 4. Add TensorQuill to the training loop
 
-### Hugging Face Trainer (and TRL)
+Start with the plain loop: it is what every integration below does at its framework's own moments, and what [Writing an integration for another framework](WRITING_AN_INTEGRATION.md) builds on. Each framework entry gives the import, where TensorQuill attaches, and what it adds to the plain loop. Importing an integration without its library raises Python's `ModuleNotFoundError`, which names the library.
 
-```python
-from tensorquill.integrations.huggingface import TensorQuillCallback
+<!-- invisible-code-block: python
+import torch
+from torch import nn
 
-trainer = Trainer(model=model, args=args, train_dataset=data, callbacks=[TensorQuillCallback()])
-```
+torch.manual_seed(0)
+device = "cpu"
 
-Install the `huggingface` extra (section 1). For registered MoE classes (Mixtral, OLMoE, Qwen2-MoE, Qwen3-MoE, DeepSeek-V3, Granite-MoE), `TensorQuillCallback()` passes `routers="auto"` automatically unless you pass `routers=`; other classes stay in full capture unless `TENSORQUILL_CAPTURE` or `capture=` says otherwise.
 
-### PyTorch Lightning
+class Model(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.blocks = nn.ModuleList(nn.Linear(8, 8) for _ in range(4))
 
-```python
-from tensorquill.integrations.lightning import TensorQuillCallback
+    def forward(self, x):
+        for block in self.blocks:
+            x = torch.relu(block(x))
+        return x.pow(2).mean()
 
-trainer = L.Trainer(callbacks=[TensorQuillCallback()], logger=MLFlowLogger(...))
-```
+
+model = Model()
+optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+loader = [torch.randn(4, 8) for _ in range(3)]
+-->
 
 ### Plain PyTorch
 
-Call `init` after `model.to(device)` and before the model's first compiled call (here, before `torch.compile`; with `Module.compile()`, after it and before the first call):
+Call `init` after `model.to(device)` and before the model's first compiled call (here, before `torch.compile`; with `Module.compile()`, after it and before the first call). For an MoE model, add `routers=routers` from section 3:
 
 ```python
+import torch
 import tensorquill
 
 model.to(device)
-session = tensorquill.init(model, routers=routers)  # before the first compiled call
+session = tensorquill.init(model)  # before the first compiled call
 model = torch.compile(model)
 
 for batch in loader:
@@ -145,6 +157,92 @@ for batch in loader:
 session.close()
 ```
 
+<!-- invisible-code-block: python
+model = Model()
+optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+-->
+
+### Hugging Face Trainer (and TRL)
+
+<!-- skip: start if(not (installed("transformers") and installed("accelerate")), reason="Trainer needs Transformers and Accelerate") -->
+
+<!-- invisible-code-block: python
+from transformers import TrainingArguments
+
+args = TrainingArguments(output_dir="trainer-out", report_to=[], use_cpu=True)
+data = [{"x": batch} for batch in loader]
+-->
+
+```python
+from transformers import Trainer
+from tensorquill.integrations.huggingface import TensorQuillCallback
+
+trainer = Trainer(model=model, args=args, train_dataset=data, callbacks=[TensorQuillCallback()])
+```
+
+<!-- skip: end -->
+
+Install the `huggingface` extra (section 1). The callback opens the session when training begins and closes it when training ends, and adds the loss handed to backward, the norm before clipping, the data wait, evaluation and checkpoint phases and the writer's confirmed saves. For registered MoE classes (Mixtral, OLMoE, Qwen2-MoE, Qwen3-MoE, DeepSeek-V3, Granite-MoE), `TensorQuillCallback()` passes `routers="auto"` automatically unless you pass `routers=`; other classes stay in full capture unless `TENSORQUILL_CAPTURE` or `capture=` says otherwise.
+
+### PyTorch Lightning
+
+<!-- skip: start if(not installed("lightning"), reason="Lightning is not installed") -->
+
+<!-- invisible-code-block: python
+import warnings
+
+warnings.filterwarnings("ignore", module="lightning")
+-->
+
+```python
+import lightning as L
+from tensorquill.integrations.lightning import TensorQuillCallback
+
+trainer = L.Trainer(callbacks=[TensorQuillCallback()])
+```
+
+<!-- skip: end -->
+
+Install the `lightning` extra (section 1). The callback opens the session when fitting begins and closes it when fitting ends, and adds the trainer's step count, the training step's loss, the data wait, validation as a phase and the standard writer's saves. With a logger that names a run, such as `MLFlowLogger`, pass it as `logger=`: on rank 0 the callback takes that run's ID.
+
+### Accelerate, in your own loop
+
+<!-- skip: start if(not installed("accelerate"), reason="Accelerate is not installed") -->
+
+<!-- invisible-code-block: python
+from accelerate import Accelerator
+
+accelerator = Accelerator(cpu=True)
+-->
+
+```python
+import tensorquill
+from tensorquill.integrations.accelerator import watch_accelerator
+
+session = tensorquill.init(model, scaler=accelerator.scaler)  # before accelerator.prepare if it compiles the model
+watch_accelerator(session, accelerator=accelerator)
+model, optimizer = accelerator.prepare(model, optimizer)
+```
+
+<!-- invisible-code-block: python
+session.close()
+-->
+
+<!-- skip: end -->
+
+- **Clipping.** The norm `accelerator.clip_grad_norm_` returns, before clipping, is recorded as `clip_grad_norm`. Without `watch_accelerator` this depends on the Accelerate version: up to 1.15.0 it is recorded anyway, and the development version (1.16.0.dev0) clips another way and is not.
+- **Loss.** The loss passed to `accelerator.backward` is logged as `train/loss` for each optimizer step, as the mean over gradient-accumulation micro-batches. `loss_name=None` turns it off; do that if two models train through Accelerate in one process, since every loss passed to `backward` counts.
+- **Mixed precision.** Pass `scaler=accelerator.scaler` to `init`; it is `None` when there is no scaler, which is fine.
+- **`init` refuses a model that is already compiled**, so call it before `accelerator.prepare` if Accelerate compiles the model.
+- **Clipping a single tensor** (`accelerator.clip_grad_norm_(weight, max_norm)`) is not recorded. Accelerate, unlike PyTorch, iterates a bare tensor into its rows and returns 0 for it, so there is no real norm to record. Pass a list (`[weight]`) or `model.parameters()`.
+- Watching stops when the session closes. It wraps two `Accelerator` methods for the whole process in the meantime.
+
+Tested on CPU only: with Accelerate 1.15.0 and 1.16.0.dev0 in one process, with gradient accumulation and a learning-rate scheduler, and in the [framework check](examples/FRAMEWORK_CHECKS.md) with Accelerate 1.16.0 in BF16 on one process and FP32 on two ranks ([VERIFICATION.md](VERIFICATION.md)). Not run on a GPU.
+
+### OLMo-core
+
+`from tensorquill.integrations.olmo_core import TensorQuillCallback`, then, once the trainer is built, `trainer.add_callback("tensorquill", TensorQuillCallback(run_id="my-run"))`; its keyword arguments go to `tensorquill.init`. Install `ai2-olmo-core` as your job does: it is not an extra. The callback opens the session before the first forward, after any checkpoint is loaded, and adds OLMo-core's own step numbers and rates, the gradients before clipping, its metrics, evaluations and completed saves. The [OLMo-core entry of the README](README.md#olmo-core) says what it carries and how it was tested.
+
 ---
 
 ### More setups and edge cases
@@ -152,6 +250,8 @@ session.close()
 ### Megatron-LM
 
 Megatron's mixed-precision optimizer steps float32 copies of the weights, so TensorQuill's automatic step counting does not see it. Pass `auto_step=False` and call `session.record_step(...)` after `optimizer.step()` with the values Megatron already returns:
+
+<!-- skip: next "needs Megatron-LM's training loop; the CPU tests run this block with a stand-in optimizer" -->
 
 ```python
 session = tensorquill.init(model_chunk, routers=routers, auto_step=False, start_step=iteration)
@@ -185,6 +285,8 @@ With `routers=`, a `TopKRouter`'s output `(probs, routing_map)` is counted from 
 
 With ZeRO stage 1 or 2, the optimizer steps flattened copies of the weights. Use manual step recording. Under DeepSpeed's default managed accumulation, read the boundary and current optimizer learning rates **before** calling `engine.step()`. Read the outcome and global norm afterwards.
 
+<!-- skip: next "needs DeepSpeed's engine and a ZeRO configuration" -->
+
 ```python
 engine, optimizer, _, _ = deepspeed.initialize(model=model, optimizer=optimizer, config=config)
 session = tensorquill.init(engine.module, auto_step=False, start_step=engine.global_steps,
@@ -207,24 +309,6 @@ if boundary:
 - **Per-layer gradient norms and weight checks** are not recorded in the recipe above; `clip_grad_norm` carries DeepSpeed's global norm, which the gradient-spike detector uses.
 
 The [framework check](examples/FRAMEWORK_CHECKS.md) ran the ZeRO-2 recipe with DeepSpeed 0.20.1 on two CPU ranks using FP32, accumulation and checkpoint restart. The GPU, overflow and ZeRO-3 paths need separate validation.
-
-### Hugging Face Accelerate, in your own loop
-
-```python
-from tensorquill.integrations.accelerator import watch_accelerator
-
-session = tensorquill.init(model, scaler=accelerator.scaler)  # before accelerator.prepare if it compiles the model
-watch_accelerator(session)
-```
-
-- **Clipping.** The norm `accelerator.clip_grad_norm_` returns, before clipping, is recorded as `clip_grad_norm`. Without `watch_accelerator` this depends on the Accelerate version: up to 1.15.0 it is recorded anyway, and the development version (1.16.0.dev0) clips another way and is not.
-- **Loss.** The loss passed to `accelerator.backward` is logged as `train/loss` for each optimizer step, as the mean over gradient-accumulation micro-batches. `loss_name=None` turns it off; do that if two models train through Accelerate in one process, since every loss passed to `backward` counts.
-- **Mixed precision.** Pass `scaler=accelerator.scaler` to `init`; it is `None` when there is no scaler, which is fine.
-- **`init` refuses a model that is already compiled**, so call it before `accelerator.prepare` if Accelerate compiles the model.
-- **Clipping a single tensor** (`accelerator.clip_grad_norm_(weight, max_norm)`) is not recorded. Accelerate, unlike PyTorch, iterates a bare tensor into its rows and returns 0 for it, so there is no real norm to record. Pass a list (`[weight]`) or `model.parameters()`.
-- Watching stops when the session closes. It wraps two `Accelerator` methods for the whole process in the meantime.
-
-Tested on CPU, one process, with Accelerate 1.15.0 and 1.16.0.dev0, with gradient accumulation and a learning-rate scheduler. The [framework check](examples/FRAMEWORK_CHECKS.md) also passed on CPU with Accelerate 1.16.0 in BF16 on one process and FP32 on two ranks. GPU validation is pending.
 
 ### Steps you count yourself, and skipped steps
 
@@ -299,9 +383,18 @@ Tested on CPU with Lightning 2.6.5, on one process and on two with `strategy="dd
 Pass the same `run_id=` to every process from the driver, and give each process its own file:
 
 ```python
+import tensorquill
+
+run_id, role, index = "my-run", "learner", 0  # from your driver
 sink = tensorquill.JsonlSink(f"tensorquill-out/{run_id}.{role}{index}.jsonl")
 session = tensorquill.init(model, run_id=run_id, sink=sink)
 ```
+
+<!-- invisible-code-block: python
+session.close()
+-->
+
+`python -m tensorquill <folder>` and `python -m tensorquill report <folder>` read these files. `python -m tensorquill serve --records <folder>` stores only files named `<run_id>.rank<rank>.jsonl` (or `.jsonl.gz`), and names each other file with the reason it was not stored.
 
 Without `sink=`, the file name uses the rank from `torch.distributed`, or from a launcher's variables when there is no process group ("Several GPUs", below). Processes that share neither are all rank 0, so with a shared folder a second one started while the first is writing writes `<run_id>.rank0.<pid>.jsonl` beside it, with a warning, and the run is listed as `several_writers`. If only one learner trains the model, running TensorQuill there alone avoids the problem.
 

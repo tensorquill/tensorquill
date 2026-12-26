@@ -5691,7 +5691,8 @@
     "tests/test_olmo_core_evaluations_and_checkpoints.py::test_a_report_held_past_the_bound_is_said_only_when_tensorquill_has_not_taken_the_save[after]",
     "tests/test_olmo_core_evaluations_and_checkpoints.py::test_a_report_held_past_the_bound_is_said_only_when_tensorquill_has_not_taken_the_save[before]",
     "tests/test_olmo_core_evaluations_and_checkpoints.py::test_a_resumed_fit_with_an_offset_names_one_step_for_a_save_left_off_the_records",
-    "tests/test_olmo_core_evaluations_and_checkpoints.py::test_a_save_whose_write_fails_is_not_waited_for_and_nothing_is_said_of_it"
+    "tests/test_olmo_core_evaluations_and_checkpoints.py::test_a_save_whose_write_fails_is_not_waited_for_and_nothing_is_said_of_it",
+    "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:OLMo-core:1]"
   ],
   "server": [
     "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names",
