@@ -533,8 +533,11 @@ def report_from_evidence(
     The incidents are the evidence's own (with `class`, and `scalars` where a step had them), less any read
     from a status, which a report never holds. Each carries `sentence`: the line a summary prints for it
     (`incident_sentence`), for a reader of the server, which serves the report as it is stored, and `proven`, how
-    its kind's rule has been proven (`kind_support`), and `guidance`, what `--guidance` prints for it where it can be made
-    (`_guidance_by_incident`), which readers of the evidence leave out too. A reader of the
+    its kind's rule has been proven (`kind_support`), and `guidance` where it can be made (`_guidance_by_incident`): the
+    guidance every reader of the store gives for it, which readers of the evidence leave out too. An incident whose
+    kind names no attempt is given one first (`_with_attempts`), which those readers take back from the report for its
+    guidance (`evidence_common._with_judged_attempts`); the command's reading of a records file, which no judge has
+    read, says such an incident names no attempt (`tensorquill report` dates it by the judge's own rule). A reader of the
     evidence leaves it out (`evidence.read_server_report`): it is made from the incident, so the evidence read back
     is what `build_evidence` gives and a summary of it makes its lines from the incident (the same words, but for
     `moe_imbalance` and `starved_experts`, which one rank's summary tells over several lines). `kind_checks` is the evidence's entry for each kind the report

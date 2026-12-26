@@ -41,10 +41,13 @@ def _freshness(evidence: Mapping[str, Any]) -> str:
     return "stale_behind_stored" if behind else "static_snapshot"
 
 
-def _read(evidence: Mapping[str, Any], sanitize: Callable[[str], str] | None = None
-          ) -> list[tuple[Mapping[str, Any], dict[str, Any]]]:
-    """Every incident of `evidence` that has guidance, with it, in the document's order; read once for one look."""
-    found = _catalog._read_guidance(evidence, sanitize=sanitize or _default_sanitize, freshness=_freshness(evidence))
+def _read(evidence: Mapping[str, Any], sanitize: Callable[[str], str] | None = None,
+          found_by: Mapping[int, Any] | None = None) -> list[tuple[Mapping[str, Any], dict[str, Any]]]:
+    """Every incident of `evidence` that has guidance, with it, in the document's order; read once for one look. With
+    `found_by` (the evidence was made from a server's stored reports) each incident's guidance names the attempt its
+    judge wrote on it (`evidence_common._with_judged_attempts`)."""
+    found = _catalog._read_guidance(_ev_common._with_judged_attempts(evidence, found_by),
+                                    sanitize=sanitize or _default_sanitize, freshness=_freshness(evidence))
     return [(incident, guidance) for (incident, _), guidance in zip(_catalog._listed_incidents(evidence), found)
             if guidance is not None]
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 import time
 import warnings
 from pathlib import Path
@@ -155,6 +156,23 @@ def _other_sources_stamp(
 
 _INCREMENTAL_WATCH = True
 
+_HANDED = threading.local()
+
+
+def _found_by_now() -> dict[int, Any] | None:
+    """While `watch` calls its `on_update` on this thread with evidence made from a server's stored reports, `{rank:
+    read_server_report's found_by}` of the reports it was made from, for the guidance a caller prints of it
+    (`evidence_common._with_judged_attempts`); None at any other time, and for evidence judged here from records."""
+    return getattr(_HANDED, "found_by", None)
+
+
+def _hand_on(on_update: Any, evidence: dict[str, Any], written: Path, found_by: dict[int, Any] | None) -> None:
+    _HANDED.found_by = found_by
+    try:
+        on_update(evidence, written)
+    finally:
+        _HANDED.found_by = None
+
 
 def check_interval(interval: Any) -> None:
     """Raise `ValueError` unless `interval` is a number of seconds a watcher can wait between looks: finite and not
@@ -294,6 +312,7 @@ def watch(
     was_current = False
     last_current_report: dict[str, Any] | None = None
     last_current_revision: str | None = None
+    last_current_found: list[Any] = []
     emitted: Any = None
     emitted_grace: Any = None
     status_clock = _ev_status._StatusAgeTracker()
@@ -301,7 +320,7 @@ def watch(
     told_absent: list[int] | None = None
     def run_looks() -> None:
         nonlocal done, picked_rank, others_seen, emitted, emitted_grace, tail, memo, folder, waiting_since, was_current
-        nonlocal last_current_report, last_current_revision, adopted, told_absent, written
+        nonlocal last_current_report, last_current_revision, last_current_found, adopted, told_absent, written
         while polls is None or done < polls:
             if done:
                 time.sleep(interval)
@@ -349,6 +368,7 @@ def watch(
                 if look["state"] == "current":
                     waiting_since, was_current = None, True
                     last_current_report, last_current_revision = look["report"], look.get("revision")
+                    last_current_found = look["found_by"]
                     report_look = look
                 elif look["state"] in ("missing", "behind", "unreadable") and was_current and last_current_report is not None:
                     waiting_since = time.monotonic() if waiting_since is None else waiting_since
@@ -357,7 +377,8 @@ def watch(
                             pass
                         else:
                             in_grace = True
-                            report_look = {**look, "report": last_current_report, "revision": last_current_revision}
+                            report_look = {**look, "report": last_current_report, "revision": last_current_revision,
+                                           "found_by": last_current_found}
                     elif look["state"] == "behind":
                         look["state"] = "stale"
             grace_key = _grace_alert_key(status, status_age, other_stamp)
@@ -454,7 +475,8 @@ def watch(
                 samples_text = memo.samples_text(evidence)
             written = _ev_records._write_output(evidence, path, output is not None, compact_window, samples_text)
             if on_update is not None:
-                on_update(evidence, written)
+                _hand_on(on_update, evidence, written, None if report_look is None else
+                         {report_look["report"].get("rank"): report_look.get("found_by")})
             if trigger is not None:
                 own = (_ev_records._own_rank(folder) if report_look is not None
                        else min(tail.ranks_read) if tail.ranks_read else picked_rank or 0)
@@ -572,7 +594,7 @@ def watch_all_ranks(
             emitted = seen
             written = _ev_records._write_output(evidence, path, output is not None, compact_window)
             if on_update is not None:
-                on_update(evidence, written)
+                _hand_on(on_update, evidence, written, {n: look.get("found_by") for n, look in looks.items()})
             if trigger is not None:
                 trigger.look(evidence, written)
     try:

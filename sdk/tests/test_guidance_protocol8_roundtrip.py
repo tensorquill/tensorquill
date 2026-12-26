@@ -97,6 +97,123 @@ def test_a_report_with_or_without_guidance_reads_back_the_same_bytes_and_without
     assert "guidance" not in with_it[0] and "guidance" not in with_it[1]
 
 
+#: A kind whose incident names no attempt of its own, a second one, and `non_finite`, which names its attempt through
+#: its batch: the rows of a guidance case, the step of the incident and a step before it to resume at.
+_FOUND = {"loss_scale_trouble": ("skip_streak_records", 21, 10), "loss_weighting_mismatch": ("weighting_records", 3, 2),
+          "non_finite": ("rollback_records", 27, 22)}
+
+
+def _spied(monkeypatch):
+    """The guidance objects the command prints, as `evidence_guidance_text._read` gives them to it."""
+    from tensorquill import evidence_guidance_text as guide_text
+
+    seen, read = [], guide_text._read
+    monkeypatch.setattr(guide_text, "_read", lambda *a, **k: seen.append(read(*a, **k)) or seen[-1])
+    return seen
+
+
+def _without_run_wording(guidance):
+    """`guidance` less the note of a kind's check, which the all-ranks view words as the run's reading of it."""
+    return {**guidance, "supporting_measurements": [{**m, "note": None} if m["name"].startswith("kind_checks.") else m
+                                                    for m in guidance["supporting_measurements"]]}
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["one attempt", "found again by a later attempt"])
+@pytest.mark.parametrize("kind", list(_FOUND))
+def test_every_reader_of_a_store_gives_the_incident_the_guidance_its_judge_stored(tmp_path, monkeypatch, capsys,
+                                                                                  kind, again):
+    """The guidance the judge stores with an incident, which the server's page shows, is the guidance each reader of
+    the same store gives for it: the command with `--guidance` on the run folder (every rank, and one rank as
+    `--watch` reads it), `tensorquill report` and MCP `get_incident`; for a kind that names no attempt it is scoped
+    to the attempt the judge found it in, also when a later attempt finds it again at the same step. The evidence the
+    readers write and answer from still holds no attempt on such an incident. The all-ranks view words a kind's
+    check as the run's reading (`kind_checks.*` notes); every other part is equal key for key."""
+    import _guidance_cases as cases
+    from tensorquill import evidence_guidance_common as common
+    from tensorquill import evidence_report_store as report_store
+    from tensorquill import evidence_watch
+    from tensorquill import mcp_server as mcp
+
+    make, step, resume = _FOUND[kind]
+    rows = [{**r, "run_id": "r"} for r in getattr(cases, make)()]
+    newest = max(r["attempt"] for r in rows)
+    if again:
+        rows += [{**r, "attempt": newest + 1} for r in rows if r["attempt"] == newest and r["step"] >= resume]
+    store = Store(tmp_path, monkeypatch, rows)
+    monkeypatch.setattr(jd, "_read_footer", lambda part: None)
+    store.restart()
+    [hit_] = [i for i in store.read(REPORTS[0])["incidents"] if i["kind"] == kind]
+    stored = hit_["guidance"]
+    attempt = newest + 1 if again else newest
+    assert (hit_["step"], hit_["attempt"]) == (step, attempt)
+    assert (stored["location"]["attempt"], stored["location"]["attempt_known"]) == (attempt, True)
+    assert common._NO_ATTEMPT not in json.dumps(stored)
+
+    seen = _spied(monkeypatch)
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(store.run), "--rank", "all", "--guidance",
+                                     "-o", str(tmp_path / "all.json")])
+    ev.main()
+    every = [g for _, g in seen[-1] if g["kind"] == kind]
+    printed = [capsys.readouterr().out]
+
+    def stop(seconds):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(evidence_watch.time, "sleep", stop)
+        patched.setattr("sys.argv", ["tensorquill", str(store.run / "rank=0"), "--watch", "--guidance",
+                                     "-o", str(tmp_path / "one.json")])
+        ev.main()
+    one = [g for _, g in seen[-1] if g["kind"] == kind]
+    printed.append(capsys.readouterr().out)
+    document, _ = report_store._store_document(store.run, generated_at_utc="2026-12-26T09:00:00Z")
+    reported = [e["guidance"] for e in document["incidents"] if e["kind"] == kind]
+    source = mcp.Source(store.run)
+    answers = [mcp.get_incident(source, {"id": item["id"]})
+               for item in mcp.list_incidents(source, {})["incidents"] if item["kind"] == kind]
+
+    def unlike(read, whole):
+        if whole:
+            return read != [stored]
+        return ([_without_run_wording(g) for g in read] != [_without_run_wording(stored)]
+                or [(g["location"], g["coverage_limits"]) for g in read] != [(stored["location"], stored["coverage_limits"])])
+
+    readers = {"--guidance, every rank": (every, kind != "non_finite"), "--watch --guidance, one rank": (one, True),
+               "tensorquill report": (reported, kind != "non_finite"),
+               "get_incident": ([answer["guidance"] for answer in answers], kind != "non_finite")}
+    assert [name for name, (read, whole) in readers.items() if unlike(read, whole)] == []
+    assert [f"rank 0, attempt {attempt}, step {step}" in text for text in printed] == [True, True]
+    written = [*json.loads((tmp_path / "all.json").read_text(encoding="utf-8"))["incident_groups"],
+               *({"incident": i} for i in json.loads((tmp_path / "one.json").read_text(encoding="utf-8"))["incidents"])]
+    assert [g["incident"].get("attempt", "none") for g in written if g["incident"]["kind"] == kind] == ["none", "none"]
+    assert [answer["incident"].get("attempt", "none") for answer in answers] == ["none"]
+    look = ev.read_server_report(store.run / "rank=0")
+    assert [i.get("attempt", "none") for i in look["report"]["incidents"] if i["kind"] == kind] == ["none"]
+    assert [[k, s, a] for k, s, a in look["found_by"] if k == kind] == [[kind, step, attempt]]
+
+
+@pytest.mark.parametrize("folder", [False, True], ids=["records file", "folder of records files"])
+def test_a_records_file_and_a_folder_of_them_say_the_incident_names_no_attempt(tmp_path, monkeypatch, capsys, folder):
+    """No judge has read a records file, so the command's guidance of an incident whose kind names no attempt says
+    that it names none, for the file and for every rank of a folder of such files."""
+    import _guidance_cases as cases
+    from tensorquill import evidence_guidance_common as common
+
+    run = tmp_path / "run"
+    run.mkdir()
+    path = run / "r.rank0.jsonl"
+    path.write_text("".join(json.dumps({**r, "run_id": "r"}) + "\n" for r in cases.skip_streak_records()),
+                    encoding="utf-8")
+    seen = _spied(monkeypatch)
+    monkeypatch.setattr("sys.argv", ["tensorquill", *([str(run), "--rank", "all"] if folder else [str(path)]),
+                                     "--guidance", "-o", str(tmp_path / "out.json")])
+    ev.main()
+    [guidance] = [g for _, g in seen[-1] if g["kind"] == "loss_scale_trouble"]
+    assert (guidance["location"]["attempt"], guidance["location"]["attempt_known"]) == (None, False)
+    assert common._NO_ATTEMPT in guidance["coverage_limits"]["scope_limit"]
+    assert "rank 0, no attempt named, step 21" in capsys.readouterr().out
+
+
 _JSON = st.recursive(st.none() | st.booleans() | st.integers(-2**31, 2**31) | st.text(max_size=12),
                      lambda inner: st.lists(inner, max_size=3) | st.dictionaries(st.text(max_size=6), inner, max_size=3),
                      max_leaves=12)
@@ -390,3 +507,66 @@ def test_a_body_over_the_intakes_cap_is_refused_and_the_same_report_without_guid
               f" ({why}) after {took:.3f} s")
     finally:
         server.stop()
+
+
+@needs_server
+def test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_incident_in(tmp_path, monkeypatch,
+                                                                                           capsys):
+    """The command's one look at a store the server wrote judges the parts itself: on the run folder, with
+    `--rank N` and on the rank's own folder it gives an incident whose kind names no attempt the attempt the rank's
+    stored report found it in, also when a later attempt is the store's newest, and its guidance is the guidance
+    the judge stored, key for key."""
+    import _guidance_cases as cases
+    from _judge_harness import Served, judged
+    from test_judge_worker import _last, _write
+
+    records = tmp_path / "records"
+    records.mkdir()
+    own = [{**r, "run_id": "g"} for r in cases.skip_streak_records()]
+    newest = max(r["attempt"] for r in own)
+    own += [{**r, "attempt": newest + 1} for r in own if r["step"] >= 25]
+    _write(records, "g", 0, own)
+    served = Served(tmp_path, records, tmp_path / "store")
+    try:
+        served.wait_for(lambda: judged(served.store, "g", {0: _last(own)}), "the rank judged through its last step")
+        report = json.loads((_rank_folder(served) / "incidents.json").read_text(encoding="utf-8"))
+    finally:
+        assert served.stop() == 0, served.said()
+    [stored] = [i["guidance"] for i in report["incidents"] if i["kind"] == "loss_scale_trouble"]
+    assert stored["location"]["attempt_known"] is True and report["attempt"] != stored["location"]["attempt"]
+    run = _rank_folder(served).parent
+    seen = _spied(monkeypatch)
+    for n, look in enumerate(([str(run)], [str(run), "--rank", "0"], [str(run / "rank=0")])):
+        monkeypatch.setattr("sys.argv", ["tensorquill", *look, "--guidance", "-o", str(tmp_path / f"look{n}.json")])
+        ev.main()
+        assert f"rank 0, attempt {stored['location']['attempt']}, step 21" in capsys.readouterr().out, look
+        assert [g for _, g in seen[-1] if g["kind"] == "loss_scale_trouble"] == [stored], look
+        written = json.loads((tmp_path / f"look{n}.json").read_text(encoding="utf-8"))["incidents"]
+        assert [i.get("attempt", "none") for i in written if i["kind"] == "loss_scale_trouble"] == ["none"], look
+    planted = {**report, "run_id": "other", "incidents": [{**i, "attempt": 7} for i in report["incidents"]]}
+    (run / "rank=0" / "incidents.json").write_text(json.dumps(planted), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(run / "rank=0"), "--guidance", "-o", str(tmp_path / "other.json")])
+    ev.main()
+    assert "rank 0, no attempt named, step 21" in capsys.readouterr().out
+
+
+def test_a_records_folder_read_after_a_store_on_the_same_thread_names_no_attempt(tmp_path, monkeypatch, capsys):
+    """What the watcher hands its callback of a store is gone when the callback returns: a folder of records files
+    read next on the same thread, which no judge has read, still says the incident names no attempt."""
+    import _guidance_cases as cases
+
+    rows = [{**r, "run_id": "r"} for r in cases.skip_streak_records()]
+    store = Store(tmp_path / "store", monkeypatch, rows)
+    monkeypatch.setattr(jd, "_read_footer", lambda part: None)
+    store.restart()
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(store.run), "--rank", "all", "--guidance",
+                                     "-o", str(tmp_path / "a.json")])
+    ev.main()
+    assert "rank 0, attempt " in capsys.readouterr().out
+    run = tmp_path / "records"
+    run.mkdir()
+    (run / "r.rank0.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(run), "--rank", "all", "--guidance",
+                                     "-o", str(tmp_path / "b.json")])
+    ev.main()
+    assert "rank 0, no attempt named, step 21" in capsys.readouterr().out

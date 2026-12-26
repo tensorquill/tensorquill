@@ -389,7 +389,28 @@ def test_repeated_steps_guidance_names_both_conditions_and_a_rollback_raises_non
         " belong to more than one record."]
 
 
-def test_an_unknown_kind_keeps_its_record_and_gets_the_fallback_without_an_explanation():
+def _later_judges_store(tmp_path):
+    """The evidence a reader of a server's store reads from a rank's report as a later judge would write it: beside
+    what the detectors found, `future_incident` with the `proven` and `guidance` a judge puts on each incident."""
+    from tensorquill import judge as jd
+
+    records = [{**r, "run_id": "r"} for r in cases.total_spike_records()]
+    report = jd.report_from_evidence(tq.build_evidence(records), attempt=1, last_step=records[-1]["step"],
+                                     steps=len(records))
+    report["incidents"].append({**cases.future_incident(), "proven": "gpu", "guidance": {"guidance_version": 9}})
+    folder = tmp_path / "runs" / "r" / "rank=0"
+    (folder / "attempt=1").mkdir(parents=True)
+    (folder / "attempt=1" / f"part-00000000-{records[-1]['step']:08}.parquet").write_bytes(b"")
+    (folder / "attempts.json").write_text(json.dumps({"attempts": [{"attempt": 1}]}), encoding="utf-8")
+    (folder / "incidents.json").write_bytes(jd.report_body(report))
+    look = ev.read_server_report(folder)
+    assert look["state"] == "current", look
+    [held] = [i for i in look["report"]["incidents"] if i["kind"] == cases.FUTURE_KIND]
+    assert held == cases.future_incident()
+    return ev._report_evidence(folder, look, None)
+
+
+def test_an_unknown_kind_keeps_its_record_and_gets_the_fallback_without_an_explanation(tmp_path):
     future = cases.future_incident()
     kept = [copy.deepcopy(future)]
     evidence_kinds.with_classes(kept)
@@ -398,8 +419,9 @@ def test_an_unknown_kind_keeps_its_record_and_gets_the_fallback_without_an_expla
     rank["incidents"].append(copy.deepcopy(future))
     both = combine_rank_evidence({0: rank})
     assert [g["incident"] for g in both["incident_groups"] if g["kind"] == cases.FUTURE_KIND] == [future]
+    stored = _later_judges_store(tmp_path)
 
-    for document in (cases.future_evidence(), both):
+    for document in (cases.future_evidence(), both, stored):
         before = copy.deepcopy(document)
         found = read(document)
         assert document == before

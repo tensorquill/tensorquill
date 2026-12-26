@@ -334,6 +334,35 @@ def _without_added_attempt(incident):
     return incident
 
 
+def _with_judged_attempts(evidence, found_by):
+    """`evidence` (one rank's, or the all-ranks view) with each rank incident that has no `attempt` and whose kind
+    names none (`_ATTEMPT_KINDS` do) given the attempt its judge wrote on it in the rank's stored report: `found_by` is
+    `{rank: read_server_report's found_by}`, and the n-th such incident of a kind at a step of a rank takes the n-th
+    that the rank's report wrote there. What `_without_added_attempt` took out, put back for what a reader of a
+    server's store makes of an incident (its guidance, the report's line of it), so that it says what the guidance
+    the judge made after `judge._with_attempts` says. A copy: the evidence a reader writes or answers from never
+    holds it. With no `found_by` (records that no judge read) `evidence` is given as it is."""
+    if not found_by:
+        return evidence
+    taken: dict[Any, int] = {}
+
+    def dated(incident, rank):
+        if not isinstance(incident, dict) or "attempt" in incident or incident.get("kind") in _ATTEMPT_KINDS:
+            return incident
+        key = (rank, incident.get("kind"), incident.get("step"))
+        n = taken[key] = taken.get(key, -1) + 1
+        there = [entry[2] for entry in found_by.get(rank) or () if [entry[0], entry[1]] == [key[1], key[2]]]
+        return {**incident, "attempt": there[n]} if n < len(there) else incident
+
+    if isinstance(evidence.get("incident_groups"), list):
+        return {**evidence, "incident_groups": [
+            {**group, "incident": dated(group.get("incident"), group.get("incident_rank"))}
+            if isinstance(group, dict) else group for group in evidence["incident_groups"]]}
+    if isinstance(evidence.get("incidents"), list):
+        return {**evidence, "incidents": [dated(incident, evidence.get("rank")) for incident in evidence["incidents"]]}
+    return evidence
+
+
 def _checked_batch_incident(incident, rank):
     if (incident.get("kind") in _BATCH_KINDS and "batch" in incident
             and _saved_batch(incident["batch"], rank, incident.get("step")) is None):

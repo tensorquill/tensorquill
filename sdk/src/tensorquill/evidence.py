@@ -282,7 +282,8 @@ def _main_all_ranks(args: argparse.Namespace, parser: argparse.ArgumentParser) -
 
     def report(evidence: dict[str, Any], path: Path) -> None:
         own = _typed_paths(args)
-        summary, state = _guided_summary(evidence, args.guidance, own), _ev_status.run_state_line(evidence, own)
+        summary = _guided_summary(evidence, args.guidance, own, _ev_watch._found_by_now())
+        state = _ev_status.run_state_line(evidence, own)
         if [summary, state] != shown:
             shown[:] = [summary, state]
             print(summary)
@@ -382,14 +383,16 @@ def _typed_paths(args: argparse.Namespace) -> tuple[str, ...]:
     return tuple(sorted((p for p in found if len(p) > 1 and ("/" in p or "\\" in p)), key=len, reverse=True))
 
 
-def _guided_summary(evidence: Mapping[str, Any], full: bool, own: tuple[str, ...] = ()) -> str:
+def _guided_summary(evidence: Mapping[str, Any], full: bool, own: tuple[str, ...] = (),
+                    found_by: Mapping[int, Any] | None = None) -> str:
     """What the command prints of a document's incidents: the summary with one `Next check:` line under each incident
     it tells, and with `--guidance` the full guidance of every incident of the document after it. The guidance is
-    read once from the document as it is; the document is not changed, and the file written holds none of it. The
-    summary keeps `own`, the paths the command was called with (`_typed_paths`)."""
+    read once from the document as it is, each incident given the attempt its judge wrote where the document was made
+    from a server's stored reports (`found_by`, `evidence_watch._found_by_now`); the document is not changed, and the
+    file written holds none of it. The summary keeps `own`, the paths the command was called with (`_typed_paths`)."""
     from . import evidence_guidance_text as _guide_text
 
-    read = _guide_text._read(evidence)
+    read = _guide_text._read(evidence, found_by=found_by)
     summary = _ev_summary._summary(evidence, _guide_text._cues(read), own)
     return "\n".join([summary, *_guide_text._full_lines(read)]) if full else summary
 
@@ -611,7 +614,8 @@ def _main() -> None:
                 announced_rank = True
                 print("several ranks here; reading rank 0 (choose another with --rank N, or every rank with --rank all)")
             own = _typed_paths(args)
-            summary, state = _guided_summary(evidence, args.guidance, own), _ev_status.run_state_line(evidence, own)
+            summary = _guided_summary(evidence, args.guidance, own, _ev_watch._found_by_now())
+            state = _ev_status.run_state_line(evidence, own)
             if [summary, state] != shown:
                 shown[:] = [summary, state]
                 print(summary)
@@ -688,7 +692,11 @@ def _main() -> None:
         args.compact_window,
     )
     own = _typed_paths(args)
-    print(_guided_summary(evidence, args.guidance, own))
+    stored_look = (_ev_status.read_server_report(args.input if _ev_records._own_rank(args.input) is not None
+                                                 else args.input / f"rank={judged}")
+                   if not whole_file and judged is not None and _store_ranks(args.input, looked) else None)
+    print(_guided_summary(evidence, args.guidance, own, {judged: stored_look["found_by"]}
+                          if stored_look and stored_look["state"] == "current" and stored_look["found_by"] else None))
     print(_ev_status.run_state_line(evidence, own))
     print(f"wrote {'evidence' if args.compact_window is None else 'compact evidence'} -> {out_json}")
 

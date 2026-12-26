@@ -65,6 +65,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import evidence_all_ranks as _ev_all_ranks
+from . import evidence_common as _ev_common
 from . import evidence_records as _ev_records
 from . import evidence_report as _ev_report
 from . import evidence_status as _ev_status
@@ -469,8 +470,8 @@ def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated
                                    changed_sources=tuple(changed), concurrent_modification_detected=bool(changed),
                                    records_folder=folder_read, store=store)
     evidence = dict(view)
-    groups = [g for g in view.get("incident_groups") or () if rank is None or rank in g.get("ranks", ())]
-    evidence["incident_groups"] = [_with_stored_attempt(g, texts) for g in groups]
+    evidence["incident_groups"] = [g for g in view.get("incident_groups") or () if rank is None or rank in g.get("ranks", ())]
+    evidence = _ev_common._with_judged_attempts(evidence, {n: look.get("found_by") for n, look in reading["looks"].items()})
     evidence.pop("freshness", None)
     scope["ranks_missing"] = [r["rank"] for r in ranks if r["report_state"] == "nothing_stored"]
     freshness = _run_freshness(ranks, reading["status"])
@@ -518,26 +519,6 @@ def _behind_not_unjudged(state: Any, ranks: list[Mapping[str, Any]]) -> Any:
     reasons = [_ev_status._reason("unknown", "report_not_current", said)
                if isinstance(x, Mapping) and x.get("code") == "no_steps" else x for x in state.get("reasons") or ()]
     return {**state, "reasons": reasons}
-
-
-def _with_stored_attempt(group: Mapping[str, Any], texts: Mapping[int, Any]) -> Mapping[str, Any]:
-    """`group` with the attempt its rank's stored report gave its incident, which the reader leaves out, read from the
-    report's own text by the incident's kind and step.
-
-    The limit: two incidents of one kind at one step of one rank both take the first one's attempt, since kind and step
-    are all the reader gives to match by. That can matter for the kinds that read the rows of every attempt, those a
-    later attempt rolled back too (`repeated_steps` and the resume kinds), which name their own attempt: two attempts
-    can each raise one at the same step. An incident given an attempt is not changed."""
-    incident = group.get("incident")
-    if not isinstance(incident, Mapping) or incident.get("attempt") is not None:
-        return group
-    report = (texts.get(group.get("incident_rank")) or {}).get("report") or {}
-    for stored in report.get("incidents") or ():
-        if (isinstance(stored, Mapping) and stored.get("kind") == incident.get("kind")
-                and stored.get("step") == incident.get("step")):
-            attempt = _ev_records._whole_attempt(stored.get("attempt"))
-            return group if attempt is None else {**group, "incident": {**incident, "attempt": attempt}}
-    return group
 
 
 def _attempts_of(reading: Mapping[str, Any], keep: list[int]) -> list[dict[str, Any]]:

@@ -163,6 +163,13 @@ def _missing_reason(folder: Path, status: Any = _STATUS_UNREAD) -> str:
     return MISSING_NO_JUDGE
 
 
+def _later_kind(incident: Any) -> bool:
+    """Whether a stored incident is of a kind this version does not hold (`INCIDENT_CLASSES`), as only a later judge's
+    report holds one: the reader keeps its `sentence` and `attempt`, which no detector here can make again."""
+    kind = incident.get("kind") if isinstance(incident, dict) else None
+    return isinstance(kind, str) and kind not in _ev_kinds.INCIDENT_CLASSES
+
+
 def read_server_report(
     folder: str | Path,
     *,
@@ -188,7 +195,9 @@ def read_server_report(
 
     Returns `{"state", "reason", "stored", "report", "stored_order", "revision", "found_by"}`: `found_by` is
     `[kind, step, attempt]` of each incident of the report that has a whole step and attempt, read before the
-    `attempt` a judge adds is taken out of the report (for the MCP server's cursor alone), `stored` is `(attempt, last step)`
+    `attempt` a judge adds is taken out of the report (for the MCP server's cursor, and for the guidance and the report's
+    line a reader makes of an incident: `evidence_common._with_judged_attempts`; an incident of a kind this version
+    does not hold keeps its `attempt` and `sentence`), `stored` is `(attempt, last step)`
     of the newest part or None, `report` the parsed file or None, `stored_order` the rank's attempts oldest first as
     its `attempts.json` holds them (`stored_attempt_order`; None for a store with no such file, where nothing says
     which of two attempts is the later: `_not_current_by_status`), `revision` the SHA-256 of the file's
@@ -252,12 +261,13 @@ def read_server_report(
     ):
         return result("unusable", "incidents.json is not a report this version can read")
     report["incidents"] = [
-        _ev_common._checked_batch_incident({k: v for k, v in i.items() if k not in ("sentence", "proven", "guidance")}, report.get("rank"))
+        _ev_common._checked_batch_incident({k: v for k, v in i.items() if k not in ("proven", "guidance")
+                                            and (k != "sentence" or _later_kind(i))}, report.get("rank"))
         if isinstance(i, dict) else i for i in report["incidents"]
     ]
     found = [[i["kind"], i["step"], i["attempt"]] for i in report["incidents"] if isinstance(i, dict)
              and isinstance(i.get("kind"), str) and type(i.get("step")) is int and type(i.get("attempt")) is int]
-    report["incidents"] = [_ev_common._without_added_attempt(i) for i in report["incidents"]]
+    report["incidents"] = [i if _later_kind(i) else _ev_common._without_added_attempt(i) for i in report["incidents"]]
     if f"rank={report.get('rank')}" != folder.resolve().name or str(report.get("run_id")) != folder.resolve().parent.name:
         return result("unusable", f"incidents.json is for run {report.get('run_id')!r} rank {report.get('rank')!r}, not this folder")
     if isinstance(loss := report.get("training_loss"), Mapping) and "first_non_finite" not in loss:

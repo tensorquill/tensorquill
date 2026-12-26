@@ -563,10 +563,15 @@ read API's listener:
   `watchdog.json` judges the rank by it. Keys the intake does not read are kept as given.
   Each incident of a rank's report, served by `GET .../report` and `/incidents`, and each incident of the cross-rank
   object's `replica.batch_plan` and `replica.loss_weighting`, served by the run's `/status`, carries `guidance` where
-  the judge can make it, the guidance `--guidance` prints for that incident (for a cross-rank finding, on the judge's
-  own all-ranks view at the time of the report) with `report_freshness` `static_snapshot` and every string of the
-  run passed through the shared sanitizer, which readers of the evidence leave out and which a report or object over
-  the intake's limit sheds before anything else; `duplicate_batches`, `replica.replica_drift` and `replica.probe`
+  the judge can make it: the guidance every reader of the store gives for that incident (the command's `--guidance`,
+  `tensorquill report`, MCP's `get_incident`; a reading of every rank words a kind's check as the run's reading), for
+  a cross-rank finding made on the judge's own all-ranks view at the time of the report. A rank incident whose kind
+  names no attempt is scoped to the attempt the judge found it in, which the readers of the store take back from the
+  report for what they make of the incident and nowhere else; the command's reading of a records file, which no
+  judge has read, says such an incident names no attempt (`tensorquill report` dates it by the judge's own rule).
+  The guidance has `report_freshness` `static_snapshot` and every string of
+  the run passed through the shared sanitizer; readers of the evidence leave it out, and a report or object over the
+  intake's limit sheds it before anything else; `duplicate_batches`, `replica.replica_drift` and `replica.probe`
   carry none, and a reader makes theirs when it reads.
 - `PUT /v1/judge/runs/{run_id}/cross-rank`: `{"duplicate_batches", "ranks_compared", "replica"}`,
   written into every status of the run, the first of them before the answer. The intake keeps

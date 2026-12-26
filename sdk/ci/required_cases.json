@@ -4903,7 +4903,16 @@
     "tests/test_mcp_series_as_sent.py::test_a_name_the_cleaner_lengthens_keeps_every_column_as_long_as_the_steps",
     "tests/test_mcp_series_as_sent.py::test_a_series_whose_names_the_cleaner_keeps_answers_as_measured_as_recorded",
     "tests/test_mcp_series_as_sent.py::test_a_whole_series_of_a_name_the_cleaner_lengthens_keeps_its_groups_aligned",
-    "tests/test_mcp_bounded_replies.py::test_the_agent_page_and_the_docstring_say_the_tool_list_can_pass_the_cap"
+    "tests/test_mcp_bounded_replies.py::test_the_agent_page_and_the_docstring_say_the_tool_list_can_pass_the_cap",
+    "tests/test_guidance_protocol8_roundtrip.py::test_a_records_file_and_a_folder_of_them_say_the_incident_names_no_attempt[folder of records files]",
+    "tests/test_guidance_protocol8_roundtrip.py::test_a_records_file_and_a_folder_of_them_say_the_incident_names_no_attempt[records file]",
+    "tests/test_guidance_protocol8_roundtrip.py::test_a_records_folder_read_after_a_store_on_the_same_thread_names_no_attempt",
+    "tests/test_guidance_protocol8_roundtrip.py::test_every_reader_of_a_store_gives_the_incident_the_guidance_its_judge_stored[loss_scale_trouble-found again by a later attempt]",
+    "tests/test_guidance_protocol8_roundtrip.py::test_every_reader_of_a_store_gives_the_incident_the_guidance_its_judge_stored[loss_scale_trouble-one attempt]",
+    "tests/test_guidance_protocol8_roundtrip.py::test_every_reader_of_a_store_gives_the_incident_the_guidance_its_judge_stored[loss_weighting_mismatch-found again by a later attempt]",
+    "tests/test_guidance_protocol8_roundtrip.py::test_every_reader_of_a_store_gives_the_incident_the_guidance_its_judge_stored[loss_weighting_mismatch-one attempt]",
+    "tests/test_guidance_protocol8_roundtrip.py::test_every_reader_of_a_store_gives_the_incident_the_guidance_its_judge_stored[non_finite-found again by a later attempt]",
+    "tests/test_guidance_protocol8_roundtrip.py::test_every_reader_of_a_store_gives_the_incident_the_guidance_its_judge_stored[non_finite-one attempt]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
