@@ -230,6 +230,38 @@ def test_experiment_outcomes_require_clean_pytest_phases_and_exact_ids(tmp_path)
         assert 'python ci/check_experiment.py "$CASES_REPORT.json"' in step
 
 
+NOTICE_STEP = "- name: THIRD-PARTY-LICENSES is what Cargo.lock gives"
+
+
+def test_the_notice_step_regenerates_the_file_from_the_lock_with_the_one_cargo_about_the_file_names():
+    """The step installs cargo-about at one exact version, the one the notice's first lines and its template name,
+    fetches the crates and generates the notice from server/Cargo.lock offline, fails on any warning of cargo-about (a
+    clarification whose file changed is only warned about, and its text left out), and fails with one line that says
+    how to generate it again when any of the three copies differs by a byte."""
+    step = job("server-rust").split(NOTICE_STEP, 1)[1].split("\n      - ", 1)[0]
+    (version,) = re.findall(r"cargo install --locked cargo-about@(\S+) --features cli\n", step)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"cargo-about is installed as {version!r}, not one exact version"
+    server = SDK.parent / "server"
+    named = f"by cargo-about {version};"
+    assert named in (server / "THIRD-PARTY-LICENSES").read_text(encoding="utf-8").split("\n\n", 1)[0]
+    assert named in (server / "about.hbs").read_text(encoding="utf-8").split("\n\n", 1)[0]
+    assert "shell: bash" in step and "working-directory: server" in step and "if: ${{ !cancelled() }}" in step
+    assert "\n          cargo fetch --locked\n" in step
+    generate = "cargo about generate --frozen -c about.toml about.hbs | tr -d '\\r'"
+    generate_in_step = generate.replace(" |", ' 2> "$RUNNER_TEMP/about.err" |', 1)
+    assert (f'\n          {generate_in_step} > "$RUNNER_TEMP/THIRD-PARTY-LICENSES" || '
+            '{ cat "$RUNNER_TEMP/about.err"; exit 1; }\n') in step
+    warned = re.findall(r'\n          if \[ -s "\$RUNNER_TEMP/about.err" \]; then\n'
+                        r'            cat "\$RUNNER_TEMP/about.err"\n'
+                        r'            echo "::error::cargo-about warned (.*)"\n'
+                        r'            exit 1\n          fi\n', step)
+    assert len(warned) == 1 and "server/about.toml" in warned[0] and "generate the file again" in warned[0], warned
+    assert "for copy in THIRD-PARTY-LICENSES ../sdk/THIRD-PARTY-LICENSES ../THIRD-PARTY-LICENSES; do" in step
+    (error,) = re.findall(r'cmp -s "\$RUNNER_TEMP/THIRD-PARTY-LICENSES" "\$copy" \|\| '
+                          r'\{ echo "::error::(.*)"; exit 1; \}', step)
+    assert f"run cargo fetch --locked && {generate} > THIRD-PARTY-LICENSES" in error, error
+
+
 def test_the_lint_step_installs_the_ruff_that_the_dev_extra_pins():
     import tomllib
 

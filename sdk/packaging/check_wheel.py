@@ -9,20 +9,25 @@
 `wheel` checks the file: its tags; every field of its file name (distribution, version, interpreter, ABI and platform
 tags) against METADATA and WHEEL, since the name is what pip and PyPI read (a build tag is refused, as the release
 builds none); its version against Cargo.toml's (in a checkout) and the `__version__` written in the wheel's own
-tensorquill/__init__.py; the MIT license file and the license expression; that it requires pyarrow alone of every
-install and that nothing in it names `tensorquill-server` as a requirement; the two console scripts; that it holds the
-package and, for a platform, the program `tensorquill-<version>.data/scripts/tensorquill-server`, executable, and for
-`any` no program. Where the program can run on this machine (its platform is this one's), it must report the protocol
-of the wheel's own judge.py and `tensorquill-server <the wheel's version>`. There, for a Linux wheel, it also reads
-the program's own GLIBC symbol versions with `objdump`, when that is on PATH (manylinux_tag.py reads them anywhere).
+tensorquill/__init__.py; its Requires-Python and extras against sdk/pyproject.toml's (in a checkout); the license
+expression and the two license files its License-File lines name, LICENSE-MIT and THIRD-PARTY-LICENSES (each equal to
+the tree's sdk/ copy, in a checkout); that it requires pyarrow alone of every install and that nothing in it names
+`tensorquill-server` as a requirement; the two console scripts; that it holds the package and, for a platform, the
+program `tensorquill-<version>.data/scripts/tensorquill-server`, executable and, by its header, built for the wheel's
+machine (ELF x86-64 or AArch64, a 64-bit Mach-O arm64), and for `any` no program. Where the program can run on this
+machine (its platform is this one's), it must report the protocol of the wheel's own judge.py and
+`tensorquill-server <the wheel's version>`. There, for a Linux wheel, it also reads the program's own GLIBC symbol
+versions with `objdump`, when that is on PATH (manylinux_tag.py reads them anywhere).
 
 `installed` checks the environment it is run in: the tag in the installed WHEEL file says which wheel pip chose, and
 the program is, or for `any` is not, in the scripts directory; one that is there must report the installed package's
 protocol and version. It is how a job with every wheel on offer shows that pip took the right one.
 
 `release` checks the folder of files the upload job is given: one wheel for each platform above and one sdist, all of
-one version, each wheel passing `wheel`, no file of a distribution named `tensorquill-server` (it is a program in the
-wheels, never a project of its own), and none over PyPI's limit of 100 MB a file. It prints each file's size.
+one version, each wheel passing `wheel` and holding the sdist's package files byte for byte (the platform wheels are
+built from that sdist in other jobs; this is the one place every file is), no file of a distribution named
+`tensorquill-server` (it is a program in the wheels, never a project of its own), and none over PyPI's limit of 100 MB
+a file. It prints each file's size.
 """
 
 import os
@@ -31,13 +36,14 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
 
 DISTRIBUTION = "tensorquill"
 PROGRAM = "tensorquill-server"
-LICENSES = {"LICENSE-MIT"}
+LICENSES = {"LICENSE-MIT", "THIRD-PARTY-LICENSES"}
 SCRIPTS = {"tensorquill = tensorquill.evidence:main", "tensorquill-mcp = tensorquill.mcp_server:main"}
 MAX_BYTES = 100 * 1000 * 1000
 # The tags each platform's wheel may carry. `manylinux2014` is the older name of `manylinux_2_17`
@@ -54,6 +60,8 @@ MAC = re.compile(r"py3-none-macosx_1[1-9]_\d+_arm64")
 WHEEL_NAME = re.compile(r"(?P<name>[^-]+)-(?P<version>[^-]+)(?:-(?P<build>\d[^-]*))?"
                         r"-(?P<python>[^-]+)-(?P<abi>[^-]+)-(?P<platform>[^-]+)\.whl")
 GLIBC_FLOOR = (2, 17)
+MACHINES = {"manylinux_2_17_x86_64": "ELF x86-64", "manylinux_2_17_aarch64": "ELF AArch64",
+            "macosx_arm64": "Mach-O arm64"}
 
 
 def fail(message: str) -> None:
@@ -114,6 +122,31 @@ def crate_version():
         return None
     package = path.read_text().split("[package]", 1)[1].split("\n[", 1)[0]
     return re.search(r'^version\s*=\s*"([^"]+)"', package, flags=re.M).group(1)
+
+
+def project_metadata():
+    """sdk/pyproject.toml's requires-python and the names of its extras, or None outside a checkout."""
+    path = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    if not path.is_file():
+        return None
+    import tomllib
+
+    project = tomllib.loads(path.read_text(encoding="utf-8"))["project"]
+    return project["requires-python"], sorted(project["optional-dependencies"])
+
+
+def machine_problem(head: bytes, platform: str):
+    """Why the program whose first bytes are `head` is not built for `platform`'s machine, or None: an ELF file says
+    its machine at offset 18, a 64-bit Mach-O file its CPU type at offset 4."""
+    if head[:6] == b"\x7fELF\x02\x01" and len(head) >= 20:
+        machine = int.from_bytes(head[18:20], "little")
+        found = {62: "ELF x86-64", 183: "ELF AArch64"}.get(machine, f"ELF machine {machine}")
+    elif head[:4] == (0xFEEDFACF).to_bytes(4, "little") and len(head) >= 8:
+        cpu = int.from_bytes(head[4:8], "little")
+        found = {0x0100000C: "Mach-O arm64", 0x01000007: "Mach-O x86-64"}.get(cpu, f"Mach-O CPU type {cpu:#x}")
+    else:
+        found = "neither a 64-bit little-endian ELF nor a 64-bit Mach-O file"
+    return None if found == MACHINES[platform] else f"the program is {found}, not {MACHINES[platform]}"
 
 
 def newest_glibc(program: Path):
@@ -192,6 +225,11 @@ def check_wheel(path: Path, platform: str) -> None:
         written = package_text(wheel, "__init__.py", r'^__version__ = "([^"]+)"$', path.name)
         if written != version:
             fail(f"{path.name}: tensorquill/__init__.py says __version__ {written}, METADATA Version {version}")
+        project = project_metadata()
+        if project is not None and get("Requires-Python") != [project[0]]:
+            fail(f"{path.name}: Requires-Python is {get('Requires-Python')}, not pyproject.toml's {project[0]!r}")
+        if project is not None and sorted(get("Provides-Extra")) != project[1]:
+            fail(f"{path.name}: extras {sorted(get('Provides-Extra'))} are not pyproject.toml's {project[1]}")
         if get("License-Expression") != ["MIT"]:
             fail(f"{path.name}: License-Expression is {get('License-Expression')}")
         if set(get("License-File")) != LICENSES:
@@ -204,6 +242,9 @@ def check_wheel(path: Path, platform: str) -> None:
         for license_name in LICENSES:
             if f"{dist_info}/licenses/{license_name}" not in names:
                 fail(f"{path.name}: {license_name} is not in the wheel")
+            tree = Path(__file__).resolve().parents[1] / license_name
+            if tree.is_file() and wheel.read(f"{dist_info}/licenses/{license_name}") != tree.read_bytes():
+                fail(f"{path.name}: {license_name} differs from the tree's sdk/{license_name}")
         required = get("Requires-Dist")
         server = [r for r in required if re.match(r"tensorquill[-_.]server\b", r, flags=re.I)]
         if server:
@@ -231,6 +272,9 @@ def check_wheel(path: Path, platform: str) -> None:
             fail(f"{path.name}: expected the program {script} and nothing else outside the package, found {outside}")
         if wheel.getinfo(script).external_attr >> 16 & 0o111 == 0:
             fail(f"{path.name}: {script} is not marked executable")
+        problem = machine_problem(wheel.read(script)[:64], platform)
+        if problem is not None:
+            fail(f"{path.name}: {problem}")
         protocol = package_text(wheel, "judge.py", r"^PROTOCOL = (\d+)$", path.name)
         with tempfile.TemporaryDirectory() as scratch:
             program = Path(wheel.extract(script, path=scratch))
@@ -294,7 +338,29 @@ def check_release(folder: Path) -> None:
         check_wheel(taken[0], platform)
     if len(wheels) != len(PLATFORMS):
         fail(f"{folder}: expected {len(PLATFORMS)} wheels, found {[p.name for p in wheels]}")
+    same_package(wheels, sdists[0])
     print(f"{folder}: the release set of {DISTRIBUTION} {version} is ok")
+
+
+def package_files(wheel: Path) -> dict:
+    """The files of the package in `wheel`: their paths under tensorquill/ and their bytes."""
+    with zipfile.ZipFile(wheel) as z:
+        return {n: z.read(n) for n in z.namelist() if n.startswith("tensorquill/") and not n.endswith("/")}
+
+
+def same_package(wheels: list, sdist: Path) -> None:
+    """Every wheel of the set holds the same package files, byte for byte, as the sdist's src/tensorquill: the
+    platform wheels are built from that sdist in other jobs, and this job is the one that has every file."""
+    with tarfile.open(sdist) as t:
+        source = {m.name.split("/", 1)[1][len("src/"):]: t.extractfile(m).read() for m in t.getmembers()
+                  if m.isfile() and m.name.split("/", 1)[-1].startswith("src/tensorquill/")}
+    for wheel in wheels:
+        held = package_files(wheel)
+        missing, extra = sorted(set(source) - set(held)), sorted(set(held) - set(source))
+        changed = sorted(n for n in set(source) & set(held) if source[n] != held[n])
+        if missing or extra or changed:
+            fail(f"{wheel.name}: its package is not the sdist's: missing {missing}, not in the sdist {extra}, "
+                 f"other bytes {changed}")
 
 
 if __name__ == "__main__":

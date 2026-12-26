@@ -1,0 +1,204 @@
+# cargo-about's settings for THIRD-PARTY-LICENSES, the notice of every crate compiled into tensorquill-server (the
+# command that generates it is in the file's head). `accepted` is the one list of licences a crate may be under: a
+# crate whose licence expression none of them satisfies stops the generation. The targets are the three the platform
+# wheels carry the program for and x86_64-apple-darwin, where the sdist may build it; test-only edges are left out and
+# build edges (build scripts and what they use) kept.
+accepted = ["MIT", "Apache-2.0", "Unicode-3.0", "ISC", "BSD-3-Clause", "BSD-2-Clause", "Zlib"]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = false
+# chrono keeps its MIT and Apache-2.0 texts in one file, which cargo-about's own workaround splits.
+workarounds = ["chrono"]
+
+# Where cargo-about would print a licence's bare template (with <year> and <owner> in place of the copyright line), or
+# leave out a NOTICE file that Apache-2.0 requires to be passed on, the crate's own files are named here. Each
+# expression is the crate's Cargo.toml `license` (object_store's "MIT/Apache-2.0" is taken under Apache-2.0, the
+# licence whose text and NOTICE it ships). A file is named with its SHA-256: when a new version of the crate changes
+# it, cargo-about warns and CI's notice step fails, and the entry is to be read and written again.
+
+[arrow.clarify]
+license = "Apache-2.0"
+[[arrow.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-arith.clarify]
+license = "Apache-2.0"
+[[arrow-arith.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-arith.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-array.clarify]
+license = "Apache-2.0 AND MIT"
+[[arrow-array.clarify.files]]
+path = "LICENSE.txt"
+license = "Apache-2.0"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-array.clarify.files]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "a01a418b6ffb1de8f4c3814e386b35e1a93a14529b68f17d286550f355b298e1"
+[[arrow-array.clarify.files]]
+path = "NOTICE.txt"
+license = "Apache-2.0"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-buffer.clarify]
+license = "Apache-2.0"
+[[arrow-buffer.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-buffer.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-cast.clarify]
+license = "Apache-2.0"
+[[arrow-cast.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-cast.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-cmp.clarify]
+license = "Apache-2.0"
+[[arrow-cmp.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-cmp.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-data.clarify]
+license = "Apache-2.0"
+[[arrow-data.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-data.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-flight.clarify]
+license = "Apache-2.0"
+[[arrow-flight.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-flight.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-ipc.clarify]
+license = "Apache-2.0"
+[[arrow-ipc.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-ipc.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-ord.clarify]
+license = "Apache-2.0"
+[[arrow-ord.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-ord.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-row.clarify]
+license = "Apache-2.0"
+[[arrow-row.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-row.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-schema.clarify]
+license = "Apache-2.0"
+[[arrow-schema.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-schema.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-select.clarify]
+license = "Apache-2.0"
+[[arrow-select.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-select.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[arrow-string.clarify]
+license = "Apache-2.0"
+[[arrow-string.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[arrow-string.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[parquet.clarify]
+license = "Apache-2.0"
+[[parquet.clarify.files]]
+path = "LICENSE.txt"
+checksum = "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72"
+[[parquet.clarify.files]]
+path = "NOTICE.txt"
+checksum = "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+
+[object_store.clarify]
+license = "Apache-2.0"
+[[object_store.clarify.files]]
+path = "LICENSE.txt"
+checksum = "240b8a39fdfd2bd3b3539c02e34466334884fc84b056b57f06e9da35323ecd97"
+[[object_store.clarify.files]]
+path = "NOTICE.txt"
+checksum = "db0ba6e84734d37277ceae9dcca1ffbbb2f8e80e9c1db34e3788100792458c63"
+
+# aws-lc-sys's LICENSE holds the copyright lines of all the code it compiles, with the full texts: it is printed once,
+# under Apache-2.0, and its ISC and BSD-3-Clause sections and fiat's own MIT file stand for those licences.
+[aws-lc-sys.clarify]
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+checksum = "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e"
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "ISC"
+start = "ISC License\n-----------\n"
+end = "PERFORMANCE OF THIS SOFTWARE."
+checksum = "44dec10b6577f5726bd40eebd9aec6ce18e09c58df7d233dc493f32a98f73f3a"
+[[aws-lc-sys.clarify.files]]
+path = "aws-lc/third_party/fiat/LICENSE"
+license = "MIT"
+checksum = "43e358d7b6eb109d0f51f7b3a090fd82607965767c25fadee39e922475de2061"
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "BSD-3-Clause"
+start = "BSD 3-Clause License\n--------------------\n"
+end = "EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
+checksum = "636ab24d0ebae802ea87599d6ea0aa9466fff495c5be10be483860abba2f98c7"
+
+[aws-lc-rs.clarify]
+license = "ISC AND (Apache-2.0 OR ISC)"
+[[aws-lc-rs.clarify.files]]
+path = "LICENSE"
+checksum = "b50b376e7d24a0598488b730c3034ffcd0b58dd36c0913a24b9903a3cfd04bf7"
+
+[libm.clarify]
+license = "MIT"
+[[libm.clarify.files]]
+path = "LICENSE.txt"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"

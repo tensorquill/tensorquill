@@ -21,7 +21,8 @@ ROOT = SDK.parent
 SERVER = ROOT / "server"
 
 LICENSE_EXPRESSION = "MIT"
-LICENSE_FILES = ["LICENSE-MIT"]
+NOTICE = "THIRD-PARTY-LICENSES"
+LICENSE_FILES = ["LICENSE-MIT", NOTICE]
 MIT_COPYRIGHT = "Copyright (c) 2026 TensorQuill contributors"
 
 needs_server = pytest.mark.skipif(not (SERVER / "Cargo.toml").exists(), reason="server/ not in this checkout")
@@ -54,7 +55,7 @@ def test_license_file_exists_and_is_not_empty(where, name):
 def test_the_mit_license_is_the_only_project_license():
     for folder in (ROOT, SDK, SERVER):
         if folder.exists():
-            assert sorted(p.name for p in folder.glob("LICENSE-*")) == LICENSE_FILES
+            assert sorted(p.name for p in folder.glob("LICENSE-*")) == ["LICENSE-MIT"]
 
 
 def test_mit_text_uses_the_project_copyright_line():
@@ -113,14 +114,130 @@ def test_sdist_is_kept_to_the_package_and_the_crate():
     manifest, its lock (the hook builds with --locked), its source, the page's files it compiles in and the toolchain
     pin. Not the tests or examples of either, which would not run from it."""
     sdist = _toml(SDK / "pyproject.toml")["tool"]["hatch"]["build"]["targets"]["sdist"]
-    assert sdist["only-include"] == ["src/tensorquill", "hatch_build.py", "README.md", "LICENSE-MIT"]
+    assert sdist["only-include"] == ["src/tensorquill", "hatch_build.py", "README.md", "LICENSE-MIT", NOTICE]
     assert sdist["force-include"] == {
         "../server/Cargo.toml": "server/Cargo.toml", "../server/Cargo.lock": "server/Cargo.lock",
         "../server/src": "server/src", "../server/ui": "server/ui",
-        "../server/LICENSE-MIT": "server/LICENSE-MIT", "../rust-toolchain.toml": "rust-toolchain.toml"}
+        "../server/LICENSE-MIT": "server/LICENSE-MIT", f"../server/{NOTICE}": f"server/{NOTICE}",
+        "../rust-toolchain.toml": "rust-toolchain.toml"}
     for source in sdist["force-include"]:
         assert (SDK / source).exists(), source
     assert not (SDK / "MANIFEST.in").exists(), "hatchling does not read MANIFEST.in"
+
+
+@needs_server
+def _notice() -> str:
+    return (SERVER / NOTICE).read_text(encoding="utf-8")
+
+
+CRATE_LINE = r"^  (\S+) (\S+) (?:registry\+https://github\.com/rust-lang/crates\.io-index|this repository)$"
+
+
+@needs_server
+def test_the_notice_names_only_crates_of_the_lock_at_their_locked_versions():
+    """Each crate the notice lists is a package of server/Cargo.lock at the version it names, so a lock moved on without
+    the notice generated again fails here as well as in CI's step, which compares the whole file. That step alone
+    can say every compiled crate is listed: which ones are compiled on the four targets is cargo's to say."""
+    locked = {(p["name"], p["version"]) for p in _toml(SERVER / "Cargo.lock")["package"]}
+    listed = set(re.findall(CRATE_LINE, _notice(), flags=re.M))
+    assert listed, "the notice lists no crate"
+    assert not listed - locked, f"the notice lists crates the lock does not hold: {sorted(listed - locked)}"
+
+
+@needs_server
+def test_the_notices_counts_are_its_lists():
+    """The overview's count of each licence is the number of crate lines under that licence's texts: a line taken out
+    by hand changes one and not the other."""
+    text = _notice()
+    counts = {m.group(1): int(m.group(2)) for m in re.finditer(r"^  ([\w.-]+) \(.+\): (\d+)$", text, flags=re.M)}
+    sections = re.split(r"^=+\n([\w.-]+): .+\n=+$", text, flags=re.M)[1:]
+    under = {licence: len(re.findall(CRATE_LINE, body, flags=re.M))
+             for licence, body in zip(sections[::2], sections[1::2])}
+    assert counts and counts == under, (counts, under)
+    assert "\r" not in text and text.endswith("\n")
+
+
+def _texts(text: str) -> list[tuple[str, list[str]]]:
+    """Each text of the notice, with the names of the crates listed above it."""
+    texts = []
+    for block in re.split(r"^-{80}\nUsed by:\n", text, flags=re.M)[1:]:
+        lines = block.split("\n")
+        crates = []
+        while lines and re.match(CRATE_LINE, lines[0]):
+            crates.append(lines.pop(0).split()[0])
+        texts.append((re.split(r"^={80}$", "\n".join(lines), flags=re.M)[0].strip(), crates))
+    return texts
+
+
+@needs_server
+def test_every_text_of_the_notice_is_there_and_none_is_a_bare_template():
+    """Every list of crates is followed by its text. Where cargo-about finds no file of a crate that it reads as one of
+    the crate's licences, it prints the licence's template, with <year> and <owner> where the copyright line goes, and
+    says nothing: server/about.toml names the crate's own file instead."""
+    text = _notice()
+    for template in ("<year>", "<owner>", "<copyright holders>"):
+        assert template not in text, f"the notice holds the template text {template}"
+    texts = _texts(text)
+    assert len(texts) > 100 and all(crates for _, crates in texts)
+    assert all(body for body, _ in texts), [crates for body, crates in texts if not body]
+
+
+@needs_server
+def test_the_notice_carries_the_copyright_lines_of_the_aws_lc_code_compiled_in():
+    """aws-lc-sys compiles code of BoringSSL, OpenSSL, SSLeay and jitterentropy into the program; its LICENSE names
+    their holders, which no licence template does."""
+    lines = set(_notice().splitlines())
+    for line in ("Copyright (c) 2014-2024 Google Inc.",
+                 "Copyright (c) 1998-2011 The OpenSSL Project. All rights reserved.",
+                 "Copyright (c) 1995-1998 Eric Young (eay@cryptsoft.com). All rights reserved.",
+                 "Copyright (C) 2017 - 2025, Stephan Mueller <smueller@chronox.de>."):
+        assert line in lines, line
+
+
+@needs_server
+def test_the_notice_carries_the_notice_files_of_the_apache_arrow_crates():
+    """Apache-2.0 asks that a NOTICE file shipped with the work be passed on. Every arrow crate and parquet ships Apache
+    Arrow's, and object_store its own; each is printed once, under the crates that ship it."""
+    text = _notice()
+    assert "The Apache Software Foundation" in text
+    texts = _texts(text)
+    listed = {name for name, _ in re.findall(CRATE_LINE, text, flags=re.M)}
+    arrow = {name for name in listed if name == "parquet" or name == "arrow" or name.startswith("arrow-")}
+    (crates,) = [crates for body, crates in texts if body.startswith("Apache Arrow\nCopyright ")]
+    assert len(arrow) > 10 and sorted(crates) == sorted(arrow), (sorted(crates), sorted(arrow))
+    (crates,) = [crates for body, crates in texts if body.startswith("Apache Arrow Object Store\nCopyright ")]
+    assert crates == ["object_store"]
+
+
+@needs_server
+def test_the_notice_ends_with_the_licences_of_the_font_and_the_chart_library_of_the_page():
+    """The page compiled into the program carries two works that are not crates, which cargo-about does not list: the
+    Recursive font, under the SIL Open Font License 1.1, and uPlot, under MIT. The notice's last section, fixed text of
+    the template, names each with its licence, uPlot at the version its file's first line gives, and holds each
+    licence file whole."""
+    rule = "=" * 80
+    _, found, section = _notice().partition(f"\n{rule}\nThe program's page: two works that are not crates\n{rule}\n")
+    assert found and "\nUsed by:\n" not in section, "the notice has no last section for the page's two works"
+    ui = SERVER / "ui"
+    first = (ui / "vendor" / "uPlot.iife.min.js").read_text(encoding="utf-8").split("\n", 1)[0]
+    (version,) = re.findall(r"^/\*! https://github\.com/leeoniya/uPlot \(v(\d+\.\d+\.\d+)\) \*/$", first)
+    assert re.search(rf"^uPlot {re.escape(version)} \(MIT: MIT License\), ", section, flags=re.M), version
+    assert re.search(r"^Recursive \(OFL-1\.1: SIL Open Font License 1\.1\), ", section, flags=re.M)
+    for licence in (ui / "fonts" / "OFL.txt", ui / "vendor" / "LICENSE"):
+        assert licence.read_text(encoding="utf-8") in section, f"the notice does not hold {licence} whole"
+
+
+@needs_server
+def test_the_licences_the_notice_accepts_are_listed_once_in_the_server_folder():
+    """server/about.toml is the one list of licences a crate compiled into the program may be under; cargo-about stops
+    at a crate under none of them."""
+    about = _toml(SERVER / "about.toml")
+    used = re.findall(r"^  ([\w.-]+) \(.+\): \d+$", _notice(), flags=re.M)
+    assert used and set(used) <= set(about["accepted"]), (used, about["accepted"])
+    assert len(set(about["accepted"])) == len(about["accepted"])
+    assert about["targets"] == ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin",
+                                "x86_64-apple-darwin"]
+    assert about["ignore-dev-dependencies"] is True and about["ignore-build-dependencies"] is False
 
 
 @needs_server

@@ -878,6 +878,26 @@ jobs:
         # cargo finds that file in the parent folder and rustfmt finds server/rustfmt.toml beside the code.
         if: ${{ !cancelled() }}
         run: cargo fmt --manifest-path ../server/Cargo.toml --check
+      - name: THIRD-PARTY-LICENSES is what Cargo.lock gives
+        # cargo-about reads the licence of every crate compiled into the program on the targets server/about.toml names
+        # and refuses a crate under none of the licences accepted there. The crates are fetched first so that it reads
+        # them offline (--frozen), as a run on a workstation does. Any warning fails the step: a clarification whose
+        # file has changed is only warned about, and the text it named is then left out.
+        shell: bash
+        if: ${{ !cancelled() }}
+        working-directory: server
+        run: |
+          cargo install --locked cargo-about@0.9.3 --features cli
+          cargo fetch --locked
+          cargo about generate --frozen -c about.toml about.hbs 2> "$RUNNER_TEMP/about.err" | tr -d '\r' > "$RUNNER_TEMP/THIRD-PARTY-LICENSES" || { cat "$RUNNER_TEMP/about.err"; exit 1; }
+          if [ -s "$RUNNER_TEMP/about.err" ]; then
+            cat "$RUNNER_TEMP/about.err"
+            echo "::error::cargo-about warned (above), so THIRD-PARTY-LICENSES may lack a licence or NOTICE text: where a file named in server/about.toml has changed, read the crate's files again, correct its entry and checksum, and generate the file again"
+            exit 1
+          fi
+          for copy in THIRD-PARTY-LICENSES ../sdk/THIRD-PARTY-LICENSES ../THIRD-PARTY-LICENSES; do
+            cmp -s "$RUNNER_TEMP/THIRD-PARTY-LICENSES" "$copy" || { echo "::error::$copy is not what server/Cargo.lock gives: in server/, run cargo fetch --locked && cargo about generate --frozen -c about.toml about.hbs | tr -d '\r' > THIRD-PARTY-LICENSES and copy it to sdk/ and to the root"; exit 1; }
+          done
 
   server:
     name: Ingest server and end-to-end streaming, shard ${{ matrix.shard }} of 4

@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -38,7 +39,7 @@ SDK = ROOT / "sdk"
 CHECK_ARCHIVES = SDK / "packaging" / "check_archives.py"
 CHECK_WHEEL = SDK / "packaging" / "check_wheel.py"
 DRIVER = ROOT / "server" / "examples" / "simulated_ranks.sh"
-LICENSES = {"LICENSE-MIT": (SDK / "LICENSE-MIT").read_bytes()}
+LICENSES = {name: (SDK / name).read_bytes() for name in ("LICENSE-MIT", "THIRD-PARTY-LICENSES")}
 
 
 def _load(name: str, path: Path):
@@ -52,7 +53,7 @@ def _load(name: str, path: Path):
 
 SDK_METADATA = (
     "Metadata-Version: 2.4\nName: tensorquill\nVersion: 0.0.1\nLicense-Expression: MIT\n"
-    "License-File: LICENSE-MIT\nRequires-Dist: pyarrow>=17\n"
+    "License-File: LICENSE-MIT\nLicense-File: THIRD-PARTY-LICENSES\nRequires-Dist: pyarrow>=17\n"
     "Provides-Extra: torch\nRequires-Dist: torch>=2.6; extra == \"torch\"\n\nThe description.\n"
 )
 SDIST_CRATE = ("hatch_build.py", "rust-toolchain.toml", "server/Cargo.toml", "server/Cargo.lock", "server/src/main.rs",
@@ -70,29 +71,50 @@ PACKAGE_FILES = ("tensorquill/integrations/__init__.py", "tensorquill/integratio
                  "tensorquill/readers/torchdata.py")
 
 
+def files_under(folder: Path) -> list[str]:
+    """Every file under `folder` but bytecode and Finder's .DS_Store, which the build leaves out."""
+    return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()
+                  and "__pycache__" not in path.parts and path.name != ".DS_Store"
+                  and path.suffix not in (".pyc", ".pyo"))
+
+
+# Every file of the package, and of the crate folders the sdist carries, as the source tree holds them.
+PACKAGE = tuple(f"tensorquill/{name}" for name in files_under(SDK / "src" / "tensorquill"))
+CRATE = tuple(f"{folder}/{name}" for folder in ("server/src", "server/ui") for name in files_under(ROOT / folder))
+
+
 def sdk_archives(folder: Path, metadata: list[str] | None = None, text: str = SDK_METADATA,
-                 sdist_files: tuple[str, ...] = SDIST_CRATE, left_out: tuple[str, str] = ("", "")) -> Path:
-    """A wheel and an sdist shaped as `python -m build` writes them; `metadata` lists the paths
-    the wheel holds the metadata record at (default: the one right place); `left_out` names an archive ("wheel" or
-    "sdist") and one of PACKAGE_FILES it lacks."""
+                 sdist_files: tuple[str, ...] = SDIST_CRATE, left_out: tuple[str, str] = ("", ""),
+                 added: tuple[str, str] = ("", ""), licenses: dict | None = None) -> Path:
+    """A wheel and an sdist shaped as `python -m build` writes them, each with every file of the package (and the
+    sdist with the crate); `metadata` lists the paths the wheel holds the metadata record at (default: the one right
+    place); `left_out` names an archive ("wheel" or "sdist") and one file of PACKAGE it lacks; `added` an archive
+    and a path inside it that the source tree does not hold; `licenses` maps "wheel", "sdist" or "sdist-server" (the
+    crate's folder in the sdist) to the license files held there (default: the tree's two)."""
     folder.mkdir(parents=True)
     with zipfile.ZipFile(folder / "tensorquill-0.0.1-py3-none-any.whl", "w") as wheel:
-        wheel.writestr("tensorquill/__init__.py", "")
-        for name in PACKAGE_FILES:
+        for name in PACKAGE:
             if left_out != ("wheel", name):
                 wheel.writestr(name, "")
+        if added[0] == "wheel":
+            wheel.writestr(added[1], "")
         for path in [f"{SDK_INFO}/METADATA"] if metadata is None else metadata:
             wheel.writestr(path, text)
         wheel.writestr(f"{SDK_INFO}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         wheel.writestr(f"{SDK_INFO}/entry_points.txt", "[console_scripts]\ntensorquill = tensorquill.evidence:main\n"
                                                        "tensorquill-mcp = tensorquill.mcp_server:main\n")
-        for name, data in LICENSES.items():
+        for name, data in {"wheel": LICENSES, **(licenses or {})}["wheel"].items():
             wheel.writestr(f"{SDK_INFO}/licenses/{name}", data)
         wheel.writestr(f"{SDK_INFO}/RECORD", "")
     with tarfile.open(folder / "tensorquill-0.0.1.tar.gz", "w:gz") as sdist:
-        files = {**LICENSES, "README.md": b"readme", "pyproject.toml": b"[project]", "PKG-INFO": SDK_METADATA.encode(),
-                 "src/tensorquill/__init__.py": b"", **{name: b"x" for name in sdist_files},
-                 **{f"src/{name}": b"" for name in PACKAGE_FILES if left_out != ("sdist", name)}}
+        licenses = {"wheel": LICENSES, "sdist": LICENSES, "sdist-server": LICENSES, **(licenses or {})}
+        files = {**licenses["sdist"], "README.md": b"readme", "pyproject.toml": b"[project]",
+                 "PKG-INFO": SDK_METADATA.encode(), ".gitignore": b"",
+                 **{f"server/{name}": data for name, data in licenses["sdist-server"].items()},
+                 **{name: b"" for name in CRATE if name not in SDIST_CRATE}, **{name: b"x" for name in sdist_files},
+                 **{f"src/{name}": b"" for name in PACKAGE if left_out != ("sdist", name)}}
+        if added[0] == "sdist":
+            files[added[1]] = b""
         for name, data in files.items():
             info = tarfile.TarInfo(f"tensorquill-0.0.1/{name}")
             info.size = len(data)
@@ -141,11 +163,91 @@ def test_an_sdist_with_build_output_or_tests_fails(tmp_path, extra):
     assert result.returncode == 1 and f"sdist: ships tensorquill-0.0.1/{extra}" in result.stdout, result.stdout
 
 
+
+@pytest.mark.parametrize("archive", ["wheel", "sdist"])
+def test_an_archive_without_a_module_of_the_package_outside_its_folders_fails(tmp_path, archive):
+    """A module that is neither an integration nor a reader, left out of one archive, fails the check by name."""
+    missing = "tensorquill/evidence_guidance.py"
+    assert missing in PACKAGE and missing not in PACKAGE_FILES
+    result = check_archives(sdk_archives(tmp_path / "dist", left_out=(archive, missing)))
+    where = missing if archive == "wheel" else f"src/{missing}"
+    assert result.returncode == 1 and result.stdout.count("FAIL: ") == 1, result.stdout
+    assert f"FAIL: {archive}: {where} missing" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("archive,extra", [
+    ("wheel", "tensorquill/draft.md"),
+    ("sdist", "src/tensorquill/draft.md"),
+    ("sdist", "CHANGELOG.md"),
+    ("sdist", "notes/draft.md"),
+    ("sdist", "server/ui/draft.md"),
+    ("sdist", "server/src/draft.rs"),
+])
+def test_an_archive_with_a_file_the_source_tree_does_not_hold_fails(tmp_path, archive, extra):
+    """Each archive holds the source tree's files and nothing else: a file the tree does not hold (a note, a local
+    changelog, build output) fails the check by name."""
+    result = check_archives(sdk_archives(tmp_path / "dist", added=(archive, extra)))
+    assert result.returncode == 1 and result.stdout.count("FAIL: ") == 1, result.stdout
+    assert f"FAIL: {archive}: ships {extra}, which is no file of the source tree" in result.stdout, result.stdout
+
+def script_function(path: Path, name: str):
+    """One function of a packaging script, read without running the script."""
+    node = next(n for n in ast.parse(path.read_text(encoding="utf-8")).body
+                if isinstance(n, ast.FunctionDef) and n.name == name)
+    namespace = {"subprocess": subprocess, "Path": Path}
+    exec(compile(ast.Module([node], []), str(path), "exec"), namespace)
+    return namespace[name]
+
+
+@pytest.mark.parametrize("git", [True, False], ids=["git-checkout", "no-checkout"])
+@pytest.mark.parametrize("script", [CHECK_ARCHIVES, SDK / "packaging" / "installed_layouts.py"],
+                         ids=["check_archives", "installed_layouts"])
+def test_the_source_trees_files_are_what_git_tracks_or_outside_a_checkout_every_file_but_bytecode(tmp_path, script,
+                                                                                                 git):
+    """In a checkout the tree's files are those git tracks, so a file left in the folder untracked is no file of the
+    tree; outside one (an unpacked sdist, a copy) they are every file there but bytecode and .DS_Store."""
+    folder = tmp_path / "tree" / "src"
+    for name in ("a.py", "sub/b.py", "notes.md", "__pycache__/a.cpython-311.pyc", "sub/c.pyc", ".DS_Store"):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(b"")
+    if git:
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["git", "init", "-q", str(tmp_path / "tree")], check=True, env=env, timeout=60)
+        subprocess.run(["git", "-C", str(tmp_path / "tree"), "add", "src/a.py", "src/sub/b.py"], check=True, env=env,
+                       timeout=60)
+    expected = {"a.py", "sub/b.py"} if git else {"a.py", "sub/b.py", "notes.md"}
+    assert script_function(script, "tree_files")(folder) == expected
+
+
+NOTICE = "THIRD-PARTY-LICENSES"
+ANOTHER_NOTICE = {**LICENSES, NOTICE: LICENSES[NOTICE].replace(b"MIT", b"MlT", 1)}
+WITHOUT_NOTICE = {"LICENSE-MIT": LICENSES["LICENSE-MIT"]}
+
+
+@pytest.mark.parametrize("licenses,message", [
+    ({"wheel": WITHOUT_NOTICE}, f"wheel: {NOTICE} missing"),
+    ({"sdist": WITHOUT_NOTICE}, f"sdist: {NOTICE} missing"),
+    ({"sdist-server": WITHOUT_NOTICE}, f"sdist: server/{NOTICE} missing"),
+    ({"wheel": ANOTHER_NOTICE, "sdist": ANOTHER_NOTICE}, f"wheel: {NOTICE} differs from the tree's sdk/{NOTICE}"),
+    ({"sdist": ANOTHER_NOTICE}, f"{NOTICE} differs between the wheel and the sdist"),
+    ({"sdist-server": ANOTHER_NOTICE}, f"sdist: server/{NOTICE} differs from the tree's server/{NOTICE}"),
+], ids=["wheel-without", "sdist-without", "sdist-crate-without", "both-another", "sdist-another",
+        "sdist-crate-another"])
+def test_an_archive_without_the_notice_or_with_another_copy_of_it_fails(tmp_path, licenses, message):
+    """THIRD-PARTY-LICENSES, the licences of the crates compiled into the program, is at the top of both archives
+    and in the sdist's crate folder, each byte for byte the tree's."""
+    result = check_archives(sdk_archives(tmp_path / "dist", licenses=licenses))
+    assert result.returncode == 1 and f"FAIL: {message}\n" in result.stdout, result.stdout
+
+
 # --- RS18 and the one distribution: a built wheel, and the set the upload job is given ---------------------------
 
 check_wheel_module = _load("lane_u8_check_wheel", CHECK_WHEEL)
 VERSION = check_wheel_module.crate_version()
 MANYLINUX = "manylinux2014_x86_64.manylinux_2_17_x86_64"  # auditwheel's compressed tag set
+PROJECT = tomllib.loads((SDK / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+PYTHON_FLOOR = PROJECT["requires-python"]
+EXTRAS = tuple(sorted(PROJECT["optional-dependencies"]))
 
 
 def program_text(protocol: str = "8", version: str = VERSION) -> bytes:
@@ -154,26 +256,40 @@ def program_text(protocol: str = "8", version: str = VERSION) -> bytes:
             f'if [ "$1" = --version ]; then echo "tensorquill-server {version}"; exit 0; fi\nexit 2\n').encode()
 
 
+def stand_in_package(version: str) -> dict:
+    """The two package files the stand-in wheels hold, as the release set's sdist holds them too."""
+    return {"tensorquill/__init__.py": f'"""TensorQuill."""\n__version__ = "{version}"\n'.encode(),
+            "tensorquill/judge.py": b"PROTOCOL = 8\n"}
+
+
 def tensorquill_wheel(folder: Path, file_name: str | None = None, *, platform: str = "any", name: str = "tensorquill",
                       version: str = VERSION, dist_info: str | None = None, tags: list[str] | None = None,
                       records: tuple[str, ...] = ("METADATA", "WHEEL"), program: bool | None = None,
                       written: str | None = None, requires: tuple[str, ...] = ("pyarrow>=17",),
-                      program_bytes: bytes | None = None, metadata_lines: tuple[str, ...] = ()) -> Path:
+                      program_bytes: bytes | None = None, metadata_lines: tuple[str, ...] = (),
+                      python_floor: str | None = PYTHON_FLOOR, extras: tuple[str, ...] = EXTRAS,
+                      package_extra: dict | None = None, licenses: dict | None = None,
+                      license_files: tuple[str, ...] = tuple(LICENSES)) -> Path:
     """A tensorquill wheel as hatchling and the hook write it (auditwheel's name for a Linux one), with one field
     changeable: `program` puts the program in (default: for a platform wheel only), `written` is the
-    `__version__` in the package's __init__.py (default: the wheel's version)."""
+    `__version__` in the package's __init__.py (default: the wheel's version), `package_extra` adds files to the
+    package, `licenses` replaces the license files (default: the tree's two) and `license_files` the METADATA lines
+    that name them."""
     folder.mkdir(parents=True, exist_ok=True)
     dist_info = dist_info or f"tensorquill-{version}.dist-info"
     tags = tags or [f"py3-none-{p}" for p in platform.split(".")]
     path = folder / (file_name or f"tensorquill-{version}-py3-none-{platform}.whl")
     with zipfile.ZipFile(path, "w") as wheel:
-        wheel.writestr("tensorquill/__init__.py", f'"""TensorQuill."""\n__version__ = "{written or version}"\n')
-        wheel.writestr("tensorquill/judge.py", "PROTOCOL = 8\n")
+        for member, data in {**stand_in_package(written or version), **(package_extra or {})}.items():
+            wheel.writestr(member, data)
         for record in records:
             if record == "METADATA":
                 wheel.writestr(f"{dist_info}/METADATA", f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n"
                                                         "License-Expression: MIT\n"
-                                                        "License-File: LICENSE-MIT\n"
+                                                        + "".join(f"License-File: {n}\n" for n in license_files)
+                                                        + ("" if python_floor is None
+                                                           else f"Requires-Python: {python_floor}\n")
+                                                        + "".join(f"Provides-Extra: {e}\n" for e in extras)
                                                         + "".join(f"{line}\n" for line in metadata_lines)
                                                         + "".join(f"Requires-Dist: {r}\n" for r in requires) + "\n")
             else:
@@ -181,7 +297,7 @@ def tensorquill_wheel(folder: Path, file_name: str | None = None, *, platform: s
                                                      + "".join(f"Tag: {t}\n" for t in tags))
         wheel.writestr(f"{dist_info}/entry_points.txt", "[console_scripts]\ntensorquill = tensorquill.evidence:main\n"
                                                          "tensorquill-mcp = tensorquill.mcp_server:main\n")
-        for license_name, data in LICENSES.items():
+        for license_name, data in (LICENSES if licenses is None else licenses).items():
             wheel.writestr(f"{dist_info}/licenses/{license_name}", data)
         if program if program is not None else platform != "any":
             info = zipfile.ZipInfo(f"{dist_info[: -len('.dist-info')]}.data/scripts/tensorquill-server")
@@ -192,8 +308,10 @@ def tensorquill_wheel(folder: Path, file_name: str | None = None, *, platform: s
 
 @pytest.fixture
 def no_objdump(monkeypatch):
-    """The program in these wheels is a stand-in, so the GLIBC reading (Linux CI has objdump) is off."""
+    """The program in these wheels is a stand-in, so the GLIBC reading (Linux CI has objdump) and the reading of its
+    header are off."""
     monkeypatch.setattr(check_wheel_module.shutil, "which", lambda name: None)
+    monkeypatch.setattr(check_wheel_module, "machine_problem", lambda head, platform: None)
 
 
 @pytest.fixture
@@ -294,6 +412,19 @@ def test_what_one_distribution_must_hold_is_checked(tmp_path, no_objdump, runs_h
     assert message.format(v=VERSION) in str(refused.value), refused.value
 
 
+@pytest.mark.parametrize("change,message", [
+    ({"python_floor": ">=3.10"}, f"Requires-Python is ['>=3.10'], not pyproject.toml's {PYTHON_FLOOR!r}"),
+    ({"python_floor": None}, f"Requires-Python is [], not pyproject.toml's {PYTHON_FLOOR!r}"),
+    ({"extras": tuple(e for e in EXTRAS if e != "mcp")}, f"are not pyproject.toml's {sorted(EXTRAS)}"),
+    ({"extras": (*EXTRAS, "server")}, f"are not pyproject.toml's {sorted(EXTRAS)}"),
+], ids=["older-floor", "no-floor", "extra-left-out", "extra-added"])
+def test_a_wheel_whose_python_floor_or_extras_are_not_the_projects_fails(tmp_path, change, message):
+    path = tensorquill_wheel(tmp_path, **change)
+    with pytest.raises(SystemExit) as refused:
+        check_wheel_module.check_wheel(path, "any")
+    assert message in str(refused.value), refused.value
+
+
 def test_a_program_of_another_machine_is_not_given_to_objdump(tmp_path, monkeypatch, capsys):
     """The upload job checks the arm64 Linux wheel on an x86-64 runner, whose objdump may not read an arm64 program;
     the build job read its symbol versions on its own machine, and manylinux_tag.py reads them on any."""
@@ -304,17 +435,58 @@ def test_a_program_of_another_machine_is_not_given_to_objdump(tmp_path, monkeypa
         raise AssertionError("objdump was run on a program of another machine")
 
     monkeypatch.setattr(check_wheel_module, "newest_glibc", newest_glibc)
+    monkeypatch.setattr(check_wheel_module, "machine_problem", lambda head, platform: None)
     path = tensorquill_wheel(tmp_path, platform="manylinux2014_aarch64.manylinux_2_17_aarch64")
     check_wheel_module.check_wheel(path, "manylinux_2_17_aarch64")
     assert "the program is not run on this machine" in capsys.readouterr().out
 
 
-def release(folder: Path, *, skip: str = "", extra: tuple[str, ...] = ()) -> Path:
-    """The files the upload job is given: every platform's wheel, the pure one and the sdist, but `skip`."""
+# The first bytes of a program as the ELF and Mach-O formats lay them out: ELF class 2 (64-bit), data 1 (little-endian),
+# e_machine at offset 18 (62 x86-64, 183 AArch64); Mach-O 64-bit magic 0xfeedfacf, cputype at offset 4.
+ELF_X86_64 = b"\x7fELF\x02\x01" + bytes(12) + (62).to_bytes(2, "little") + bytes(44)
+ELF_AARCH64 = b"\x7fELF\x02\x01" + bytes(12) + (183).to_bytes(2, "little") + bytes(44)
+MACHO_ARM64 = (0xFEEDFACF).to_bytes(4, "little") + (0x0100000C).to_bytes(4, "little") + bytes(56)
+MACHO_X86_64 = (0xFEEDFACF).to_bytes(4, "little") + (0x01000007).to_bytes(4, "little") + bytes(56)
+UNIVERSAL = (0xCAFEBABE).to_bytes(4, "big") + bytes(60)
+
+
+@pytest.mark.parametrize("platform,head,ok", [
+    ("manylinux_2_17_x86_64", ELF_X86_64, True),
+    ("manylinux_2_17_x86_64", ELF_AARCH64, False),
+    ("manylinux_2_17_aarch64", ELF_AARCH64, True),
+    ("manylinux_2_17_aarch64", ELF_X86_64, False),
+    ("macosx_arm64", MACHO_ARM64, True),
+    ("macosx_arm64", MACHO_X86_64, False),
+    ("macosx_arm64", ELF_AARCH64, False),
+    ("macosx_arm64", UNIVERSAL, False),
+    ("macosx_arm64", program_text(), False),
+], ids=["x86_64", "x86_64-holds-aarch64", "aarch64", "aarch64-holds-x86_64", "macos", "macos-holds-x86_64",
+        "macos-holds-elf", "macos-holds-universal", "macos-holds-script"])
+def test_the_program_is_of_the_machine_its_wheel_is_tagged_for(platform, head, ok):
+    problem = check_wheel_module.machine_problem(head, platform)
+    assert (problem is None) == ok, problem
+
+
+def test_a_macos_wheel_holding_an_x86_64_program_fails_without_running_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_wheel_module, "runs_here", lambda platform: False)
+    path = tensorquill_wheel(tmp_path, platform="macosx_11_0_arm64", program_bytes=MACHO_X86_64)
+    with pytest.raises(SystemExit) as refused:
+        check_wheel_module.check_wheel(path, "macosx_arm64")
+    assert "the program is Mach-O x86-64, not Mach-O arm64" in str(refused.value), refused.value
+
+
+def release(folder: Path, *, skip: str = "", extra: tuple[str, ...] = (), sdist_package: dict | None = None) -> Path:
+    """The files the upload job is given: every platform's wheel, the pure one and the sdist, but `skip`; the sdist
+    holds the stand-in package the wheels hold, and `sdist_package` besides."""
+    sdist_package = sdist_package or {}
     for platform in (MANYLINUX, "manylinux2014_aarch64.manylinux_2_17_aarch64", "macosx_11_0_arm64", "any"):
         if platform != skip:
             tensorquill_wheel(folder, platform=platform)
-    (folder / f"tensorquill-{VERSION}.tar.gz").write_bytes(b"sdist")
+    with tarfile.open(folder / f"tensorquill-{VERSION}.tar.gz", "w:gz") as sdist:
+        for name, data in {**stand_in_package(VERSION), **sdist_package}.items():
+            info = tarfile.TarInfo(f"tensorquill-{VERSION}/src/{name}")
+            info.size = len(data)
+            sdist.addfile(info, io.BytesIO(data))
     for name in extra:
         (folder / name).write_bytes(b"x")
     return folder
@@ -348,6 +520,41 @@ def test_a_release_set_with_a_platform_wheel_built_without_the_program_fails(tmp
     with pytest.raises(SystemExit) as refused:
         check_wheel_module.check_release(folder)
     assert "macosx_11_0_arm64.whl: expected the program" in str(refused.value), refused.value
+
+
+@pytest.mark.parametrize("change,message", [
+    ({"licenses": WITHOUT_NOTICE}, f"{NOTICE} is not in the wheel"),
+    ({"licenses": ANOTHER_NOTICE}, f"{NOTICE} differs from the tree's sdk/{NOTICE}"),
+    ({"license_files": ("LICENSE-MIT",)}, "License-File lines are ['LICENSE-MIT']"),
+], ids=["without", "another", "not-named"])
+@pytest.mark.parametrize("platform", ["any", MANYLINUX])
+def test_a_wheel_without_the_notice_or_with_another_copy_of_it_fails(tmp_path, no_objdump, runs_here, platform,
+                                                                       change, message):
+    """Every wheel names and carries THIRD-PARTY-LICENSES, the pure one too: it is one distribution with one
+    metadata, and the file says it is for the program the platform wheels carry."""
+    path = tensorquill_wheel(tmp_path, platform=platform, **change)
+    with pytest.raises(SystemExit) as refused:
+        check_wheel_module.check_wheel(path, platform.split(".")[-1])
+    assert message in str(refused.value), refused.value
+
+
+@pytest.mark.parametrize("where,files,message", [
+    ("sdist", {"tensorquill/notes.py": b"x = 1\n"}, "missing ['tensorquill/notes.py']"),
+    ("wheel", {"tensorquill/notes.py": b"x = 1\n"}, "not in the sdist ['tensorquill/notes.py']"),
+    ("wheel", {"tensorquill/judge.py": b"PROTOCOL = 8\nDRAFT = True\n"}, "other bytes ['tensorquill/judge.py']"),
+], ids=["sdist-holds-more", "wheel-holds-more", "other-bytes"])
+def test_a_release_set_whose_wheel_holds_another_package_than_the_sdist_fails(tmp_path, no_objdump, runs_here,
+                                                                               where, files, message):
+    """Each wheel of the set holds the sdist's package files, byte for byte: the platform wheels are built from it in
+    other jobs, so this is where a file one of them left out, added or changed is seen."""
+    if where == "sdist":
+        folder = release(tmp_path / "dist", sdist_package=files)
+    else:
+        folder = release(tmp_path / "dist", skip="macosx_11_0_arm64")
+        tensorquill_wheel(folder, platform="macosx_11_0_arm64", package_extra=files)
+    with pytest.raises(SystemExit) as refused:
+        check_wheel_module.check_release(folder)
+    assert "its package is not the sdist's" in str(refused.value) and message in str(refused.value), refused.value
 
 
 def test_a_file_over_pypis_limit_fails(tmp_path, monkeypatch, no_objdump, runs_here):

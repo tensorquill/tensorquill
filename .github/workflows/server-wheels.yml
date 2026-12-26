@@ -234,11 +234,16 @@ jobs:
     # The platform's own wheel, chosen by pip from every wheel built, installed with its extras in a fresh virtual
     # environment outside the checkout, must work: a capture, the command line, serve with the judge until the read
     # API shows the rank judged, and the MCP server (sdk/packaging/installed_package.py). It fails when the package's
-    # protocol and the program's differ. Nothing is uploaded from here.
+    # protocol and the program's differ. Then the wheel pip or uv chooses, and the py3-none-any wheel offered alone, is
+    # installed by each into a virtual environment, with --prefix and with --target (sdk/packaging/installed_layouts.py),
+    # with pyarrow from PyPI, and serve is run on the records of the first step where the wheel has the program. Nothing
+    # is uploaded from here.
     name: Installed package, ${{ matrix.runner }}, Python ${{ matrix.python }}
     needs: [sdist, build]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      UV_VERSION: "0.14.0"
     strategy:
       fail-fast: false
       matrix:
@@ -252,6 +257,9 @@ jobs:
           - runner: macos-15
             python: "3.12"
             torch-index: ""
+          - runner: ubuntu-24.04-arm
+            python: "3.12"
+            torch-index: https://download.pytorch.org/whl/cpu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 (v7.0.1)
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7 (v7.1.0)
@@ -269,7 +277,27 @@ jobs:
           test "$(ls wheels/*.whl | wc -l)" -eq 4
           torch=()
           if [ -n "$TORCH_INDEX_URL" ]; then torch=(--torch-index-url "$TORCH_INDEX_URL"); fi
-          python sdk/packaging/installed_package.py --wheels wheels ${torch[@]+"${torch[@]}"}
+          python sdk/packaging/installed_package.py --wheels wheels ${torch[@]+"${torch[@]}"} --work "$RUNNER_TEMP/installed" --keep
+      - name: Install uv ${{ env.UV_VERSION }}
+        run: |
+          python -m pip install "uv==$UV_VERSION" || { echo "::error::layouts venv, prefix and target, installer uv, check install: pip could not install uv==$UV_VERSION, so no layout was installed with uv"; exit 1; }
+          uv --version
+      - name: Each layout, installed with pip and with uv
+        # One line of the script names the layout, the installer (and the py3-none-any wheel, for its cells) and the
+        # check that failed; every cell runs.
+        run: |
+          failed=0
+          for wheel in platform any; do
+            kind=()
+            if [ "$wheel" = any ]; then kind=(--any); fi
+            for installer in pip uv; do
+              for layout in venv prefix target; do
+                python sdk/packaging/installed_layouts.py --wheels wheels --installer "$installer" --layout "$layout" ${kind[@]+"${kind[@]}"} \
+                  --requirements --records "$RUNNER_TEMP/installed/proj/tensorquill-out" --work "$RUNNER_TEMP/layouts/$wheel-$installer-$layout" || failed=1
+              done
+            done
+          done
+          exit "$failed"
 
   release-set:
     # The set the upload job would be given, checked on every run, so that a run with nothing to upload proves the
