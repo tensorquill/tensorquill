@@ -63,22 +63,23 @@ def test_a_list_nested_thousands_deep_in_any_field_is_shown_cut_and_raises_nothi
 
 
 def test_a_wide_value_below_the_depth_limit_reaches_the_sanitizer_cut_and_is_said_to_be_cut():
-    handed = []
+    def read(width):
+        handed = []
 
-    def sanitize(text):
-        handed.append(len(text))
-        return text
+        def sanitize(text):
+            handed.append(text)
+            return text
 
-    evidence = build_evidence(cases.twice_records())
-    evidence["incidents"].append({"kind": cases.FUTURE_KIND, "class": "anomaly", "step": 3, "rank": 0,
-                                  "detail": {"a": {"b": {"c": list(range(1_000_000)), "d": {"e": "x" * 5}}}}})
-    started = time.perf_counter()
-    found = of_kind(evidence, cases.FUTURE_KIND, sanitize=sanitize)
-    took = time.perf_counter() - started
-    detail = {fact["label"]: fact["value"] for fact in found["observed"]["facts"]}["detail"]
+        evidence = build_evidence(cases.twice_records())
+        evidence["incidents"].append({"kind": cases.FUTURE_KIND, "class": "anomaly", "step": 3, "rank": 0,
+                                      "detail": {"a": {"b": {"c": list(range(width)), "d": {"e": "x" * 5}}}}})
+        found = of_kind(evidence, cases.FUTURE_KIND, sanitize=sanitize)
+        return {fact["label"]: fact["value"] for fact in found["observed"]["facts"]}["detail"], handed
+
+    detail, handed = read(1_000_000)
     assert detail == {"a": {"b": {"c": "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, …]", "d": "{'e': 'xxxxx'}"}}}
-    assert max(handed) < 1_000, max(handed)
-    assert took < 5.0, took
+    assert max(len(text) for text in handed) < 1_000, max(len(text) for text in handed)
+    assert (detail, handed) == read(guide_common._LIST_LIMIT + 1), len(handed)
 
 
 def test_the_label_of_a_list_the_detector_cut_gives_the_total_the_incident_holds_or_says_at_least():

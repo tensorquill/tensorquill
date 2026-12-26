@@ -415,7 +415,9 @@ def test_guidance_through_flight_the_intake_and_the_http_reads(tmp_path):
 def test_a_restarted_server_and_judge_make_an_older_report_again_once(tmp_path, marker):
     """A report another judge left (no guidance, an older mark, for 2 no batch either), handed to the server, which
     alone writes the store: the next start of the server and its judge reads the parts and makes the report again,
-    with guidance and this judge's mark; the start after reads no part."""
+    with guidance and this judge's mark; the start after reads no part of it. That start is also given the records
+    of a run h, and its "no part" is read once a part of h has been read: the judge looks at runs in name order, so
+    the look that reads h has looked at g first."""
     from _judge_harness import Served, judged
     from test_judge_cross_and_bad_parts import Server, _wait
     from test_judge_worker import _last, _write
@@ -446,12 +448,17 @@ def test_a_restarted_server_and_judge_make_an_older_report_again_once(tmp_path, 
     assert json.loads(report_file.read_text(encoding="utf-8")) == old
     assert ev.read_server_report(report_file.parent)["state"] == "current"
     for start in range(2):
+        if start:
+            _write(records, "h", 0, [{**dict(row(step)), "run_id": "h"} for step in range(3)])
         served = Served(tmp_path, records, tmp_path / "store")
         try:
             served.wait_for(lambda: json.loads(report_file.read_text(encoding="utf-8")) == right,
                             "the report made again", timeout=30)
-            time.sleep(1)  # three looks
-            assert (len(served.part_reads()) > 0) == (start == 0), (start, served.part_reads())
+            if start:
+                served.wait_for(lambda reads=served.part_reads: any(read["run"] == "h" for read in reads()),
+                                "a part of run h read", timeout=60)
+            reads = [read for read in served.part_reads() if read["run"] == "g"]
+            assert (len(reads) > 0) == (start == 0), (start, served.part_reads())
         finally:
             assert served.stop() == 0, served.said()
 

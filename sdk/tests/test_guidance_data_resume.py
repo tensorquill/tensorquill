@@ -628,6 +628,10 @@ def test_an_interrupted_close_reports_no_shortfall():
               if state == "unavailable" else [])]
         assert measured(guidance)["evidence.batch_plan.categories"]["value"]["total_updates"] == state
         assert "closed" not in guidance["observed"]["summary"] and reasons(guidance) == []
+        assert guidance["observed"]["summary"] == (
+            "At step 1 of attempt 1, the update held 1 training microbatch(es) where the plan has 2 under the tail policy"
+            " flush: the update holds fewer microbatches than planned, and its pass went on. 1 update(s) are counted as"
+            " affected."), state
 
 
 def test_two_attempts_that_resume_at_one_step_are_kept_apart():
@@ -787,6 +791,12 @@ def test_fields_and_blocks_of_the_wrong_type_never_raise_in_a_data_or_resume_for
         assert contract_problems(found) == [] and wording_problems(found) == [], (kind, category)
         assert found["guidance_status"] == "known" and found["location"]["step"] is None
         assert json.loads(json.dumps(found, allow_nan=False)) == found
+    for category in (5, [], {"units": 1}, "unit", None):
+        for document in blocks:
+            incident = {"kind": PLAN, "category": category, **odd, "ranks": [0, 1]}
+            before = copy.deepcopy((incident, document))
+            assert guide._incident_guidance(incident, document, sanitize=marked) is None, category
+            assert (incident, document) == before
 
 
 def test_text_from_a_run_reaches_a_data_or_resume_form_only_through_the_sanitizer():
@@ -797,8 +807,16 @@ def test_text_from_a_run_reaches_a_data_or_resume_form_only_through_the_sanitize
     entry = cases.config(cases.SAVED, cases.CURRENT, "model", "optimizer", "rng", "data")
     entry["checkpoint"]["load"]["resume_config"]["checkpoint"]["id"] = base.HOSTILE
     config = build_evidence(cases.resumed(lambda s: {}, lambda step: entry if step == cases.RESUME_AT else {}))
+    hashed = cases.job_records()
+    for record in hashed:
+        record["data"]["batch_hash"] = base.HOSTILE
+    stalled = cases.job_evidence(hashed)
+    masked = cases.mask_records()
+    for record in masked:
+        record["data"]["label_convention"] = base.HOSTILE
     seen = 0
-    for evidence, kind in ((across, PLAN), (config, "resume_config_mismatch")):
+    for evidence, kind in ((across, PLAN), (config, "resume_config_mismatch"), (stalled, "data_stalled"),
+                           (build_evidence(masked), "loss_mask_empty")):
         for guidance in guide._read_guidance(evidence, sanitize=marked):
             if guidance is None or guidance["kind"] != kind:
                 continue
@@ -808,7 +826,7 @@ def test_text_from_a_run_reaches_a_data_or_resume_form_only_through_the_sanitize
             assert base.SECRET not in text and "\u202e" not in text and "\x1b" not in text and "\n" not in text
             assert contract_problems(guidance) == [] and wording_problems(guidance) == []
             assert max(len(value) for _, value in base.strings(guidance)) < 1000
-    assert seen == 2
+    assert seen == 4
 
 
 def test_a_load_inside_an_attempt_is_said_as_a_load_and_compared_at_the_step_it_resumes_at():

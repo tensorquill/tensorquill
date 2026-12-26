@@ -260,13 +260,24 @@ def test_an_empty_xid_list_is_not_called_no_xid_when_it_could_not_be_read():
 
 
 def test_a_hardware_form_asserts_no_hardware_fault():
-    asserted = re.compile(r"\b(fault\w*|fail\w*|defect\w*|damag\w*|broken|overheat\w*|degrad\w*|dying)\b", re.I)
+    asserted = re.compile(r"\b(hardware|fault\w*|fail\w*|defect\w*|damag\w*|broken|overheat\w*|degrad\w*|dying)\b", re.I)
+    counted = ("With the record of step 4 the count of uncorrected ECC errors rose to 1 from 0, its first reading of the"
+               " attempt.")
+    clocks = ("With the record of step 7 the device gave the clock reasons \u27e6hw_thermal\u27e7, \u27e6gpu_idle\u27e7;"
+              " of them \u27e6hw_thermal\u27e7 are among those the rule reports.")
+    summaries = {("COMPLETE", "hardware_errors"): "The incident lists no Xid event. " + counted,
+                 ("INCOMPLETE", "hardware_errors"): counted,
+                 ("VARIANTS", "hardware_errors of an Xid event"): f"The record of step 6 lists Xid event(s) {cases.XID}.",
+                 ("COMPLETE", "gpu_throttled"): clocks + " Read with it: temperature_c 91, sm_clock_mhz 900, power_w 250,"
+                                                         " power_limit_w 300.",
+                 ("INCOMPLETE", "gpu_throttled"): clocks}
     seen = 0
     for table in ("COMPLETE", "INCOMPLETE", "VARIANTS"):
         for name in getattr(cases, table):
             if name.partition(" ")[0] in ("hardware_errors", "gpu_throttled"):
                 guidance, _ = case(table, name, marked)
                 assert not asserted.search(own_words(guidance, "hypotheses", "cannot_conclude")), name
+                assert guidance["observed"]["summary"] == summaries[table, name], name
                 seen += 1
     assert seen == 5
     guidance, _ = case("COMPLETE", "hardware_errors")
