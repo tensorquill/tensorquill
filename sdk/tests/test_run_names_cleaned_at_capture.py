@@ -377,8 +377,10 @@ def test_under_warnings_as_errors_each_door_records_on_to_the_end(tmp_path, door
     steps after the change are recorded, the file closes with its end marker, the cleaned name stands, and the warning
     is logged once in place of being raised."""
     env = {"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "TENSORQUILL_DIR": str(tmp_path)}
-    done = subprocess.run([sys.executable, "-B", "-W", "error", "-c", DOOR, door], cwd=tmp_path, env=env,
-                          capture_output=True, text=True, timeout=300)
+    # Without NumPy, importing PyTorch itself warns ("Failed to initialize NumPy"), which `-W error` would turn
+    # into a failed import before TensorQuill runs. Only that message is let through; every other warning is an error.
+    done = subprocess.run([sys.executable, "-B", "-W", "error", "-W", "ignore:Failed to initialize NumPy", "-c", DOOR,
+                           door], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
     assert done.returncode == 0 and "ran to the end" in done.stdout, done.stderr
     [path] = tmp_path.glob("door-run.rank0.jsonl")
     assert list(tmp_path.glob("door-run.rank0*.end.json")), sorted(p.name for p in tmp_path.iterdir())

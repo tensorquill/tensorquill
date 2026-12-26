@@ -267,8 +267,11 @@ def test_a_stop_behind_an_object_without_path_is_warned_once_and_reads_current(t
     _not_known_to_have_finished(_readers(monkeypatch, capsys, tmp_path, records))
     strict = tmp_path / "strict"
     strict.mkdir()
-    done = subprocess.run([sys.executable, "-W", "error", "-B", str(tmp_path / "session.py"), "own_object", "2",
-                           "strict"], env=_env(strict), cwd=tmp_path, capture_output=True, text=True, timeout=600)
+    # Without NumPy, importing PyTorch itself warns ("Failed to initialize NumPy"), which `-W error` would turn
+    # into a failed import before TensorQuill runs. Only that message is let through; every other warning is an error.
+    done = subprocess.run([sys.executable, "-W", "error", "-W", "ignore:Failed to initialize NumPy", "-B",
+                           str(tmp_path / "session.py"), "own_object", "2", "strict"], env=_env(strict), cwd=tmp_path,
+                          capture_output=True, text=True, timeout=600)
     assert _said(done, True)["stopped"] == []
     assert done.stderr.count("TensorQuill stopped capturing") == 1, done.stderr[-3000:]
     alone = _readers(monkeypatch, capsys, tmp_path, strict, "out-strict")
