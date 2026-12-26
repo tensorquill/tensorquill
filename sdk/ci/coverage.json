@@ -14552,7 +14552,6 @@
       "tests/test_mcp_server.py::test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwise[2025-06-18-2025-06-18]",
       "tests/test_mcp_server.py::test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwise[2025-11-25-2025-11-25]",
       "tests/test_mcp_server.py::test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwise[2099-01-01-2025-11-25]",
-      "tests/test_mcp_server.py::test_the_tool_list_is_exactly_the_six_read_only_tools",
       "tests/test_mcp_server.py::test_values_that_are_not_finite_are_strings_in_a_series",
       "tests/test_mcp_wire_cap.py::test_a_tools_error_naming_a_long_name_outside_ascii_fits_with_a_long_id",
       "tests/test_mcp_wire_cap.py::test_an_answer_at_the_cap_holds_to_it_on_the_2026_revision_too",
@@ -19862,7 +19861,10 @@
       "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/README.md]",
       "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/RUN_ON_YOUR_JOB.md]",
       "tests/test_known_update_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
-      "tests/test_known_update_six_surfaces.py::test_every_value_a_restart_row_fixes_has_its_reason_and_no_reason_names_a_line_by_its_number"
+      "tests/test_known_update_six_surfaces.py::test_every_value_a_restart_row_fixes_has_its_reason_and_no_reason_names_a_line_by_its_number",
+      "tests/test_guidance_model_routing.py::test_stalled_weight_guidance_lists_a_weight_not_read_and_checks_at_a_learning_rate_of_zero_and_names_the_stall",
+      "tests/test_mcp_server.py::test_the_tool_list_is_exactly_the_nine_read_only_tools",
+      "tests/test_rank_file_report.py::test_a_file_whose_rows_name_two_runs_is_refused_with_the_evidence_command_s_sentence[a_row_of_another_run_between_the_first_and_last]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -21203,7 +21205,6 @@
         "tests/test_mcp_server.py::test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwise[2025-06-18-2025-06-18]",
         "tests/test_mcp_server.py::test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwise[2025-11-25-2025-11-25]",
         "tests/test_mcp_server.py::test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwise[2099-01-01-2025-11-25]",
-        "tests/test_mcp_server.py::test_the_tool_list_is_exactly_the_six_read_only_tools",
         "tests/test_mcp_server.py::test_values_that_are_not_finite_are_strings_in_a_series",
         "tests/test_mcp_wire_cap.py::test_an_answer_at_the_cap_holds_to_it_on_the_2026_revision_too",
         "tests/test_mcp_wire_fixture.py::test_the_server_answers_the_fixture_over_its_standard_input_and_output",
@@ -21221,7 +21222,8 @@
         "tests/test_mcp_bounded_replies.py::test_the_tool_list_grows_by_its_request_id_alone_and_passes_the_cap_past_about_1700_characters[2026-07-28]",
         "tests/test_mcp_bounded_replies.py::test_the_tool_list_grows_by_its_request_id_alone_and_passes_the_cap_past_about_1700_characters[handshake]",
         "tests/test_mcp_bounded_replies.py::test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives[2026-07-28]",
-        "tests/test_mcp_bounded_replies.py::test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives[handshake]"
+        "tests/test_mcp_bounded_replies.py::test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives[handshake]",
+        "tests/test_mcp_server.py::test_the_tool_list_is_exactly_the_nine_read_only_tools"
       ]
     },
     {
@@ -23733,7 +23735,6 @@
         "tests/test_mcp_server.py::test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwise[2025-06-18-2025-06-18]",
         "tests/test_mcp_server.py::test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwise[2025-11-25-2025-11-25]",
         "tests/test_mcp_server.py::test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwise[2099-01-01-2025-11-25]",
-        "tests/test_mcp_server.py::test_the_tool_list_is_exactly_the_six_read_only_tools",
         "tests/test_mcp_server.py::test_values_that_are_not_finite_are_strings_in_a_series",
         "tests/test_mcp_wire_cap.py::test_an_answer_at_the_cap_holds_to_it_on_the_2026_revision_too",
         "tests/test_mcp_wire_fixture.py::test_the_server_answers_the_fixture_over_its_standard_input_and_output",
@@ -23751,7 +23752,8 @@
         "tests/test_mcp_bounded_replies.py::test_the_tool_list_grows_by_its_request_id_alone_and_passes_the_cap_past_about_1700_characters[2026-07-28]",
         "tests/test_mcp_bounded_replies.py::test_the_tool_list_grows_by_its_request_id_alone_and_passes_the_cap_past_about_1700_characters[handshake]",
         "tests/test_mcp_bounded_replies.py::test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives[2026-07-28]",
-        "tests/test_mcp_bounded_replies.py::test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives[handshake]"
+        "tests/test_mcp_bounded_replies.py::test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives[handshake]",
+        "tests/test_mcp_server.py::test_the_tool_list_is_exactly_the_nine_read_only_tools"
       ]
     },
     {

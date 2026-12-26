@@ -904,7 +904,9 @@ def _lines(folder: Path, rows: list[dict]) -> Path:
 @pytest.mark.parametrize("rows", [
     [_row(step, 1, float(step)) for step in range(20)] + [{**_scalar(5, 1, 0, 1.0), "run_id": "zz"}],
     [_scalar(1, 1, 0, 1.0), {**_scalar(2, 1, 1, 2.0), "run_id": "zz"}],
-], ids=["a_logged_row_of_another_run", "logged_rows_of_two_runs"])
+    [_row(step, 1, float(step)) for step in range(10)] + [{**_scalar(5, 1, 0, 1.0), "run_id": "zz"}]
+    + [_row(step, 1, float(step)) for step in range(10, 20)],
+], ids=["a_logged_row_of_another_run", "logged_rows_of_two_runs", "a_row_of_another_run_between_the_first_and_last"])
 def test_a_file_whose_rows_name_two_runs_is_refused_with_the_evidence_command_s_sentence(tmp_path, rows):
     folder = _folder(tmp_path)
     path = _lines(folder, rows)
@@ -974,7 +976,7 @@ LEFT_OUT = {
     "overload_threshold": "a mixture-of-experts threshold the report is not asked to show",
     "starve_ratio": "a mixture-of-experts threshold the report is not asked to show",
     "starve_window": "a mixture-of-experts threshold the report is not asked to show",
-    "samples": "the mixture-of-experts samples behind the router incidents, which the incidents carry",
+    "samples": "the mixture-of-experts samples the router detectors read, which the report is not asked to show",
 }
 
 

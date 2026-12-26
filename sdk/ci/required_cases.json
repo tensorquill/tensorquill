@@ -5853,7 +5853,9 @@
     "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/README.md]",
     "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/RUN_ON_YOUR_JOB.md]",
     "tests/test_known_update_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
-    "tests/test_known_update_six_surfaces.py::test_every_value_a_restart_row_fixes_has_its_reason_and_no_reason_names_a_line_by_its_number"
+    "tests/test_known_update_six_surfaces.py::test_every_value_a_restart_row_fixes_has_its_reason_and_no_reason_names_a_line_by_its_number",
+    "tests/test_guidance_model_routing.py::test_stalled_weight_guidance_lists_a_weight_not_read_and_checks_at_a_learning_rate_of_zero_and_names_the_stall",
+    "tests/test_rank_file_report.py::test_a_file_whose_rows_name_two_runs_is_refused_with_the_evidence_command_s_sentence[a_row_of_another_run_between_the_first_and_last]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

@@ -307,7 +307,7 @@ def test_every_count_of_the_tools_in_the_help_the_module_and_the_pages_is_the_to
     assert {word for said in found.values() for word in said} == {words[len(TOOLS) - 1]}, found
 
 
-def test_the_tool_list_is_exactly_the_six_read_only_tools(start, tmp_path):
+def test_the_tool_list_is_exactly_the_nine_read_only_tools(start, tmp_path):
     client = start(tmp_path / "absent.jsonl", hello=False)
     hello = client.initialize()
     assert hello["protocolVersion"] == "2025-06-18"

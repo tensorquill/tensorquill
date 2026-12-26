@@ -15,7 +15,7 @@ import pytest
 import tensorquill as tq
 from tensorquill import evidence as ev
 from tensorquill import evidence_guidance as guide
-from tensorquill import evidence_guidance_model, evidence_guidance_routing
+from tensorquill import evidence_guidance_model, evidence_guidance_routing, evidence_thresholds
 from tensorquill.evidence_all_ranks import combine_rank_evidence
 
 import _guidance_cases as cases
@@ -289,6 +289,45 @@ def test_stalled_and_frozen_weight_guidance_keep_the_rules_of_their_checks():
     assert reasons(refused)["frozen_weights"]["first_step"] == 7
 
 
+def test_stalled_weight_guidance_lists_a_weight_not_read_and_checks_at_a_learning_rate_of_zero_and_names_the_stall():
+    """A weight whose norm is not read (a sharded tensor with an empty local part) from step 2 on leaves the stall
+    check unavailable, and weight checks whose learning rates were all 0 are not judged: the guidance of the stall
+    still raised lists each entry with its reason and first step, and its notes say so. An entry that names no kinds
+    bears on the stall through the form's own checks alike."""
+    why = "a sharded tensor whose local part is empty"
+    said = f"weight norm not read for shard.weight: {why}"
+    sharded = model.stalled_records()
+    for row in sharded[2:]:
+        row["weights_not_read"] = {"shard.weight": why}
+    for row in sharded:
+        row["grad_norms"]["shard.weight"] = 0.5
+    idle = model.stalled_records()
+    for row in idle[1:3]:
+        row["lr"] = [0.0]
+    zero = ("every learning rate recorded since the weight check before was 0, so weights were not expected to move"
+            " and 2 weight check(s) of stalled_weights were not judged (steps 1 to 2)")
+    for rows, state, reason, notes in (
+        (sharded, "unavailable",
+         {"check": "weight_norms", "reason": said, "records": None, "first_step": 2, "parameters": ["shard.weight"],
+          "ranks": []},
+         [f"The check of this kind reads unavailable in kind_checks ({said}); steps that were not checked are not"
+          " covered by this incident.", f"Not checked (weight_norms), no count of records given, from step 2: {said}"]),
+        (idle, "checked",
+         {"check": "zero_lr", "reason": zero, "records": None, "first_step": 1, "parameters": [], "ranks": []},
+         [f"Not checked (zero_lr), no count of records given, from step 1: {zero}"]),
+    ):
+        evidence = tq.build_evidence(rows)
+        stalled, incident = one(evidence, "stalled_weights")
+        assert incident["step"] == model.STALL_FROM + 2, reason["check"]
+        assert stalled["location"]["entities"]["parameters"] == [model.STALLED]
+        assert stalled["coverage_limits"]["kind_check_state"] == state
+        assert stalled["coverage_limits"]["not_checked_reasons"] == [reason]
+        assert stalled["incomplete_evidence_notes"] == notes
+        assert contract_problems(stalled) == [] and wording_problems(stalled) == []
+        unnamed = {**evidence, "not_checked": [{k: v for k, v in entry.items() if k != "kinds"}
+                                               for entry in evidence["not_checked"]]}
+        assert one(unnamed, "stalled_weights")[0]["coverage_limits"]["not_checked_reasons"] == [reason], reason["check"]
+
 def test_replica_activation_guidance_is_given_for_cpu_ranks_and_none_is_made_from_gpu_evidence():
     evidence = model.replica_evidence()
     guidance, incident = one(evidence, "replica_activation_mismatch")
@@ -469,8 +508,9 @@ def test_in_an_all_ranks_document_a_rank_gets_its_own_probes_and_thresholds_and_
         document["samples"], document["top_k"] = evidence["samples"], evidence["top_k"]
         assert one(document, kind)[0] == found
         assert contract_problems(found) == [] and wording_problems(found) == []
-    del evidence["samples"]
-    assert measured(one(evidence, kind)[0])["evidence.samples"]["note"].startswith("The document holds no router samples, ")
+        del evidence["samples"]
+        assert measured(one(evidence, kind)[0])["evidence.samples"]["note"].startswith(
+            "The document holds no router samples, "), kind
 
     short = tq.build_evidence([dict(row, rank=1) for row in model.starved_records()], starve_window=30)
     alone, incident = one(short, "starved_experts")
@@ -559,10 +599,19 @@ def test_a_field_of_the_wrong_type_never_raises_and_still_gives_the_nine_element
                                                             rank=evidence.get("rank"))
                         assert contract_problems(guidance) == [], (key, name, wrong)
     for key in ("samples", "top_k", "attention_trends", "gradient_trend", "activation_across_ranks", "kind_checks",
-                "not_checked", "replica", "starve_window", "starve_ratio"):
+                "not_checked", "replica", "starve_window", "starve_ratio", "thresholds", "thresholds_by_rank",
+                "detection"):
         for wrong in WRONG:
             guidance = guide._incident_guidance(incident, {**evidence, key: wrong}, sanitize=marked, rank=evidence.get("rank"))
             assert contract_problems(guidance) == [], (key, wrong)
+    for name in evidence_thresholds.THRESHOLD_NAMES:
+        for wrong in WRONG:
+            for held in ({"thresholds": {name: wrong}}, {"detection": {"thresholds": {name: wrong}}},
+                         {"thresholds_by_rank": [{"ranks": [evidence.get("rank")], "thresholds": {name: wrong}}]}):
+                guidance = guide._incident_guidance(incident, {**evidence, **held}, sanitize=marked,
+                                                    rank=evidence.get("rank"))
+                assert contract_problems(guidance) == [], (held, wrong)
+                json.dumps(guidance, allow_nan=False)
     for block, key in (("attention_trends", "listed"), ("activation_across_ranks", "differ")):
         if isinstance(evidence.get(block), dict):
             for wrong in WRONG:
