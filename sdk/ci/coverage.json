@@ -19969,7 +19969,9 @@
       "tests/test_ci_workflow.py::test_dependabot_s_pip_entry_reads_the_ci_requirements_file",
       "tests/test_ci_workflow.py::test_each_install_step_that_takes_the_ci_requirements_file_ends_by_listing_what_pip_installed",
       "tests/test_ci_workflow.py::test_every_install_of_numpy_moto_boto3_build_or_twine_writes_its_version_or_takes_the_ci_requirements_file",
-      "tests/test_ci_workflow.py::test_the_ci_requirements_file_pins_exactly_the_five_each_to_one_full_version"
+      "tests/test_ci_workflow.py::test_the_ci_requirements_file_pins_exactly_the_five_each_to_one_full_version",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[equal_step_status_without_attempt]",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[equal_step_without_status]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
