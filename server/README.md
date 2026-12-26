@@ -458,6 +458,11 @@ once its status is older than twice its `refresh_seconds`: its server was killed
 has not heard of the run, and nothing watches the run for stalls. `/status` gives the status as it
 is stored.
 
+`restart[].superseded_rows` in a run's status counts rows by when the server takes them, not by when
+they were written: a folder read after a restart places both sessions before any row is kept, so
+every row of the older one in that batch is counted; the same run streamed counts none, and it is
+not the report's rows rolled back.
+
 **What a read returns.** A series is read whole and returned as at most `points` points (the
 buckets' lowest, highest and first non-finite values, with the first and last), `of` counting every
 point in range. A page of rows is cut at `page_size` rows or 16 MiB and continues with

@@ -1,0 +1,19 @@
+{
+ "command": "cd sdk && python tests/fixtures/compat_0_1_0/make_fixture.py <an empty folder>, then every file it wrote but the *.beat.json files copied to records/",
+ "made_utc": "2026-12-26",
+ "platform": "Darwin arm64, CPU",
+ "python": "3.12.3",
+ "revision": "bec000cf, the candidate's tip; this change touches nothing under sdk/src",
+ "sha256": {
+  "compat-0-1-0-gz.rank1.end.json": "a363bb22279f64d530176a388fb1b45c6b1d6ea7b81d3ef3c2fa04c3686b9b54",
+  "compat-0-1-0-gz.rank1.jsonl.gz": "5b4cb53bb6655016400d51071907120b71c4a2141289acc80a50b4a412fb816c",
+  "compat-0-1-0-gz.rank1.settings.json": "e97f8fd3582932dd0a01d3586938cdf832c76516087029aa9d66312067d4f041",
+  "compat-0-1-0-stopped.rank0.jsonl": "e4dd5d1462bf5b3dae8705fa1108a3a53689621f981510d3eea9386dbf664697",
+  "compat-0-1-0-stopped.rank0.stop.json": "9b46bd791ceb7cf7c444eaacc6d07a0ee518d326adc7c18298e82ef6fb529f28",
+  "compat-0-1-0-stopped.run.json": "e8c10cdc496a10008f2ee91cd21db5d77f84e249cc7a9806aebba8a9d3290ad7",
+  "compat-0-1-0.rank0.end.json": "70c89db11f1f4513933cf5a0fc563ec6441ce15961e9b97699c038790cf96c8a",
+  "compat-0-1-0.rank0.jsonl": "287ede8d2136d4b30af0175d78d8f4c4b6c90e0a670bb4126937fe63ad3515ae",
+  "compat-0-1-0.run.json": "5692d06507b2aa54f56bbbd44eb5b47fb1b7d4cd95b3bf426656c29d5f224857"
+ },
+ "torch": "2.15.0"
+}

@@ -1,0 +1,168 @@
+{
+ "command_line": {
+  "tensorquill <input>": [
+   "--below-precision",
+   "--compact",
+   "--compact-window",
+   "--drift-tolerance",
+   "--fire-anomalies",
+   "--fire-kind",
+   "--flight-recorder",
+   "--flight-recorder-prefix",
+   "--guidance",
+   "--interval",
+   "--on-incident",
+   "--output",
+   "--overload-threshold",
+   "--rank",
+   "--recompute",
+   "--report-grace",
+   "--starve-ratio",
+   "--starve-window",
+   "--traincheck",
+   "--update-window",
+   "--watch",
+   "--webhook",
+   "-o",
+   "input"
+  ],
+  "tensorquill compare": [
+   "--output",
+   "--project",
+   "--rank",
+   "--source",
+   "-o",
+   "RUN"
+  ],
+  "tensorquill report": [
+   "--flight-recorder",
+   "--flight-recorder-prefix",
+   "--format",
+   "--output",
+   "--overwrite",
+   "--rank",
+   "--recompute",
+   "--run",
+   "--traincheck",
+   "-o",
+   "input"
+  ],
+  "tensorquill runs": [
+   "--json",
+   "--project",
+   "source"
+  ],
+  "tensorquill send": [
+   "--endpoint",
+   "--from-start",
+   "--jobs",
+   "--offsets",
+   "--run-id",
+   "--timeout",
+   "--tls-ca",
+   "PATH"
+  ],
+  "tensorquill serve": [
+   "--judge-interval",
+   "--thresholds"
+  ],
+  "tensorquill-mcp": [
+   "--records",
+   "--runs",
+   "path"
+  ]
+ },
+ "mcp_tools": {
+  "compare_runs": {
+   "properties": {
+    "project": "string",
+    "rank": "integer",
+    "runs": "array"
+   },
+   "required": [
+    "runs"
+   ]
+  },
+  "get_all_ranks_status": {
+   "properties": {
+    "rank": "integer"
+   },
+   "required": []
+  },
+  "get_expert_load": {
+   "properties": {
+    "all_ranks": "boolean",
+    "cursor": "string",
+    "limit": "integer",
+    "rank": "integer",
+    "router": "string"
+   },
+   "required": []
+  },
+  "get_incident": {
+   "properties": {
+    "id": "string",
+    "rank": "integer"
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "get_run_summary": {
+   "properties": {
+    "include_config": "boolean",
+    "rank": "integer"
+   },
+   "required": []
+  },
+  "get_series": {
+   "properties": {
+    "attempt": "integer",
+    "end": "integer",
+    "expert": "integer",
+    "kind": "string",
+    "max_points": "integer",
+    "name": "string",
+    "rank": "integer",
+    "start": "integer",
+    "stat": "string",
+    "whole": "boolean"
+   },
+   "required": [
+    "name"
+   ]
+  },
+  "get_step_context": {
+   "properties": {
+    "attempt": "integer",
+    "include_layers": "boolean",
+    "include_parameters": "boolean",
+    "occurrence": "integer",
+    "rank": "integer",
+    "step": "integer",
+    "top_k": "integer"
+   },
+   "required": [
+    "step"
+   ]
+  },
+  "list_incidents": {
+   "properties": {
+    "cursor": "string",
+    "incident_class": "string",
+    "limit": "integer",
+    "offset": "integer",
+    "order": "string",
+    "rank": "integer"
+   },
+   "required": []
+  },
+  "list_runs": {
+   "properties": {
+    "limit": "integer",
+    "project": "string"
+   },
+   "required": []
+  }
+ }
+}

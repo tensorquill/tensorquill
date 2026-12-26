@@ -1,0 +1,10 @@
+{
+  "marker": "tensorquill_capture_stopped",
+  "version": 1,
+  "run_id": "compat-0-1-0-stopped",
+  "rank": 0,
+  "attempt": 1798306549185,
+  "reason": "stopped",
+  "step": 1,
+  "records_bytes": 1868
+}

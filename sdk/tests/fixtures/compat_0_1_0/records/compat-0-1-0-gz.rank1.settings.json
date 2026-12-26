@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "run_id": "compat-0-1-0-gz",
+  "rank": 1,
+  "numerical_settings": {
+    "read_at": "init",
+    "settings": {
+      "torch.are_deterministic_algorithms_enabled()": {
+        "value": false
+      },
+      "torch.is_deterministic_algorithms_warn_only_enabled()": {
+        "value": false
+      },
+      "torch.backends.cudnn.deterministic": {
+        "value": false
+      },
+      "torch.backends.cudnn.benchmark": {
+        "value": false
+      },
+      "torch.backends.cuda.matmul.allow_tf32": {
+        "value": false
+      },
+      "torch.utils.deterministic.fill_uninitialized_memory": {
+        "value": true
+      },
+      "torch.backends.cuda.matmul.fp32_precision": {
+        "value": "none"
+      },
+      "torch.backends.cudnn.allow_tf32": {
+        "value": true
+      },
+      "os.environ.get('CUBLAS_WORKSPACE_CONFIG')": {
+        "value": null
+      },
+      "os.environ.get('CUDA_DEVICE_MAX_CONNECTIONS')": {
+        "value": null
+      }
+    },
+    "read_at_utc": "2026-12-26T17:35:49Z",
+    "starts": 1
+  }
+}

@@ -1,7 +1,7 @@
 # TensorQuill
 
 > [!WARNING]
-> **In development.** TensorQuill has no release yet: 0.1.0 is being prepared and it is not on PyPI. Interfaces, file formats and the protocol between the SDK and the server can still change without notice.
+> **In development.** TensorQuill has no release yet: 0.1.0 is being prepared and it is not on PyPI. From 0.1.0, the names [sdk/README.md](sdk/README.md#what-is-public-and-how-a-name-is-retired) lists as public are kept through every 0.1.x release and retired only as it says, and a run recorded with 0.1.0 or later stays readable and comparable by every later 0.x version. A server's store and the protocol between the SDK and the server are not covered.
 
 TensorQuill is a debugger for PyTorch training runs. It records statistics inside a training job on every step (MoE router load, block activations, gradient and weight norms, logged values), cheaply enough to leave on and in a way that survives `torch.compile`, and its detectors say what went wrong, where and from which step: 44 kinds of incident, from expert collapse and gradient spikes to stalled weights and silent ranks. Each kind also says whether it was checked, so "no incidents" is never read as "nothing wrong".
 

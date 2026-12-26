@@ -1,0 +1,12 @@
+{
+  "marker": "tensorquill_run_end",
+  "version": 1,
+  "run_id": "compat-0-1-0",
+  "rank": 0,
+  "attempt": 1798306549143,
+  "closed_at": 1798306549.167253,
+  "records_bytes": 86802,
+  "outcome": "closed",
+  "last_step": 44,
+  "batch_plan": true
+}
