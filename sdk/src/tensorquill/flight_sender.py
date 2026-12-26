@@ -28,7 +28,7 @@ from .manifest import METADATA_KEY as MANIFEST_KEY, _say, manifest_to_send
 from .sink import is_gzip_records
 from .flight_rows import ROW_VERSION, SCHEMA_VERSION, SENDER_FIELDS, flight_schema
 from .flight_file import (
-    HEAD_BYTES, TAIL_BYTES, _count_of, _digest, _left_out_of, _refused_of, _source_in, _source_of, _store_of,
+    HEAD_BYTES, OFFSET_VERSION, TAIL_BYTES, _count_of, _digest, _left_out_of, _refused_of, _source_in, _source_of, _store_of,
     _verdicts_of, _windows, first_unit_id, offset_path, read_binding, read_units, source_id_of, write_offset,
 )
 from .flight_endpoint import _location
@@ -202,6 +202,8 @@ class FlightSender:
         self._verdicts_unsaved = False
         self._said_verdicts: set[str] = set()
         self._saved: tuple[int, dict[str, Any]] | None = None
+        self._kept_from: dict[str, Any] | None = None
+        self._kept_unanswered = False
         self._source_id: str | None = None
         if keepalive_seconds is None:
             self._keepalive = keepalive_seconds_from_env()
@@ -308,7 +310,11 @@ class FlightSender:
 
     @property
     def acked_offset(self) -> int:
-        """Bytes of the local file that the server has stored."""
+        """Bytes of the local file that the server has stored. A stream opened again keeps it, and the counts kept
+        beside it, until the server's first answer on that stream, while the offset file is the one they were last
+        written to or read from (the same offset, store and counts, for these bytes of this file); a stream sent from
+        the file's first byte starts again from 0. Until that answer they are the store's before: a new store behind
+        the address that has not answered yet is not known to hold any of it."""
         return self._acked
 
     @property
@@ -474,7 +480,9 @@ class FlightSender:
         BUG-24 c) and the server refused no batch of the file for good (`refused_in_file`, kept in the
         offset file, so a later sender or `send_file` of the same file returns False too, until the file is
         sent from its first byte to another store, run or rank, which is said); if not, says where the local
-        file is. A refusal for good this sender met was said once when it came, so the close adds no line
+        file is. Where the rank's end is still to be sent and the stream opened again has had no answer, it returns
+        False with the line of a file not confirmed, though the bytes may all be held, because the end is not known to
+        have been taken. A refusal for good this sender met was said once when it came, so the close adds no line
         for it; one an earlier sender met is said here, once. Call after the local file's writer has been
         closed. Up to 50 ms of the timeout (at most five percent) is reserved for the worker
         to unwind. After the deadline no new batches or retries are started. The process exit hook
@@ -514,6 +522,8 @@ class FlightSender:
                 f"known ({self.last_error or 'the file is missing'})."
             ))
             return False
+        if not left and self._kept_unanswered and self._sends_end and not (self._end_unknown and self._rank_end is None):
+            left = self._acked
         if left:
             reason = f" ({self.last_error})" if self.last_error is not None else ""
             through = self._through_proxy() if self.last_error is not None else ""
@@ -720,6 +730,18 @@ class FlightSender:
         if saved != store_id:
             return "the server's store is not the one the offset was saved for"
         return None
+
+    def _forget_confirmed(self) -> None:
+        """Set what the store confirmed of the file (`acked_offset` and the counts kept beside it) to nothing. A stream
+        that starts keeps them while the offset file is the one they were last written to or read from (`_kept_from`;
+        `_resume` checked its bytes), until its first answer: they are set again from the offset file for the same
+        store, or to nothing here for a stream sent from the file's first byte."""
+        self._kept_from = None
+        self._acked = 0
+        self._left_out_acked = 0
+        self._refused_acked = 0
+        self._verdicts_acked = {}
+        self._rows_acked = self._accounted = 0
 
     def _replay(self, reason: str) -> None:
         """Start this stream again at byte 0, for `reason`. A replay for want of the same store is
@@ -1067,7 +1089,7 @@ class FlightSender:
         and the source ID. Runs on the ack thread."""
         refused = self._refused_acked if refused is None else refused
         verdicts = {kind: n for kind, n in self._verdicts_acked.items() if n}
-        write_offset(self.offset_path, offset, {
+        binding = {
             **self._destination, **identity,
             **({"store_id": self._store_id} if self._store_id is not None else {}),
             **({"refused": refused} if refused else {}),
@@ -1075,7 +1097,10 @@ class FlightSender:
             **({"rows": self._rows_acked, "accounted": self._accounted}
                if self._rows_acked or self._accounted else {}),
             **({"source_id": self._source_id} if self._source_id is not None else {}),
-        })
+        }
+        self._kept_from = None
+        write_offset(self.offset_path, offset, binding)
+        self._kept_from = _json_loads(json.dumps({"version": OFFSET_VERSION, "offset": offset, **binding}))
         self._saved = (offset, dict(identity))
         self._verdicts_unsaved = False
 
@@ -1096,6 +1121,7 @@ class FlightSender:
         """Count verdicts whose offset is acknowledged: every kind into `verdicts` and the rows accounted for; the
         kinds other than stored and replayed (`NOT_PROVEN`'s five, and a kind this tensorquill does not know, read as
         not proven) into `verdicts_in_file`, each said the first time this sender meets it. Runs on the ack thread."""
+        self._kept_from = None
         new: list[tuple[str, int]] = []
         for kind, n in counts.items():
             self.verdicts[kind] = self.verdicts.get(kind, 0) + n
@@ -1200,18 +1226,21 @@ class FlightSender:
         with self._answers_lock:
             self._stream_no += 1
             number = self._stream_no
-            self._acked = 0
-            self._left_out_acked = 0
-            self._refused_acked = 0
-            self._verdicts_acked = {}
-            self._rows_acked = self._accounted = 0
             self._batch_rows = {}
             self._held = {}
             self._verdicts_unsaved = False
             self._saved = None
             self._source_id = None
         self._life = life
-        saved = self._resume()
+        saved = 0
+        try:
+            saved = self._resume()
+        finally:
+            kept = bool(saved) and saved == self._acked and self._binding == self._kept_from
+            if not kept:
+                with self._answers_lock:
+                    self._forget_confirmed()
+            self._kept_unanswered = kept
         probing = saved > 0
         if self.replayed is not None:
             self._say_cleared(self.replayed)
@@ -1446,6 +1475,7 @@ class FlightSender:
                     self._source_id = self._source_at_start(saved)
                     try:
                         ask_store()
+                        self._kept_unanswered = False
                         self._store_id = named[0]
                         reason = self._bound(named[0])
                         if reason is None:
@@ -1456,8 +1486,10 @@ class FlightSender:
                             self._verdicts_acked = _verdicts_of(self._binding)
                             self._rows_acked = _count_of(self._binding, "rows")
                             self._accounted = _count_of(self._binding, "accounted")
+                            self._kept_from = self._binding
                             life["start"] = life["sent"] = saved
                         else:
+                            self._forget_confirmed()
                             self._replay(reason)
                             self._say_cleared(reason)
                         chose.append(True)

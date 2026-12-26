@@ -18377,7 +18377,19 @@
       "tests/test_titan_gpu_restore.py::test_the_final_name_never_holds_a_copy_that_is_not_whole",
       "tests/test_titan_gpu_restore.py::test_the_other_rank_goes_on_only_when_the_copy_is_whole_and_equal[folder half copied]",
       "tests/test_titan_gpu_restore.py::test_the_other_rank_goes_on_only_when_the_copy_is_whole_and_equal[folder missing]",
-      "tests/test_titan_gpu_restore.py::test_the_other_rank_stops_with_an_error_naming_the_folder_and_rank_when_no_copy_comes"
+      "tests/test_titan_gpu_restore.py::test_the_other_rank_stops_with_an_error_naming_the_folder_and_rank_when_no_copy_comes",
+      "tests/test_sender_confirmed_across_streams.py::test_a_close_after_every_byte_was_confirmed_and_the_stream_opened_again_has_no_answer[no end to send]",
+      "tests/test_sender_confirmed_across_streams.py::test_a_close_after_every_byte_was_confirmed_and_the_stream_opened_again_has_no_answer[the rank's end to send]",
+      "tests/test_sender_confirmed_across_streams.py::test_a_close_while_the_stream_opened_again_has_no_answer_reports_what_the_store_confirmed",
+      "tests/test_sender_confirmed_across_streams.py::test_a_close_with_the_ranks_end_after_the_same_store_answered_the_stream_opened_again_is_true",
+      "tests/test_sender_confirmed_across_streams.py::test_a_file_cut_shorter_than_the_kept_bytes_is_said_as_shorter",
+      "tests/test_sender_confirmed_across_streams.py::test_a_stream_opened_again_on_another_store_reports_what_that_store_holds",
+      "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[an offset file at a lower offset]",
+      "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[an offset file at the same offset for another store]",
+      "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[an offset file at the same offset with other counts]",
+      "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[an offset file of another run]",
+      "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[the file cut shorter]",
+      "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[the file replaced by other bytes]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
