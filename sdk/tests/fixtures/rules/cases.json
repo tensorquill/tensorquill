@@ -1287,6 +1287,1408 @@
     "step": 0
    }
   },
+  "activation_spike_beside_a_finite_std": {
+   "expected": {
+    "incident": {
+     "affected": 1,
+     "affected_steps": 1,
+     "batch": {
+      "attempt": 0,
+      "batch_hash": null,
+      "incomplete": [
+       "microbatches_unknown",
+       "no_batch_notes",
+       "hash_unavailable",
+       "references_unavailable"
+      ],
+      "microbatches": null,
+      "rank": 0,
+      "references": [],
+      "step": 50,
+      "step_skipped": null,
+      "train_batches": null
+     },
+     "kind": "activation_spike",
+     "modules": [
+      {
+       "baseline": 3.0,
+       "module": "blk",
+       "ratio": 3.333333333333333e+17,
+       "score": null,
+       "score_note": "no_dispersion",
+       "stat": "abs_max",
+       "value": 1e+18
+      }
+     ],
+     "step": 50
+    }
+   },
+   "part": "evidence",
+   "records": [
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 0
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 1
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 2
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 3
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 4
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 5
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 6
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 7
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 8
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 9
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 10
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 11
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 12
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 13
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 14
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 15
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 16
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 17
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 18
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 19
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 20
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 21
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 22
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 23
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 24
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 25
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 26
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 27
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 28
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 29
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 30
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 31
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 32
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 33
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 34
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 35
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 36
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 37
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 38
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 39
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 40
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 41
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 42
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 43
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 44
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 45
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 46
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 47
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 48
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 49
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 1e+18,
+       "mean": 0.0,
+       "std": 5e+17,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 50
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 51
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 52
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 53
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 54
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 55
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 56
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 57
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 58
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 59
+    }
+   ],
+   "says": "the same peak beside a finite std of 5e17: the same incident"
+  },
+  "activation_spike_beside_a_std_that_overflowed": {
+   "expected": {
+    "incident": {
+     "affected": 1,
+     "affected_steps": 1,
+     "batch": {
+      "attempt": 0,
+      "batch_hash": null,
+      "incomplete": [
+       "microbatches_unknown",
+       "no_batch_notes",
+       "hash_unavailable",
+       "references_unavailable"
+      ],
+      "microbatches": null,
+      "rank": 0,
+      "references": [],
+      "step": 50,
+      "step_skipped": null,
+      "train_batches": null
+     },
+     "kind": "activation_spike",
+     "modules": [
+      {
+       "baseline": 3.0,
+       "module": "blk",
+       "ratio": 3.333333333333333e+17,
+       "score": null,
+       "score_note": "no_dispersion",
+       "stat": "abs_max",
+       "value": 1e+18
+      }
+     ],
+     "step": 50
+    }
+   },
+   "part": "evidence",
+   "records": [
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 0
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 1
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 2
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 3
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 4
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 5
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 6
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 7
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 8
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 9
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 10
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 11
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 12
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 13
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 14
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 15
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 16
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 17
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 18
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 19
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 20
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 21
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 22
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 23
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 24
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 25
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 26
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 27
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 28
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 29
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 30
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 31
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 32
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 33
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 34
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 35
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 36
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 37
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 38
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 39
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 40
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 41
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 42
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 43
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 44
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 45
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 46
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 47
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 48
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 49
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 1e+18,
+       "mean": 0.0,
+       "std": "inf",
+       "zero_frac": 0.0
+      }
+     },
+     "step": 50
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 51
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 52
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 53
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 54
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 55
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 56
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 57
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 58
+    },
+    {
+     "layers": {
+      "blk": {
+       "abs_max": 3.0,
+       "mean": 0.0,
+       "std": 1.0,
+       "zero_frac": 0.0
+      }
+     },
+     "step": 59
+    }
+   ],
+   "says": "a peak of 1e18 against earlier peaks of 3 beside a std that reads inf, which a float32 sum of finite values that large can give: the std is not judged, the peak is"
+  },
   "attention_trends_a_slow_rise": {
    "expected": {
     "attention_trends": {

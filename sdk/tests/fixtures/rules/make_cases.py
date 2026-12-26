@@ -597,6 +597,33 @@ def evidence_cases():
                                                              "parameters_not_judged_by_rank": {"0": ["b", "c"], "1": ["c"]}}}}},
     }
 
+def overflow_cases():
+    """A layer's peak of 1e18 against 50 earlier peaks of 3, beside a std that overflowed on finite values and
+    beside a finite std: the peak is compared in both, and both give the same incident."""
+    usual = {"mean": 0.0, "std": 1.0, "abs_max": 3.0, "zero_frac": 0.0}
+
+    def records(std):
+        out = [{"step": i, "layers": {"blk": dict(usual)}} for i in range(60)]
+        out[50]["layers"]["blk"] = {"mean": 0.0, "std": std, "abs_max": 1e18, "zero_frac": 0.0}
+        return out
+
+    window = [usual["abs_max"]] * WINDOW
+    base = median(window)
+    spike = {"kind": "activation_spike", "step": 50, "affected": 1, "affected_steps": 1,
+             "modules": [{"module": "blk", "stat": "abs_max", "value": 1e18, "baseline": base, "ratio": 1e18 / base,
+                          **score(1e18, window)}],
+             "batch": {"rank": 0, "attempt": 0, "step": 50, "step_skipped": None, "microbatches": None,
+                       "train_batches": None, "batch_hash": None, "references": [],
+                       "incomplete": ["microbatches_unknown", "no_batch_notes", "hash_unavailable", "references_unavailable"]}}
+    return {
+        "activation_spike_beside_a_std_that_overflowed": {
+            "part": "evidence", "says": "a peak of 1e18 against earlier peaks of 3 beside a std that reads inf, which a float32 sum of finite values that large can give: the std is not judged, the peak is",
+            "records": records("inf"), "expected": {"incident": spike}},
+        "activation_spike_beside_a_finite_std": {
+            "part": "evidence", "says": "the same peak beside a finite std of 5e17: the same incident",
+            "records": records(5e17), "expected": {"incident": spike}},
+    }
+
 
 # -- part 7: from the wire to a reader -----------------------------------------------------------
 
@@ -665,7 +692,7 @@ def jsonable(value):
 
 def build():
     cases = {**score_cases(), **score_record_cases(), **drift_cases(), **imbalance_cases(), **measurement_cases(),
-             **evidence_cases(), **wire_cases()}
+             **evidence_cases(), **overflow_cases(), **wire_cases()}
     return {
         "contract": "DETECTOR_RULES_CONTRACT.md",
         "constants": {"score_min": SCORE_MIN, "score_scale": SCORE_SCALE, "drift_factor": DRIFT_FACTOR,

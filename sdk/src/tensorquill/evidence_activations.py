@@ -3,7 +3,8 @@
 collapse, uniform attention and logit growth (`detect_attention_anomalies`).
 
 Split from `evidence.py` on Dec 6, 2026, its code moved unchanged; `evidence.py` imports every name here again, so
-`tensorquill.evidence.<name>` still finds it. Of the evidence modules it imports `evidence_common`, `evidence_moe`.
+`tensorquill.evidence.<name>` still finds it. Of the evidence modules it imports `evidence_common`, `evidence_moe`,
+`evidence_steps`.
 It must not import `evidence`, nor a module after it in the order `evidence.py`'s docstring gives.
 """
 
@@ -17,6 +18,7 @@ from typing import Any, Iterable, Mapping
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
 from . import evidence_moe as _ev_moe
+from . import evidence_steps as _ev_steps
 
 
 LAYERS_NOT_READ_KINDS = ("activation_spike", "activation_drift", "dead_activations")
@@ -106,6 +108,9 @@ def detect_activation_anomalies(records: list[dict[str, Any]]) -> list[dict[str,
     Each ratio of a spike or a drift has its `score` beside it, over the same values as its
     baseline (`robust_score`).
 
+    A record whose `std` overflowed on finite values (`layer_overflow`) has its finite `abs_max` compared
+    as any record's, and nothing of it is kept: it is in no window, count or baseline.
+
     Returns at most one incident per kind: the first step it happened, the modules
     affected at that step, and how many steps were affected in all.
     """
@@ -141,12 +146,26 @@ class _ActivationAnomalies:
                 self.found[kind].update(_ev_common._batch_fields(record))
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> None:
+        """A row is read when its `std`, `abs_max` and `zero_frac` are finite numbers. A row whose `std` overflowed on
+        finite values (`evidence_steps.overflowed_stats`), beside a finite `abs_max` and `zero_frac`, has its `abs_max`
+        compared with the layer's kept rows by the same rule, and is then passed over: it is not kept, not counted, and
+        takes no part in the drift or the dead-output baseline. While a layer's std stays overflowed its kept rows do
+        not move, so each such row is compared with the last rows read whole, and `affected_steps` counts each one that
+        reaches the factor."""
         history, rows, baselines = self.history, self.rows, self.baselines
         outlier = lambda kept: _ev_system._median([a / s for s, a, _ in kept if s > 0] or [0.0])
         for record in sorted(records, key=lambda r: r["step"]):
             spikes, drifts, dead = [], [], []
             for name, stats in _ev_common.layer_entries(record):
                 std, amax, zfrac = (_ev_system._number(stats.get(k)) for k in ("std", "abs_max", "zero_frac"))
+                if std is None and amax is not None and zfrac is not None and "std" in _ev_steps.overflowed_stats(stats):
+                    if rows.get(name, 0) >= _ev_common.ACT_MIN_HISTORY:
+                        earlier = [p[1] for p in list(history[name])[-_ev_common.ACT_WINDOW:]]
+                        base = _ev_system._median(earlier)
+                        if base > 0 and amax >= _ev_common.ACT_SPIKE_FACTOR * base:
+                            spikes.append({"module": name, "stat": "abs_max", "value": amax,
+                                           "baseline": base, "ratio": amax / base, **_ev_common.robust_score(amax, earlier)})
+                    continue
                 if std is None or amax is None or zfrac is None:
                     continue
                 kept = history.get(name)

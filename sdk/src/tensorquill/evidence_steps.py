@@ -637,8 +637,8 @@ class _LayerOverflow:
     """The `layer_overflow` entry of `not_checked`: the layers whose `mean` or `std` overflowed on finite values
     (`overflowed_stats`), each with the first step, the statistics and the `abs_max` (the finite peak) at that step,
     and how many records held one and the last step that did. The statistic is not judged there by the activation
-    rules (they read only finite values) and is no `non_finite` value. The state: one entry per layer and two
-    numbers, fed in step order like `_NonFinite`."""
+    rules, which still compare the finite `abs_max` beside a `std` that overflowed with the layer's earlier peaks and
+    keep nothing of that record, and it is no `non_finite` value. The state: one entry per layer and two numbers, fed in step order like `_NonFinite`."""
 
     __slots__ = ("first", "steps", "last")
 

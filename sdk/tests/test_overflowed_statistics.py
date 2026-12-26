@@ -11,13 +11,17 @@ by the last test."""
 
 from __future__ import annotations
 
+import json
 import math
+import random
 
 import pytest
 import torch
 
 import tensorquill
 from tensorquill import evidence as ev
+from tensorquill import evidence_activations as ev_activations
+from tensorquill.evidence_steps import overflowed_stats
 from tensorquill import judge as jd
 
 
@@ -130,6 +134,202 @@ def test_the_judges_report_carries_the_entry():
     evidence = tensorquill.build_evidence(records_with({2: layer(0.0, "inf", 1e18)}))
     report = jd.report_from_evidence(evidence, attempt=1, last_step=5, steps=6)
     assert overflow_entry(report) == overflow_entry(evidence)
+
+
+def one_layer(stats_at: dict[int, dict], steps: int = 60, usual: dict | None = None) -> list[dict]:
+    """Records of one layer, `blk`: `usual` (std 1, abs_max 3) on every step but those `stats_at` names."""
+    usual = usual or layer(0.0, 1.0, 3.0)
+    return [{"run_id": "ovf", "rank": 0, "attempt": 1, "step": step, "grad_norm": 1.0,
+             "layers": {"blk": stats_at.get(step, usual)}} for step in range(steps)]
+
+
+def incidents_of(evidence: dict, kind: str) -> list[dict]:
+    return [i for i in evidence["incidents"] if i["kind"] == kind]
+
+
+# A layer whose std can overflow: abs_max 4e9 is above OVERFLOW_PEAK["std"] (3.0e9).
+WIDE = layer(0.0, 1e9, 4e9)
+WIDE_OVERFLOWED = layer(0.0, "inf", 4e9)
+
+
+def test_a_peak_beside_a_std_that_overflowed_is_still_compared_with_its_baseline():
+    """The std that overflowed is not judged; the finite abs_max beside it is. A peak of 1e18 against a baseline of 3
+    is the same `activation_spike` beside an overflowed std as beside a finite std of 5e17, and the run is unhealthy,
+    with `layer_overflow` still listed."""
+    overflowed = tensorquill.build_evidence(one_layer({50: layer(0.0, "inf", 1e18)}))
+    finite = tensorquill.build_evidence(one_layer({50: layer(0.0, 5e17, 1e18)}))
+    spike = incidents_of(overflowed, "activation_spike")
+    assert spike == incidents_of(finite, "activation_spike")
+    assert len(spike) == 1 and spike[0]["step"] == 50 and spike[0]["affected_steps"] == 1
+    assert spike[0]["modules"] == [{"module": "blk", "stat": "abs_max", "value": 1e18, "baseline": 3.0,
+                                    "ratio": 1e18 / 3.0, "score": None, "score_note": "no_dispersion"}]
+    assert overflowed["run_state"]["state"] == finite["run_state"]["state"] == "unhealthy"
+    assert {"state": "degraded", "code": "not_checked", "checks": ["layer_overflow"],
+            "detail": "not checked: layer_overflow"} in overflowed["run_state"]["reasons"]
+    assert overflow_entry(overflowed)["modules"] == ["blk"] and non_finite(overflowed) == []
+    assert overflowed["kind_checks"]["activation_spike"] == finite["kind_checks"]["activation_spike"]
+
+
+@pytest.mark.parametrize("cuts", [[50], [51], list(range(1, 60))],
+                         ids=["overflow_first_of_a_piece", "overflow_last_of_a_piece", "one_record_at_a_time"])
+def test_the_rank_judge_fed_in_pieces_compares_that_peak_as_build_evidence_does(cuts):
+    records = one_layer({50: layer(0.0, "inf", 1e18)})
+    judge = ev.RankJudge()
+    for start, end in zip([0, *cuts], [*cuts, len(records)]):
+        assert judge.feed([dict(record) for record in records[start:end]]) == "ok"
+        assert judge.evidence() == tensorquill.build_evidence(records[:end])
+    assert [i["step"] for i in incidents_of(judge.evidence(), "activation_spike")] == [50]
+
+
+def test_a_std_spike_and_a_drift_beside_overflowed_rows_are_judged_on_the_rows_read_whole():
+    """Rows whose std overflowed are in no window: 60 rows at std 1e9, 45 overflowed, then 6e9 is a std spike at step
+    105 against the 50 rows before the overflow; and 110 rows at 1e9, then rows at 4e9 with every fifth overflowed,
+    drift at step 117, as if those rows were not there."""
+    spike = one_layer({**{s: WIDE_OVERFLOWED for s in range(60, 105)}, 105: layer(0.0, 6e9, 4e9)}, steps=106,
+                      usual=WIDE)
+    found = incidents_of(tensorquill.build_evidence(spike), "activation_spike")
+    assert [(i["step"], i["modules"][0]["stat"], i["modules"][0]["baseline"]) for i in found] == [(105, "std", 1e9)]
+    drift = one_layer({s: WIDE_OVERFLOWED if (s - 110) % 5 == 0 else layer(0.0, 4e9, 4e9) for s in range(110, 170)},
+                      steps=170, usual=WIDE)
+    found = incidents_of(tensorquill.build_evidence(drift), "activation_drift")
+    assert [(i["step"], i["modules"][0]["stat"]) for i in found] == [(117, "std")]
+
+
+@pytest.mark.parametrize("kept, peak, spike", [
+    (1, 4e9, None), (9, 2e10, None), (10, 2e10, ("abs_max", 2e10, 4e9)),
+], ids=["one_std_read_then_a_large_std", "nine_rows_kept_then_a_peak", "ten_rows_kept_then_a_peak"])
+def test_an_overflowed_row_is_compared_only_once_ten_rows_are_kept(kept, peak, spike):
+    """Every std overflowed from step 0, then `kept` rows read whole from step 120, then a row with std 6e9 (the first
+    case) or an overflowed std beside a peak: a layer is compared from its tenth kept row, whatever the row."""
+    stats = {s: WIDE_OVERFLOWED for s in range(120)}
+    last = 120 + kept
+    stats[last] = layer(0.0, 6e9, peak) if kept == 1 else layer(0.0, "inf", peak)
+    found = incidents_of(tensorquill.build_evidence(one_layer(stats, steps=last + 1, usual=WIDE)), "activation_spike")
+    if spike is None:
+        assert found == []
+    else:
+        hit = found[0]["modules"][0]
+        assert found[0]["step"] == last and (hit["stat"], hit["value"], hit["baseline"]) == spike
+
+
+def test_a_layer_whose_std_overflows_from_one_step_on_is_compared_with_its_last_rows_read_whole():
+    """From step 50 on the peak is 1e18 and the std overflows: no such row is kept, so each is compared with the 50 rows
+    before step 50 and each is a spike; with a finite std of 5e17 the peaks are kept and the spike stops after 25."""
+    overflowed = tensorquill.build_evidence(one_layer({s: layer(0.0, "inf", 1e18) for s in range(50, 120)}, steps=120))
+    finite = tensorquill.build_evidence(one_layer({s: layer(0.0, 5e17, 1e18) for s in range(50, 120)}, steps=120))
+    assert [(i["step"], i["affected_steps"]) for i in incidents_of(overflowed, "activation_spike")] == [(50, 70)]
+    assert [(i["step"], i["affected_steps"]) for i in incidents_of(finite, "activation_spike")] == [(50, 25)]
+
+
+def test_the_zero_frac_of_an_overflowed_row_is_in_no_dead_output_baseline():
+    """30 overflowed rows with zero_frac 0, then 40 at 0.3: those rows are not counted, so 40 rows are kept and the
+    dead-output rule, which needs 60, judges nothing."""
+    records = one_layer({**{s: layer(0.0, "inf", 4e9, 0.0) for s in range(30)},
+                         **{s: layer(0.0, 1e9, 4e9, 0.3) for s in range(30, 70)}}, steps=70)
+    assert incidents_of(tensorquill.build_evidence(records), "dead_activations") == []
+
+
+def mixed_sequence(seed: int) -> tuple[list[dict], set[tuple[int, str]]]:
+    """Two layers whose outputs can overflow a std sum, with seeded noise, std and peak spikes, a std drift, dead
+    outputs, and rows whose std overflowed (singly, in runs, or from a step on), some beside a peak of 1e18."""
+    rng = random.Random(seed)
+    steps = rng.choice([90, 130, 170])
+    plan = {name: [(rng.choice(["peak", "std", "drift", "dead"]), rng.randrange(steps)) for _ in range(rng.randint(0, 3))]
+            for name in ("a", "b")}
+    excused: set[tuple[int, str]] = set()
+    for name in ("a", "b"):
+        shape, at = rng.choice(["single", "run", "from_on", "scattered"]), rng.randrange(steps)
+        rows = {"single": [at], "run": range(at, min(steps, at + rng.randint(2, 30))), "from_on": range(at, steps),
+                "scattered": rng.sample(range(steps), rng.randint(2, 15))}[shape]
+        excused.update((step, name) for step in rows)
+    records = []
+    for step in range(steps):
+        layers = {}
+        for name in ("a", "b"):
+            noise = rng.uniform(0.9, 1.1)
+            stats = layer(0.0, 1e9 * noise, 4e9 * noise, 0.05)
+            for kind, at in plan[name]:
+                if kind == "peak" and step == at:
+                    stats["abs_max"] *= 8.0
+                elif kind == "std" and step == at:
+                    stats["std"] *= 7.0
+                elif kind == "drift" and step >= at:
+                    stats["std"] *= 4.0
+                elif kind == "dead" and step >= at:
+                    stats["zero_frac"] = 0.5
+            if (step, name) in excused:
+                stats["std"] = rng.choice(["inf", "nan", math.inf])
+                if rng.random() < 0.3:
+                    stats["abs_max"] = 1e18
+            layers[name] = stats
+        records.append({"run_id": "ovf", "rank": 0, "attempt": 1, "step": step, "grad_norm": 1.0, "layers": layers})
+    return records, excused
+
+
+def every_hit(records: list[dict], monkeypatch) -> list[tuple]:
+    """Every hit the activation rules found, at every step (not only the first, which an incident keeps)."""
+    seen: list[tuple] = []
+
+    def report(self, kind, record, hits):
+        seen.extend((kind, int(record["step"]), json.dumps(hit, sort_keys=True)) for hit in hits)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ev_activations._ActivationAnomalies, "_report", report)
+        ev_activations.detect_activation_anomalies(records)
+    return sorted(seen)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_an_overflowed_row_changes_nothing_but_its_own_peak_hit(seed, monkeypatch):
+    """The rule stated as a property: a sequence judges as the same sequence with every overflowed row's layer entry
+    taken out, but for the abs_max hits at those rows. The drift and dead-output incidents are equal whole, and so is
+    every hit at every step apart from those."""
+    records, excused = mixed_sequence(seed)
+    assert all("std" in overflowed_stats(records[step]["layers"][name]) for step, name in excused)
+    stripped = [{**r, "layers": {n: s for n, s in r["layers"].items() if (r["step"], n) not in excused}} for r in records]
+    whole, without = tensorquill.build_evidence(records), tensorquill.build_evidence(stripped)
+    for kind in ("activation_drift", "dead_activations"):
+        assert incidents_of(whole, kind) == incidents_of(without, kind)
+    own = [hit for hit in every_hit(records, monkeypatch) if not (
+        hit[0] == "activation_spike" and (hit[1], json.loads(hit[2])["module"]) in excused)]
+    assert own == every_hit(stripped, monkeypatch)
+    assert all(json.loads(hit[2])["stat"] == "abs_max" for hit in every_hit(records, monkeypatch)
+               if hit[0] == "activation_spike" and (hit[1], json.loads(hit[2])["module"]) in excused)
+
+
+@pytest.mark.parametrize("peak, steps", [(1.9e10, []), (2e10, [50])])
+def test_a_peak_beside_an_overflowed_std_is_held_to_the_same_factor(peak, steps):
+    """4.75 times the baseline of 4e9 is no spike, 5 times is one; the std beside it is not compared."""
+    evidence = tensorquill.build_evidence(one_layer({50: layer(0.0, "inf", peak)}, usual=WIDE))
+    assert [i["step"] for i in incidents_of(evidence, "activation_spike")] == steps
+    assert evidence["run_state"]["state"] == ("unhealthy" if steps else "degraded")
+    assert evidence["kind_checks"]["activation_spike"]["value"] == "checked"
+
+
+@pytest.mark.parametrize("stats, raised", [
+    (layer(0.0, "nan", 1e9), True),
+    (layer(0.0, "inf", "inf"), True),
+    (layer(0.0, 1.0, "inf"), True),
+    (layer(0.0, "inf", 10**400), True),
+    (layer(0.0, "inf", 1e18, "nan"), True),
+    ({"mean": 0.0, "abs_max": 1e18, "zero_frac": 0.0}, False),
+], ids=["nan_std_below_the_overflow_peak", "abs_max_inf", "abs_max_inf_beside_a_finite_std", "abs_max_unreadable",
+        "zero_frac_nan", "no_std"])
+def test_a_row_with_a_value_no_overflow_excuses_is_still_not_compared(stats, raised):
+    """A std not finite beside a peak too small for it to have overflowed (a NaN in the output), an abs_max or
+    zero_frac that is not a finite number, or no std: the row is passed over by the activation rules, and
+    `non_finite` speaks for a value that is not finite."""
+    evidence = tensorquill.build_evidence(one_layer({50: stats}))
+    assert incidents_of(evidence, "activation_spike") == []
+    assert [i["step"] for i in non_finite(evidence)] == ([50] if raised else [])
+
+
+def test_a_row_whose_mean_alone_overflowed_is_compared_as_before():
+    evidence = tensorquill.build_evidence(one_layer({50: layer("inf", 1.0, 1e20)}))
+    spike = incidents_of(evidence, "activation_spike")
+    assert len(spike) == 1 and spike[0]["step"] == 50
+    assert spike[0]["modules"][0]["stat"] == "abs_max" and spike[0]["modules"][0]["value"] == 1e20
+    assert overflow_entry(evidence)["overflowed"] == {"blk": {"step": 50, "stats": ["mean"], "abs_max": 1e20}}
 
 
 def capture_grads(tmp_path, model, fill, steps=2, device="cpu", dtype=None):
