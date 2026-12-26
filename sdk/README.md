@@ -11,18 +11,18 @@ The Python package of TensorQuill, a debugger for PyTorch training runs. It reco
 
 ## Install
 
-Python 3.11 or later and PyTorch 2.6 or later. Until 0.1.0 is published, install from a clone as the [front page](../README.md#install) shows. The only required Python dependency is `pyarrow`. Supported platform wheels include the server program. Everything else is an extra:
+Python 3.11 or later and PyTorch 2.6 or later. CI runs the tests on CPU builds: every PyTorch minor version from 2.6 to 2.15 every night, and 2.6 and 2.15 at every gate; Python 3.11 to 3.14 every night, and 3.11 and 3.14 at every gate, as the pairs Python 3.11 with PyTorch 2.6 and Python 3.14 with PyTorch 2.15. Each night's pairs are Python 3.11 with PyTorch 2.6, 2.10, 2.14 and 2.15; Python 3.12 with every PyTorch minor version from 2.6 to 2.15; Python 3.13 with PyTorch 2.15; and Python 3.14 with PyTorch 2.15. Python 3.15 is tested in one nightly cell, with PyTorch 2.15, and at no gate. Until 0.1.0 is published, install from a clone as the [front page](../README.md#install) shows. The only required Python dependency is `pyarrow`. Supported platform wheels include the server program. Everything else is an extra:
 
-| Extra | Brings |
-| --- | --- |
-| `torch` | PyTorch, for capture. Without it the package installs the readers alone, and `tensorquill.init` says in one line what to install |
-| `lightning` | Lightning, for its callback |
-| `huggingface` | `transformers` and `accelerate`, for the `Trainer` callback and the Accelerate integration |
-| `nvml` | NVML readings for `init(..., system=True)` |
-| `mcp` | the MCP server |
-| `dev` | pytest |
+| Extra | Brings | Lowest version accepted (`pyproject.toml`) | Version the framework job pins at every gate (`packaging/framework-pins.txt`) |
+| --- | --- | --- | --- |
+| `torch` | PyTorch, for capture. Without it the package installs the readers alone, and `tensorquill.init` says in one line what to install | `torch` 2.6 | - |
+| `lightning` | Lightning, for its callback | `lightning` 2.4 | `lightning` 2.6.6 |
+| `huggingface` | `transformers` and `accelerate`, for the `Trainer` callback and the Accelerate integration | `transformers` 4.46, `accelerate` 1.0 | `transformers` 5.23.0, `accelerate` 1.16.0 |
+| `nvml` | NVML readings for `init(..., system=True)` | - | - |
+| `mcp` | the MCP server | `mcp` 2.3.0 | - |
+| `dev` | pytest | - | - |
 
-The `flight` extra still names `pyarrow` and adds nothing.
+The `flight` extra still names `pyarrow` and adds nothing. CI's framework job runs its cases at every gate with the pinned versions above, and every night a second time with Lightning, Transformers and Accelerate at the lowest versions accepted.
 
 ## Quick start
 

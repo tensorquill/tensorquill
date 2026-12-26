@@ -8,6 +8,9 @@
 #   server/, `cargo fetch --locked && cargo about generate --frozen -c about.toml about.hbs | tr -d '\r' >
 #   THIRD-PARTY-LICENSES`, then copied to sdk/ and to the root. CI's notice step fails until the three match the lock.
 # - The actions stay pinned by commit: Dependabot proposes a newer commit and rewrites the `# vX.Y.Z` comment beside it.
+# - The pip entry also reads sdk/packaging/ci-requirements.txt (the test libraries and build tools the workflows install
+#   with `-c` that file) and proposes its updates each week in the same group as the SDK's dependencies, to land through
+#   a gate/ branch like any other.
 # - Read by hand, since Dependabot reads neither: sdk/packaging/framework-pins.txt (the pinned framework job's
 #   versions) and rust-toolchain.toml. No docker entry: the one Dockerfile is an example (sdk/examples/multi_host),
 #   and the manylinux images are named in run lines, which Dependabot does not read.

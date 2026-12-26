@@ -14,7 +14,7 @@ The two speak one protocol number (8): `serve` refuses a server program that rep
 
 ## Install
 
-The package declares version 0.1.0 (`sdk/src/tensorquill/__init__.py`, `server/Cargo.toml`), which is not yet published: there is no release and it is not on PyPI. Once it is, `pip install tensorquill` installs the package, pyarrow and, on Linux x86-64 and arm64 (glibc 2.17 or newer) and macOS arm64, the server program beside the interpreter; elsewhere (Windows, Intel macOS, musl Linux) it installs without the program, which reading local records does not need, and `serve` says how to build one. From a clone, in the training job's environment (Python 3.11 or later, PyTorch 2.6 or later), as CI installs it:
+The package declares version 0.1.0 (`sdk/src/tensorquill/__init__.py`, `server/Cargo.toml`), which is not yet published: there is no release and it is not on PyPI. Once it is, `pip install tensorquill` installs the package, pyarrow and, on Linux x86-64 and arm64 (glibc 2.17 or newer) and macOS arm64, the server program beside the interpreter; elsewhere (Windows, Intel macOS, musl Linux) it installs without the program, which reading local records does not need, and `serve` says how to build one. From a clone, in the training job's environment (Python 3.11 or later, PyTorch 2.6 or later; [sdk/README.md](sdk/README.md#install) says which versions CI tests and how often), as CI installs it:
 
 ```bash
 python -m pip install -e './sdk[torch,flight]'

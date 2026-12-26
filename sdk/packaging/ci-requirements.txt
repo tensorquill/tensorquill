@@ -1,0 +1,11 @@
+# The test libraries and build tools that CI's workflows install by name with no version beside it
+# (.github/workflows/ci.yml and server-wheels.yml), each such line given `-c` this file, so a new release of one of
+# them cannot change what a job runs.
+# The versions are those pip installed in the last gate run that passed before they were pinned (Dec 26, 2026, on
+# Python 3.12, where every job that installs them runs). Dependabot's pip entry for /sdk reads this file and proposes
+# its updates each week with the SDK's dependencies; an update lands through a gate/ branch like any other change.
+boto3==1.45.8
+build==1.6.1
+moto==5.2.7
+numpy==2.5.5
+twine==7.0.0

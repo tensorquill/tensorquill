@@ -19,6 +19,17 @@ on:
         description: Run the whole Python by PyTorch matrix (the nightly run's set), and every job even for a change of documents only
         type: boolean
         default: false
+      nightly_jobs:
+        description: Also run the nightly jobs no gate needs (torch-nightly, frameworks-floor, import-record)
+        type: boolean
+        default: false
+      weekly_jobs:
+        description: Also run the weekly jobs no gate needs (three-seeds with three-seeds-compare, and codeql)
+        type: boolean
+        default: false
+      seeds:
+        description: The three seeds of three-seeds, as 11,12,13, to run a week's result again (empty takes them from the run's number)
+        default: ""
   schedule:
     # The nightly full run, on main (GitHub starts a scheduled run on the default branch only).
     - cron: "17 3 * * *"
@@ -51,10 +62,27 @@ defaults:
 #   cases, the olmo-core and torchtitan cases, the server binary, the Rust tests and lints, the four server shards, shards-check and
 #   the packaging smoke.
 # - The nightly schedule, and a run started by hand with full=true: the same with the whole matrix (every cell in
-#   FULL_CELLS below), whatever changed. A fault that shows only on a middle version (Python 3.11 to 3.13, PyTorch
-#   2.9 to 2.14) is found there, so on main it waits for the next nightly run, and on a branch for a run asked for
-#   with full=true.
+#   FULL_CELLS below), whatever changed. A fault that shows only on a middle version (Python 3.12 and 3.13, PyTorch
+#   2.7 to 2.14) or on Python 3.15 is found there, so on main it waits for the next nightly run, and on a branch for a
+#   run asked for with full=true.
 # - The GPU job runs only when started by hand with gpu ticked, as before.
+#
+# For maintainers, the scheduled jobs no gate needs (Dec 26, 2026). None is among the needs of "Gate for main", none
+# runs on a push or a pull request, and a failure in one is read and decided on by hand: it never blocks main.
+# - Every night, on the one cron above, and by hand with nightly_jobs=true: torch-nightly (the capture and compile
+#   tests on PyTorch's nightly CPU build, whose version it prints), frameworks-floor (the framework cases with
+#   Lightning, Transformers and Accelerate at the lowest versions the extras declare in sdk/pyproject.toml) and
+#   import-record (the wheel's size and the import's time and modules, compared with v0.1.0 once that tag exists).
+# - Every Sunday's nightly run (the changes job tells the weekday, in UTC, so no second cron starts every other job a
+#   second time), and by hand with weekly_jobs=true: three-seeds (the whole suite once for each of three seeds, which
+#   seeds can set) with three-seeds-compare (every test whose outcome is not the same in all three), and codeql.
+# - The new cells of FULL_CELLS run with the nightly matrix, so on main they are among the jobs the nightly run's gate
+#   reads, and on a branch they run with full=true.
+# - A run started by hand on a branch cancels a run of this workflow in progress on that branch (the concurrency
+#   group, below, is the same for both); start the scheduled jobs by hand when no gate run is in progress there.
+# - numpy, moto, boto3, build and twine, which jobs here and in server-wheels.yml install by name with no version
+#   beside it, are pinned in sdk/packaging/ci-requirements.txt (each such line gives `-c` that file); Dependabot
+#   proposes their updates each week, and they land through a gate/ branch like any other change.
 
 # The actions below are at the major versions that run on Node 24 (checkout v7, setup-python v7, upload-artifact v7
 # and download-artifact v8, as in server-wheels.yml), set on Nov 27, 2026, and each is pinned to the commit its
@@ -188,6 +216,9 @@ jobs:
       docs_only: ${{ steps.decide.outputs.docs_only }}
       full: ${{ steps.decide.outputs.full }}
       cpu_matrix: ${{ steps.decide.outputs.cpu_matrix }}
+      nightly_jobs: ${{ steps.decide.outputs.nightly_jobs }}
+      weekly_jobs: ${{ steps.decide.outputs.weekly_jobs }}
+      seeds: ${{ steps.decide.outputs.seeds }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -199,10 +230,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           FULL_INPUT: ${{ inputs.full }}
+          NIGHTLY_JOBS_INPUT: ${{ inputs.nightly_jobs }}
+          WEEKLY_JOBS_INPUT: ${{ inputs.weekly_jobs }}
+          SEEDS_INPUT: ${{ inputs.seeds }}
+          RUN_NUMBER: ${{ github.run_number }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
         run: |
-          import json, os, subprocess
+          import datetime, json, os, subprocess
 
           # The SDK matrix. SHORT_CELLS runs by default; FULL_CELLS on the nightly schedule and with full=true. Each
           # cell runs as CPU_SHARDS jobs, one a shard (the cpu job; SHARD_PLAN, at the top), and shards-check reads the
@@ -222,12 +257,37 @@ jobs:
               {"python": "3.13", "torch": "2.15"},
               # PyTorch 2.9: capture.py (`_NotRecomputed`) names it as no longer saving for backward an input that
               # backward does not use, the router hook's buffer in a checkpointed block among them, where 2.6 saves
-              # it. 2.7 and 2.8 have not been checked.
+              # it.
               {"python": "3.12", "torch": "2.9"},
+          ] + [
+              # The other minor versions between the floor and the newest, on Python 3.12, so that every PyTorch minor
+              # version from 2.6 to 2.15 runs every night (tests/test_ci_workflow.py holds it). A cell that
+              # ci/shard_seconds.json has no times for is planned by the size of its files.
+              {"python": "3.12", "torch": torch} for torch in ("2.7", "2.8", "2.11", "2.12", "2.13")
+          ] + [
+              # Python 3.15 with the newest PyTorch (2.15 has wheels for 3.11 to 3.15): every night, at no gate.
+              {"python": "3.15", "torch": "2.15"},
           ]
 
           event = os.environ.get("EVENT", "")
           full = event == "schedule" or (event == "workflow_dispatch" and os.environ.get("FULL_INPUT") == "true")
+          dispatched = event == "workflow_dispatch"
+          # The jobs no gate needs (each says what it runs). The nightly ones on every scheduled run; the weekly ones on
+          # the scheduled run that starts on a Sunday (UTC), so the one cron starts both. TODAY_UTC (YYYY-MM-DD) stands
+          # in for the date only where this decision is tried for another day (tests/test_ci_workflow.py).
+          today = datetime.date.fromisoformat(os.environ.get("TODAY_UTC") or datetime.datetime.now(datetime.timezone.utc).date().isoformat())
+          nightly_jobs = event == "schedule" or (dispatched and os.environ.get("NIGHTLY_JOBS_INPUT") == "true")
+          weekly_jobs = (event == "schedule" and today.weekday() == 6) or (dispatched and os.environ.get("WEEKLY_JOBS_INPUT") == "true")
+          seeds = []
+          if weekly_jobs:
+              # Three seeds that change from week to week (the run's number), or the three given by hand.
+              given = (os.environ.get("SEEDS_INPUT") or "").strip()
+              try:
+                  seeds = [int(word) for word in given.split(",")] if given else [int(os.environ["RUN_NUMBER"]) * 10 + k for k in (1, 2, 3)]
+              except (KeyError, ValueError):
+                  seeds = []
+              if len(set(seeds)) != 3 or len(seeds) != 3 or not all(0 <= seed <= 4294967295 for seed in seeds):
+                  raise SystemExit(f"three-seeds needs three different seeds from 0 to 4294967295, as 11,12,13; given {given!r}")
 
 
           def git(*args):
@@ -266,12 +326,17 @@ jobs:
           shards = [{**cell, "shard": shard, "shards": CPU_SHARDS} for cell in cells for shard in range(1, CPU_SHARDS + 1)]
           print(f"event {event}; full run: {full}; files changed: {'not told' if files is None else len(files)}; "
                 f"documents only: {docs_only}; SDK cells: {len(cells)}, in {len(shards)} shards")
+          print(f"nightly jobs no gate needs: {nightly_jobs}; weekly jobs no gate needs: {weekly_jobs} "
+                f"({today.isoformat()}, UTC){'; seeds ' + ', '.join(map(str, seeds)) if seeds else ''}")
           for name in (files or [])[:200]:
               print("  " + name)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"docs_only={'true' if docs_only else 'false'}\n")
               out.write(f"full={'true' if full else 'false'}\n")
               out.write("cpu_matrix=" + json.dumps({"include": shards}) + "\n")
+              out.write(f"nightly_jobs={'true' if nightly_jobs else 'false'}\n")
+              out.write(f"weekly_jobs={'true' if weekly_jobs else 'false'}\n")
+              out.write("seeds=" + json.dumps(seeds) + "\n")
 
   docs:
     # A change of documents only: the tests that read the pages, and no other job. Every test file that names one
@@ -402,12 +467,13 @@ jobs:
       - name: Install
         run: |
           pip install "torch==2.15.*" --index-url https://download.pytorch.org/whl/cpu
-          pip install -e '.[dev,torch,lightning,huggingface,flight,nvml,mcp]' numpy
+          pip install -e '.[dev,torch,lightning,huggingface,flight,nvml,mcp]' numpy -c packaging/ci-requirements.txt
           # peft, for tests/test_peft_lora.py only, so not an extra of the package. Its requirements are lower bounds
           # (torch>=1.13, accelerate>=0.21, transformers with none) that the lines above already meet, and pip leaves a
           # met requirement as it is: torch, transformers and accelerate do not move. The next line shows them.
           pip install "peft==0.22.0"
           python -c "import torch, transformers, accelerate, peft; print(torch.__version__, transformers.__version__, accelerate.__version__, peft.__version__)"
+          python -m pip freeze
       - name: Choose this shard's test files
         id: shard
         env:
@@ -952,7 +1018,8 @@ jobs:
           # The mcp extra too: without it every test that starts the MCP server skips, and no job would run the server.
           pip install -e '.[dev,torch,flight,mcp]'
           python -m playwright install --with-deps chromium  # the browser of the page's browser tests (tests/test_ui_browser.py)
-          pip install 'moto[server]' boto3  # the S3 emulator for test_object_store_e2e.py
+          pip install 'moto[server]' boto3 -c packaging/ci-requirements.txt  # the S3 emulator for test_object_store_e2e.py
+          python -m pip freeze
       - name: Choose this shard's test files
         id: shard
         env:
@@ -1011,8 +1078,8 @@ jobs:
   shards-check:
     # Each shard of the cpu, extras and server jobs listed every test pytest collects there (all.txt) and the tests of
     # its own files (shard.txt), in the same environment as its run, and kept its run's log. Each cell of the cpu
-    # matrix counts as a job of its own here, its shards read from the changes job's cpu_matrix, so the nightly run's
-    # twelve cells are checked as the short run's two are. This fails unless, for each job: every shard collected the same tests, and the list is not empty and holds as many ids as pytest's own count
+    # matrix counts as a job of its own here, its shards read from the changes job's cpu_matrix, so each cell of the
+    # nightly run is checked as the short run's two are. This fails unless, for each job: every shard collected the same tests, and the list is not empty and holds as many ids as pytest's own count
     # line says; no shard's own list is empty; the shards' own lists together hold each collected test exactly once,
     # module-level skips included; and each shard's run reports one outcome for each test of its list and each of its
     # module-level skips (passed, failed, skipped, xfailed and xpassed; a test with an error in its setup or teardown
@@ -1214,7 +1281,8 @@ jobs:
         env:
           TENSORQUILL_BUILD_SKIP_SERVER: "1"
         run: |
-          python -m pip install build twine
+          python -m pip install build twine -c packaging/ci-requirements.txt
+          python -m pip freeze
           python -m build --outdir "$RUNNER_TEMP/dist" .
           twine check --strict "$RUNNER_TEMP"/dist/*
       - name: Check the archive contents
@@ -1225,6 +1293,271 @@ jobs:
         env:
           TORCH_INDEX_URL: https://download.pytorch.org/whl/cpu
         run: bash packaging/smoke.sh "$RUNNER_TEMP"/dist/*.whl examples/toy_moe.py
+
+  # The scheduled jobs no gate needs (the maintainers' section at the top says when each runs). None is in the gate's
+  # needs, and each runs only when the changes job's nightly_jobs or weekly_jobs output is true, which a push or a pull
+  # request never makes it. Their artifacts are named scheduled-*, so the shards-check job, which reads every ids-* and
+  # pytest-log-* artifact of the run, never reads one.
+
+  torch-nightly:
+    # PyTorch's nightly CPU build, whatever version the index holds that night (printed), the package and its dev
+    # extra beside it with that build kept as it is, and the capture and compile tests (ci/compile_tests.py says which
+    # files and why, and counts them in the log).
+    name: Capture and compile tests on PyTorch's nightly CPU build
+    needs: changes
+    if: ${{ needs.changes.outputs.nightly_jobs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install --pre torch --index-url https://download.pytorch.org/whl/nightly/cpu
+          python -c "import torch; print('torch==' + torch.__version__)" > "$RUNNER_TEMP/torch.txt"
+          pip install -e '.[dev,torch]' -c "$RUNNER_TEMP/torch.txt"
+          python -c "import torch; print('PyTorch nightly', torch.__version__, 'from commit', torch.version.git_version)"
+      - name: The capture and compile tests
+        run: |
+          set -o pipefail
+          python ci/compile_tests.py > "$RUNNER_TEMP/files.txt"
+          python -m pytest -ra $(cat "$RUNNER_TEMP/files.txt") 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: scheduled-torch-nightly
+          path: |
+            ${{ runner.temp }}/torch.txt
+            ${{ runner.temp }}/files.txt
+            ${{ runner.temp }}/pytest.log
+          retention-days: 7
+          overwrite: true
+
+  frameworks-floor:
+    # The frameworks job's cases with Lightning, Transformers and Accelerate at the lowest versions the lightning and
+    # huggingface extras accept in sdk/pyproject.toml, which packaging/framework_floors.py reads and writes as
+    # constraints (no version is written here), beside the pinned versions the frameworks job runs at every gate. TRL,
+    # Datasets and PEFT are not extras: pip chooses the versions that fit beside the floors, and the job prints every
+    # version it got. Everything else as the frameworks job has it (Python 3.12, PyTorch 2.15 kept as installed, the
+    # same command and reviewed cases), so a difference is the libraries' versions alone.
+    name: CPU framework cases at the declared floors of Lightning, Transformers and Accelerate
+    needs: [changes, server-binary]
+    if: ${{ needs.changes.outputs.nightly_jobs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tensorquill-server-debug
+          path: server/target/debug
+      - name: Make the downloaded binary executable
+        run: chmod +x ../server/target/debug/tensorquill-server
+      - name: Install
+        run: |
+          pip install "torch==2.15.*" --index-url https://download.pytorch.org/whl/cpu
+          python packaging/framework_floors.py > "$RUNNER_TEMP/floors.txt"
+          python -c "import torch; print('torch==' + torch.__version__)" >> "$RUNNER_TEMP/floors.txt"
+          cat "$RUNNER_TEMP/floors.txt"
+          pip install -e '.[dev,torch,lightning,huggingface]' trl datasets peft -c "$RUNNER_TEMP/floors.txt"
+          python -c "import torch, transformers, accelerate, lightning, trl, datasets, peft; print(*(m.__name__ + ' ' + m.__version__ for m in (torch, transformers, accelerate, lightning, trl, datasets, peft)))"
+      - name: The framework cases, offline, each required case run
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+          HF_DATASETS_OFFLINE: "1"
+          TENSORQUILL_SERVER_BIN: ${{ github.workspace }}/server/target/debug/tensorquill-server
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          CASES_REPORT: ${{ runner.temp }}/framework-cases.xml
+          CASES_GROUP: frameworks
+          EXPECTED_SKIPS: |
+            tests/test_integration_twins.py::test_torchtitan_records_match_the_plain_loop[1]
+            tests/test_integration_twins.py::test_torchtitan_records_match_the_plain_loop[2]
+            tests/test_integration_twins.py::test_torchtitan_records_match_the_plain_loop[99]
+            tests/test_framework_harnesses.py::test_deepspeed_zero2_records_the_engines_learning_rates
+            tests/test_framework_harnesses.py::test_megatron_dropping_from_the_clone_equals_the_inline_copy
+            tests/test_quantized_adamw_lora.py::test_each_bitsandbytes_variant_trains_restarts_and_is_captured_alike[adamw_bnb_8bit]
+            tests/test_quantized_adamw_lora.py::test_each_bitsandbytes_variant_trains_restarts_and_is_captured_alike[adamw_8bit]
+            tests/test_quantized_adamw_lora.py::test_each_bitsandbytes_variant_trains_restarts_and_is_captured_alike[paged_adamw_32bit]
+            tests/test_quantized_adamw_lora.py::test_each_bitsandbytes_variant_trains_restarts_and_is_captured_alike[paged_adamw_8bit]
+        run: |
+          python -c "import pyarrow.flight, accelerate; from transformers import Trainer"
+          test "$("$TENSORQUILL_SERVER_BIN" protocol)" = "$(python -c 'from tensorquill.judge import PROTOCOL; print(PROTOCOL)')"
+          python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra -o junit_family=xunit1 --junitxml="$CASES_REPORT" tests/test_integration_twins.py tests/test_framework_harnesses.py tests/test_quantized_adamw_lora.py tests/test_reply_terminator_trl_collator.py tests/test_trl_sft_lora.py tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only tests/test_scalar_store_seams.py::test_hugging_face_s_eval_on_start_baseline_reaches_the_store_as_a_scalar_only_record tests/test_page_first_run_commands.py::test_the_page_s_two_commands_give_a_served_store_that_lists_both_runs_judged
+          python -c "$CASES_CHECK"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: scheduled-frameworks-floor
+          path: |
+            ${{ runner.temp }}/floors.txt
+            ${{ runner.temp }}/outcomes.json
+          retention-days: 7
+          overwrite: true
+
+  import-record:
+    # The size of the wheel without the program and the time and modules of `import tensorquill`, measured by
+    # ci/import_record.py, which says how and holds the bounds. Before the tag v0.1.0 exists the numbers are written
+    # (the job's summary and an artifact) and the job fails only when one cannot be measured or the import loads torch;
+    # once it exists, the tag's tree is built and measured the same way on the same runner and the tip is held to it,
+    # as the package job's griffe step finds the tag.
+    name: Import time and wheel size, against v0.1.0 once that tag exists
+    needs: changes
+    if: ${{ needs.changes.outputs.nightly_jobs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every commit and tag, so the tag's tree can be measured.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build, install and measure the tip and, once it exists, v0.1.0
+        # pip builds each wheel through the backend sdk/pyproject.toml names, as the package job's `build` does, so the
+        # job installs no build tool; each wheel goes into a fresh virtual environment of its own.
+        env:
+          TENSORQUILL_BUILD_SKIP_SERVER: "1"
+        run: |
+          measure() {
+            python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/$2/dist" "$1/sdk"
+            python -m venv "$RUNNER_TEMP/$2/venv"
+            "$RUNNER_TEMP/$2/venv/bin/python" -m pip install "$RUNNER_TEMP/$2"/dist/*.whl
+            python sdk/ci/import_record.py --python "$RUNNER_TEMP/$2/venv/bin/python" --out "$RUNNER_TEMP/record/$2.json" "$RUNNER_TEMP/$2"/dist/*.whl ${3:+--against "$3"}
+          }
+          mkdir -p "$RUNNER_TEMP/record"
+          if git rev-parse -q --verify "refs/tags/v0.1.0" > /dev/null; then
+            git worktree add --detach "$RUNNER_TEMP/tag-tree" v0.1.0
+            measure "$RUNNER_TEMP/tag-tree" tag
+            measure . tip "$RUNNER_TEMP/record/tag.json"
+          else
+            echo "The tag v0.1.0 does not exist yet: the numbers are recorded and compared with nothing."
+            measure . tip
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: scheduled-import-record
+          path: ${{ runner.temp }}/record/
+          retention-days: 90
+          overwrite: true
+
+  codeql:
+    # GitHub's CodeQL for the Python code, uploaded to the repository's code scanning. A refused upload fails the
+    # analyze step with GitHub's own message.
+    name: CodeQL, Python
+    needs: changes
+    if: ${{ needs.changes.outputs.weekly_jobs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: python
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:python
+
+  three-seeds:
+    # The whole suite once, not in shards, for each of three seeds, in the environment of the extras and server jobs
+    # together (every extra, PEFT, the server binary, the browser, the S3 emulator). The seed sets PYTHONHASHSEED,
+    # Hypothesis's seed (--hypothesis-seed: tests/conftest.py registers no Hypothesis profile, so without it every
+    # run draws examples from a seed of its own) and the order of the test files (ci/pytest_file_order.py; the tests
+    # of a file keep their order). three-seeds-compare reads the three outcome files. The server job's four shards
+    # measured 8,116 seconds in all (ci/shard_seconds.json, Dec 26, 2026), about 135 minutes; this job runs more
+    # tests than they do (the extras' too), in one process, so its limit is 300 minutes, under GitHub's 360.
+    name: The whole suite with seed ${{ matrix.seed }}
+    needs: [changes, server-binary]
+    if: ${{ needs.changes.outputs.weekly_jobs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: ${{ fromJSON(needs.changes.outputs.seeds) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: sdk/pyproject.toml
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tensorquill-server-debug
+          path: server/target/debug
+      - name: Make the downloaded binary executable
+        run: chmod +x ../server/target/debug/tensorquill-server
+      - name: Install
+        run: |
+          pip install "torch==2.15.*" --index-url https://download.pytorch.org/whl/cpu
+          pip install -e '.[dev,torch,lightning,huggingface,flight,nvml,mcp]' numpy "peft==0.22.0" -c packaging/ci-requirements.txt
+          python -m playwright install --with-deps chromium
+          pip install 'moto[server]' boto3 -c packaging/ci-requirements.txt
+          python -m pip freeze
+      - name: The whole suite, seeded
+        env:
+          TENSORQUILL_SERVER_BIN: ${{ github.workspace }}/server/target/debug/tensorquill-server
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          PYTHONHASHSEED: ${{ matrix.seed }}
+          SEED: ${{ matrix.seed }}
+        run: |
+          set -o pipefail
+          python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -p ci.pytest_file_order --file-order-seed="$SEED" --hypothesis-seed="$SEED" -ra 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: scheduled-seed-${{ matrix.seed }}
+          path: |
+            ${{ runner.temp }}/outcomes.json
+            ${{ runner.temp }}/pytest.log
+          retention-days: 14
+          overwrite: true
+
+  three-seeds-compare:
+    name: Tests whose outcome differs between the three seeds
+    needs: [changes, three-seeds]
+    if: ${{ !cancelled() && needs.changes.outputs.weekly_jobs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: scheduled-seed-*
+          path: seeds
+      - name: Compare the three outcome files
+        env:
+          SEEDS: ${{ needs.changes.outputs.seeds }}
+        run: |
+          set -o pipefail
+          python ci/compare_seeds.py ../seeds "$SEEDS" | tee -a "$GITHUB_STEP_SUMMARY"
 
   gpu:
     # GitHub's free runners have no GPU, so this runs only when started by hand, on a
