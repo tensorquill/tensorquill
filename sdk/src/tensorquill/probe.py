@@ -844,7 +844,13 @@ class _PendingAttention:
 
 
 def _finish_attention(probe: dict[str, Any]) -> None:
-    """Read only reduced values on the writer, after the originating stream has finished them."""
+    """Read only reduced values on the writer, after the originating stream has finished them. The error of a call
+    whose statistics could not be read (`_note_attention`), and that of a probe that failed whole (`Session._probe`,
+    also as its replica comparison keeps it), pass the shared cleaner (`manifest.sanitize_text`) here, on the writer,
+    once for each probe record."""
+    for held in (probe, probe.get("replica_probe")):
+        if isinstance(held, dict) and type(held.get("error")) is str:
+            held["error"] = sanitize_text(held["error"])
     attention = probe.get("attention", {})
     for label, value in list(attention.items()):
         if isinstance(value, _PendingAttention):
@@ -855,6 +861,8 @@ def _finish_attention(probe: dict[str, Any]) -> None:
             except Exception as error:
                 del attention[label]
                 probe.setdefault("attention_not_read", {})[label] = f"{value.reader}: {_reader_error(error)}"
+        elif isinstance(value, dict) and type(value.get("error")) is str:
+            value["error"] = sanitize_text(value["error"])
 
 
 _sdpa_lock = threading.Lock()
@@ -1080,7 +1088,7 @@ class _AttentionChoice:
         if getattr_static(self.reader, "_preserve_refusals", False) is True:
             return why
         text = _reason_text(why)
-        named = f"attention reader {self.name}: {text}"
+        named = f"attention reader {sanitize_text(self.name)}: {text}"
         if state is not None and self.name not in state.warned:
             state.warned.add(self.name)
             warn_safely(f"TensorQuill could not read attention with {named}")
@@ -1160,7 +1168,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
         for choice in state.readers:
             if choice.failure:
                 choice.refuse(state, choice.failure)
-                state.attention_reader_failed[choice.name] = choice.failure
+                state.attention_reader_failed[sanitize_text(choice.name)] = choice.failure
                 continue
             reader = choice.reader
             try:
@@ -1184,7 +1192,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
             except Exception as error:  # noqa: BLE001  the other readers are still asked
                 why = f"its modules() raised {_attention_error(error)}"
                 choice.refuse(state, why)
-                state.attention_reader_failed[choice.name] = why
+                state.attention_reader_failed[sanitize_text(choice.name)] = why
                 continue
             switched = False
             for name, module in found:
@@ -1228,7 +1236,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                         raise TypeError("expected a text note")
                     notes.append(note)
                 except Exception as error:  # noqa: BLE001  the probe's record is kept
-                    state.attention_note_failed[choice.name] = f"its note raised {_attention_error(error)}"
+                    state.attention_note_failed[sanitize_text(choice.name)] = f"its note raised {_attention_error(error)}"
                     notes.append(AttentionReader.note)
         yield switch_note_only, notes
         if state.observer is not None and not state.observed and len(notes) == prior_notes:

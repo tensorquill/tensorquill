@@ -649,3 +649,277 @@ def test_an_attention_readers_reason_the_cleaner_keeps_reads_as_given(how):
     else:
         said = "the kernel; is fused" if how == "returns" else "switching it raised RuntimeError: the kernel; is fused"
         assert probe["attention_not_read"] == {name: f"attention reader planted: {said}" for name in ("blocks.0", "blocks.1")}
+
+
+def _named_gradient_reader(name):
+    class Named:
+        def __init__(self, model):
+            pass
+
+        def read(self, parameter):
+            return "not here"
+
+    Named.name = name
+    return Named
+
+
+def _gradient_reader_named(name, sink):
+    model = nn.Linear(2, 1, bias=False)
+    with tq.init(model, run_id="said", sink=sink, every=1, weights=1, auto_step=False, heartbeat_seconds=None,
+                 gradient_readers=[_named_gradient_reader(name)]) as session:
+        session.record_grads()
+        session.step()
+
+
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_a_gradient_readers_own_name_is_cleaned_in_every_output(tmp_path, caplog, planted):
+    text, replacement = _PLANTED[planted]
+    records, shown, logged, path = _said_by_a_reader(tmp_path, caplog, lambda sink: _gradient_reader_named(text, sink))
+    why = f"gradient reader {replacement}: not here"
+    assert records[0]["grads_not_read"] == {"weight": why}
+    assert why in _nothing_private(records, shown, logged, path, "gradients", f"weight: {why}")
+    assert f"TensorQuill could not read a gradient with {why}" in shown and why in logged
+
+
+def test_a_gradient_readers_name_the_cleaner_keeps_reads_as_given():
+    sink = tq.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _gradient_reader_named("shards v2 (data/train.jsonl, torch.topk)", sink)
+    assert sink.records[0]["grads_not_read"] == {
+        "weight": "gradient reader shards v2 (data/train.jsonl, torch.topk): not here"}
+
+
+def _attention_named(name, how, sink):
+    from test_attention_reader import PROBE, Toy
+
+    reader = _attention_reader("the kernel is fused", how)
+    reader.name = name
+    with tq.init(Toy(), run_id="said", sink=sink, every=1, auto_step=False, heartbeat_seconds=None, probe=PROBE,
+                 probe_every=2, attention_readers=[reader]) as session:
+        for _ in range(2):
+            session.step()
+
+
+@pytest.mark.parametrize("how", ["returns", "raises", "lists"])
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_an_attention_readers_own_name_is_cleaned_in_every_output(tmp_path, caplog, planted, how):
+    text, replacement = _PLANTED[planted]
+    records, shown, logged, path = _said_by_a_reader(tmp_path, caplog, lambda sink: _attention_named(text, how, sink))
+    said = {"returns": "", "raises": "switching it raised RuntimeError: ", "lists": "its modules() raised RuntimeError: "}[how]
+    said += "the kernel is fused"
+    why = f"attention reader {replacement}: {said}"
+    [probe] = [row["probe"] for row in records if "probe" in row]
+    if how == "lists":
+        assert probe["attention_reader_failed"] == {replacement: said}
+        expected = f"the attention reader {replacement} failed: {said}"
+    else:
+        assert probe["attention_not_read"] == {"blocks.0": why, "blocks.1": why}
+        expected = f"blocks.0: {why}"
+    assert expected in _nothing_private(records, shown, logged, path, "attention_not_read", expected)
+    assert f"TensorQuill could not read attention with {why}" in shown and why in logged
+
+
+@pytest.mark.parametrize("how", ["returns", "raises", "lists"])
+def test_an_attention_readers_name_the_cleaner_keeps_reads_as_given(how):
+    sink = tq.MemorySink()
+    name = "kernels v2 (data/train.jsonl, torch.topk)"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _attention_named(name, how, sink)
+    [probe] = [row["probe"] for row in sink.records if "probe" in row]
+    said = {"returns": "", "raises": "switching it raised RuntimeError: ", "lists": "its modules() raised RuntimeError: "}[how]
+    said += "the kernel is fused"
+    if how == "lists":
+        assert probe["attention_reader_failed"] == {name: said}
+    else:
+        assert probe["attention_not_read"] == {block: f"attention reader {name}: {said}" for block in ("blocks.0", "blocks.1")}
+
+
+def _unreadable_gradient(text, where):
+    if where == "layout":
+        class Unreadable(torch.Tensor):
+            @property
+            def is_nested(self):
+                raise ValueError(text)
+    else:
+        class Unreadable(torch.Tensor):
+            @classmethod
+            def __torch_function__(cls, func, types, args=(), kwargs=None):
+                if func is torch.linalg.vector_norm or getattr(func, "__name__", "") == "_foreach_norm":
+                    raise ValueError(text)
+                return super().__torch_function__(func, types, args, kwargs or {})
+
+    return torch.ones(1, 2).as_subclass(Unreadable)
+
+
+def _gradient_that_raises(text, where, sink):
+    model = nn.Linear(2, 1, bias=False)
+    with tq.init(model, run_id="said", sink=sink, every=1, weights=1, auto_step=False, heartbeat_seconds=None) as session:
+        model.weight.grad = _unreadable_gradient(text, where)
+        session.record_grads()
+        session.step()
+
+
+@pytest.mark.parametrize("where", ["layout", "norm"])
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_a_gradients_own_reading_error_is_cleaned_in_every_output(tmp_path, caplog, planted, where):
+    text, replacement = _PLANTED[planted]
+    records, shown, logged, path = _said_by_a_reader(tmp_path, caplog, lambda sink: _gradient_that_raises(text, where, sink))
+    said = f"reading it raised {replacement}"
+    assert records[0]["grads_not_read"] == {"weight": said}
+    _nothing_private(records, shown, logged, path, "gradients", f"weight: {said}")
+
+
+@pytest.mark.parametrize("where", ["layout", "norm"])
+@pytest.mark.parametrize("text, said", [
+    ("the shard;  is\non another host", "ValueError: the shard, is on another host"),
+    ("word " * 60, "ValueError: " + ("word " * 60)[:187] + "…"),
+], ids=["short", "long"])
+def test_a_gradients_own_reading_error_the_cleaner_keeps_reads_as_before(where, text, said):
+    sink = tq.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _gradient_that_raises(text, where, sink)
+    assert sink.records[0]["grads_not_read"] == {"weight": f"reading it raised {said}"}
+
+
+def _attention_call_that_raises(text, sink, monkeypatch):
+    from _attention_kernels import SdpaKernel
+    from tensorquill import probe
+    from test_attention_reader import PROBE, Toy
+
+    def raises(*args, **kwargs):
+        raise ValueError(text)
+
+    monkeypatch.setattr(probe, "_attention_stats", raises)
+    with tq.init(Toy(SdpaKernel), run_id="said", sink=sink, every=1, auto_step=False, heartbeat_seconds=None,
+                 probe=PROBE, probe_every=2) as session:
+        for _ in range(2):
+            session.step()
+
+
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_an_attention_calls_own_error_is_cleaned_in_every_output(tmp_path, monkeypatch, planted):
+    text, replacement = _PLANTED[planted]
+    sink = tq.MemorySink()
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        _attention_call_that_raises(text, sink, monkeypatch)
+    [probe] = [row["probe"] for row in sink.records if "probe" in row]
+    assert probe["attention"] == {"blocks.0": {"error": replacement}, "blocks.1": {"error": replacement}}
+    path = write(tmp_path / "said.rank0.jsonl", sink.records)
+    built = tq.build_evidence(sink.records)
+    printed, _ = _cli(path)
+    for blob in (json.dumps(sink.records), json.dumps(built), path.parent.joinpath("rank.json").read_text(), printed,
+                 " ".join(str(w.message) for w in shown)):
+        assert "alice-private" not in blob and "planted-value" not in blob, blob
+
+
+def test_an_attention_calls_error_the_cleaner_keeps_reads_as_before(monkeypatch):
+    sink = tq.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _attention_call_that_raises("5-D query;  see\ntorch.topk and data/train.jsonl", sink, monkeypatch)
+    [probe] = [row["probe"] for row in sink.records if "probe" in row]
+    said = {"error": "ValueError: 5-D query;  see\ntorch.topk and data/train.jsonl"}
+    assert probe["attention"] == {"blocks.0": said, "blocks.1": said}
+
+
+def _probe_that_raises(text, sink):
+    def probe(model):
+        raise ValueError(text)
+
+    model = nn.Linear(2, 1)
+    with tq.init(model, run_id="said", sink=sink, every=1, auto_step=False, heartbeat_seconds=None, probe=probe,
+                 probe_every=1) as session:
+        session.step()
+
+
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_a_failed_probes_error_is_cleaned_in_every_written_output(tmp_path, planted):
+    text, replacement = _PLANTED[planted]
+    sink = tq.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _probe_that_raises(text, sink)
+    [probe] = [row["probe"] for row in sink.records if "probe" in row]
+    assert probe == {"error": replacement}
+    path = write(tmp_path / "said.rank0.jsonl", sink.records)
+    built = tq.build_evidence(sink.records)
+    printed, cli = _cli(path)
+    reason = _reason(built, "probe")
+    assert reason.endswith(f"the first at step 0: {replacement}") and _reason(cli, "probe") == reason, reason
+    for blob in (json.dumps(sink.records), json.dumps(built), path.parent.joinpath("rank.json").read_text(), printed):
+        assert "alice-private" not in blob and "planted-value" not in blob, blob
+
+
+def test_a_failed_probes_error_the_cleaner_keeps_reads_as_before():
+    sink = tq.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _probe_that_raises("the batch;  is\nempty, see data/train.jsonl", sink)
+    [probe] = [row["probe"] for row in sink.records if "probe" in row]
+    assert probe == {"error": "ValueError: the batch;  is\nempty, see data/train.jsonl"}
+
+
+def test_a_gradients_own_reading_error_is_kept_bounded_and_never_in_part():
+    from tensorquill.capture_gradients import _raised, _written
+
+    assert len(_raised(ValueError("word " * 200_000))) < 4200
+    text = "cannot open /gpfs/alice-private/" + "x" * 5000 + "/home/shard.bin " + "word " * 10
+    assert "alice-private" not in _written(_raised(ValueError(text)))
+
+
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_an_attention_readers_own_name_is_cleaned_as_the_key_of_its_failed_note(planted):
+    from _attention_kernels import KernelReader
+    from test_attention_reader import PROBE, Toy
+
+    text, replacement = _PLANTED[planted]
+
+    class Noted(KernelReader):
+        note = 5
+
+    reader = Noted()
+    reader.name = text
+    sink = tq.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with tq.init(Toy(), run_id="said", sink=sink, every=1, auto_step=False, heartbeat_seconds=None, probe=PROBE,
+                     probe_every=2, attention_readers=[reader]) as session:
+            for _ in range(2):
+                session.step()
+    [probe] = [row["probe"] for row in sink.records if "probe" in row]
+    assert probe["attention_note_failed"] == {replacement: "its note raised TypeError: expected a text note"}
+    assert "alice-private" not in json.dumps(sink.records) and "planted-value" not in json.dumps(sink.records)
+
+
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_a_failed_probes_error_is_cleaned_in_its_replica_comparison_copy(planted):
+    from tensorquill.probe import _finish_attention
+
+    text, replacement = _PLANTED[planted]
+    probe = {"error": f"ValueError: {text}", "replica_probe": {"group": [0, 1], "error": f"ValueError: {text}"}}
+    _finish_attention(probe)
+    assert probe == {"error": replacement, "replica_probe": {"group": [0, 1], "error": replacement}}
+
+
+@pytest.mark.parametrize("split", ["https://alice:4321 @example.com/x", "https://alice :4321@example.com/x",
+                                   "https://alice :4321", "https://alice:4321 &host=example.com",
+                                   "https://alice:4321 ?q=1", "https://alice:4321 #frag", "https://alice:4321 ;x"])
+def test_a_credential_the_cleaner_reads_by_what_follows_it_is_not_written_when_the_bound_cuts_that_off(split):
+    from tensorquill.capture_gradients import _raised, _written
+
+    head = "https://" + "u" * 3960 + ":pw@example.com/x "
+    for pad in range(40, 120):
+        said = _written(_raised(ValueError(head + "w" * pad + " " + split + " tail" * 20)))
+        assert "4321" not in said and "alice" not in said, (pad, said)
+
+
+def test_the_mark_the_bound_keeps_for_the_cleaner_is_never_written():
+    from tensorquill.capture_gradients import _raised, _written
+
+    kept = _raised(ValueError("a few words then " + "x" * 5000 + " me@example.com"))
+    assert kept.endswith(" … @"), kept[-40:]
+    assert _written(kept) == "reading it raised ValueError: a few words then …"

@@ -144,6 +144,7 @@ from .capture_stats import (
     _skip_forward, _add_square, _SQUARE_SPLIT, _SQUARE_SHIFT, _SQUARE_SHRINK, _SQUARE_TINY, _SQUARE_GROW_SHIFT,
     _SQUARE_GROW, _norm_of_squares, _from_signal_handler, _foreach_norm,
 )
+from .capture_gradients import _raised, _written
 from .capture_routers import (
     Router, _detached, _routing_map, _tokens, _index_range_problem, _refusal, _AutoIndices, _auto_refusal,
     _not_indices, _unusable, _ids_per_token, _ids_per_token_why, _PROBABILITIES_TOKENS, _ENTROPY_WIDTH,
@@ -1914,7 +1915,7 @@ class Session:
                 elif grad.layout != torch.strided:
                     grad = grad.values()
             except Exception as error:  # noqa: BLE001
-                self._grad_not_read(index, f"reading it raised {_short(error)}")
+                self._grad_not_read(index, _raised(error))
                 continue
             if grad.numel() == 0:
                 continue
@@ -1941,7 +1942,7 @@ class Session:
                         read.append((index, torch.linalg.vector_norm(grad, 2, dtype=out).reshape(()).to(self._grad)))
                     except Exception as error:  # noqa: BLE001
                         source = sources.pop(index, None)
-                        why = source.refuse(_reader_error(error)) if source else f"reading it raised {_short(error)}"
+                        why = source.refuse(_reader_error(error)) if source else _raised(error)
                         self._grad_not_read(index, why)
                 if not read:
                     continue
@@ -6752,7 +6753,7 @@ class Session:
             update_why=update_why,
         )
         if grad_why and records:
-            records[0]["grads_not_read"] = dict(grad_why)
+            records[0]["grads_not_read"] = {name: _written(why) for name, why in grad_why.items()}
         for i, moved in self._moved_without_grad(names, steps, grad, grad_seen, weight_seen, seen_cols, check_rows).items():
             records[i]["grads_not_read"] = {**records[i].get("grads_not_read", {}), **moved}
         if system and records:
