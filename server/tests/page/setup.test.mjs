@@ -1,6 +1,8 @@
 // The run view's Setup part, from the run's manifest alone; and the thresholds the ranks' reports were judged under, said on
 // the run view where they differ.
 
+import { readFileSync } from "node:fs";
+
 import { atFixedClock } from "./fake-dom.mjs";
 import { BUSY, onOpenPage, runAnswers } from "./open-page.mjs";
 import * as L from "../../ui/js/logic.js";
@@ -119,4 +121,37 @@ export const tests = {
     await page.until(() => text(".thresholds").includes("other thresholds than its first report"), () => "no line for the change: " + text(".thresholds"));
     check(text(".thresholds").includes("grad_spike 6 then 9. Findings made under the two are not the same judgment."), text(".thresholds"));
   }),
+
+  "settings read at a first start, changed at a second and back at a third are said as first read at the first start"() {
+    // The third start's block, as the SDK merges it: A read at its own start, and the earlier starts it keeps, A at the first and B at the second.
+    const a = SERVED.numerical_settings.settings;
+    const b = { ...a, "torch.backends.cudnn.benchmark": { value: true } };
+    const block = (settings, read_at_utc, extra = {}) => ({ ...SERVED.numerical_settings, settings, read_at_utc, starts: 1, ...extra });
+    const first = (numerical_settings) => L.setupView({ ...SERVED, numerical_settings }, null, 0).shown[0];
+    const lead = (read) => "As the run's manifest gives it (the run started at 2026-12-25 10:26:28 UTC; the numerical settings shown were first read at " + read + "):";
+    const earlier = [{ read_at_utc: "2026-12-25T08:00:00Z", starts: 1, settings: a }, { read_at_utc: "2026-12-25T09:00:00Z", starts: 1, settings: b }];
+    equal(first(block(a, "2026-12-25T10:00:00Z", { earlier_starts: earlier })), lead("2026-12-25 08:00:00 UTC"), "A, B, A");
+    equal(first(block(b, "2026-12-25T10:00:00Z", { earlier_starts: [earlier[0]] })), lead("2026-12-25 10:00:00 UTC"), "A, B: B first read at its own start");
+    // A setting the SDK does not compare (its source) differs: the same settings. One not read at the first start: other settings.
+    const sourced = Object.fromEntries(Object.entries(a).map(([name, entry]) => [name, { ...entry, source: "read again" }]));
+    equal(first(block(sourced, "2026-12-25T10:00:00Z", { earlier_starts: earlier })), lead("2026-12-25 08:00:00 UTC"), "compared as the SDK compares");
+    const unread = { ...a, "torch.backends.cudnn.benchmark": { not_read: "no cudnn" } };
+    equal(first(block(a, "2026-12-25T10:00:00Z", { earlier_starts: [{ read_at_utc: "2026-12-25T08:00:00Z", starts: 1, settings: unread }] })),
+      lead("2026-12-25 10:00:00 UTC"), "a setting not read is not the same");
+    equal(first(block(a, "2026-12-25T10:00:00Z", { earlier_starts: [{ read_at_utc: "2026-12-25T08:00:00Z", starts: 1, settings: a, not_read: "no torch" }] })), lead("2026-12-25 10:00:00 UTC"), "a block not read is not the same");
+    equal(L.setupView(SERVED, null, 0).shown[0], lead("2026-12-25 10:26:28 UTC"), "one start as before");
+  },
+
+  "a value of the run's manifest or of a report's thresholds is shown with its control and direction characters made visible"() {
+    const setup = L.setupView({ ...SERVED, git: { branch: "main\u202Etxt.exe", commit: "abc\nNot recorded: everything." } }, null, 0);
+    const all = [...setup.shown, ...setup.folded];
+    check(all.includes("git.branch: main\\u202etxt.exe"), "a direction mark made visible: " + all.filter((line) => line.startsWith("git")));
+    check(all.includes("git.commit: abc\\nNot recorded: everything."), "a line break made visible");
+    check(!all.some((line) => /[\n\u202E]/.test(line)), "no raw control or direction character");
+    const lines = L.thresholdLines({ reports: [{ rank: 0, thresholds: { "grad\u202Espike": 6 } }, { rank: 1, thresholds: { grad_spike: "6\n" } }], first: new Map(), stale: null, now: 0 });
+    check(lines.length === 1 && lines[0].includes("grad\\u202espike 6") && !/[\n\u202E]/.test(lines[0]), "thresholds: " + JSON.stringify(lines));
+    const css = readFileSync(new URL("../../ui/app.css", import.meta.url), "utf8");
+    check(/\.setup-lines, \.thresholds \{ overflow-wrap: anywhere; \}/.test(css), "a long word of the run wraps in the setup and threshold lines");
+    check(!/\.attempt\b[^{}]*\{[^}]*nowrap/.test(css), "an attempt's start in UTC wraps in its cell");
+  },
 };

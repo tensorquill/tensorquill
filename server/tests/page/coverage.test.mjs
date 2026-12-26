@@ -2,6 +2,8 @@
 // server's status and the run's summary as last read, dated by the server's own clock, said as last known when the latest
 // read failed, and never fresher than a successful refresh of the whole view.
 
+import { readFileSync } from "node:fs";
+
 import { atFixedClock } from "./fake-dom.mjs";
 import { BUSY, onOpenPage, runAnswers } from "./open-page.mjs";
 import * as L from "../../ui/js/logic.js";
@@ -83,11 +85,11 @@ export const tests = {
       "no status");
   },
 
-  "attempts that are start times are said as the ranks view says them, and a stall's ranks are read as the status lists them"() {
+  "attempts that are start times are said in UTC as the ranks view says them, and a stall's ranks are read as the status lists them"() {
     const FIRST = 1766620000000;
     const SECOND = 1766620600000;
-    // The ranks view's words for an attempt that is a start time: "started" and the time on the page's clock face.
-    const started = (ms) => "the attempt started " + new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    // The ranks view's words for an attempt that is a start time: "started" and its date and time in UTC, as the status's time is said.
+    const started = (ms) => "the attempt started " + { [FIRST]: "2025-12-24 23:46:40 UTC", [SECOND]: "2025-12-24 23:56:40 UTC" }[ms];
     const resumed = { ...SPIKE, attempt: FIRST };
     const read = ranksWith({ attempt: SECOND, report: { attempt: FIRST, last_step: 50 } }, { attempt: SECOND });
     equal(now(resumed, read), [DATED, "Rank 1's report is of an earlier attempt: " + started(FIRST) + ", judged through step 50; the rank is now in " + started(SECOND) + ".",
@@ -309,4 +311,29 @@ export const tests = {
       await firing;
     }
   }),
+
+  "a report of a later attempt than the status gives the rank is said as later, and one beside no stored step of the rank is not called current"() {
+    // The status was written before the rank's new attempt reached it: it names attempt 2, the report is of attempt 3.
+    equal(now(SPIKE, ranksWith({ report: { attempt: 3, last_step: 12 } })), [DATED, "Rank 1's report is of a later attempt than the server's status " +
+      "gives the rank: attempt 3, judged through step 12; the server's status has the rank in attempt 2."], "later");
+    equal(now(SPIKE, ranksWith({ report: { attempt: 3, last_step: 12 } }), { old: true })[1], "Rank 1's report is of a later attempt than the server's " +
+      "last status gives the rank: attempt 3, judged through step 12; the server's last status has the rank in attempt 2.", "later, at the last status");
+    const [first, second] = [1766620000000, 1766620600000];
+    equal(now({ ...SPIKE, attempt: first }, ranksWith({ attempt: first, report: { attempt: second, last_step: 50 } }, { attempt: first }))[1],
+      "Rank 1's report is of a later attempt than the server's status gives the rank: the attempt started 2025-12-24 23:56:40 UTC, judged through " +
+      "step 50; the server's status has the rank in the attempt started 2025-12-24 23:46:40 UTC.", "start times");
+    // The summary gives the rank no stored step: the report is of the attempt the status names, and still not called current.
+    for (const last_step of [null, undefined, Infinity]) {
+      equal(now(SPIKE, ranksWith({ last_step })), [DATED, "Rank 1's report cannot be called current: the run's summary gives no stored step for the " +
+        "rank. It is judged through step 50 of attempt 2."], "no stored step: " + last_step);
+    }
+    equal(now(SPIKE, ranksWith()), [DATED, "Rank 1's report is current: judged through step 50 of attempt 2."], "current as before");
+  },
+
+  "the ranks view's attempt cell takes its title from the logic, the attempt's start in UTC or its number, never a raw start time"() {
+    equal([L.attemptTitle(1766620000000), L.attemptTitle(3), L.attemptTitle(null)], ["The attempt started 2025-12-24 23:46:40 UTC", "Attempt 3", null]);
+    equal(L.attemptText(1766620000000), "started 2025-12-24 23:46:40 UTC", "the cell");
+    const view = readFileSync(new URL("../../ui/js/views/ranks.js", import.meta.url), "utf8");
+    check(view.includes("title: attemptTitle(rank.attempt)") && !/1e11|toLocale/.test(view), "the view decides no attempt's words itself");
+  },
 };

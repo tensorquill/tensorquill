@@ -198,6 +198,13 @@ function readingSeries(incident) {
 // value that is not a finite number as null, which uPlot leaves undrawn. No null is put in for a distance between two points:
 // the page cannot tell steps nobody stored from a series' own spacing (a thinned answer keeps each bucket's lowest and highest
 // point, and a series read on a clock is uneven too), so the line joins the points the server gave, also across steps nobody stored.
+// The points the chart marks, by position in `chartData`'s values: every one under 60 points; past that, each finite value
+// with no finite value beside it, which no stroke shows.
+export function markedPoints(ys) {
+  const lone = (at) => (at === 0 || ys[at - 1] === null) && (at === ys.length - 1 || ys[at + 1] === null);
+  return ys.flatMap((value, at) => (value !== null && (ys.length < 60 || lone(at)) ? [at] : []));
+}
+
 export function chartData(points) {
   return [points.map((point) => point[0] + 0.5), points.map((point) => (typeof point[1] === "number" && Number.isFinite(point[1]) ? point[1] : null))];
 }

@@ -47,7 +47,7 @@ export const tests = {
 
   "an attempt in the incident's record is its own number and the time it began, wherever it stands"() {
     const [one, two] = [1766383200123, 1766386800123];
-    const words = (attempt) => attempt + ", started " + new Date(attempt).toLocaleString();
+    const words = (attempt) => attempt + ", started " + { [one]: "2025-12-22 06:00:00 UTC", [two]: "2025-12-22 07:00:00 UTC" }[attempt];
     equal(field({ kind: "frozen_weights_changed", attempt: one }, "Attempt").textContent, words(one));
     equal(field({ kind: "frozen_weights_changed", attempt: 7 }, "Attempt").textContent, "7", "an attempt that is no time");
     const changes = [{ step: 10, attempt: two, previous_attempt: one, matched_step: 1200 }];
@@ -58,7 +58,7 @@ export const tests = {
 
   "the record of a rank that stopped says when the server wrote it"() {
     const drawn = Array.from(record({ kind: "rank_silent", written_at_ms: 1766383200123 }).children, (node) => node.textContent);
-    equal(drawn.slice(-2), ["Written at", new Date(1766383200123).toLocaleString()]);
+    equal(drawn.slice(-2), ["Written at", "2025-12-22 06:00:00 UTC"]);
   },
 
   "a parameter, a module and a number type that are keys of the incident's record keep their names"() {

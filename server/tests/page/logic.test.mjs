@@ -934,7 +934,7 @@ export const tests = {
     const ranks = L.joinRanks([{ rank: 0, attempt: 1, state: "active", last_step: 9, report: { attempt: 1, last_step: 9 } }], status);
     const parts = { clear: ["non_finite"], notChecked: [], fired: [] };
     const lines = (more) => L.verdictLines({ incidents: [], parts, first: 0, last: 9, ranks, status, old: true, ...more });
-    const unwatched = "The server no longer writes this run's status, last written " + new Date(1e12).toLocaleString() + ": nothing is watching the run for stalls.";
+    const unwatched = "The server no longer writes this run's status, last written 2001-09-09 01:46:40 UTC: nothing is watching the run for stalls.";
     equal(lines(), { ...lines(), lead: unwatched, second: "Nothing fired in 1 kind checked over steps 0 to 9." });
     equal([lines().standing.mark, lines().standing.partial], ["not_checked", true]);
     equal(L.serverLines({ status, ranks, old: true, shown: [unwatched] }), []);

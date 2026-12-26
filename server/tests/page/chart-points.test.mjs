@@ -61,4 +61,24 @@ export const tests = {
     equal(xs, points.map((point) => point[0] + 0.5), "steps");
     equal(ys, points.map((point) => point[1]), "values");
   },
+
+  "past 60 points a finite value with a non-finite one on each side is marked, as it has no stroke, and no other point is"() {
+    // 100 steps; NaN at steps 40 and 42 leaves step 41 alone, and step 0's neighbour and step 99's are NaN too.
+    const points = Array.from({ length: 100 }, (_, step) => [step, [1, 40, 42, 98].includes(step) ? "nan" : 1 + step / 100]);
+    const [, ys] = L.chartData(points);
+    equal(L.markedPoints(ys), [0, 41, 99], "lone points of a long series");
+    const short = points.slice(30, 50);
+    equal(L.markedPoints(L.chartData(short)[1]), short.flatMap((point, at) => (point[1] === "nan" ? [] : [at])), "every finite point under 60");
+    equal(L.markedPoints(Array.from({ length: 60 }, (_, at) => (at === 30 ? null : 1))), [], "60 points: no lone value, none marked");
+    // The chart hands uPlot those positions to mark.
+    let opts = null;
+    const before = window.uPlot;
+    window.uPlot = function (given) { opts = given; this.destroy = () => {}; this.setSelect = () => {}; };
+    try {
+      drawChart(element("div"), { points, range: { first: 0, last: 99 }, span: null, cls: "anomaly", rule: null, step: null, onZoom: () => {}, extent: null });
+    } finally {
+      window.uPlot = before;
+    }
+    equal(opts.series[1].points.filter(), [0, 41, 99], "the marks uPlot draws");
+  },
 };

@@ -153,4 +153,18 @@ export const tests = {
       assert.doesNotMatch(text, /9007199254740992/);
     }
   },
+
+  "an attempt that is a start time is said by its start in UTC in the incident's sentences, as the ranks view says it"() {
+    const started = 1766620000000;
+    const own = { ...batch, attempt: started };
+    const status = { ranks: [{ rank: 0, attempt: started, last_step: 12, state: "capture_stopped", capture_stopped: { step: 12, reason: "sink_error" } }] };
+    const ranks = L.joinRanks([{ rank: 0, attempt: started, last_step: 12, report: { attempt: started, last_step: 12 } }], status);
+    const text = batchText({ ...incident, batch: own }, ranks);
+    assert.match(text, /^Batch for rank 0, the attempt started 2025-12-24 23:46:40 UTC, step 10\./);
+    assert.match(text, /Rank 0 capture stopped in the attempt started 2025-12-24 23:46:40 UTC after step 12 \(sink_error\)\./);
+    assert.match(batchText(incident, data().ranks), /^Batch for rank 0, attempt 101, step 10\./, "a small attempt as before");
+    const packed = L.incidentSentence({ kind: "packed_position_mismatch", rank: 0, attempt: started, step: 4, train_mb: 1 });
+    assert.match(packed, /on rank 0, the attempt started 2025-12-24 23:46:40 UTC, step 4, training microbatch 1\./);
+    assert.doesNotMatch(text + packed, /1766620000000/);
+  },
 };

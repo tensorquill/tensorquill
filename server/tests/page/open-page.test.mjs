@@ -2190,7 +2190,7 @@ export const tests = {
       for (const view of ["runs", "run", "ranks", "incident"]) {
         const run = how + "-server-" + view;
         const before = Date.now() - 3 * 3600 * 1000;
-        const at = new Date(before).toLocaleString();
+        const at = new Date(before).toISOString().slice(0, 19).replace("T", " ") + " UTC";
         let back = false;
         page.serve((path) => {
           const state = back ? "active" : left.state;
@@ -2405,5 +2405,10 @@ export const tests = {
     await poll;
     check(timers.waits() !== "", "no timer is left; the button says [" + text(".more") + "], the trouble line [" + text(".read-trouble") + "]");
     check(!/^Reading more runs failed/.test(text(".more")), "a drawing that threw is told as a refused read: " + text(".more"));
+  }),
+  "the run view says its latest attempt that is a start time in UTC": onOpenPage(async (page) => {
+    page.serve(runAnswers("started", { state: "finished", attempt: 1766620000000 }));
+    const { text } = await page.open({ view: "run", run: "started" }, { polls: false });
+    check(text(".facts").includes("Latest attemptstarted 2025-12-24 23:46:40 UTC"), text(".facts"));
   }),
 };

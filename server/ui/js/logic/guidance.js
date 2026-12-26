@@ -14,6 +14,7 @@ import { capital, formatStep, moreText, plural, rankList } from "./words.js";
 import { lastKnown } from "./freshness.js";
 import { LIVENESS_KINDS } from "./incidents.js";
 import { atLastStatus, attemptWords, heardAt, neverConnected, rankStateText, unwatched } from "./ranks.js";
+import { reportMatchesAttempt } from "./reports.js";
 
 export const GUIDANCE_HEADINGS = ["Observed", "Supporting measurements", "Location and batch", "Timing", "Coverage limits",
   "Possible explanations", "Next check", "Cannot conclude", "Incomplete evidence"];
@@ -243,11 +244,20 @@ function rankNow(number, rank, status, past, now) {
   const report = rank.report;
   if (!report || !Number.isFinite(report.last_step)) return who + "report is unavailable: the judge has stored none.";
   const expected = typeof entry.attempt === "number" ? entry.attempt : 0;
-  if (entry.attempt_without_steps === true || report.attempt !== expected) {
+  if (!reportMatchesAttempt(rank)) {
+    if (entry.attempt_without_steps !== true && typeof report.attempt === "number" && report.attempt > expected) {
+      const said = past ? "server's last status" : "server's status";
+      return who + "report is of a later attempt than the " + said + " gives the rank: " + attemptWords(report.attempt) + ", judged through step " +
+        formatStep(report.last_step) + "; the " + said + " has the rank in " + attemptWords(expected) + ".";
+    }
     return who + "report " + (past ? "was of an earlier attempt at the server's last status: " : "is of an earlier attempt: ") + attemptWords(report.attempt) +
       ", judged through step " + formatStep(report.last_step) + "; the rank " + (past ? "was in " : "is" + now + " in ") + attemptWords(expected) + ".";
   }
-  if (Number.isFinite(rank.last_step) && report.last_step < rank.last_step) {
+  if (!Number.isFinite(rank.last_step)) {
+    return who + "report cannot be called current: the run's summary gives no stored step for the rank. It is judged through step " +
+      formatStep(report.last_step) + " of " + attemptWords(report.attempt) + ".";
+  }
+  if (report.last_step < rank.last_step) {
     return who + "report is behind what is stored: judged through step " + formatStep(report.last_step) + " of " + attemptWords(report.attempt) +
       ", stored through step " + formatStep(rank.last_step) + ".";
   }

@@ -103,7 +103,7 @@ export const tests = {
   "a rank's report judged under other thresholds than the first this page read of it says so, and goes on saying it"() {
     const NOW = Date.UTC(2026, 11, 25, 10, 0, 0);
     const READ = NOW - 60000;
-    const at = new Date(READ).toLocaleTimeString();
+    const at = "2026-12-25 09:59:00 UTC";
     const first = new Map([[0, { thresholds: { grad_spike: 6, loss_spike: 4 }, at: READ }]]);
     const line = (thresholds, stale = null) => L.thresholdLines({ reports: [{ rank: 0, thresholds }], first, stale, now: NOW });
     equal(line({ grad_spike: 6, loss_spike: 4 }), [], "the same as the first");
@@ -131,5 +131,20 @@ export const tests = {
     } finally {
       stop();
     }
+  },
+
+  "a check whose value is not a string, and an unknown value beside another rank's of the same standing, are said under could not be checked with the value"() {
+    const report = (rank, value) => ({ rank, attempt: 1, last_step: 9, kind_checks: { grad_spike: value === undefined ? {} : { value } } });
+    const said = (...values) => sections(L.checkedParts(values.map((value, rank) => report(rank, value)), [], null).notChecked);
+    equal(said(null), [["Could not be checked", [["not checked (the check reads null)", ["grad_spike"]]]]], "null");
+    equal(said(3), [["Could not be checked", [["not checked (the check reads 3)", ["grad_spike"]]]]], "a number");
+    equal(said({}), [["Could not be checked", [["not checked (the check reads {})", ["grad_spike"]]]]], "an object");
+    equal(said(undefined), [["Could not be checked", [["not checked (the check gives no value)", ["grad_spike"]]]]], "no value");
+    equal(said("unavailable", "half_checked"), [["Could not be checked", [["unavailable; half checked (the check reads \"half_checked\")", ["grad_spike"]]]]],
+      "an unknown value after a known one of the same standing");
+    equal(said("half_checked", "unavailable"), [["Could not be checked", [["half checked; unavailable (the check reads \"half_checked\")", ["grad_spike"]]]]],
+      "and before it");
+    equal(said("checked", "insufficient"), [["Not checked yet", [["not enough records yet", ["grad_spike"]]]]], "a known value as before");
+    equal(said("not_configured", undefined), [["Could not be checked", [["not configured; not checked (the check gives no value)", ["grad_spike"]]]]], "no value beside a known one");
   },
 };

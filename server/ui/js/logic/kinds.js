@@ -1,4 +1,4 @@
-import { formatNumber, joinWords, plural } from "./words.js";
+import { formatNumber, joinWords, plural, utcText } from "./words.js";
 
 export const CLASSES = ["invariant", "anomaly", "observation"];
 
@@ -144,9 +144,9 @@ export function entryLabel(field, key) {
 
 // A number of a record as its field reads. An attempt is an ID, the time in milliseconds at which it began, so it is never rounded.
 export function recordNumber(field, value) {
-  if (field === "written_at_ms") return new Date(value).toLocaleString();
+  if (field === "written_at_ms") return utcText(value);
   if (!/(^|_)attempts?$/.test(field)) return formatNumber(value);
-  return value + (value > 1e11 ? ", started " + new Date(value).toLocaleString() : "");
+  return value + (value > 1e11 ? ", started " + utcText(value) : "");
 }
 
 const RECORD_LABELS = {

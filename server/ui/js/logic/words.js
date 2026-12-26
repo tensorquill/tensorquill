@@ -69,4 +69,10 @@ function capital(text) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-export { capital, finite, rankList, trimZeros };
+// A time in milliseconds as the page says it: its UTC date and time, the zone named.
+function utcText(ms) {
+  const iso = new Date(ms).toISOString();
+  return iso.slice(0, 10) + " " + iso.slice(11, 19) + " UTC";
+}
+
+export { capital, finite, rankList, trimZeros, utcText };

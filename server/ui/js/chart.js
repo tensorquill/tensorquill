@@ -1,4 +1,4 @@
-import { bandDrawn, chartData, formatNumber, formatStep, niceTicks, tickLabels } from "./logic.js";
+import { bandDrawn, chartData, formatNumber, formatStep, markedPoints, niceTicks, tickLabels } from "./logic.js";
 import { gutter, RIGHT } from "./ribbon.js";
 
 function token(name) {
@@ -14,6 +14,7 @@ export function drawChart(holder, options) {
   }
   const { points, range, span, cls, rule, step, onZoom, extent } = options;
   const [xs, ys] = chartData(points);
+  const marked = markedPoints(ys);
   const ink = token("--ink");
   const soft = token("--soft");
   const line = token("--rule");
@@ -52,7 +53,7 @@ export function drawChart(holder, options) {
         values: (u, splits) => tickLabels(splits),
       },
     ],
-    series: [{}, { stroke: ink, width: 1.5, points: { show: points.length < 60, size: 4, fill: ink, stroke: ink } }],
+    series: [{}, { stroke: ink, width: 1.5, points: { show: false, filter: () => marked, size: 4, fill: ink, stroke: ink } }],
     hooks: {
       drawClear: [(u) => {
         if (!bandDrawn(span, extent)) return;

@@ -162,8 +162,8 @@ export const tests = {
     const [first, later] = [1766620000000, 1766620900000];
     const earlier = spike("grad_spike", later, 100);
     const said = L.unopenedAddress([earlier], L.incidentKey(spike("grad_spike", first)), [{ rank: 0, attempt: later }]);
-    assert.equal(said.sentence, "It named a finding of attempt " + first + ", which was replaced: rank 0 is now in attempt " + later +
-      ". This page shows no other incident in its place.");
+    assert.equal(said.sentence, "It named a finding of the attempt started 2025-12-24 23:46:40 UTC, which was replaced: rank 0 is now in the attempt " +
+      "started 2025-12-25 00:01:40 UTC. This page shows no other incident in its place.");
     const others = [
       L.unopenedAddress([earlier], L.incidentKey(spike("grad_spike", first))),
       L.unopenedAddress([spike("grad_spike", later)], L.incidentKey(spike("grad_spike", first))),

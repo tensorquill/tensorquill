@@ -1,4 +1,4 @@
-export { ago, formatNumber, formatStep, joinWords, moreText, plural, stepText } from "./logic/words.js";
+export { ago, formatNumber, formatStep, joinWords, moreText, plural, stepText, utcText } from "./logic/words.js";
 export {
   CLASS_HEADINGS, CLASS_WORDS, CLASSES, classOf, classWords, countsByClass, entryLabel, fieldLabel, KIND_CLASS, KIND_WORDS,
   kindWords, PROVEN_LABELS, provenLabel, recordLabel, recordNumber,
@@ -8,13 +8,13 @@ export { storeLabel, themeButton } from "./logic/top-bar.js";
 export {
   atLastStatus, heardAt, isLive, knownRanks, leftOut, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankCount, rankMark, rankNotes, ranksHeadline,
   ranksSentence, rankStateText, readsAgain, STATE_WORDS, stateWords, unwatched, unwatchedLine,
-  attemptText, attemptWords,
+  attemptText, attemptTitle, attemptWords,
 } from "./logic/ranks.js";
 export {
   batchDisplay, capSentence, findIncident, firstStepRanks, incidentEvidence, incidentKey, incidentKeys, incidentRows, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
   locationText, mergeIncidents, noScalarSentence, rankText, scalarRows, SENTENCE_CAP, stoppedRanks, unopenedAddress,
 } from "./logic/incidents.js";
-export { bandDrawn, seriesFor, seriesQuery, tickLabels, chartData } from "./logic/series.js";
+export { bandDrawn, seriesFor, seriesQuery, tickLabels, chartData, markedPoints } from "./logic/series.js";
 export {
   earlierReports, earlierWords, firstStepRank, firstStored, hasCurrentReport, judgedThrough, judgeHint, omittedRanks, readingSentence, readingWhy,
   reportMatches, reportsReadNote, unreportedRanks,

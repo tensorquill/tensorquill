@@ -1,4 +1,5 @@
-import { formatStep, plural, rankList } from "./words.js";
+import { formatStep, plural, rankList, utcText } from "./words.js";
+import { visibleText } from "./guidance.js";
 import { lastKnown } from "./freshness.js";
 import { CLASSES, classOf, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
 import { currentPlan, currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, READS_PENDING, unreportedRanks, withEarlier } from "./reports.js";
@@ -187,7 +188,7 @@ export function checkedParts(reports, incidents, status, pending) {
           continue;
         }
       }
-      const value = check && typeof check.value === "string" ? check.value : "unknown";
+      const value = check && typeof check.value === "string" ? check.value : check?.value;
       const part = value === "checked" ? partialReason(check, report.not_checked, kind) : "";
       if (part) note(kind, rank, "partial", part);
       else note(kind, rank, value, value === "checked" ? "" : reasonOf(check));
@@ -250,13 +251,14 @@ export function checkedParts(reports, incidents, status, pending) {
       else clear.push(kind);
       continue;
     }
-    const reasons = [...new Set(off.map(([, entry]) => entry.reason || VALUE_WORDS[entry.value] || entry.value.replace(/_/g, " ")))];
+    const reasons = [...new Set(off.map(([, entry]) => entry.reason || VALUE_WORDS[entry.value] || (typeof entry.value === "string" ? entry.value.replace(/_/g, " ") : "not checked")))];
     if (kind === "non_finite") for (const reason of lossGaps) if (!reasons.includes(reason)) reasons.push(reason);
     if (kind === mismatch) for (const reason of weightGaps) if (!reasons.includes(reason)) reasons.push(reason);
     for (const reason of packedGaps.get(kind) || []) if (!reasons.includes(reason)) reasons.push(reason);
     const ranks = off.map(([rank]) => rank).sort((a, b) => a - b);
-    // The most severe standing of the ranks' values, so that one rank's optional gap never hides another's failed check.
-    const value = off.map(([, entry]) => entry.value).sort((a, b) => standingOf(a) - standingOf(b))[0];
+    // The most severe standing of the ranks' values, so that one rank's optional gap never hides another's failed check, and
+    // of that standing a value the page does not know, so that it is said.
+    const value = off.map(([, entry]) => entry).sort((a, b) => standingOf(a.value) - standingOf(b.value) || KNOWN_VALUES.includes(a.value) - KNOWN_VALUES.includes(b.value))[0].value;
     notChecked.push({ kind, reason: reasons.join("; "), value, ranks: ranks.length < ranksSeen ? ranks : null });
   }
   const byName = (a, b) => (a.kind || a).localeCompare(b.kind || b);
@@ -272,7 +274,8 @@ export function checkedParts(reports, incidents, status, pending) {
 
 // The three standings of a kind not checked, in the order they are said: a check that could not be made (coverage is
 // degraded), one not made yet (its reads or its records are still to come) and a measurement not set up (optional). A value
-// the page does not know is said under the first, never under a milder heading, with the value itself.
+// the page does not know is said under the first, never under a milder heading, with the value itself: one that is not a
+// string as its JSON, and none as no value.
 export const NOT_CHECKED_HEADINGS = ["Could not be checked", "Not checked yet", "Not set up"];
 const NOT_YET = ["insufficient", "not_finished", "unknown"];
 // The values a check is known by: the judge's, and those the page gives a check itself ("not_checked" for a kind in a
@@ -286,8 +289,9 @@ function standingOf(value) {
 export function groupNotChecked(notChecked) {
   const groups = new Map();
   for (const entry of notChecked) {
-    const odd = typeof entry.value === "string" && !KNOWN_VALUES.includes(entry.value);
-    const reason = (entry.reason || "not checked") + (odd ? " (the check reads " + JSON.stringify(entry.value) + ")" : "");
+    const odd = Object.hasOwn(entry, "value") && !KNOWN_VALUES.includes(entry.value);
+    const reason = (entry.reason || "not checked") + (!odd ? "" : entry.value === undefined ? " (the check gives no value)"
+      : " (the check reads " + visibleText(JSON.stringify(entry.value)) + ")");
     const heading = NOT_CHECKED_HEADINGS[standingOf(entry.value)];
     const key = heading + "\n" + reason;
     if (!groups.has(key)) groups.set(key, { heading, reason, kinds: [] });
@@ -332,8 +336,9 @@ function boundedNames(names, say) {
 // and the summary carry none): one line when the reports read now do not all list the same ones, by group of ranks with
 // each name that differs and its value, a name one lists and another does not as "not listed", a report that lists none
 // as that; and a line for each rank whose report lists other thresholds than the first report of it this page read (`first`,
-// rank to { thresholds, at }), with that read's time on the page's clock and each name's value then and now. Numbers are
-// compared as numbers. Each line led by the last-known words when the view's latest read failed (`stale`).
+// rank to { thresholds, at }), with that read's time on the page's clock, said in UTC, and each name's value then and now.
+// Numbers are compared as numbers. A name or a value of a run is shown as text with its control and direction characters
+// made visible (`visibleText`). Each line led by the last-known words when the view's latest read failed (`stale`).
 export function thresholdLines(options) {
   const { reports, first, stale, now } = options;
   const known = lastKnown(stale, typeof now === "number" ? now : Date.now());
@@ -365,8 +370,8 @@ export function thresholdLines(options) {
     const names = [...new Set([...Object.keys(then), ...Object.keys(listed)])].sort()
       .filter((name) => valueText(then, name) !== valueText(listed, name) || !sameValue(then[name], listed[name]));
     if (!names.length) continue;
-    lines.push("Rank " + report.rank + "'s report was judged under other thresholds than its first report this page read, at " + new Date(was.at).toLocaleTimeString() + ": " +
+    lines.push("Rank " + report.rank + "'s report was judged under other thresholds than its first report this page read, at " + utcText(was.at) + ": " +
       boundedNames(names, (name) => name + " " + valueText(then, name) + " then " + valueText(listed, name)) + ". Findings made under the two are not the same judgment.");
   }
-  return lines.map((line) => known.lead(line));
+  return lines.map((line) => known.lead(visibleText(line)));
 }

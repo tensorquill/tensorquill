@@ -3,9 +3,13 @@
 // a fact the manifest does not hold said as not recorded, and each earlier start the manifest keeps by what differed from
 // this one. The run's labels (project, name, group, role, tags, config) are not setup facts and are not said here. On a
 // restart the SDK and the server keep the earliest `created_at`, and an earlier start's entry holds no time: so `created_at`
-// is said once, as when the run first started, and no start is given a time it does not hold.
+// is said once, as when the run first started, and no start is given a time it does not hold. The numerical settings shown
+// were first read at the earliest time the manifest records them read: their own `read_at_utc`, or that of an earlier start's
+// settings (`earlier_starts`) equal to them as the SDK compares them, after a start with other settings. A name or a value of
+// the run is shown as text with its control and direction characters made visible (`visibleText`).
 
 import { lastKnown } from "./freshness.js";
+import { visibleText } from "./guidance.js";
 import { attemptWords } from "./ranks.js";
 import { plural } from "./words.js";
 
@@ -31,6 +35,22 @@ function valueText(value) {
   if (value === null) return "none";
   if (Array.isArray(value)) return value.length ? value.map((item) => (isObject(item) || Array.isArray(item) ? JSON.stringify(item) : valueText(item))).join(", ") : "none";
   return String(value);
+}
+
+// A block of numerical settings as the SDK compares two starts' (`_comparable` in manifest.py): each setting's value, the
+// reason it was not read and the length it was cut from, and the block's own reason.
+function comparable(block) {
+  const settings = isObject(block.settings) ? block.settings : {};
+  return JSON.stringify([Object.keys(settings).sort().filter((name) => isObject(settings[name])).map((name) =>
+    [name, ["value", "not_read", "cut_from_length"].filter((key) => Object.hasOwn(settings[name], key)).map((key) => [key, settings[name][key]])]),
+  block.not_read ?? null]);
+}
+
+function firstRead(block) {
+  if (!isObject(block)) return null;
+  const same = (Array.isArray(block.earlier_starts) ? block.earlier_starts : []).filter((start) => isObject(start) && comparable(start) === comparable(block));
+  const times = [block, ...same].map((start) => (typeof start.read_at_utc === "string" ? Date.parse(start.read_at_utc) : NaN)).filter(Number.isFinite);
+  return times.length ? utc(new Date(Math.min(...times)).toISOString()) : null;
 }
 
 function flatten(name, value, out) {
@@ -60,7 +80,7 @@ export function setupView(manifest, stale, now) {
     lines.push("The server holds no manifest of this run, so how it was set up is not known.");
   } else {
     const created = utc(manifest.created_at);
-    const read = utc(isObject(manifest.numerical_settings) ? manifest.numerical_settings.read_at_utc : null);
+    const read = firstRead(manifest.numerical_settings);
     const restarted = Array.isArray(manifest.earlier_attempts) && manifest.earlier_attempts.some(isObject);
     const times = [created ? (restarted ? "the run first started at " : "the run started at ") + created : null,
       read ? "the numerical settings shown were first read at " + read : null].filter(Boolean);
@@ -72,7 +92,7 @@ export function setupView(manifest, stale, now) {
       if (isObject(earlier)) lines.push(earlierLine(earlier, manifest));
     }
   }
-  const said = lines.map((line) => known.lead(line));
+  const said = lines.map((line) => known.lead(visibleText(line)));
   const folded = said.slice(SETUP_LINES_SHOWN);
   return { heading: "Setup", shown: said.slice(0, SETUP_LINES_SHOWN), folded, more: folded.length ? plural(folded.length, "more line", "more lines") : "" };
 }

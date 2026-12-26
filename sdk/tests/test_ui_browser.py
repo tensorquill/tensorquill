@@ -107,8 +107,10 @@ def test_an_address_of_the_first_attempt_opens_its_finding_or_says_it_was_replac
         stored = [i for i in _report(tmp_path / "store")["incidents"] if i["kind"] == "hardware_errors"]
         assert [(i["step"], i["attempt"]) for i in stored] == [(ROLLED, SECOND)], stored
 
-        replaced = (f"It named a finding of attempt {FIRST}, which was replaced: step 12,480 of rank 0 now belongs to "
-                    f"attempt {SECOND}. This page shows no other incident in its place.")
+        # The attempts are start times, said as their UTC date and time.
+        replaced = ("It named a finding of the attempt started 2025-12-24 23:46:40 UTC, which was replaced: step 12,480 of "
+                    "rank 0 now belongs to the attempt started 2025-12-24 23:56:40 UTC. This page shows no other incident in "
+                    "its place.")
         page.reload()
         expect(page.locator("h1.headline")).to_have_text("No incident of this run has this identity now.")
         expect(page.locator("main")).to_contain_text(replaced)

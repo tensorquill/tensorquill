@@ -254,6 +254,7 @@ section.part > h2 .count { color: var(--soft); font-weight: 400; margin-left: 6p
 .checked-lists .not-checked li { padding: 7px 0; border-bottom: 1px solid var(--rule); }
 .checked-lists .not-checked li:first-child { padding-top: 0; }
 .checked-lists .why-head { display: block; color: var(--ink); }
+.setup-lines, .thresholds { overflow-wrap: anywhere; }
 .checked-lists .kinds { display: block; color: var(--soft); margin-top: 2px; }
 
 .facts { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 6px 24px; margin: 0; max-width: 760px; }
@@ -342,7 +343,6 @@ section.guidance h3 { font-size: var(--s-body); margin: 14px 0 6px; }
 .rank-row .soft, .rank-row .host { font-size: var(--s-small); color: var(--soft); overflow-wrap: anywhere; }
 .rank-list { margin-top: 24px; border-bottom: 1px solid var(--rule); }
 .rank-list.no-host .rank-row { grid-template-columns: 4.5rem 12rem minmax(0, 1fr) 9.5rem 7rem; }
-.rank-row .attempt { white-space: nowrap; }
 .host-note { margin-top: 10px; }
 .rank-list .rank-row + .rank-row { border-top: 1px solid var(--rule); }
 .rank-list .rank-head + .rank-row { border-top: none; }

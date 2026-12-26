@@ -1,7 +1,7 @@
 import { formatNumber, formatStep, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
 import { currentPlan, currentWeighting, firstStepRank, reportMatchesAttempt } from "./reports.js";
-import { neverConnected, stateWords } from "./ranks.js";
+import { attemptWords, neverConnected, stateWords } from "./ranks.js";
 
 function numbers(values) {
   return Array.isArray(values) ? values.filter((value) => typeof value === "number" && Number.isFinite(value)) : [];
@@ -62,7 +62,7 @@ export function capSentence(text) {
 export function incidentSentence(incident) {
   if (typeof incident.sentence === "string" && incident.sentence.trim()) return capSentence(incident.sentence.trim());
   if (PACKED_KINDS.includes(incident.kind)) {
-    return capSentence(kindWords(incident.kind) + " on rank " + incident.rank + ", attempt " + incident.attempt +
+    return capSentence(kindWords(incident.kind) + " on rank " + incident.rank + ", " + attemptWords(incident.attempt) +
       ", step " + formatStep(incident.step) + ", training microbatch " + incident.train_mb + ". " + (incident.reason || ""));
   }
   if (incident.kind === "loss_weighting_mismatch") {
@@ -212,7 +212,7 @@ export function batchDisplay(incident, ranks) {
   }
   if (stop) {
     const at = Number.isSafeInteger(stop.step) ? " after step " + stop.step : "";
-    const attempt = Number.isSafeInteger(rank.entry.attempt) ? " in attempt " + rank.entry.attempt : "";
+    const attempt = Number.isSafeInteger(rank.entry.attempt) ? " in " + attemptWords(rank.entry.attempt) : "";
     coverage += " Rank " + rank.rank + " capture stopped" + attempt + at + (stop.reason ? " (" + stop.reason + ")" : "") +
       ". Later updates are unknown.";
   }
@@ -235,7 +235,7 @@ export function batchDisplay(incident, ranks) {
   const n = batch.references.length;
   const skipped = batch.step_skipped ? " (update skipped)" : "";
   const subset = batch.batch_hash && batch.train_batches != null && (total == null || batch.train_batches < total);
-  let text = "Batch for rank " + batch.rank + ", attempt " + batch.attempt + ", step " + batch.step + skipped +
+  let text = "Batch for rank " + batch.rank + ", " + (typeof batch.attempt === "number" ? attemptWords(batch.attempt) : "attempt " + batch.attempt) + ", step " + batch.step + skipped +
     ". Training notes " + (batch.train_batches ?? "unknown") +
     (subset ? ". Hash of noted subset only " : ". Hash ") + (batch.batch_hash || "unavailable") +
     ". References for " + n + (total == null ? " microbatches (total unknown)" : " of " + total + " microbatches") + ".";
@@ -467,16 +467,16 @@ export function unopenedAddress(incidents, key, ranks) {
     const now = incidents.find((incident) => ownAttempt(incident) !== null && ownAttempt(incident) > was && !impreciseBatchKey(incident) &&
       incidentKey(withAttempt(incident, was)) === key);
     if (now) {
-      return { reason: "replaced", sentence: "It named a finding of attempt " + was + ", which was replaced: step " + formatStep(now.step) +
-        (typeof now.rank === "number" ? " of rank " + now.rank : "") + " now belongs to attempt " + ownAttempt(now) + "." + none };
+      return { reason: "replaced", sentence: "It named a finding of " + attemptWords(was) + ", which was replaced: step " + formatStep(now.step) +
+        (typeof now.rank === "number" ? " of rank " + now.rank : "") + " now belongs to " + attemptWords(ownAttempt(now)) + "." + none };
     }
     const rank = /^rank(\d+):/.exec(key);
     const then = rank && (ranks || []).find((entry) => entry && entry.rank === Number(rank[1]) && Number.isSafeInteger(entry.attempt) && entry.attempt > was);
     if (then) {
       // Of the later attempt only its number is known here: the list holds a rank's first finding of each kind, and the attempt
       // may not have reached the step.
-      return { reason: "replaced", sentence: "It named a finding of attempt " + was + ", which was replaced: rank " + then.rank + " is now in attempt " +
-        then.attempt + "." + none };
+      return { reason: "replaced", sentence: "It named a finding of " + attemptWords(was) + ", which was replaced: rank " + then.rank + " is now in " +
+        attemptWords(then.attempt) + "." + none };
     }
   }
   for (const incident of incidents) {
@@ -486,8 +486,8 @@ export function unopenedAddress(incidents, key, ranks) {
     const moved = key.slice(lead.length).split(",").filter((pair) => /^\d+@\d+$/.test(pair)).map((pair) => pair.split("@"))
       .find(([rank, was]) => now.has(rank) && now.get(rank) !== was);
     if (moved) {
-      return { reason: "replaced", sentence: "It named the " + (incident.kind === "job_stalled" ? "stall" : "silence") + " of rank " + moved[0] + " in attempt " + moved[1] +
-        ". That episode has ended: rank " + moved[0] + " is now in attempt " + now.get(moved[0]) + "." + none };
+      return { reason: "replaced", sentence: "It named the " + (incident.kind === "job_stalled" ? "stall" : "silence") + " of rank " + moved[0] + " in " + attemptWords(Number(moved[1])) +
+        ". That episode has ended: rank " + moved[0] + " is now in " + attemptWords(Number(now.get(moved[0]))) + "." + none };
     }
   }
   return { reason: "gone", sentence: "The run's reports may have changed since this address was made; this page shows no other incident in its place." };

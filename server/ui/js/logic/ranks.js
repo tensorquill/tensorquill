@@ -1,4 +1,4 @@
-import { capital, formatStep, joinWords, plural, rankList } from "./words.js";
+import { capital, formatStep, joinWords, plural, rankList, utcText } from "./words.js";
 
 export const LIVE_STATES = ["active", "starting", "paused"];
 const ATTENTION_STATES = ["silent", "unresponsive", "reconnecting", "lost", "capture_stopped"];
@@ -44,7 +44,7 @@ export function unwatched(status, old) {
 export function unwatchedLine(status, old) {
   if (!unwatched(status, old)) return null;
   const at = new Date(typeof status.written_at_ms === "number" ? status.written_at_ms : NaN);
-  const written = Number.isNaN(at.getTime()) ? "" : "last written " + at.toLocaleString();
+  const written = Number.isNaN(at.getTime()) ? "" : "last written " + utcText(at.getTime());
   return (old ? "The server no longer writes this run's status" + (written && ", " + written)
     : "The server that watched this run has stopped" + (written && ", its status " + written)) + ": nothing is watching the run for stalls.";
 }
@@ -77,15 +77,21 @@ export function heardAt(watched, status) {
   return ages.length && Number.isFinite(status?.written_at_ms) ? status.written_at_ms - Math.min(...ages) * 1000 : null;
 }
 
-// An attempt as the ranks view gives it: a start time in ms (past 1e11) by the time it started, on the page's clock face, a
-// small number as itself, none as "unknown"; in a sentence, "attempt N" or "the attempt started HH:MM:SS".
+// An attempt as the ranks view gives it: a start time in ms (past 1e11) by the time it started, in UTC, a small number as
+// itself, none as "unknown"; in a sentence, "attempt N" or "the attempt started YYYY-MM-DD HH:MM:SS UTC"; as the title of the
+// ranks view's cell, "Attempt N" or "The attempt started" and its time, and none for no attempt.
 export function attemptText(attempt) {
   if (typeof attempt !== "number") return "unknown";
-  return attempt > 1e11 ? "started " + new Date(attempt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : String(attempt);
+  return attempt > 1e11 ? "started " + utcText(attempt) : String(attempt);
 }
 
 export function attemptWords(attempt) {
   return (typeof attempt === "number" && attempt > 1e11 ? "the attempt " : "attempt ") + attemptText(attempt);
+}
+
+export function attemptTitle(attempt) {
+  if (typeof attempt !== "number") return null;
+  return attempt > 1e11 ? "The attempt started " + utcText(attempt) : "Attempt " + attempt;
 }
 
 export function rankCount(ranks, summary) {
