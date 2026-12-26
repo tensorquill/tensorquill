@@ -2058,6 +2058,15 @@
     "a run whose reports agree, list no thresholds or are not all written yet reads on the run view as before",
     "the run view compares the thresholds of the reports that reach their rank's stored step, and marks every rank then, as the SDK's readers do",
     "settings read at a first start, changed at a second and back at a third are said as first read at the first start",
-    "a value of the run's manifest or of a report's thresholds is shown with its control and direction characters made visible"
+    "a value of the run's manifest or of a report's thresholds is shown with its control and direction characters made visible",
+    "the page keeps of a status and names what the shared cases say the Python reader does",
+    "the sentence of a status not read names one field or several, joined, and a status read whole has none",
+    "an absent field is never named and a key the page does not know is kept as it is",
+    "a status not answered stays null, and an answer that is not an object, holds no list of ranks or is of another schema version is no status",
+    "a path-like text planted as a key, a kind or a rank is never in a name or the sentence",
+    "every status the page's own fixtures and a real server wrote goes through the page unchanged, with no name",
+    "the run view, the runs list and the ranks view on a status damaged field by field: none fails, the sentence is said and nothing reads healthy",
+    "the run view says what of the status was not read once, among the status's facts or as its lead, and no more when it is read whole again",
+    "an incident of the status whose kind is not a text, or that has none, is not listed and is named"
   ]
 }

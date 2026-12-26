@@ -235,16 +235,24 @@ export function knownRanks(listed, status) {
   return [...ranks, ...watched.values()];
 }
 
-export function ranksHeadline(listed, status, more) {
+// The names of a status not read (`readStatus`) by which the run's ranks cannot all be counted: a rank entry or its rank, and the
+// ranks the status counts beside its entries.
+const COUNT_NOT_READ = ["missing_ranks", "missing_ranks_omitted", "ranks[]", "ranks[].rank", "world_size"];
+
+// `notRead`, the names of the run's status not read: when one of them leaves the ranks uncounted, the sentence speaks for the
+// ranks listed alone.
+export function ranksHeadline(listed, status, more, notRead) {
   const ranks = knownRanks(listed, status);
-  return ranksSentence(ranks, more && ranks.length === listed.length, neverConnected(status, ranks));
+  const uncounted = (notRead || []).some((name) => COUNT_NOT_READ.includes(name));
+  return ranksSentence(ranks, more && ranks.length === listed.length, neverConnected(status, ranks), uncounted);
 }
 
-export function ranksSentence(ranks, more, missing = { count: 0, words: "" }) {
+export function ranksSentence(ranks, more, missing = { count: 0, words: "" }, uncounted = false) {
   if (ranks.length === 0) return "No rank of this run has been seen yet.";
-  const total = ranks.length + (more ? 0 : missing.count);
-  const counted = more ? "the " + plural(total, "rank", "ranks") + " listed" : plural(total, "rank", "ranks");
-  const all = more ? "All of " + counted : total === 1 ? "Its one rank" : "All " + counted;
+  const listedOnly = more || uncounted;
+  const total = ranks.length + (listedOnly ? 0 : missing.count);
+  const counted = listedOnly ? "the " + plural(total, "rank", "ranks") + " listed" : plural(total, "rank", "ranks");
+  const all = listedOnly ? "All of " + counted : total === 1 ? "Its one rank" : "All " + counted;
   const count = (states) => ranks.filter((rank) => states.includes(rank.state)).length;
   const live = count(LIVE_STATES);
   const finished = count(["finished"]);

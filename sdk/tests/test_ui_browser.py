@@ -354,3 +354,74 @@ def test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_p
         assert page.evaluate("window.__violations") == ["script-src-attr"] and page.evaluate("window.__ran") is None
     finally:
         served.stop()
+
+
+def _stopped_store(base: Path) -> Path:
+    """A run `r` of two ranks of ten steps a real server stored, the judge's reports put through its intake, the server
+    stopped: the folder of the run."""
+    import _store_server as server_of
+    from tensorquill import evidence as ev
+
+    store = base / "store"
+    with server_of.Server(store, base / "state", judge=True) as server:
+        for rank in (0, 1):
+            server_of.put(server.endpoint, "r", rank, list(range(10)))
+        assert server_of.until(lambda: all(server_of.stored(store, "r", rank) == list(range(10)) for rank in (0, 1)))
+        for rank in (0, 1):
+            report = {**server_of.report("r", rank, 1, 9), "checked": list(ev.SERVER_KINDS),
+                      "kind_checks": ev.kind_checks(dict.fromkeys(ev.INPUT_NEEDS, 10), [])}
+            assert server_of.judge_put(server, "r", rank, report) == 204
+        folder = store / "runs" / "r"
+        assert server_of.until(lambda: all((folder / f"rank={rank}" / "incidents.json").exists() for rank in (0, 1)))
+    return folder
+
+
+def test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it(tmp_path, page):
+    """The run's `watchdog.json`, written by a real server, then given a `summary` that is a number, a rank entry that is
+    null and an incident whose kind is a list holding a path-like text: served by a viewer, the run's view says what
+    was not read and lists no such incident, the runs list does not call the run judged with nothing fired, the ranks
+    view does not say every rank finished, no path-like text is on any of them, and the console holds no error. The
+    same status undamaged reads healthy in all three."""
+    from _store_server import Server
+
+    folder = _stopped_store(tmp_path)
+    written = json.loads((folder / "watchdog.json").read_text(encoding="utf-8"))
+    whole = {**written, "replica": {"covers": {"0": [1, 9], "1": [1, 9]}}}
+    hidden = "/home/someone/private/run-browser"
+    damaged = json.loads(json.dumps(whole))
+    damaged.update(summary=3, incidents=[{"kind": [hidden], "class": "observation", "step": 3, "sentence": "a damaged entry"}])
+    damaged["ranks"][1] = None
+    said = ("Part of this run's status could not be read (incidents, ranks[], summary: not of the type the server writes),"
+            " so it is not shown.")
+    errors: list[str] = []
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(WAIT_S * 1000)
+    expect.set_options(timeout=WAIT_S * 1000)
+    for status, healthy in ((whole, True), (damaged, False)):
+        (folder / "watchdog.json").write_text(json.dumps(status), encoding="utf-8")
+        with Server(folder.parent.parent, tmp_path / f"viewer-{healthy}", "--ui", viewer=True) as viewer:
+            base = f"http://{viewer.http}/"
+            page.goto(base + "#/runs/r")
+            expect(page.locator("#incidents-head .count")).to_have_text("0")
+            if healthy:
+                expect(page.locator("h1.verdict")).to_contain_text("Nothing fired")
+                expect(page.locator(".under-verdict")).to_have_count(0)
+            else:
+                expect(page.locator("h1.verdict, .under-verdict p").filter(has_text=said)).to_have_count(1)
+                expect(page.locator("h1.verdict")).not_to_contain_text("Nothing fired")
+            shown = page.locator("main").inner_text()
+            page.goto(base + "#/runs")
+            mark = page.locator(".mark-cell svg").first
+            if healthy:
+                expect(mark).to_have_attribute("aria-label", "Judged, nothing fired")
+            else:
+                expect(mark).to_have_attribute("aria-label", re.compile("^Not judged whole"))
+            shown += page.locator("main").inner_text()
+            page.goto(base + "#/runs/r/ranks")
+            expect(page.locator(".rank-list .rank-row").nth(2)).to_be_visible()
+            headline = page.locator("h1.headline").inner_text()
+            assert (headline == "All 2 ranks finished.") is healthy, headline
+            shown += page.locator("main").inner_text()
+        assert hidden not in shown and "someone" not in shown
+    assert errors == [], errors

@@ -1,8 +1,8 @@
 import { apiPath, limited, read } from "./api.js";
 import { reporter } from "./dom.js";
 import {
-  comparisonChanged, failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedRanks, judgedThrough, mergeIncidents, omittedRanks, reportMatches, stateNow,
-  statusLook, stepsChanged,
+  comparisonChanged, failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedRanks, judgedThrough, mergeIncidents, omittedRanks, readStatus, reportMatches,
+  stateNow, statusLook, stepsChanged,
 } from "./logic.js";
 
 export const PAGE_RANKS = 16;
@@ -28,11 +28,12 @@ export function oldByClock(runId) {
 export async function loadRun(runId, options) {
   const withReports = !options || options.reports !== false;
   const withAttempts = Boolean(options && options.attempts);
-  const [summary, status, listed] = await Promise.all([
+  const [summary, answered, listed] = await Promise.all([
     read(apiPath("runs", runId)),
     read(apiPath("runs", runId, "status"), { missing: true }),
     read(apiPath("runs", runId, "incidents")),
   ]);
+  const { status, notRead } = readStatus(answered);
   const old = statusOld(runId, status, summary.state);
   const held = Array.isArray(summary.ranks) ? summary.ranks : [];
   const ranks = joinRanks(held, status);
@@ -47,6 +48,7 @@ export async function loadRun(runId, options) {
     runId,
     summary: { ...summary, state: stateNow(summary.state, status, old), ranks_omitted: omittedRanks(summary, status) },
     status,
+    notRead,
     old,
     ranks,
     stepsChanged: stepsChanged(summary, status, ranks),

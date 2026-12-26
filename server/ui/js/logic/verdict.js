@@ -2,6 +2,7 @@ import { capital, formatStep, plural, rankList, stepText } from "./words.js";
 import { CLASSES, classWords, countsByClass } from "./kinds.js";
 import { leftOut, livenessLead, unwatchedLine } from "./ranks.js";
 import { LIVENESS_KINDS } from "./incidents.js";
+import { statusNotReadSentence } from "./status-read.js";
 import {
   coversReport, earlierReports, hasCurrentReport, judgedThrough, omittedWords, OTHER_THRESHOLDS, otherThresholds, READS_PENDING, readingSentence, readingWhy,
   reportMatchesAttempt, unreportedRanks, upToDate,
@@ -61,6 +62,7 @@ export function runStanding(options) {
     (behind ? " Steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet." : "");
   else if (behind) why = "steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet";
   else if (options.old) why = unwatchedLine(status, true).replace(/^The/, "the").replace(/[.]$/, "");
+  else if (options.notRead?.length) why = "part of the run's status could not be read";
   else if (runState !== "healthy") {
     const own = reasonsOf(status).find((entry) => entry.state === runState && typeof entry.detail === "string" && entry.detail &&
       !JUDGING_CODES.includes(entry.code));
@@ -168,8 +170,11 @@ export function verdictLines(options) {
   } else {
     detector = withClause(verdictSentence({ incidents: [], parts, first, last: standing.behind ? standing.judged : last }));
   }
-  const server = (options.old || standing.runState !== "healthy") && !detected.length && standing.reported && !standing.unreported.length
-    ? options.old ? unwatchedLine(options.status, true) : serverStateSentence(options.status, options.ranks) : null;
+  // What the status says, or that part of it could not be read (`notRead`), leads where nothing fired and every rank is judged.
+  const notRead = statusNotReadSentence(options.notRead);
+  const server = (options.old || notRead || standing.runState !== "healthy") && !detected.length && standing.reported && !standing.unreported.length
+    ? options.old ? unwatchedLine(options.status, true)
+      : (standing.runState !== "healthy" && serverStateSentence(options.status, options.ranks)) || notRead : null;
   if (standing.stopped) return { lead: standing.stopped, second: detector, standing };
   if (server && standing.behind) return { lead: detector, second: server, standing };
   if (server) return { lead: server, second: detector, standing };

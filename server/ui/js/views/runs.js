@@ -1,7 +1,7 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
-  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, listingChanged, LISTING_MS, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
+  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, listingChanged, LISTING_MS, mergeIncidents, moreFailedText, movedAt, readStatus, reportsAsked, roundingLines, routeHash, rowView,
   reportMatches, retryDelay, rowChanged, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow, stepsChanged,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
@@ -147,11 +147,12 @@ function readDetails(runs, again, current, slow) {
 
 async function readRun(run) {
   const id = run.run_id;
-  const [summary, status, listed] = await Promise.all([
+  const [summary, answered, listed] = await Promise.all([
     read(apiPath("runs", id)),
     read(apiPath("runs", id, "status"), { missing: true }),
     read(apiPath("runs", id, "incidents")),
   ]);
+  const { status, notRead } = readStatus(answered);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
     (summary.ranks || []).map((rank) => ({ ...rank.report, rank: rank.rank })));
   // A first row that cannot be read fails the run's read, as on the run's own page: its first step is never made up.
@@ -164,6 +165,7 @@ async function readRun(run) {
     counts: run.incidents,
     summary,
     status,
+    notRead,
     incidents,
     first,
     at: Date.now(),

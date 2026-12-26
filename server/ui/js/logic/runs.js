@@ -47,7 +47,7 @@ export function rowView(options) {
   const incidents = kept && kept.incidents ? kept.incidents : [];
   const first = kept && typeof kept.first === "number" ? Math.min(kept.first, last) : 0;
   const standing = read ? runStanding({ incidents, ranks: joinRanks(Array.isArray(kept.summary.ranks) ? kept.summary.ranks : [], kept.status),
-    status: kept.status, first, last, omitted: omittedRanks(kept.summary, kept.status), parts: kept.parts, pending: kept.pending, old: options.old }) : null;
+    status: kept.status, notRead: kept.notRead, first, last, omitted: omittedRanks(kept.summary, kept.status), parts: kept.parts, pending: kept.pending, old: options.old }) : null;
   const failed = Boolean(kept && kept.failed);
   const look = listed > 0 || Boolean(standing && standing.look);
   let category = "fine";

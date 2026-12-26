@@ -44,3 +44,4 @@ export {
 } from "./logic/heatmap.js";
 export { coverageNow, GUIDANCE_NONE, GUIDANCE_UNREAD, guidanceView, visibleText } from "./logic/guidance.js";
 export { SETUP_KEYS, SETUP_LINES_SHOWN, setupView } from "./logic/setup.js";
+export { readStatus, statusNotReadSentence } from "./logic/status-read.js";

@@ -2,7 +2,7 @@ import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
   atLastStatus, attemptText, attemptTitle, formatStep, heardAt, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
-  needsRunState, unwatched, unwatchedLine,
+  needsRunState, readStatus, statusNotReadSentence, unwatched, unwatchedLine,
 } from "../logic.js";
 import { oldByClock, statusOld } from "../run-data.js";
 import { drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
@@ -32,12 +32,15 @@ export async function render(target, route, ctx, again) {
   if (!again) shown = 0;
   let listed;
   let status;
+  let notRead;
   let state;
   try {
-    [listed, status] = await Promise.all([
+    let answered;
+    [listed, answered] = await Promise.all([
       readRanks(route.run),
       read(apiPath("runs", route.run, "status"), { missing: true }),
     ]);
+    ({ status, notRead } = readStatus(answered));
     if (ctx.current() && needsRunState(status)) state = (await read(apiPath("runs", route.run))).state;
   } catch (error) {
     if (ctx.current() && !again) failed(target, "The ranks of run " + route.run + " could not be read.", error);
@@ -45,9 +48,9 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current()) return;
-  const model = { ...listed, status, old: statusOld(route.run, status, state), byClock: oldByClock(route.run) };
+  const model = { ...listed, status, notRead, old: statusOld(route.run, status, state), byClock: oldByClock(route.run) };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
-  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, status?.world_size, neverConnected(status), goesOn(model), unwatchedLine(status, model.old)]) && again) {
+  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, status?.world_size, neverConnected(status), goesOn(model), unwatchedLine(status, model.old), notRead]) && again) {
     lastDrawn.model.status = status;
     redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
     ctx.read(goesOn(model));
@@ -80,7 +83,7 @@ export function draw(target, model, route, stale) {
     // The status of the last read, which may have found the same and drawn only the ages again.
     const { ranks, status } = model;
     const statusRanks = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
-    headline.textContent = known.lead(atLastStatus(status, old, ranksHeadline(ranks, status, Boolean(model.token))));
+    headline.textContent = known.lead(atLastStatus(status, old, ranksHeadline(ranks, status, Boolean(model.token), model.notRead)));
     const furthest = Math.max(0, ...ranks.map((rank) => (typeof rank.last_step === "number" ? rank.last_step : 0)));
     const heads = rankColumns(ranks);
     const hosts = heads.includes("Host");
@@ -94,6 +97,7 @@ export function draw(target, model, route, stale) {
   const view = [
     freshness(null, live, "", stale, goesOn(model)),
     headline,
+    statusNotReadSentence(model.notRead) ? h("p", { class: "prose" }, statusNotReadSentence(model.notRead)) : null,
     past ? h("p", { class: "prose" }, unwatchedLine(status, old)) : null,
     h("p", { class: "prose soft small rank-note" }, "States are the server's, from what it receives: active, starting, paused, silent, unresponsive, reconnecting, lost, finished and capture stopped."),
     list,

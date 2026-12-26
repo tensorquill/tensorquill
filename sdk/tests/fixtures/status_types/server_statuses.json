@@ -1,0 +1,397 @@
+[
+ {
+  "written": "running",
+  "status": {
+   "abandoned": false,
+   "critical_seconds": 900.0,
+   "incidents": [],
+   "missing_ranks": [],
+   "pauses": {},
+   "ranks": [
+    {
+     "attempt": 1,
+     "heartbeat_age_seconds": 0.1,
+     "last_step": 9,
+     "phase": "train",
+     "phase_seconds": 0.1,
+     "rank": 0,
+     "seconds_since_progress": 0.1,
+     "severity": null,
+     "state": "active",
+     "stream": "open",
+     "work": 1
+    },
+    {
+     "attempt": 1,
+     "ended": {
+      "outcome": "closed",
+      "state": "closed"
+     },
+     "heartbeat_age_seconds": null,
+     "last_step": 9,
+     "phase": "train",
+     "phase_seconds": 0.1,
+     "rank": 1,
+     "seconds_since_progress": 0.1,
+     "severity": null,
+     "state": "finished",
+     "stream": "finished",
+     "work": null
+    }
+   ],
+   "ranks_compared": [],
+   "recommended_silent_seconds": null,
+   "refresh_seconds": 0.6,
+   "restart": [
+    {
+     "age_seconds": 0.147,
+     "attempt_without_steps": false,
+     "beat": [
+      1,
+      1
+     ],
+     "dropped_rows": {},
+     "gaps_seconds": [
+      0.004
+     ],
+     "heartbeat_interval_seconds": 15.0,
+     "pauses": {},
+     "rank": 0,
+     "refused_batches": {},
+     "since_change_seconds": 0.147,
+     "step_seconds": [],
+     "stepped": true,
+     "superseded_rows": 0,
+     "work": 1,
+     "work_still_seconds": 0.142
+    },
+    {
+     "age_seconds": 0.138,
+     "attempt_without_steps": false,
+     "dropped_rows": {},
+     "gaps_seconds": [
+      0.001
+     ],
+     "heartbeat_interval_seconds": 0.0,
+     "liveness_not_checked": "no beat file beside the records file",
+     "pauses": {},
+     "rank": 1,
+     "refused_batches": {},
+     "since_change_seconds": 0.137,
+     "step_seconds": [],
+     "stepped": false,
+     "superseded_rows": 0,
+     "work": null,
+     "work_still_seconds": 0.138
+    }
+   ],
+   "run_id": "s",
+   "run_state": {
+    "reasons": [
+     {
+      "code": "no_steps",
+      "detail": "no step has been judged yet",
+      "state": "unknown"
+     },
+     {
+      "code": "ranks_unknown",
+      "detail": "2 ranks without a current report from this server (its reports come from the judge, and no judge has reported a current one for them: python -m tensorquill serve starts this server with its judge): nothing is said about incidents on them",
+      "ranks": [
+       0,
+       1
+      ],
+      "state": "unknown"
+     }
+    ],
+    "state": "unknown"
+   },
+   "schema_version": 1,
+   "server_running": true,
+   "silent_factor": 5.0,
+   "silent_floor_seconds": 3.0,
+   "start_seconds": 1800.0,
+   "summary": "active",
+   "world_size": null,
+   "written_at_ms": 1798310586616
+  }
+ },
+ {
+  "written": "a rank silent",
+  "status": {
+   "abandoned": false,
+   "critical_seconds": 900.0,
+   "incidents": [
+    {
+     "assessment": "suspected_hang",
+     "class": "observation",
+     "critical_seconds": 900.0,
+     "kind": "job_stalled",
+     "missing_ranks": [],
+     "ranks": [
+      {
+       "attempt": 1,
+       "heartbeat_age_seconds": 3.1,
+       "last_step": 9,
+       "phase": "train",
+       "phase_seconds": 3.1,
+       "rank": 0,
+       "seconds_since_progress": 3.1,
+       "severity": "warning",
+       "state": "silent",
+       "stream": "open",
+       "work": 1
+      }
+     ],
+     "severity": "warning",
+     "silent_floor_seconds": 3.0,
+     "step": 9,
+     "world_size": null,
+     "written_at_ms": 1798310589616
+    }
+   ],
+   "missing_ranks": [],
+   "pauses": {},
+   "ranks": [
+    {
+     "attempt": 1,
+     "heartbeat_age_seconds": 3.1,
+     "last_step": 9,
+     "phase": "train",
+     "phase_seconds": 3.1,
+     "rank": 0,
+     "seconds_since_progress": 3.1,
+     "severity": "warning",
+     "state": "silent",
+     "stream": "open",
+     "work": 1
+    },
+    {
+     "attempt": 1,
+     "ended": {
+      "outcome": "closed",
+      "state": "closed"
+     },
+     "heartbeat_age_seconds": null,
+     "last_step": 9,
+     "phase": "train",
+     "phase_seconds": 3.1,
+     "rank": 1,
+     "seconds_since_progress": 3.1,
+     "severity": null,
+     "state": "finished",
+     "stream": "finished",
+     "work": null
+    }
+   ],
+   "ranks_compared": [],
+   "recommended_silent_seconds": null,
+   "refresh_seconds": 0.6,
+   "restart": [
+    {
+     "age_seconds": 3.147,
+     "attempt_without_steps": false,
+     "beat": [
+      1,
+      1
+     ],
+     "dropped_rows": {},
+     "gaps_seconds": [
+      0.004
+     ],
+     "heartbeat_interval_seconds": 15.0,
+     "pauses": {},
+     "rank": 0,
+     "refused_batches": {},
+     "since_change_seconds": 3.147,
+     "step_seconds": [],
+     "stepped": true,
+     "superseded_rows": 0,
+     "work": 1,
+     "work_still_seconds": 3.142
+    },
+    {
+     "age_seconds": 3.139,
+     "attempt_without_steps": false,
+     "dropped_rows": {},
+     "gaps_seconds": [
+      0.001
+     ],
+     "heartbeat_interval_seconds": 0.0,
+     "liveness_not_checked": "no beat file beside the records file",
+     "pauses": {},
+     "rank": 1,
+     "refused_batches": {},
+     "since_change_seconds": 3.138,
+     "step_seconds": [],
+     "stepped": false,
+     "superseded_rows": 0,
+     "work": null,
+     "work_still_seconds": 3.139
+    }
+   ],
+   "run_id": "s",
+   "run_state": {
+    "reasons": [
+     {
+      "code": "no_steps",
+      "detail": "no step has been judged yet",
+      "state": "unknown"
+     },
+     {
+      "code": "ranks_unknown",
+      "detail": "2 ranks without a current report from this server (its reports come from the judge, and no judge has reported a current one for them: python -m tensorquill serve starts this server with its judge): nothing is said about incidents on them",
+      "ranks": [
+       0,
+       1
+      ],
+      "state": "unknown"
+     },
+     {
+      "code": "status_summary",
+      "detail": "the server's status says \"stalled\"",
+      "state": "unknown",
+      "summary": "stalled"
+     },
+     {
+      "code": "observations",
+      "detail": "1 observation listed, not counted as failures: job_stalled",
+      "kinds": [
+       "job_stalled"
+      ],
+      "state": "healthy"
+     }
+    ],
+    "state": "unknown"
+   },
+   "schema_version": 1,
+   "server_running": true,
+   "silent_factor": 5.0,
+   "silent_floor_seconds": 3.0,
+   "start_seconds": 1800.0,
+   "summary": "stalled",
+   "world_size": null,
+   "written_at_ms": 1798310589616
+  }
+ },
+ {
+  "written": "at its stop",
+  "status": {
+   "abandoned": false,
+   "critical_seconds": 900.0,
+   "incidents": [],
+   "missing_ranks": [],
+   "pauses": {},
+   "ranks": [
+    {
+     "attempt": 1,
+     "heartbeat_age_seconds": 3.2,
+     "last_step": 9,
+     "phase": "train",
+     "phase_seconds": 3.2,
+     "rank": 0,
+     "seconds_since_progress": 3.2,
+     "severity": "warning",
+     "state": "silent",
+     "stream": "open",
+     "work": 1
+    },
+    {
+     "attempt": 1,
+     "ended": {
+      "outcome": "closed",
+      "state": "closed"
+     },
+     "heartbeat_age_seconds": null,
+     "last_step": 9,
+     "phase": "train",
+     "phase_seconds": 3.2,
+     "rank": 1,
+     "seconds_since_progress": 3.2,
+     "severity": null,
+     "state": "finished",
+     "stream": "finished",
+     "work": null
+    }
+   ],
+   "ranks_compared": [],
+   "recommended_silent_seconds": null,
+   "refresh_seconds": 0.6,
+   "restart": [
+    {
+     "age_seconds": 3.169,
+     "attempt_without_steps": false,
+     "beat": [
+      1,
+      1
+     ],
+     "dropped_rows": {},
+     "gaps_seconds": [
+      0.004
+     ],
+     "heartbeat_interval_seconds": 15.0,
+     "pauses": {},
+     "rank": 0,
+     "refused_batches": {},
+     "since_change_seconds": 3.169,
+     "step_seconds": [],
+     "stepped": true,
+     "superseded_rows": 0,
+     "work": 1,
+     "work_still_seconds": 3.164
+    },
+    {
+     "age_seconds": 3.161,
+     "attempt_without_steps": false,
+     "dropped_rows": {},
+     "gaps_seconds": [
+      0.001
+     ],
+     "heartbeat_interval_seconds": 0.0,
+     "liveness_not_checked": "no beat file beside the records file",
+     "pauses": {},
+     "rank": 1,
+     "refused_batches": {},
+     "since_change_seconds": 3.16,
+     "step_seconds": [],
+     "stepped": false,
+     "superseded_rows": 0,
+     "work": null,
+     "work_still_seconds": 3.161
+    }
+   ],
+   "run_id": "s",
+   "run_state": {
+    "reasons": [
+     {
+      "code": "no_steps",
+      "detail": "no step has been judged yet",
+      "state": "unknown"
+     },
+     {
+      "code": "ranks_unknown",
+      "detail": "2 ranks without a current report from this server (its reports come from the judge, and no judge has reported a current one for them: python -m tensorquill serve starts this server with its judge): nothing is said about incidents on them",
+      "ranks": [
+       0,
+       1
+      ],
+      "state": "unknown"
+     },
+     {
+      "code": "server_stopped",
+      "detail": "the server has stopped: no new steps are stored and nothing watches the run for stalls",
+      "state": "unknown"
+     }
+    ],
+    "state": "unknown"
+   },
+   "schema_version": 1,
+   "server_running": false,
+   "silent_factor": 5.0,
+   "silent_floor_seconds": 3.0,
+   "start_seconds": 1800.0,
+   "summary": "server_stopped",
+   "world_size": null,
+   "written_at_ms": 1798310589638
+  }
+ }
+]
