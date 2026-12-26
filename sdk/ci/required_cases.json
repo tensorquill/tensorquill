@@ -4823,7 +4823,8 @@
     "tests/test_selected_run_report.py::test_a_rank_of_logged_rows_alone_in_two_files_keeps_the_run_s_name",
     "tests/test_selected_run_report.py::test_one_run_gets_one_default_name_from_its_records_file_its_saved_evidence_and_its_folder[kept]",
     "tests/test_selected_run_report.py::test_one_run_gets_one_default_name_from_its_records_file_its_saved_evidence_and_its_folder[password]",
-    "tests/test_selected_run_report.py::test_one_run_gets_one_default_name_from_its_records_file_its_saved_evidence_and_its_folder[signed_query]"
+    "tests/test_selected_run_report.py::test_one_run_gets_one_default_name_from_its_records_file_its_saved_evidence_and_its_folder[signed_query]",
+    "tests/test_trigger_payload_clean.py::test_the_webhook_carries_a_private_name_of_the_run_as_the_printed_lines_show_it"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

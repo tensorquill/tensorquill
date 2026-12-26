@@ -83,7 +83,7 @@ def test_the_compact_file_and_the_triggers_payload_are_strict_too(tmp_path):
     drift = [i for i in evidence["incidents"] if i["kind"] == "replica_drift"][0]
     payload = trigger._payload({"id": "x", "ranks": [0], "command": {"attempts": 1}},
                                {"ranks": [0], "kind": "replica_drift", "class": "invariant", "step": 1,
-                                "assessment": None, "summary": "", "incident": drift}, "command")
+                                "assessment": None, "summary": "", "incident": drift, "shown": drift}, "command")
     assert payload["incident"]["parameters"]["v"]["sum_spread"] == "-inf"  # main: None
 
 

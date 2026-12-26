@@ -117,7 +117,10 @@ not name, and counts as a failure; any 2xx answer is a delivery. Headers:
      "sent_at_ms": ..., "run_id": ..., "evidence": "<absolute path>", "run_state": "unhealthy",
      "kind": "non_finite", "class": "invariant", "step": 412, "rank": 0, "ranks": [0],
      "new_ranks": [0], "assessment": null, "summary": "<one line>",
-     "incident": {<as in the evidence file, excluding the numerical incident’s batch>}}
+     "incident": {<as in the evidence file, cleaned as below, excluding the numerical incident’s batch>}}
+
+`summary` and `incident` are sent with every string passed through the shared cleaner, as the printed
+lines show it; the evidence file keeps the names as they were recorded.
 
 `id` names the delivery, the same on every try, and is what it has always been. `mcp_id` (from
 Nov 22, 2026, wave AH; a key added to version 1) names the incident for the MCP server: pass it
@@ -631,13 +634,14 @@ class Trigger:
                 self._log(f"trigger: incident kind {kind!r} is not known to this version, so it has no class and"
                           f" does not fire; name it to fire on it (--fire-kind {kind})")
             return None
+        shown = _ev_common._sanitized_copy(group)[0]
         try:
-            summary = _group_line(group)
+            summary = _group_line(shown)
         except Exception:
             summary = f"Incident at step {incident.get('step')}: {kind}"
         return {"kind": kind, "class": incident_class(kind), "step": _step_key(incident.get("step")),
                 "category": incident.get("category") if kind == "batch_plan_mismatch" else None,
-                "ranks": ranks, "incident": incident, "summary": summary,
+                "ranks": ranks, "incident": incident, "shown": shown["incident"], "summary": summary,
                 "assessment": incident.get("assessment")}
 
     def _collect(self, evidence: Mapping[str, Any], rank: int | None) -> list[dict[str, Any]]:
@@ -791,7 +795,7 @@ class Trigger:
         ranks = [r for r in unit["ranks"] if isinstance(r, int)]
         # Consent to record sample references locally does not extend to commands or webhooks.
         left_out = ("batch", "guidance") if unit["kind"] in _ev_common._BATCH_KINDS else ("guidance",)
-        incident = {k: v for k, v in unit["incident"].items() if k not in left_out}
+        incident = {k: v for k, v in unit["shown"].items() if k not in left_out}
         return _strict({
             "event": "incident",
             "version": PAYLOAD_VERSION,
