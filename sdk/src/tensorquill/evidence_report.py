@@ -768,7 +768,8 @@ def _header(report: Mapping[str, Any]) -> str:
 
 def _tree(value: Any, depth: int = 0, budget: list[int] | None = None) -> list[str]:
     """A block as nested list items, at most two levels and 40 lines; the rest is named, not shown. A fact of the run's
-    setup (a mapping with `state` and `source`) is one line: its state, and its value or its reason."""
+    setup (a mapping with `state` and `source`) is one line: its state, its value if it has one, and its reason code in
+    brackets if it has one, so a value the manifest cut (`field_truncated_size_limit`) is not read as whole."""
     budget = budget if budget is not None else [40]
     lines: list[str] = []
     items = list(value.items()) if isinstance(value, Mapping) else list(enumerate(value)) if isinstance(value, list) else []
@@ -778,8 +779,8 @@ def _tree(value: Any, depth: int = 0, budget: list[int] | None = None) -> list[s
             break
         budget[0] -= 1
         if isinstance(item, Mapping) and "state" in item and "source" in item:
-            said = (f": {_md(item['value'])}" if "value" in item else
-                    f" ({_md(item.get('reason_code'))})" if item.get("reason_code") else "")
+            said = ((f": {_md(item['value'])}" if "value" in item else "")
+                    + (f" ({_md(item.get('reason_code'))})" if item.get("reason_code") else ""))
             lines.append("  " * depth + f"- {_md(key)}: {_md(item['state'])}{said}")
         elif isinstance(item, (Mapping, list)) and depth < 1:
             lines.append("  " * depth + f"- {_md(key)}:")

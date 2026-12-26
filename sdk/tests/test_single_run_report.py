@@ -25,7 +25,7 @@ from markdown_it import MarkdownIt
 
 from tensorquill import evidence as ev
 from tensorquill import evidence_common, evidence_report as rep, sink
-from tensorquill.manifest import sanitize_text
+from tensorquill.manifest import build_manifest, manifest_to_send, sanitize_text
 
 AT = "2026-12-23T19:15:00Z"
 CONTROL = "plain"
@@ -395,6 +395,76 @@ def test_rendering_reads_no_file_and_judges_nothing(monkeypatch):
     finally:
         monkeypatch.undo()
     assert rendered == expected
+
+
+def report_with_cut_setup():
+    """A report whose manifest declared 320 layers and a name of 308 characters: the manifest keeps a prefix of each
+    and the report's facts `capture.layers` and `identity.name` carry their value and `field_truncated_size_limit`."""
+    doc = build_manifest(run_id="run-7", run_id_source="explicit", name="nightly-" + "n" * 300, project="proj",
+                         created_at="2026-12-23T19:00:00Z")
+    doc.update(capture={"layers": [f"blocks.{i}.mlp" for i in range(320)]})
+    return report_of(manifest=manifest_to_send(doc)[0])
+
+
+def setup_lines(markdown):
+    """Section 2's lines of setup facts, by the names of the fact and of the block that holds it."""
+    lines, block = {}, None
+    for line in markdown.split("## 2.")[1].split("## 3.")[0].splitlines():
+        if not line.startswith("  "):
+            block = line
+        if line.lstrip(" ").startswith("- `"):
+            key = line.lstrip(" ")[3:].split("`")[0]
+            lines[(key,) if not line.startswith("  ") else (block[3:].split("`")[0], key)] = line
+    return lines
+
+
+def test_the_markdown_says_a_declared_layer_list_the_manifest_cut_was_cut_and_keeps_the_kept_names():
+    report = report_with_cut_setup()
+    fact = report["provenance"]["capture"]["layers"]
+    assert fact["reason_code"] == "field_truncated_size_limit" and 0 < len(fact["value"]) < 320
+    assert setup_lines(rep._markdown(report))[("capture", "layers")] == (
+        f"  - `layers`: `declared`: {rep._md(fact['value'])} (`field_truncated_size_limit`)")
+    assert rep._verify(report, rep._markdown(report)) == []
+
+
+def test_a_setup_fact_with_a_value_alone_or_a_reason_alone_reads_as_before():
+    """The lines as the Markdown wrote them before a fact with a value and a reason carried both."""
+    lines = setup_lines(rep._markdown(report_with_cut_setup()))
+    assert lines[("identity", "run_id")] == "  - `run_id`: `declared`: `run-7`"
+    assert lines[("identity", "created_at")] == "  - `created_at`: `observed`: `2026-12-23T19:00:00Z`"
+    assert lines[("capture", "mode")] == "  - `mode`: `unavailable` (`not_recorded_older_sdk`)"
+    assert lines[("identity", "role")] == "  - `role`: `unavailable` (`not_recorded_older_sdk`)"
+
+
+def test_every_setup_fact_with_a_value_and_a_reason_shown_in_the_markdown_carries_both_on_its_line():
+    report = report_with_cut_setup()
+    lines = setup_lines(rep._markdown(report))
+    held = []
+    for block, facts in report["provenance"].items():
+        for key, fact in (facts.items() if isinstance(facts, dict) and "state" not in facts else [(None, facts)]):
+            place = (block, key) if key is not None else (block,)
+            if (isinstance(fact, dict) and "state" in fact and "source" in fact and "value" in fact
+                    and fact.get("reason_code") and place in lines):
+                assert lines[place].endswith(f": {rep._md(fact['state'])}: {rep._md(fact['value'])} "
+                                             f"({rep._md(fact['reason_code'])})"), lines[place]
+                held.append(place)
+    assert held == [("capture", "layers"), ("identity", "name")]
+
+
+def test_a_setup_fact_with_a_value_and_no_reason_has_no_bracket_where_the_cut_list_has_one():
+    report = report_with_cut_setup()
+    lines = setup_lines(rep._markdown(report))
+    assert lines[("capture", "layers")].endswith(" (`field_truncated_size_limit`)")
+    held = []
+    for block, facts in report["provenance"].items():
+        for key, fact in (facts.items() if isinstance(facts, dict) and "state" not in facts else [(None, facts)]):
+            place = (block, key) if key is not None else (block,)
+            if (isinstance(fact, dict) and "state" in fact and "source" in fact and "value" in fact
+                    and not fact.get("reason_code") and place in lines):
+                assert lines[place] == (f"{'  ' * (len(place) - 1)}- {rep._md(place[-1])}: {rep._md(fact['state'])}: "
+                                        f"{rep._md(fact['value'])}"), lines[place]
+                held.append(place)
+    assert ("identity", "run_id") in held and ("identity", "created_at") in held
 
 
 # What the evidence holds and what it does not

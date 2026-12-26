@@ -18402,7 +18402,11 @@
       "tests/test_traincheck_names_listed_once.py::test_a_negative_occurrence_count_is_not_summed_or_given_as_a_count",
       "tests/test_traincheck_names_listed_once.py::test_a_relation_that_is_not_text_reads_not_recorded",
       "tests/test_traincheck_names_listed_once.py::test_a_violation_with_no_step_is_said_beside_the_steps_of_its_name",
-      "tests/test_traincheck_names_listed_once.py::test_the_clause_on_kept_steps_does_not_say_a_violation_was_left_out_where_ten_were_kept_and_none_cut"
+      "tests/test_traincheck_names_listed_once.py::test_the_clause_on_kept_steps_does_not_say_a_violation_was_left_out_where_ten_were_kept_and_none_cut",
+      "tests/test_single_run_report.py::test_a_setup_fact_with_a_value_alone_or_a_reason_alone_reads_as_before",
+      "tests/test_single_run_report.py::test_a_setup_fact_with_a_value_and_no_reason_has_no_bracket_where_the_cut_list_has_one",
+      "tests/test_single_run_report.py::test_every_setup_fact_with_a_value_and_a_reason_shown_in_the_markdown_carries_both_on_its_line",
+      "tests/test_single_run_report.py::test_the_markdown_says_a_declared_layer_list_the_manifest_cut_was_cut_and_keeps_the_kept_names"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
