@@ -18361,7 +18361,14 @@
       "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[real-momentum]",
       "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[real-nesterov, decay]",
       "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[real-nesterov]",
-      "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[real-plain]"
+      "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[real-plain]",
+      "tests/test_a_second_session_into_a_closed_file.py::test_a_clean_close_behind_an_object_without_path_reads_as_a_stop_does",
+      "tests/test_a_second_session_into_a_closed_file.py::test_a_clean_close_through_an_object_that_names_its_file_reads_closed",
+      "tests/test_a_second_session_into_a_closed_file.py::test_a_stop_before_any_record_reaches_a_closed_file_leaves_it_as_the_earlier_session_left_it",
+      "tests/test_a_second_session_into_a_closed_file.py::test_a_stop_behind_an_object_without_path_is_warned_once_and_reads_current",
+      "tests/test_a_second_session_into_a_closed_file.py::test_a_stop_through_the_file_sink_or_an_object_that_names_its_file_reads_stopped_in_every_reader[own_path]",
+      "tests/test_a_second_session_into_a_closed_file.py::test_a_stop_through_the_file_sink_or_an_object_that_names_its_file_reads_stopped_in_every_reader[refused]",
+      "tests/test_a_second_session_into_a_closed_file.py::test_a_stop_through_the_file_sink_or_an_object_that_names_its_file_reads_stopped_in_every_reader[subclass]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

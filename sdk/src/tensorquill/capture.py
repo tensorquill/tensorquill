@@ -7133,6 +7133,18 @@ def init(
             be opened, nothing is raised: capture is stopped from the start with one warning. Any object
             with `write(records)` and `close()` methods; another (a path, say) is refused with ValueError. A
             `JsonlSink` given here is opened where its path says, with no fall back.
+            An object of the script's own that writes a records file names that file by a `path`
+            attribute: capture then clears the end marker and the stop notice beside it as the session
+            opens and writes one of them as it closes or its capture stops, as for `JsonlSink`. Without
+            `path` capture knows no file and clears and writes neither: a stop is told by its one warning
+            alone, whose words about the stop notice hold only for a sink that names its file. A file an
+            earlier session closed still reads closed until a record of this session reaches it, also
+            when capture stops before that. Once one has, or in a file no session closed before, a stop
+            and a clean close read the same in every reader: the readers of one rank and `runs` say the
+            file is not known to have finished (the readers of one rank say it was written after the
+            close where an earlier session closed it), and the readers of every rank (`--rank all`, the
+            report of a folder, `compare`, the MCP server) take the rank as current, not stopped. Either
+            way the rank is judged on its stored steps alone.
         endpoint: also stream the local file to a `tensorquill-server`, as `grpc://host:port`
             or `grpcs://host:port`. Defaults to `TENSORQUILL_ENDPOINT`; when neither is set
             no socket is opened. For custom/self-signed server certificates under `grpcs://`,
