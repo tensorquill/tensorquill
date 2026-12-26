@@ -102,7 +102,9 @@ pub(super) fn decode_segment(segment: &str) -> Option<String> {
 pub const RECORDS_NAMED: usize = 50;
 
 /// `/v1/status`'s `records`: the folder reader's totals, the first ranks behind (not caught up, or held up by a
-/// problem) and the first files listed and not read, from [`crate::folder::Progress::summary`].
+/// problem) and the first files listed and not read, from [`crate::folder::Progress::summary`]. A file's name, which
+/// the training script chooses, is given as the shared cleaner gives it; the reader keeps the names as they are, so
+/// two files whose names clean alike are still counted and listed apart.
 fn records_json(progress: &crate::folder::Progress) -> Json {
     let summary = progress.summary(RECORDS_NAMED);
     let behind: Vec<Json> = summary
@@ -112,7 +114,7 @@ fn records_json(progress: &crate::folder::Progress) -> Json {
             Json::obj()
                 .with("run_id", rank.run_id.as_str())
                 .with("rank", rank.rank)
-                .with("file", rank.file.as_str())
+                .with("file", crate::manifest::label("file", rank.file.as_str()))
                 .with("bytes_present", rank.bytes_present)
                 .with("bytes_read", rank.bytes_read)
                 .with("bytes_stored", rank.bytes_stored)
@@ -124,7 +126,7 @@ fn records_json(progress: &crate::folder::Progress) -> Json {
         .iter()
         .map(|listed| {
             Json::obj()
-                .with("file", listed.file.as_str())
+                .with("file", crate::manifest::label("file", listed.file.as_str()))
                 .with("reason", listed.reason.as_str())
         })
         .collect();

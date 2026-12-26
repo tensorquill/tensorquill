@@ -387,8 +387,11 @@ listed with why: one that names no rank, such as a rank's second session given a
 `<run_id>.rank<N>.<pid>.jsonl`; a rank of 100,000 or more; and a rank's file whose run ID holds a
 character other than letters, digits, `-`, `_` and `.`. A hidden name or a folder that names no
 rank is not listed, nor is a file of another ending (the end marker, beat file, manifest, notes).
-`python -m tensorquill serve` says each listed file once on its own output, its name quoted on one
-line.
+A listed name is given as the shared cleaner gives it: one that holds a credential or a private
+path reads `<redacted:credential>` or `<redacted:private_path>`, and two files whose names read
+alike are still two entries. `python -m tensorquill serve` says each listed file once on its own
+output (a new file whose name reads like one that has gone is not said again), its name so cleaned
+and quoted on one line.
 
 **The store.** Without `--store` the parts go to a store of the folder's own in your cache folder,
 `$XDG_CACHE_HOME/tensorquill/stores/<folder name>-<key>`, or

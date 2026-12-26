@@ -4797,7 +4797,8 @@
     "tests/test_checkpoint_load_recorded_at_every_load.py::test_a_checkpoint_whose_note_cannot_be_made_is_said_once_and_left_off_whole[save-warned]",
     "tests/test_olmo_core_async_save_reports.py::test_every_save_outstanding_at_the_callbacks_bound_is_named_once_and_none_is_said_again",
     "tests/test_olmo_core_async_save_reports.py::test_under_python_w_error_the_callbacks_sentence_is_logged_once_and_nothing_raises_on_either_thread",
-    "tests/test_send_command_usage.py::test_an_offsets_folder_inside_a_servers_store_is_refused_by_name_and_not_made"
+    "tests/test_send_command_usage.py::test_an_offsets_folder_inside_a_servers_store_is_refused_by_name_and_not_made",
+    "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_the_command_says_a_name_as_the_shared_cleaner_gives_it_and_two_names_cleaned_alike_twice"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

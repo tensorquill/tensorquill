@@ -2539,22 +2539,30 @@ def _one_line(text: str) -> str:
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
 
 
-def _not_read_lines(records: Any, said: set[str], more_said: int) -> tuple[list[str], int]:
+def _not_read_lines(records: Any, said: set[tuple[str, int]], more_said: int) -> tuple[list[str], int]:
     """This command's lines for the files the folder reader lists and does not read (`/v1/status`'s `records`):
-    one for each file of `listed_first` not in `said` (which it adds to), its name written as Python writes a string
-    (quoted, a newline or control character escaped) and its reason on the same line; and, when `listed` counts more
-    files than the status names and more than the count last said (`more_said`), one line with that count. Returns
-    the lines and the count said."""
+    one for each file of `listed_first` not yet said, its name through `manifest.sanitize_text` (a server that does not
+    clean it sends it as the folder holds it) and written as Python writes a string (quoted, a newline or control
+    character escaped), and its reason on the same line; and, when `listed` counts more files than the status names
+    and more than the count last said (`more_said`), one line with that count. Returns the lines and the count said.
+
+    `said` (which it adds to) holds each cleaned name with how many entries before it in `listed_first` clean to the
+    same text, so that two files whose names clean alike are two lines, and each is said once over the looks."""
+    from . import manifest as _manifest
+
     lines: list[str] = []
     if not isinstance(records, dict):
         return lines, more_said
     first = [entry for entry in records.get("listed_first") or [] if isinstance(entry, dict)
              and isinstance(entry.get("file"), str)]
+    alike: dict[str, int] = {}
     for entry in first:
-        name = entry["file"]
-        if name in said:
+        name = _manifest.sanitize_text(entry["file"])
+        key = (name, alike.get(name, 0))
+        alike[name] = key[1] + 1
+        if key in said:
             continue
-        said.add(name)
+        said.add(key)
         reason = entry.get("reason")
         lines.append(f"the records folder's file {name!r} is not read: "
                      f"{_one_line(reason) if isinstance(reason, str) else 'no reason given'}")
@@ -2931,7 +2939,7 @@ def serve_main(argv: list[str]) -> int:
         threading.Thread(target=lambda: (child.exited.wait(), stop.set()), daemon=True).start()
         failed = ""
         reads_folder = _flag_value(args, "--records")[0]
-        not_read: set[str] = set()
+        not_read: set[tuple[str, int]] = set()
         more_said = 0
         while not stop.is_set():
             if reads_folder:

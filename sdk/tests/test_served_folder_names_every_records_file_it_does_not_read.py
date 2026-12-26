@@ -16,6 +16,7 @@ import pytest
 
 from _judge_harness import HAS_BINARY, HAS_PYARROW, Served, judged
 from tensorquill import judge as jd
+from tensorquill import manifest
 
 NOT_NAMED = ("not named <run_id>.rank<N>.jsonl (or .jsonl.gz), the one name of a rank's records file this server "
              "reads, so nothing of it is stored; tensorquill <folder> and tensorquill report <folder> read such a file")
@@ -89,6 +90,55 @@ def test_a_refused_run_id_and_names_that_hold_markup_or_a_newline_are_listed_and
     ]), "\n".join(err)
     assert not any(line.startswith("python -m tensorquill serve: forged") for line in err), "\n".join(err)
     assert not any("\x1b" in line for line in err), "\n".join(err)
+
+
+PRIVATE_NAMES = ("C:\\Users\\alice\\notes.jsonl", "api_key=planted-value-123.jsonl", "password=notreal-1234.jsonl")
+PRIVATE_PARTS = ("notes.jsonl", "api_key", "planted-value", "password", "notreal")
+
+
+@needs_binary
+@needs_pyarrow
+def test_a_name_that_holds_a_credential_or_a_private_path_is_served_and_said_as_the_shared_cleaner_gives_it(tmp_path):
+    records = tmp_path / "records"
+    records.mkdir()
+    (records / "cmd.rank0.jsonl").write_text(_lines("cmd", 1, range(10)))
+    for name in PRIVATE_NAMES:
+        (records / name).write_text(_lines("cmd", 2, range(10, 12)))
+    served = Served(tmp_path, records, tmp_path / "store")
+    try:
+        served.wait_for(lambda: judged(served.store, "cmd", {0: 9}), "rank 0 judged")
+        served.wait_for(lambda: sum(line.startswith(SAID) for line in served.err) == 3, "the folder's files said")
+        time.sleep(3)
+        status = served.get("/v1/status")[1]
+    finally:
+        assert served.stop() == 0, served.said()
+    cleaned = ["<redacted:private_path>", "<redacted:credential>", "<redacted:credential>"]
+    assert [manifest.sanitize_text(name) for name in PRIVATE_NAMES] == cleaned
+    progress = status["records"]
+    assert progress["listed_first"] == [{"file": name, "reason": NOT_NAMED} for name in cleaned], progress
+    assert progress["listed"] == 3, progress
+    said = sorted(line for line in served.err if line.startswith(SAID))
+    assert said == sorted(f"{SAID}'{name}' is not read: {NOT_NAMED}" for name in cleaned), served.said()
+    answer = json.dumps(status, ensure_ascii=False)
+    output = served.said()
+    for part in PRIVATE_PARTS:
+        assert part not in answer, answer
+        assert part not in output, output
+
+
+def test_the_command_says_a_name_as_the_shared_cleaner_gives_it_and_two_names_cleaned_alike_twice():
+    raw = [{"file": name, "reason": "why"} for name in PRIVATE_NAMES]
+    expected = ["the records folder's file '<redacted:private_path>' is not read: why",
+                "the records folder's file '<redacted:credential>' is not read: why",
+                "the records folder's file '<redacted:credential>' is not read: why"]
+    for first in (raw, [{**entry, "file": manifest.sanitize_text(entry["file"])} for entry in raw]):
+        said: set = set()
+        assert jd._not_read_lines({"listed": 3, "listed_first": first}, said, 0) == (expected, 0)
+        assert jd._not_read_lines({"listed": 3, "listed_first": first}, said, 0) == ([], 0)
+        assert not any(part in str(said) for part in PRIVATE_PARTS), said
+    said = set()
+    jd._not_read_lines({"listed": 2, "listed_first": raw[:2]}, said, 0)
+    assert jd._not_read_lines({"listed": 3, "listed_first": raw}, said, 0) == ([expected[2]], 0)
 
 
 def test_the_command_says_each_file_once_and_counts_those_the_status_does_not_name():
