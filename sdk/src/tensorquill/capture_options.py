@@ -371,6 +371,7 @@ def _plan_session(
     dataset_readers: Any = None,
     checkpoint_readers: Any = None,
     router_readers: Any = None,
+    shown: Any = None,
 ) -> _Plan:
     """Every check `init` and `Session` make of the model and the options, and what they work
     out from them, with nothing changed: no hook, thread, file or global. `init` runs it before
@@ -442,6 +443,8 @@ def _plan_session(
     if isinstance(routers, str) and routers == "auto":
         auto = (_router_registry.resolve(model) if router_readers is None else
                 _router_registry.resolve(model, router_readers=router_readers))
+        if shown is not None and auto.refused:
+            auto.refused = _router_registry._refusals_shown(model, shown, router_readers=router_readers)
         routers = _auto_routers(auto)
     if auto is None:
         for name, spec in (routers or {}).items():

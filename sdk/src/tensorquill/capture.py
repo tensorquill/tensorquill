@@ -122,6 +122,7 @@ from . import manifest as _manifest
 from . import probe_ranks as _probe_ranks
 from . import resume_config as _resume_config
 from . import router_registry as _router_registry
+from . import capture_names as _names
 from . import capture_updates as _updates
 from .capture_updates import (
     UPDATES_HOOKS_OFF, UPDATES_NO_OPTIMIZER, _BY_READER, _NO_OPTIMIZER_WHY, _PROFILE_WRAPPER_CODE, _READER_OPTIMIZERS,
@@ -293,6 +294,33 @@ def _after_load_beside(kept: Any, newer: Mapping[str, Any]) -> bool:
     if isinstance(kept, dict) and "folder" in kept and "folder" in newer:
         return True
     return newer.get("after_load") is True and isinstance(kept, dict) and kept.get("after_load") is not True
+
+
+class _TableOnUse:
+    """The session's table of recorded names (`capture_names`), made from `_given_names` the first time a name is
+    asked of it (by the router registry, while the session is planned, after the plan's own checks of the model and
+    `layers=`) or when the session is made."""
+
+    def __init__(self, model: Any, layers: Any) -> None:
+        self._model, self._layers, self._table = model, layers, None
+
+    def made(self) -> Any:
+        if self._table is None:
+            self._table = _names.RecordedNames(_given_names(self._model, self._layers))
+        return self._table
+
+    def recorded(self, name: str) -> str:
+        return self.made().recorded(name)
+
+
+def _given_names(model: Any, layers: Any) -> list[str]:
+    """The names a session is given when it starts, in the order they are cleaned (`capture_names`): the model's
+    modules, its parameters, then the names of `layers=` where it is a list of names."""
+    found = [name for name, _ in model.named_modules() if name]
+    found += [name for name, _ in model.named_parameters(remove_duplicate=False)]
+    if layers is not None and not isinstance(layers, str) and not callable(layers):
+        found += [name for name in layers if isinstance(name, str)]
+    return found
 
 
 def _warn(message: str, stacklevel: int = 2) -> None:
@@ -926,9 +954,11 @@ class Session:
         router_readers: Any = None,
         _plan: _Plan | None = None,
         _beat_seconds: float | None = None,
+        _names_given: Any = None,
     ) -> None:
         _retire_counting_sessions(model)
         _frozen_options(frozen_check, frozen_samples)
+        table = _TableOnUse(model, layers) if _names_given is None else None
         plan = _plan if _plan is not None else _plan_session(
             model, every=every, layers=layers, routers=routers, grads=grads, weights=weights,
             replica_every=replica_every, probe=probe, probe_every=probe_every, probe_head=probe_head,
@@ -937,8 +967,13 @@ class Session:
             replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
             dataset_readers=dataset_readers, checkpoint_readers=checkpoint_readers,
             attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
+            shown=None if table is None else table.recorded,
         )
         self._update_table = plan.update_table if plan.update_table is not None else _updates.EMPTY
+        self._names = _names_given if table is None else table.made()
+        said = self._names.news() if _names_given is None else None
+        if said:
+            _warn(said, stacklevel=2)
         self._given: list[Callable[[], Any]] = [_weak_or_strong(opt) for opt in (optimizers or ())]
         every, start_step = int(every), int(start_step)
         grad_every, weight_every = plan.grad_every, plan.weight_every
@@ -1146,6 +1181,7 @@ class Session:
                                else kept.held)
         self._handles: list[Any] = []
         self._probe_state = (None if kept is None else kept.probe_state()) or ProbeState()
+        self._probe_state.shown = self._names.recorded
         if self._probe_fn is not None:
             state = self._probe_state
             state.head_name, state.head_found_by, state.head_note = plan.head
@@ -1697,6 +1733,7 @@ class Session:
             if type(log) is not bool or type(loss_name) is not str or not loss_name.strip():
                 raise ValueError
             loss_name.encode("utf-8")
+            self._recorded_name(loss_name, stacklevel=3)
             if type(loss) is torch.Tensor:
                 if (not loss.is_floating_point() or loss.layout != torch.strided or loss.is_nested
                         or loss.is_meta or loss.numel() != 1):
@@ -4323,8 +4360,8 @@ class Session:
         for name, found in self._router_problems.items():
             first = self._router_first.get(name) or (found[0] if found else None)
             if first:
-                out[name] = _refusal(name, self._routers[name], *first, device=self._counts[name].device,
-                                     auto=self._auto_chosen.get(name))
+                out[name] = _refusal(self._names.recorded(name), self._routers[name], *first,
+                                     device=self._counts[name].device, auto=self._auto_chosen.get(name))
         return out
 
     def _say_auto(self, auto: Any) -> None:
@@ -4333,7 +4370,8 @@ class Session:
         which then leaves it alone). A class not in the registry is said as such."""
         label = f"{auto.model_class} ({auto.entry.family})" if auto.entry is not None else auto.model_class
         self._auto_chosen = {name: label for name in self._routers}
-        self._auto_refused = {name: _auto_refusal(name, why, auto) for name, why in auto.refused.items()}
+        self._auto_refused = {name: _auto_refusal(name, why, auto, self._names.recorded(name))
+                              for name, why in auto.refused.items()}
         if auto.layout is not None:
             try:
                 _log.info("%s", _router_registry.chosen_line(auto))
@@ -4449,7 +4487,7 @@ class Session:
             for unit, rows, how in self._compiled_before if judged else ():
                 if any(row in self._layers_ever_read or firsts[row] for row in rows) or (routed and not unit):
                     continue
-                where = f"the module {unit!r}" if unit else "the model"
+                where = f"the module {self._names.recorded(unit)!r}" if unit else "the model"
                 for row in rows:
                     if self.layer_names[row] not in self._layers_not_read_written:
                         late.setdefault(self.layer_names[row], (
@@ -4610,7 +4648,7 @@ class Session:
         finally:
             for beat in beats:
                 try:
-                    beat.set_phase(self._phase)
+                    beat.set_phase(self._names.recorded(self._phase))
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -4695,6 +4733,14 @@ class Session:
                       f" {'them' if many else 'it'} to, and the evidence lists {'them' if many else 'it'} under not_checked"
                       " (attention_not_read) from this step on.", stacklevel=3)
 
+    def _recorded_name(self, name: str, stacklevel: int) -> str:
+        """`name` as the run records it (`capture_names`), said once in the session when a name was changed."""
+        recorded = self._names.recorded(name)
+        said = self._names.news() if recorded != name else None
+        if said:
+            _warn(said, stacklevel=stacklevel)
+        return recorded
+
     def rebaseline_frozen(self, reason: str = "rebaselined") -> None:
         """Declare that the frozen parameters were changed on purpose (`frozen_check=`): each watched tensor takes a
         new baseline at the next weight check, whose record says `declared: <reason>`, and the interval before it is
@@ -4702,7 +4748,7 @@ class Session:
         dtype or device change, a replaced parameter and unfreezing it see themselves). Nothing without the check."""
         watch = self._frozen_watch
         if watch is not None:
-            watch.rebaseline(f"declared: {reason}")
+            watch.rebaseline(f"declared: {self._recorded_name(str(reason), stacklevel=3)}")
 
     @contextlib.contextmanager
     def frozen_change(self, reason: str) -> Iterator[None]:
@@ -4711,13 +4757,14 @@ class Session:
         its record says `declared`, and after it every watched tensor takes a new baseline (`rebaseline_frozen`).
         Nothing without the check (`frozen_check=`)."""
         watch = self._frozen_watch
+        recorded = self._recorded_name(str(reason), stacklevel=4) if watch is not None else None
         if watch is not None:
-            watch.begin_declared(str(reason))
+            watch.begin_declared(reason)
         try:
             yield
         finally:
             if watch is not None:
-                watch.end_declared(str(reason))
+                watch.end_declared(reason, recorded)
 
     def flush(self) -> None:
         """Move the ring to the CPU and queue it for the sink, with the scalar-only records logged
@@ -5279,7 +5326,7 @@ class Session:
                 if first is not None:
                     self._router_first[name] = first
             if first is not None:
-                refused[name] = _refusal(name, spec, *first, device=self._counts[name].device,
+                refused[name] = _refusal(self._names.recorded(name), spec, *first, device=self._counts[name].device,
                                          auto=self._auto_chosen.get(name))
             offset += size
         return refused
@@ -5715,6 +5762,8 @@ class Session:
         self._phase = phase
         self._evaluating.on = phase == "eval"
         heartbeat = getattr(self._sink, "heartbeat", None)
+        if isinstance(phase, str):
+            phase = self._recorded_name(phase, stacklevel=3)
         if heartbeat is not None:
             heartbeat.set_phase(phase)
         if self._beat_file is not None:
@@ -6298,7 +6347,10 @@ class Session:
                         except Exception:  # noqa: BLE001
                             pass
                     try:
-                        self._sink.write(self._decode(block))
+                        self._sink.write(self._names.records(self._decode(block)))
+                        said = self._names.news() if self._names.cleaned else None
+                        if said:
+                            _warn(said)
                         if block.steps:
                             self._written_step = block.steps[-1]
                     except BaseException as error:  # noqa: BLE001
@@ -7578,6 +7630,7 @@ def init(
     elif start_step is _OMITTED:
         start_step = 0
     _manifest.check_metadata(tags, config)
+    table = _TableOnUse(model, layers)
     plan = _plan_session(
         model, every=every, layers=layers, routers=routers, grads=grads, weights=weights,
         replica_every=replica_every, probe=probe, probe_every=probe_every, probe_head=probe_head,
@@ -7586,7 +7639,9 @@ def init(
         replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
         dataset_readers=dataset_readers, checkpoint_readers=checkpoint_readers,
         attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
+        shown=table.recorded,
     )
+    names = table.made()
     shared = _capture_run(run_id, position) if _group_across_ranks() else None
     if shared is not None and "_shared_step" in position:
         expected = position.pop("_shared_step")
@@ -7639,6 +7694,9 @@ def init(
         run_manifest = None
         if run.rank == 0 and not second_writer:
             redactions = {}
+            if not isinstance(layers, str):
+                for given, _ in plan.selected[:64]:
+                    _manifest._metadata_text(given, redactions)
             labels = tracker_labels()
             device = _model_device(model, plan)
             run_manifest = _manifest.build_manifest(
@@ -7652,7 +7710,7 @@ def init(
             )
             run_manifest["capture"] = {
                 "mode": mode, "every": int(every),
-                "layers": layers if isinstance(layers, str) else [name for name, _ in plan.selected],
+                "layers": layers if isinstance(layers, str) else [names.recorded(name) for name, _ in plan.selected],
                 "grads": plan.grad_every, "weights": plan.weight_every, "updates": updates,
                 "system": system, "data_wait": data_wait, "auto_step": auto_step,
                 "probe": plan.probe_fn is not None, "probe_every": probe_every,
@@ -7730,7 +7788,11 @@ def init(
             frozen_samples=frozen_samples,
             _plan=plan,
             _beat_seconds=heartbeat_seconds,
+            _names_given=names,
         )
+        said = names.news()
+        if said:
+            _warn(said, stacklevel=2)
     except BaseException:
         _undo(undo)
         raise

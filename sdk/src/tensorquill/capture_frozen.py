@@ -396,11 +396,11 @@ class FrozenWatch:
         self._declared.append(reason)
         self.declared = reason
 
-    def end_declared(self, reason: str) -> None:
+    def end_declared(self, reason: str, shown: str | None = None) -> None:
         if reason in self._declared:
             self._declared.remove(reason)
         self.declared = self._declared[-1] if self._declared else None
-        self.rebaseline(f"declared: {reason}")
+        self.rebaseline(f"declared: {reason if shown is None else shown}")
 
     def step_end(self, committed: int, step: int, pending: dict[str, Any]) -> dict[str, Any]:
         """At every step end: the host pass over `requires_grad`, and at a check (`committed` steps a multiple of

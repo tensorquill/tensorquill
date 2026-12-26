@@ -53,6 +53,7 @@ class ProbeState:
         self.active = False
         self.thread: int | None = None
         self.block: str | None = None
+        self.shown: Callable[[str], str] = _as_given
         self.histograms: dict[str, dict[str, Any]] = {}
         self.histograms_unread: dict[str, str] = {}
         self.attention: dict[str, Any] = {}
@@ -83,6 +84,10 @@ class ProbeState:
         self.attention_restore_failed: dict[str, str] = {}
         self.attention_reader_failed: dict[str, str] = {}
         self.attention_note_failed: dict[str, str] = {}
+
+
+def _as_given(name: str) -> str:
+    return name
 
 
 def install_probe_hooks(
@@ -883,6 +888,7 @@ def _note_attention(state: ProbeState, args: tuple, kwargs: dict, call: tuple[st
         label, n = name, 1
         while label in state.attention or label in state.attention_not_read:
             label, n = f"{name}#{n}", n + 1
+        state.shown(label)
     except Exception:  # noqa: BLE001  # bookkeeping never reaches the forward
         return
     try:
@@ -1220,7 +1226,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
         yield switch_note_only, notes
         if state.observer is not None and not state.observed and len(notes) == prior_notes:
             name = state.observer.name
-            reason = f"{name}: no call seen through a supported function"
+            reason = f"{state.shown(name)}: no call seen through a supported function"
             notes.append(reason)
             state.attention_not_read[name] = reason
     finally:
@@ -1371,7 +1377,7 @@ def _hold(units: list[nn.Module], undo: list[Callable[[], None]]) -> None:
 
 
 @contextlib.contextmanager
-def _units_held_gathered(model: nn.Module) -> Iterator[str | None]:
+def _units_held_gathered(model: nn.Module, shown: Callable[[str], str] = _as_given) -> Iterator[str | None]:
     """Gather every FSDP2 unit inside `model` before anything else of the probe's pass, and hold them so that nothing
     inside the probe's own code gathers again, for a model sharded across ranks. Yields None when every unit is
     gathered and held, else why the probe's own code must not run on this rank.
@@ -1398,7 +1404,7 @@ def _units_held_gathered(model: nn.Module) -> Iterator[str | None]:
         try:
             unit.unshard()
         except Exception as error:  # noqa: BLE001  the other units' gathers are still made, as on every peer
-            failed[_unit_name(model, unit)] = _short_error(error)
+            failed[shown(_unit_name(model, unit))] = _short_error(error)
     why = None
     if failed:
         why = "gathering the FSDP2 unit" + ("s " if len(failed) > 1 else " ") + ", ".join(
@@ -1481,7 +1487,7 @@ def run_probe(
     stays gathered until FSDP2 shards it again."""
     units = _sharded_units(model)
     try:
-        with _units_held_gathered(model) if across_ranks else contextlib.nullcontext() as unheld:
+        with _units_held_gathered(model, state.shown) if across_ranks else contextlib.nullcontext() as unheld:
             switched, notes = _run_held(model, fn, state, devices, unheld)
     finally:
         _reshard(model, units, state)

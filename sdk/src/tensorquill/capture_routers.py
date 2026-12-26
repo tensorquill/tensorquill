@@ -303,7 +303,7 @@ class _AutoIndices:
         return f'<routers="auto" indices of {self.family}>'
 
 
-def _auto_refusal(name: str, why: str, auto: Any) -> str:
+def _auto_refusal(name: str, why: str, auto: Any, shown: str | None = None) -> str:
     """The `moe_refused` text of a router `routers="auto"` refused before any hook (`router_registry.resolve`):
     the registry's reason and how to count it by hand. Under the model class's own name when no router
     could be named (a class not in the registry, a configuration that does not say where routers are).
@@ -316,7 +316,7 @@ def _auto_refusal(name: str, why: str, auto: Any) -> str:
     if name in auto.missing:
         return (f"{why}. To count the router of that layer, pass routers= by hand with the name of the module "
                 f"that routes it, mapped to {hand}")
-    return (f"{why}. To count it, pass routers={{{name!r}: {hand}}} by hand, with indices= if the first "
+    return (f"{why}. To count it, pass routers={{{name if shown is None else shown!r}: {hand}}} by hand, with indices= if the first "
             f"integer tensor of its output is not the chosen expert ids")
 
 

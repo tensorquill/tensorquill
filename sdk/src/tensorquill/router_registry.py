@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .readers import _reader_error
 from .readers._routers import Entry, Layout, INDICES, LOGITS, LINEAR, _Absent, _int, _defaults, _shipped
@@ -195,9 +195,14 @@ def is_registered(model: Any, *, router_readers: Sequence[Entry] | None = None) 
     return lookup(type(inner), router_readers=router_readers) is not None
 
 
-def _looked_for(entry: Entry, prefix: str, first: int) -> str:
+def _as_given(name: str) -> str:
+    return name
+
+
+def _looked_for(entry: Entry, prefix: str, first: int, shown: Callable[[str], str]) -> str:
     return " or ".join(
-        f"a {layout.router.rsplit('.', 1)[-1]} at {prefix + layout.path.format(i=first)}" for layout in entry.layouts
+        f"a {layout.router.rsplit('.', 1)[-1]} at {shown(prefix + layout.path.format(i=first))}"
+        for layout in entry.layouts
     )
 
 
@@ -250,6 +255,17 @@ def resolve(model: Any, *, router_readers: Sequence[Entry] | None = None) -> Res
     """The routers `routers="auto"` counts in `model`, and those it refuses, from the registry and the
     model's configuration. Reads class names, module paths, configuration attributes and weight
     shapes; calls nothing in the model and changes nothing."""
+    return _resolve(model, router_readers, _as_given)
+
+
+def _refusals_shown(model: Any, shown: Callable[[str], str], *,
+                   router_readers: Sequence[Entry] | None = None) -> dict[str, str]:
+    """`resolve(model).refused` with each module a reason names given as `shown` gives it (the name the capture
+    records it under). A class a reason names is the code's own class name, not a name the script gave, and stays."""
+    return _resolve(model, router_readers, shown).refused
+
+
+def _resolve(model: Any, router_readers: Sequence[Entry] | None, shown: Callable[[str], str]) -> Resolution:
     inner, root_prefix = _unwrap_fsdp1(model)
     cls = qualified(_original_class(type(inner)))
     found = Resolution(model_class=cls)
@@ -289,7 +305,7 @@ def resolve(model: Any, *, router_readers: Sequence[Entry] | None = None) -> Res
 
     layout = next((lay for lay in entry.layouts if any(fits(lay, i) for i in layers)), None)
     if layout is None:
-        looked = _looked_for(entry, prefix, layers[0])
+        looked = _looked_for(entry, prefix, layers[0], shown)
         for i in layers:
             name, mod, _ = _resolve_module_path(inner, root_prefix, prefix + entry.layouts[0].path.format(i=i))
             found.refused[name] = f"{matched} and found no router where the entry puts one: it looked for {looked}"
@@ -317,11 +333,11 @@ def resolve(model: Any, *, router_readers: Sequence[Entry] | None = None) -> Res
     found.n_experts, found.top_k = n_experts, top_k
     for name, mod, owner in resolved_paths:
         try:
-            why = _problem(name, mod, owner, layout, entry, n_experts, top_k)
+            why = _problem(shown(name), mod, owner, layout, entry, n_experts, top_k)
         except Exception as error:
             why = _reason(error)
         if why is None and name not in modules:
-            why = f"{name} is not a distinct named module"
+            why = f"{shown(name)} is not a distinct named module"
         if why is None:
             found.routers[name] = (n_experts, top_k, layout.form)
         else:
@@ -336,7 +352,7 @@ def resolve(model: Any, *, router_readers: Sequence[Entry] | None = None) -> Res
                 and qualified(_original_class(type(module))) == layout.router
             ):
                 found.refused[name] = (
-                    f"{matched} but {name} is in a layer {_source(entry)} gives no router ({entry.layers_from})"
+                    f"{matched} but {shown(name)} is in a layer {_source(entry)} gives no router ({entry.layers_from})"
                 )
     return found
 
