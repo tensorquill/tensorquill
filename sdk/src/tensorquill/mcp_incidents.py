@@ -143,13 +143,15 @@ def _who(entry: Mapping[str, Any]) -> Any:
     return "run" if entry.get("run_level") else entry.get("rank")
 
 
-def _attempts(entry: Mapping[str, Any]) -> list[Any]:
+def _attempts(entry: Mapping[str, Any], found_by: Mapping[Any, Mapping[Any, Any]] | None = None) -> list[Any]:
     """The attempts an entry names, as the digest of a sequence reads them: an id names no attempt, so a later attempt
     that finds the same kind at the same step again on the same ranks holds another incident. They are read where
     `mcp_context._named_attempt` reads them: the incident's own `attempt` and its batch's, and in a group of ranks
     each rank's batch (`batches_by_rank`); a value that is not a whole number reads as None. A reader of a stored
-    report leaves out the `attempt` a judge adds to a kind that names none, so such an incident without a batch names
-    no attempt, and is told apart by its id and ranks alone."""
+    report leaves out the `attempt` a judge adds to a kind that names none, so for a store and a capture
+    `Source.open` keeps beside the evidence the attempts that found each kind at each step on each rank (`found_by`),
+    and they are read for every rank the entry names, also those whose batch the entry does not hold. Saved evidence
+    has no `found_by`: there an incident that names no attempt is told apart by its id and ranks alone."""
     incident, group = entry["incident"], entry.get("group") or {}
     batch = incident.get("batch") if isinstance(incident.get("batch"), Mapping) else {}
     members = group.get("batches_by_rank") if isinstance(group.get("batches_by_rank"), list) else []
@@ -157,8 +159,14 @@ def _attempts(entry: Mapping[str, Any]) -> list[Any]:
     def whole(value: Any) -> int | None:
         return value if type(value) is int else None
 
-    return [whole(incident.get("attempt")), whole(batch.get("attempt")),
-            [[whole(member.get("rank")), whole(member.get("attempt"))] for member in members if isinstance(member, Mapping)]]
+    named = [whole(incident.get("attempt")), whole(batch.get("attempt")),
+             [[whole(member.get("rank")), whole(member.get("attempt"))] for member in members if isinstance(member, Mapping)]]
+    if found_by is not None:
+        kind, step = incident.get("kind"), incident.get("step")
+        ranks = (group.get("ranks") or []) if "group" in entry else [entry.get("rank")]
+        named.append([[rank, ((found_by.get(rank) or {}).get(kind) or {}).get(step, [])
+                       if isinstance(kind, str) and type(step) is int else []] for rank in ranks])
+    return named
 
 
 def list_incidents(source: Source, arguments: Mapping[str, Any],
@@ -187,9 +195,9 @@ def list_incidents(source: Source, arguments: Mapping[str, Any],
     (`_cursor`); an argument beside it that names another selection, order or offset is refused. When the sequence
     read now is not the one the cursor was given for, `snapshot_changed_since_cursor` is true and `previous_total`
     is the length it had; the page is cut from the sequence as it is now, which can be empty. The digest is of each
-    entry's id, the ranks that show it and the attempts it names (`_attempts`), in order: the same kind at the same
-    step found again by a later attempt is a change of the sequence when the incident names its attempt, and a change
-    of an incident's numbers alone is not."""
+    entry's id, the ranks that show it and the attempts it names or that found it (`_attempts`), in order: the same
+    kind at the same step found again by a later attempt is a change of the sequence, and a change of an incident's
+    numbers alone is not. Saved evidence that names no attempt for an incident cannot show that change for it."""
     rank = _integer(arguments, "rank", minimum=0)
     limit = _integer(arguments, "limit", minimum=1, maximum=MAX_INCIDENTS) or DEFAULT_INCIDENTS
     offset = _integer(arguments, "offset", minimum=0)
@@ -204,7 +212,7 @@ def list_incidents(source: Source, arguments: Mapping[str, Any],
         rank, offset, order, wanted = held["rank"], held["offset"], held["order"], held["incident_class"]
     asked_rank, choose, offset = rank, order is None and held is None and not offset, offset or 0
     opened = source.open(rank)
-    evidence = opened["evidence"]
+    evidence, found_by = opened["evidence"], opened.get("found_by")
     entries = _entries(opened)
     place = {id(entry): number for number, entry in enumerate(entries)}
     answer: dict[str, Any] = {"source": opened["source"]}
@@ -284,7 +292,7 @@ def list_incidents(source: Source, arguments: Mapping[str, Any],
         when the first `count` incidents of the page are returned."""
         sequence = sorted(chosen, key=lambda entry: _priority(entry, place[id(entry)])) if named == "priority" else chosen
         total = len(sequence)
-        digest = hashlib.sha256(json.dumps([[entry["id"], _who(entry), _attempts(entry)] for entry in sequence]
+        digest = hashlib.sha256(json.dumps([[entry["id"], _who(entry), _attempts(entry, found_by)] for entry in sequence]
                                            ).encode("ascii")).hexdigest()
 
         def pagination(count: int) -> dict[str, Any]:

@@ -480,7 +480,9 @@ class Source:
     def open(self, rank: int | None, keep: tuple[str, ...] = ()) -> dict[str, Any]:
         """The evidence to answer from: `{"shape", "evidence", "source"}`. `shape` is `rank` for
         one rank's evidence and `all_ranks` for the view of a whole run folder. `keep` names the keys of
-        `_NOT_ANSWERED` the evidence keeps (`_answered_from`)."""
+        `_NOT_ANSWERED` the evidence keeps (`_answered_from`). For a run folder of a store and for a capture,
+        `found_by` beside the evidence holds `_found_by` of each rank of a store's run folder, or of the
+        capture's rank this answer is of, which no answer carries."""
         kind, where, own_rank = self.locate()
         source: dict[str, Any] = {"path": str(self.path), "kind": kind}
         if kind == "capture":
@@ -534,7 +536,28 @@ class Source:
         opened = {"shape": shape, "evidence": _answered_from(evidence, keep), "source": source, "default_rank": own_rank}
         if kind == "store" and "unreadable" in look:
             opened["store"] = {key: look[key] for key in ("unreadable", "disagree", "status")}
+            opened["found_by"] = {n: _found_by(one.get("found_by") or ()) for n, one in look["adjusted"].items()}
+        elif kind == "capture":
+            at = {_step_of(r): r.get("attempt") for r in current}
+            opened["found_by"] = {picked: _found_by([i.get("kind"), i.get("step"), at.get(i.get("step"))]
+                                                    for i in evidence.get("incidents") or ()
+                                                    if isinstance(i, dict) and type(i.get("step")) is int)}
         return opened
+
+
+def _found_by(found: Iterable[Any]) -> dict[str, dict[int, list[int]]]:
+    """One rank's attempts that found each kind at each step (kind, then step), from `[kind, step, attempt]`: a store's
+    from what its judge wrote on each incident (`read_server_report`'s `found_by`), a capture's from the attempt of the
+    resolved record at the incident's step. Kept in `Source.open`'s answer beside the evidence, never in it, and read
+    by `list_incidents`' cursor alone (`mcp_incidents._attempts`)."""
+    by: dict[str, dict[int, list[int]]] = {}
+    for kind, step, attempt in found:
+        if isinstance(kind, str) and type(step) is int and type(attempt) is int:
+            held = by.setdefault(kind, {}).setdefault(step, [])
+            if attempt not in held:
+                held.append(attempt)
+                held.sort()
+    return by
 
 
 def records_folder_view(where: Path, keep: tuple[str, ...] = ()) -> dict[str, Any] | None:

@@ -22,6 +22,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
@@ -385,13 +386,14 @@ def _attempt_found(rank: int, attempt: int, step: int) -> dict:
                       "incomplete": ["hash_unavailable", "references_unavailable"]}}
 
 
-@pytest.mark.parametrize("ranks", [1, 2])
-def test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list(tmp_path, ranks):
+@pytest.mark.parametrize("ranks, resumed", [(1, (0,)), (2, (0, 1)), (2, (1,))])
+def test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list(tmp_path, ranks, resumed):
     """A run folder of a store: each rank's attempt 1 finds a value that is not finite at steps 10 and 50, and a
     cursor is taken after the first. A second session that resumes after step 59 and finds nothing more leaves the
     list as it was: the cursor goes on with attempt 1's incident at 50. One that resumes from step 40 instead and
-    meets the value at 50 again holds the same ids on the same ranks, but the incident at 50 is its own: the cursor
-    says the list changed, with the length it had, and hands it over as an incident of the list as it is now."""
+    meets the value at 50 again, on every rank or on rank 1 alone, whose incident is not the one the group shows,
+    holds the same ids on the same ranks, but the incident at 50 is its own: the cursor says the list changed, with
+    the length it had, and hands it over as an incident of the list as it is now."""
     from test_mcp_server import RUN, report
 
     run = tmp_path / "store" / "runs" / RUN
@@ -424,13 +426,193 @@ def test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_
     assert [(i["id"], i["batch"]["attempt"]) for i in kept["incidents"]] == [("non_finite@50", 1)]
     assert kept["pagination"]["snapshot_changed_since_cursor"] is False and "previous_total" not in kept["pagination"]
 
-    for rank in range(ranks):
+    for rank in resumed:
         write(rank, 2, 40, 59, [_attempt_found(rank, 1, 10), _attempt_found(rank, 2, 50)])
     _, second = ask(source, "list_incidents", following)
-    assert [(i["id"], i["batch"]["attempt"]) for i in second["incidents"]] == [("non_finite@50", 2)]
+    assert [(i["id"], i["batch"]["attempt"]) for i in second["incidents"]] == [("non_finite@50", 2 if 0 in resumed else 1)]
     assert second["incident_count"] == 2 and second["ranks"]["judged"]["count"] == ranks
     assert {key: second["pagination"].get(key) for key in ("total", "snapshot_changed_since_cursor", "previous_total")} == {
         "total": 2, "snapshot_changed_since_cursor": True, "previous_total": 2}
+
+
+def test_a_later_attempt_s_incident_in_one_rank_s_evidence_is_a_change_of_the_list(tmp_path):
+    """One rank's evidence file: a value that is not finite at steps 10 and 50, found by attempt 1, and a cursor taken
+    after the first. The file written again with the incident at 50 found by attempt 2 holds the same ids: the cursor
+    says the list changed, with the length it had."""
+    path = tmp_path / "rank0.evidence.json"
+
+    def written(attempt: int) -> None:
+        before = path.stat().st_mtime_ns if path.exists() else None
+        path.write_text(json.dumps({"schema_version": 1, "run_id": "r", "rank": 0, "samples": [], "not_checked": [],
+                                    "incidents": [_attempt_found(0, 1, 10), _attempt_found(0, attempt, 50)]}), encoding="utf-8")
+        if before is not None:
+            os.utime(path, ns=(before + 10**9, before + 10**9))
+
+    written(1)
+    source = mcp_server.Source(path)
+    _, first = ask(source, "list_incidents", {"limit": 1})
+    following = first["pagination"]["next_call"]["arguments"]
+    written(2)
+    _, second = ask(source, "list_incidents", following)
+    assert [(i["id"], i["batch"]["attempt"]) for i in second["incidents"]] == [("non_finite@50", 2)]
+    assert {key: second["pagination"].get(key) for key in ("total", "snapshot_changed_since_cursor", "previous_total")} == {
+        "total": 2, "snapshot_changed_since_cursor": True, "previous_total": 2}
+
+
+def _stalled(attempt: int, step: int) -> dict:
+    """Weights that stopped moving at `step`, as a judge's report gives it when `attempt` found it: a kind that names
+    no attempt of its own, with the attempt the judge adds, which the reader takes out."""
+    return {"kind": "stalled_weights", "step": step, "parameters": ["blocks.0.weight"], "attempt": attempt}
+
+
+def _not_finite_cut(attempt: int, step: int, rank: int, how: str) -> dict:
+    """A value that is not finite at `step` found by `attempt`, with its batch cut from the report (`cut`, as a report
+    over the intake's cap) or held with a batch the reader drops because it does not name this incident (`dropped`)."""
+    found = _attempt_found(rank, attempt, step)
+    if how == "cut":
+        return {k: v for k, v in found.items() if k != "batch"}
+    return {**found, "batch": {**found["batch"], "step": step + 1}}
+
+
+def _store_run(tmp_path: Path, ranks: int, found: Callable[[int, int, int], dict]):
+    """A run folder of a store whose ranks' attempt 1 each find `found(rank, attempt, step)` at steps 10 and 50, a
+    source on it, and how a later session of a rank is written (`write(rank, attempt, first, last, incidents)`)."""
+    from test_mcp_server import RUN, report
+
+    run = tmp_path / "store" / "runs" / RUN
+
+    def write(rank: int, attempt: int, first: int, last: int, incidents: list[dict]) -> None:
+        held = run / f"rank={rank}" / f"attempt={attempt}"
+        held.mkdir(parents=True, exist_ok=True)
+        for part in held.iterdir():
+            part.unlink()
+        (held / f"part-{first}-{last}.parquet").write_bytes(b"")
+        path = run / f"rank={rank}" / "incidents.json"
+        before = path.stat().st_mtime_ns if path.exists() else None
+        path.write_text(json.dumps({**report(rank, incidents, last), "run_id": RUN, "attempt": attempt}), encoding="utf-8")
+        if before is not None:
+            os.utime(path, ns=(before + 10**9, before + 10**9))
+
+    for rank in range(ranks):
+        write(rank, 1, 0, 59, [found(rank, 1, 10), found(rank, 1, 50)])
+    (run / "watchdog.json").write_text(json.dumps({
+        "schema_version": 1, "summary": "finished", "world_size": ranks,
+        "ranks": [{"rank": rank, "state": "finished", "last_step": 59} for rank in range(ranks)]}), encoding="utf-8")
+    return mcp_server.Source(run), write
+
+
+CHANGED = {"total": 2, "snapshot_changed_since_cursor": True, "previous_total": 2}
+
+
+def _after_cursor(source, write, changes) -> tuple[dict, dict]:
+    """The first page of one incident and its cursor, then each `write(...)` of `changes`, then the cursor's call:
+    the first page and the one the cursor gives."""
+    _, first = ask(source, "list_incidents", {"limit": 1})
+    assert first["pagination"]["total"] == 2 and first["pagination"]["has_more"]
+    for change in changes:
+        write(*change)
+    _, second = ask(source, "list_incidents", first["pagination"]["next_call"]["arguments"])
+    return first, second
+
+
+def _block(answer: dict) -> dict:
+    return {key: answer["pagination"].get(key) for key in ("total", "snapshot_changed_since_cursor", "previous_total")}
+
+
+@pytest.mark.parametrize("ranks, resumed", [(1, (0,)), (2, (0, 1)), (2, (1,))])
+def test_a_later_attempt_that_finds_an_incident_that_names_no_attempt_again_is_a_change_of_the_list(tmp_path, ranks, resumed):
+    """Weights that stopped moving, a kind whose incident names no attempt, found at steps 10 and 50 by attempt 1 of
+    each rank, and a cursor taken after the first. A second session that resumes from step 40 and finds the stall at
+    50 again, on every rank or on rank 1 alone, whose incident is not the one the group shows, holds the same ids on
+    the same ranks: the cursor says the list changed, with the length it had, from the attempts the judge wrote."""
+    source, write = _store_run(tmp_path, ranks, lambda rank, attempt, step: _stalled(attempt, step))
+    first, second = _after_cursor(source, write, [(rank, 2, 40, 59, [_stalled(1, 10), _stalled(2, 50)]) for rank in resumed])
+    assert [i["id"] for i in first["incidents"]] == ["stalled_weights@10"]
+    assert [i["id"] for i in second["incidents"]] == ["stalled_weights@50"] and "attempt" not in second["incidents"][0]
+    assert _block(second) == CHANGED
+
+
+@pytest.mark.parametrize("how", ["cut", "dropped"])
+def test_a_later_attempt_s_incident_whose_batch_is_not_held_is_a_change_of_the_list(tmp_path, how):
+    """A value that is not finite, a kind held with its batch, whose batch is not there: cut from the report, or
+    dropped by the reader since it names another step. A second session that resumes from step 40 and finds it at 50
+    again is a change of the list, read from the attempt the judge wrote."""
+    source, write = _store_run(tmp_path, 1, lambda rank, attempt, step: _not_finite_cut(attempt, step, rank, how))
+    _, second = _after_cursor(source, write, [(0, 2, 40, 59, [_not_finite_cut(1, 10, 0, how), _not_finite_cut(2, 50, 0, how)])])
+    assert [i["id"] for i in second["incidents"]] == ["non_finite@50"] and _block(second) == CHANGED
+
+
+def test_another_rank_s_batch_of_a_later_attempt_in_a_saved_all_ranks_view_is_a_change_of_the_list(tmp_path):
+    """A saved all-ranks view, which keeps none of the attempts a judge wrote: a value that is not finite at steps 10
+    and 50 on ranks 0 and 1, each rank's batch of attempt 1, and a cursor after the first. The view written again with
+    rank 1's batch at 50 of attempt 2, rank 0's as it was: the cursor says the list changed, from `batches_by_rank`."""
+    def groups(later: int) -> list[dict]:
+        return [{"incident": {k: v for k, v in _attempt_found(0, 1, step).items() if k != "attempt"}, "kind": "non_finite",
+                 "step": step, "ranks": [0, 1], "incident_rank": 0, "on_all_judged_ranks": True, "numbers_differ": False,
+                 "batches_by_rank": [_attempt_found(0, 1, step)["batch"], _attempt_found(1, attempt, step)["batch"]]}
+                for step, attempt in ((10, 1), (50, later))]
+
+    path = storm(tmp_path, groups(1), ranks=2)
+    source = mcp_server.Source(path)
+    _, first = ask(source, "list_incidents", {"limit": 1})
+    rewrite(path, {**json.loads(path.read_text()), "incident_groups": groups(2)})
+    _, second = ask(source, "list_incidents", first["pagination"]["next_call"]["arguments"])
+    assert [i["id"] for i in second["incidents"]] == ["non_finite@50"] and _block(second) == CHANGED
+
+
+@pytest.mark.parametrize("ranks, resumed", [(1, (0,)), (2, (1,)), (2, (0, 1))])
+def test_a_later_attempt_that_finds_nothing_listed_again_leaves_the_list_as_it_was(tmp_path, ranks, resumed):
+    """The stall at steps 10 and 50 of attempt 1, a cursor after the first, then a second session that resumes after
+    step 59 and finds nothing: the judge gives both incidents attempt 1 still, so the cursor goes on with the list as
+    it was, though the newest attempt of each rank that resumed is 2."""
+    source, write = _store_run(tmp_path, ranks, lambda rank, attempt, step: _stalled(attempt, step))
+    _, second = _after_cursor(source, write, [(rank, 2, 60, 79, [_stalled(1, 10), _stalled(1, 50)]) for rank in resumed])
+    assert [i["id"] for i in second["incidents"]] == ["stalled_weights@50"]
+    assert second["pagination"]["snapshot_changed_since_cursor"] is False and "previous_total" not in second["pagination"]
+
+
+def test_a_later_attempt_that_does_not_find_a_listed_incident_again_shortens_the_list(tmp_path):
+    """The stall at steps 10 and 50 of attempt 1, a cursor after the first, then a second session that resumes from
+    step 40 and does not stall: the incident at 50 is gone, the one at 10 is attempt 1's still. The list is one
+    incident long: the cursor stands at its end, an empty page that says the list changed and held 2."""
+    source, write = _store_run(tmp_path, 1, lambda rank, attempt, step: _stalled(attempt, step))
+    _, second = _after_cursor(source, write, [(0, 2, 40, 59, [_stalled(1, 10)])])
+    assert second["incidents"] == [] and second["incident_count"] == 1
+    assert {**_block(second), "has_more": second["pagination"]["has_more"]} == {
+        "total": 1, "snapshot_changed_since_cursor": True, "previous_total": 2, "has_more": False}
+
+
+@pytest.mark.parametrize("resumed_from, stalls, changed", [(40, True, True), (60, False, False)])
+def test_a_capture_s_later_attempt_that_finds_an_incident_that_names_no_attempt_again(tmp_path, resumed_from, stalls, changed):
+    """One rank's capture: a value that is not finite at step 10 and weights that stop moving from step 41, found at
+    43, by attempt 1 through step 59, listed in the order `priority` with a cursor after the first. Attempt 2 that
+    resumes from step 40 and stalls again holds the same ids, and the cursor says the list changed, from the attempt
+    of the record at the stall's step; one that resumes after step 59 and does not stall leaves the list as it was."""
+    from test_mcp_server import dense, write_capture
+
+    path = tmp_path / "rank0.jsonl"
+
+    def records(attempt: int, first: int, last: int, stall: bool) -> list[dict]:
+        made = [record for record in dense(last + 1) if record["step"] >= first]
+        for record in made:
+            record["attempt"] = attempt
+            if record["step"] == 10:
+                record["layers"]["blocks.0"]["mean"] = "nan"
+            if stall and record["step"] >= 41:
+                record["weights_unchanged"] = ["blocks.1.weight"]
+        return made
+
+    held = records(1, 0, 59, True)
+    write_capture(path, held)
+    source = mcp_server.Source(path)
+    _, first = ask(source, "list_incidents", {"limit": 1, "order": "priority"})
+    assert [i["id"] for i in first["incidents"]] == ["non_finite@10"] and first["pagination"]["total"] == 2
+    before = path.stat().st_mtime_ns
+    write_capture(path, held + records(2, resumed_from, resumed_from + 19, stalls))
+    os.utime(path, ns=(before + 10**9, before + 10**9))
+    _, second = ask(source, "list_incidents", first["pagination"]["next_call"]["arguments"])
+    assert [i["id"] for i in second["incidents"]] == ["stalled_weights@43"]
+    assert _block(second) == (CHANGED if changed else {"total": 2, "snapshot_changed_since_cursor": False, "previous_total": None})
 
 
 @pytest.mark.parametrize("margin", MARGINS)

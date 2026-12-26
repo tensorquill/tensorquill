@@ -186,7 +186,9 @@ def read_server_report(
     those of the newest stored part, which are in the part's path, so no part is opened.
     An empty `incidents` list means "no incidents" only in a report that is current.
 
-    Returns `{"state", "reason", "stored", "report", "stored_order", "revision"}`: `stored` is `(attempt, last step)`
+    Returns `{"state", "reason", "stored", "report", "stored_order", "revision", "found_by"}`: `found_by` is
+    `[kind, step, attempt]` of each incident of the report that has a whole step and attempt, read before the
+    `attempt` a judge adds is taken out of the report (for the MCP server's cursor alone), `stored` is `(attempt, last step)`
     of the newest part or None, `report` the parsed file or None, `stored_order` the rank's attempts oldest first as
     its `attempts.json` holds them (`stored_attempt_order`; None for a store with no such file, where nothing says
     which of two attempts is the later: `_not_current_by_status`), `revision` the SHA-256 of the file's
@@ -222,10 +224,11 @@ def read_server_report(
     order, attempt_order = _ev_records.stored_attempt_order(folder)
 
     revision: str | None = None
+    found: list[list[Any]] = []
 
     def result(state: str, reason: str, report: dict[str, Any] | None = None) -> dict[str, Any]:
         return {"state": state, "reason": reason, "stored": stored, "report": report, "attempt_order": attempt_order,
-                "stored_order": order, "revision": revision}
+                "stored_order": order, "revision": revision, "found_by": found}
 
     try:
         text = (folder / "incidents.json").read_text(encoding="utf-8")
@@ -252,6 +255,8 @@ def read_server_report(
         _ev_common._checked_batch_incident({k: v for k, v in i.items() if k not in ("sentence", "proven", "guidance")}, report.get("rank"))
         if isinstance(i, dict) else i for i in report["incidents"]
     ]
+    found = [[i["kind"], i["step"], i["attempt"]] for i in report["incidents"] if isinstance(i, dict)
+             and isinstance(i.get("kind"), str) and type(i.get("step")) is int and type(i.get("attempt")) is int]
     report["incidents"] = [_ev_common._without_added_attempt(i) for i in report["incidents"]]
     if f"rank={report.get('rank')}" != folder.resolve().name or str(report.get("run_id")) != folder.resolve().parent.name:
         return result("unusable", f"incidents.json is for run {report.get('run_id')!r} rank {report.get('rank')!r}, not this folder")
