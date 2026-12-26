@@ -19777,7 +19777,8 @@
       "tests/test_mcp_bounded_replies.py::test_the_tool_list_grows_by_its_request_id_alone_and_passes_the_cap_past_about_1700_characters[handshake]",
       "tests/test_mcp_bounded_replies.py::test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives[2026-07-28]",
       "tests/test_mcp_bounded_replies.py::test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives[handshake]",
-      "tests/test_guidance_protocol8_roundtrip.py::test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_incident_in"
+      "tests/test_guidance_protocol8_roundtrip.py::test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_incident_in",
+      "tests/test_judge_cross_and_bad_parts.py::test_a_run_given_part_by_part_is_looked_at_when_the_object_s_turn_comes"
     ]
   },
   "exceptions": [
@@ -22127,7 +22128,8 @@
         "tests/test_recovery_six_surfaces.py::test_the_store_holds_both_attempts_through_the_same_last_step_once_judged",
         "tests/test_recovery_six_surfaces.py::test_the_thinned_series_keeps_the_off_stride_spike_and_its_lookup_finds_it",
         "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_name_that_holds_a_credential_or_a_private_path_is_served_and_said_as_the_shared_cleaner_gives_it",
-        "tests/test_guidance_protocol8_roundtrip.py::test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_incident_in"
+        "tests/test_guidance_protocol8_roundtrip.py::test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_incident_in",
+        "tests/test_judge_cross_and_bad_parts.py::test_a_run_given_part_by_part_is_looked_at_when_the_object_s_turn_comes"
       ]
     },
     {
@@ -24354,7 +24356,8 @@
         "tests/test_recovery_six_surfaces.py::test_the_store_holds_both_attempts_through_the_same_last_step_once_judged",
         "tests/test_recovery_six_surfaces.py::test_the_thinned_series_keeps_the_off_stride_spike_and_its_lookup_finds_it",
         "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_name_that_holds_a_credential_or_a_private_path_is_served_and_said_as_the_shared_cleaner_gives_it",
-        "tests/test_guidance_protocol8_roundtrip.py::test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_incident_in"
+        "tests/test_guidance_protocol8_roundtrip.py::test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_incident_in",
+        "tests/test_judge_cross_and_bad_parts.py::test_a_run_given_part_by_part_is_looked_at_when_the_object_s_turn_comes"
       ]
     },
     {
@@ -26012,7 +26015,8 @@
         "tests/test_recovery_six_surfaces.py::test_the_store_holds_both_attempts_through_the_same_last_step_once_judged",
         "tests/test_recovery_six_surfaces.py::test_the_thinned_series_keeps_the_off_stride_spike_and_its_lookup_finds_it",
         "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_name_that_holds_a_credential_or_a_private_path_is_served_and_said_as_the_shared_cleaner_gives_it",
-        "tests/test_guidance_protocol8_roundtrip.py::test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_incident_in"
+        "tests/test_guidance_protocol8_roundtrip.py::test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_incident_in",
+        "tests/test_judge_cross_and_bad_parts.py::test_a_run_given_part_by_part_is_looked_at_when_the_object_s_turn_comes"
       ]
     },
     {

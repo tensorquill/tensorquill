@@ -8,6 +8,7 @@ Skipped without the binary or pyarrow."""
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -135,6 +136,7 @@ def test_a_rank_judged_again_from_the_same_parts_makes_no_remake(server, shape):
             _changed_in_place(next(p for p in parts if _holds(p, old)), old, new)
         judge.rebuild(RUN, 1, server.folder(1), judge.ranks[(RUN, 1)])
         judge.dirty.add(RUN)
+        _wait(lambda: time.monotonic() >= judge.runs[RUN].next_at, "the object's turn", timeout=30)
         judge.look()
         assert judge.runs[RUN].remakes == int(change), (shape, change)
         assert not judge.runs[RUN].replica.probes.spoiled

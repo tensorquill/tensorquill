@@ -769,6 +769,7 @@ def test_a_remake_that_waits_says_so_in_the_status_and_its_wait_falls_back(serve
     more = _plain(120)
     _write(server.records, RUN, 0, more[0][60:], mode="a")
     _wait(lambda: server.stored_through(0, 119), "rank 0's new steps stored")
+    _wait(lambda: time.monotonic() >= judge.runs[RUN].next_at, "the object's turn", timeout=30)
     judge.look()
     _wait(lambda: (server.status().get("replica") or {}).get("remake_pending") is True, "the status saying a remake waits")
     replica = server.status()["replica"]
@@ -870,6 +871,13 @@ def _run_part_by_part(server: Server, records: dict[int, list[dict]], chunk: int
             written[rank] = upto
         wanted = {rank: sum(len(c) for c in chunks[rank][:written[rank]]) for rank in (0, 1)}
         _wait(lambda: all(_stored(server, rank) == wanted[rank] for rank in (0, 1)), "the written rows stored")
+        held = judge.runs.get(RUN)
+        if held is not None:
+            # An object that took longer than the judge's interval to make is made no sooner than ten times that long
+            # after, and a look before then sends none: the status keeps the object of the look before. Each look
+            # here is one at which the object's turn came, as in
+            # test_a_resume_with_a_rank_one_part_behind_makes_no_remake_and_sends_the_object_at_every_look.
+            _wait(lambda: time.monotonic() >= held.next_at, "the object's turn", timeout=30)
         judge.look()
         assert judge.runs.get(RUN) is None or judge.runs[RUN].remakes == 0, f"look {look}: a remake"
         assert judge.runs.get(RUN) is None or not judge.runs[RUN].replica.spoiled, f"look {look}: spoiled"
@@ -891,6 +899,23 @@ def test_a_rank_that_never_named_a_launch_is_not_past_it_too_early(server, shape
         "C rank 0 silent then leading": {(0, 1): "silent", (1, 1): "L1", (0, 2): "L2", (1, 2): "L2"},
     }[shape]
     _run_part_by_part(server, _two_attempts(10, 0, 10, launches), chunk=2, lead=0)
+
+
+def test_a_run_given_part_by_part_is_looked_at_when_the_object_s_turn_comes(server, monkeypatch):
+    """The judge makes a run's object no sooner than ten times its last making's duration once that passed its
+    interval (0.2 s here), and a look before then sends none, so the status keeps the object of the look before. On a
+    loaded machine one making passed the interval and `_run_part_by_part`, which looked at once, found the status a
+    look behind the files. With every making slowed past the interval, each of its looks still finds the object
+    right."""
+    real = jd._object
+
+    def slower(*args, **kwargs):
+        time.sleep(0.25)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(jd, "_object", slower)
+    launches = {(0, 1): "L1", (1, 1): "L1", (0, 2): "L2", (1, 2): "L2"}
+    _run_part_by_part(server, _two_attempts(4, 0, 4, launches), chunk=4, lead=1)
 
 
 @pytest.mark.parametrize("wait", [0.0, 10.0])
