@@ -138,7 +138,7 @@ from ._batch_plan import BatchNote, SessionPlan, add_note, checked_plan, noted, 
 from .disabled import DisabledSession
 from .capture_stats import (
     STATS, _SEEN, _LOW_PRECISION, LayerFilter, _first_tensor, _PLAIN_TYPES, _compiled_subclass, _output_unread,
-    _Traced, _stats_hook, _short, _DTensor, _real, _version_setter_takes_sequences, _VERSION_SETTER_TAKES_SEQUENCES,
+    _Traced, _stats_hook, _short, _short_cleaned, _DTensor, _real, _version_setter_takes_sequences, _VERSION_SETTER_TAKES_SEQUENCES,
     _restore_versions, _NotRecomputed, _add_compiled, _copy_rows, _entropy_update_compiled, _row_max_compiled, _set_row_compiled, _mark_static,
     _leaf_layers, _block_layers, _root_leaf, _select_layers, _recomputing, _Evaluating, _evaluating, _Held,
     _skip_forward, _add_square, _SQUARE_SPLIT, _SQUARE_SHIFT, _SQUARE_SHRINK, _SQUARE_TINY, _SQUARE_GROW_SHIFT,
@@ -1398,7 +1398,7 @@ class Session:
                 options["resume"] = True
             on, why, warning = _probe_ranks.compare(options, self._probe_fn is not None)
         except Exception as error:  # noqa: BLE001  no options given: the others turn theirs off when their wait runs out
-            on, why, warning = False, f"this rank could not compare its probe options ({_short(error)})", None
+            on, why, warning = False, f"this rank could not compare its probe options ({_short_cleaned(error)})", None
         if self._probe_fn is not None and not on:
             self._probe_ranks, self._probe_fn, self._probe_off = False, None, why
             if self._compare_off is not None:
@@ -4115,7 +4115,7 @@ class Session:
 
                     found = {"value": f"{device.type} {platform.machine()}".strip()}
             except Exception as error:  # noqa: BLE001  nothing here may stop a run
-                found = {"not_read": f"reading it raised {type(error).__name__}: {_short(error)}"}
+                found = {"not_read": f"reading it raised {type(error).__name__}: {_short_cleaned(error)}"}
             self._obs_device_name = found
         return found
 

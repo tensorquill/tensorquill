@@ -215,6 +215,35 @@ def _short_error(error: BaseException) -> str:
     return text if len(text) <= 200 else text[:199] + "…"
 
 
+def _bounded_clean(text: str) -> str:
+    """`text` through the shared cleaner (`manifest.sanitize_text`), for an error text that is kept cut and is cleaned
+    before its cut. A text longer than 4096 characters is first cut back to its last space at or before the 4096th
+    (to nothing if it has none) with " …" after it, since the cleaner's time grows with the length of what it is
+    handed and the text is made on the thread that raised; a path that runs across that point is dropped whole with
+    the rest. The cleaner judges a URL by what follows it (a credential or a signed query that a space splits), so when what
+    is dropped holds `@`, `?`, `;`, `#` or `&`, or begins with `:`, the cleaner is handed " @" after the mark and it is
+    taken off after: the kept URL is cleaned as the whole text would have it cleaned. A shorter text is cleaned as it stands. Used by every such text: `_short_error_cleaned`,
+    `capture_stats._short_cleaned`, `capture_frozen._said`, the numerical settings an observation reads
+    (`manifest._read_one`, `manifest.observation_settings`) and `distributed`'s reading errors."""
+    if len(text) > 4096:
+        cut = max(text.rfind(" ", 0, 4097), 0)
+        follows = text.startswith(" :", cut) or any(text.find(mark, cut) >= 0 for mark in "@?;#&")
+        text = sanitize_text(text[:cut] + " …" + (" @" if follows else ""))
+        return text[:-2] if text.endswith(" … @") else text
+    return sanitize_text(text)
+
+
+def _short_error_cleaned(error: BaseException) -> str:
+    """`_short_error`'s text cleaned before the cut (`_bounded_clean`), so a private path or a credential that only
+    the whole text shows is not kept in part; a text under the bound that the cleaner keeps as it is reads as
+    `_short_error` gives it. For texts made in no module's hook: at the probe's start, on its FSDP2 units, on its
+    replica result, and `distributed`'s reading errors at an observation, where one text is cleaned once for each table
+    however many parameters raise it. Under `auto_step` the probe pass and the observation run in the optimizer's step
+    hook, so this cleaning is on the training thread while a read raises."""
+    text = _bounded_clean(" ".join(f"{type(error).__name__}: {error}".split()))
+    return text if len(text) <= 200 else text[:199] + "…"
+
+
 def _replica_probe_result(state: ProbeState, devices: list[torch.device]) -> dict[str, Any]:
     """What one probe gives the cross-rank compare, read on the host once per device the blocks ran on: each
     block's shape, dtype, signature, `std`, `abs_max` and `nonfinite`; the blocks not read; the device type the
@@ -314,7 +343,7 @@ def input_signature(probe: Any) -> dict[str, Any]:
             return {"sig": str(_signed(h)), "keys": keys}
         return {"not_read": "probe= is a callable"}
     except Exception as error:  # noqa: BLE001
-        return {"not_read": f"reading it raised {_short_error(error)}"}
+        return {"not_read": f"reading it raised {_short_error_cleaned(error)}"}
 
 
 def _tensor_signature(tensor: torch.Tensor) -> dict[str, Any]:
@@ -914,12 +943,12 @@ def _note_attention(state: ProbeState, args: tuple, kwargs: dict, call: tuple[st
             with _autocast_off(query.device):
                 stats = _attention_stats_fp32(query, key, attn_mask, is_causal, scale, state.map_size)
                 ready = torch.cuda.current_stream(query.device).record_event() if query.is_cuda else None
-            state.attention[label] = _PendingAttention(f"{state.observer.name} {call[0]}", ready, stats)
+            state.attention[label] = _PendingAttention(f"{sanitize_text(f'{state.observer.name}')} {call[0]}", ready, stats)
     except Exception as error:  # noqa: BLE001
         if call is None:
             state.attention[label] = {"error": f"{type(error).__name__}: {error}"}
         else:
-            state.attention_not_read[label] = f"{state.observer.name} {call[0]}: {_reader_error(error)}"
+            state.attention_not_read[label] = f"{sanitize_text(f'{state.observer.name}')} {call[0]}: {_reader_error(error)}"
 
 
 _switch_owners: set[int] = set()
@@ -1354,7 +1383,7 @@ def held_gathered_why(model: nn.Module) -> str | None:
                 return (f"this PyTorch's FSDP2 unit {type(unit).__name__} can neither cast the probe's inputs while it "
                         "is held nor be held with its parameter group set aside")
     except Exception as error:  # noqa: BLE001
-        return f"reading its FSDP2 units raised {_short_error(error)}"
+        return f"reading its FSDP2 units raised {_short_error_cleaned(error)}"
     return None
 
 
@@ -1414,12 +1443,12 @@ def _units_held_gathered(model: nn.Module, shown: Callable[[str], str] = _as_giv
     try:
         units = fsdp_units(model)
     except Exception as error:  # noqa: BLE001
-        units, failed["(the model's units)"] = [], _short_error(error)
+        units, failed["(the model's units)"] = [], _short_error_cleaned(error)
     for unit in units:
         try:
             unit.unshard()
         except Exception as error:  # noqa: BLE001  the other units' gathers are still made, as on every peer
-            failed[shown(_unit_name(model, unit))] = _short_error(error)
+            failed[shown(_unit_name(model, unit))] = _short_error_cleaned(error)
     why = None
     if failed:
         why = "gathering the FSDP2 unit" + ("s " if len(failed) > 1 else " ") + ", ".join(
@@ -1428,7 +1457,7 @@ def _units_held_gathered(model: nn.Module, shown: Callable[[str], str] = _as_giv
         try:
             _hold(units, undo)
         except Exception as error:  # noqa: BLE001
-            why = f"holding the gathered FSDP2 units raised {_short_error(error)}"
+            why = f"holding the gathered FSDP2 units raised {_short_error_cleaned(error)}"
     try:
         yield why
     finally:
@@ -1468,7 +1497,7 @@ def _reshard(model: nn.Module, units: list[tuple[nn.Module, set[tuple[int, str]]
         try:
             unit.reshard()
         except Exception as error:  # noqa: BLE001  the probe's own error and results are kept
-            failed[unit] = _short_error(error)
+            failed[unit] = _short_error_cleaned(error)
     try:
         if failed:
             names = {id(m): name or "(root)" for name, m in model.named_modules()}
@@ -1529,7 +1558,7 @@ def run_probe(
         try:
             result["replica_probe"] = _replica_probe_result(state, devices)
         except Exception as error:  # noqa: BLE001  the rank reads as missing from the compare, never as equal
-            result["replica_probe_error"] = _short_error(error)
+            result["replica_probe_error"] = _short_error_cleaned(error)
     state.histograms, state.attention, state.block = {}, {}, None
     state.head_calls, state.head_problem = [], None
     state.compare_blocks, state.compare_unread, state.compare_buffers = {}, {}, []

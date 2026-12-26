@@ -464,6 +464,38 @@ def test_a_reshard_that_raises_after_a_probe_that_raised_leaves_the_probes_error
                       "reshard_failed": {"blocks.1": "RuntimeError: planted in reshard"}}
 
 
+
+@needs_cpu_fsdp2
+@pytest.mark.parametrize("text", ["path", "credential", "cut", "across", "short", "long"])
+def test_a_reshards_error_is_cleaned_before_its_cut(one_rank, text):
+    """The error of a unit whose `reshard()` raises is kept under `reshard_failed` cleaned before it is cut, so a
+    private path or a credential that only the whole text shows is not kept in part; a text the cleaner keeps reads
+    as it did (`_short_error`'s words and cut)."""
+    from test_error_texts_cleaned_before_the_cut import _KEPT, _TEXTS, _base_short_error
+
+    planted = _TEXTS[text][0] if text in _TEXTS else _KEPT[text]
+    model = _shard(_model(), "one")
+
+    def reshard() -> None:
+        raise ValueError(planted)
+
+    model.reshard = reshard
+    session = tensorquill.init(model, sink=tensorquill.MemorySink(), every=1, heartbeat_seconds=None,
+                               stack_seconds=None, probe=PROBE, probe_every=1, probe_head="lm_head")
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        try:
+            result = session._probe()
+        finally:
+            session.close()
+    if text == "across":
+        assert result["reshard_failed"] == {"(root)": "ValueError: cannot open …"}
+    else:
+        expected = _TEXTS[text][1] if text in _TEXTS else _base_short_error(ValueError(planted))
+        assert result["reshard_failed"] == {"(root)": expected}
+    for blob in (json.dumps(result), " ".join(str(w.message) for w in said)):
+        assert "alice-private" not in blob and "planted-value" not in blob, blob
+
 @needs_cpu_fsdp2
 def test_a_checkpoint_or_a_state_dict_on_the_step_a_probe_raised(one_rank):
     """What a TensorQuill checkpoint call and a `state_dict()` see on the step a probe raised, with the root unit

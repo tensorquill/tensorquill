@@ -1174,7 +1174,11 @@ def _read_one(read: Any, keep_warning: bool = True) -> dict[str, Any]:
         message = str(missing)
     except Exception as error:  # noqa: BLE001  a read that raises is recorded, never raised
         message = f"reading it raised {type(error).__name__}: {error}"
-    return {"not_read": message if keep_warning else _cut(message, _ERROR_TEXT_MAX)}
+    if keep_warning:
+        return {"not_read": message}
+    from .probe import _bounded_clean
+
+    return {"not_read": _cut(_bounded_clean(message), _ERROR_TEXT_MAX)}
 
 
 def _tf32_from_fp32_precision(torch: Any, path: tuple[str, ...]) -> bool | None:
@@ -1258,7 +1262,10 @@ def observation_settings(device_name: Any = None) -> dict[str, Any]:
                                          else {"not_read": "the device was not named"})
         return settings
     except Exception as error:  # noqa: BLE001  nothing here may stop a run
-        return {"not_read": {"not_read": _cut(f"reading them raised {type(error).__name__}: {error}", _ERROR_TEXT_MAX)}}
+        from .probe import _bounded_clean
+
+        why = _bounded_clean(f"reading them raised {type(error).__name__}: {error}")
+        return {"not_read": {"not_read": _cut(why, _ERROR_TEXT_MAX)}}
 
 
 def numerical_settings_block(*, counts: dict[str, int] | None = None) -> dict[str, Any]:

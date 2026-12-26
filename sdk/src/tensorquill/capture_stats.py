@@ -33,6 +33,8 @@ import torch
 from torch import nn
 from torch.nn.utils import parametrize
 
+from .probe import _bounded_clean
+
 
 STATS = ("mean", "std", "abs_max", "zero_frac")
 _SEEN = len(STATS)
@@ -246,6 +248,15 @@ def _stats_hook(
 
 def _short(error: BaseException) -> str:
     text = " ".join(f"{type(error).__name__}: {error}".split()).replace("; ", ", ")
+    return text if len(text) <= 200 else text[:199] + "…"
+
+
+def _short_cleaned(error: BaseException) -> str:
+    """`_short`'s text cleaned before the cut (`probe._bounded_clean`), so a private path or a credential that only the
+    whole text shows is not kept in part; a text under the bound that the cleaner keeps as it is reads as `_short`
+    gives it. For texts made once a session (at `init`, at the first observation), in no module's hook; under `auto_step`
+    an observation runs in the optimizer's step hook."""
+    text = _bounded_clean(" ".join(f"{type(error).__name__}: {error}".split()).replace("; ", ", "))
     return text if len(text) <= 200 else text[:199] + "…"
 
 

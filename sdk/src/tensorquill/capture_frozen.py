@@ -66,6 +66,7 @@ import torch
 from torch import nn
 
 from .distributed import DTensor
+from .probe import _bounded_clean
 
 FROZEN_SAMPLES = 64
 FROZEN_SAMPLES_MAX = 4096
@@ -206,6 +207,16 @@ def _float_dtype(device: torch.device) -> torch.dtype:
     return torch.float32 if device.type == "mps" else torch.float64
 
 
+def _said(error: BaseException) -> str:
+    """`<type>: <error>` as the frozen check keeps why it is off, the error's text cut at 200 characters, made once a
+    session, in no module's hook (at `init`, or at the step end whose check raised, after which the check is off; under
+    `auto_step` the step end runs in the optimizer's step hook): the
+    text is cleaned before the cut (`probe._bounded_clean`), so a private path or a credential that only the whole
+    text shows is not kept in part. A text under the bound that the cleaner keeps as it is reads as before."""
+    kind = type(error).__name__
+    return _bounded_clean(f"{kind}: {error}")[:len(kind) + 202]
+
+
 class _Entry:
     """One watched tensor."""
 
@@ -278,7 +289,7 @@ class FrozenWatch:
             self._plan(model, scope, sharded)
         except Exception as error:  # noqa: BLE001
             self.entries, self._by_name = [], {}
-            self.off = f"planning it raised {type(error).__name__}: {str(error)[:200]}"
+            self.off = f"planning it raised {_said(error)}"
 
     def _plan(self, model: nn.Module, scope: Any, sharded: str | None) -> None:
         named = list(model.named_parameters(remove_duplicate=False))
@@ -422,7 +433,7 @@ class FrozenWatch:
                 return pending
             return {**pending, **self._check(step)}
         except Exception as error:  # noqa: BLE001
-            self.off = f"the check raised {type(error).__name__}: {str(error)[:200]}"
+            self.off = f"the check raised {_said(error)}"
             self.off_written = True
             self._warn(f"TensorQuill turned the frozen-parameter check off at step {step}: {self.off}. Training goes "
                        "on; the records from this step say the check is unavailable.")
@@ -642,7 +653,7 @@ def start(model: nn.Module, frozen_check: Any, frozen_samples: int, every: int,
     try:
         watch.hook_modules(model)
     except Exception as error:  # noqa: BLE001
-        watch.off = f"registering its load_state_dict hooks raised {type(error).__name__}: {str(error)[:200]}"
+        watch.off = f"registering its load_state_dict hooks raised {_said(error)}"
     if watch.off is not None:
         warn(f"TensorQuill's frozen-parameter check (frozen_check=) is unavailable for this session: {watch.off}.")
     return watch

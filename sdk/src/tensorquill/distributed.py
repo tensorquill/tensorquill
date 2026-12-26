@@ -320,6 +320,7 @@ def _fingerprint_table(
         items = [(seed[i], empty if code else p) for i, (p, code) in enumerate(zip(local, codes))]
         table[:, :width].copy_(_rows(items, projection))
     except Exception:  # noqa: BLE001
+        said: dict[tuple[str, str], str] = {}
         for i, p in enumerate(local):
             if codes[i]:
                 continue
@@ -328,8 +329,12 @@ def _fingerprint_table(
             except Exception as error:  # noqa: BLE001
                 table[i, :width].zero_()
                 codes[i] = _RAISED
-                text = " ".join(f"{type(error).__name__}: {error}".split())
-                reasons[i] = f"reading it raised {text if len(text) <= 200 else text[:199] + '…'}"
+                from .probe import _short_error_cleaned
+
+                key = (type(error).__name__, str(error))
+                if key not in said:
+                    said[key] = f"reading it raised {_short_error_cleaned(error)}"
+                reasons[i] = said[key]
     for i, code in enumerate(codes):
         if code:
             table[i, width].fill_(float(code))
@@ -763,12 +768,17 @@ def _observation_table(
         if read:
             sums[read] = torch.stack([fold64_sum(local[i]).to(device) for i in read])
     except Exception:  # noqa: BLE001  one at a time
+        said: dict[tuple[str, str], str] = {}
         for i in read:
             try:
                 sums[i] = fold64_sum(local[i]).to(device)
             except Exception as error:  # noqa: BLE001
-                text = " ".join(f"{type(error).__name__}: {error}".split())
-                reasons[i] = f"reading it raised {text if len(text) <= 200 else text[:199] + '…'}"
+                from .probe import _short_error_cleaned
+
+                key = (type(error).__name__, str(error))
+                if key not in said:
+                    said[key] = f"reading it raised {_short_error_cleaned(error)}"
+                reasons[i] = said[key]
                 table[i, :width].zero_()
                 table[i, width].fill_(float(_RAISED))
     return table, sums, reasons, metas
