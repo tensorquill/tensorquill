@@ -19435,7 +19435,6 @@
       "tests/test_known_update_six_surfaces.py::test_the_withheld_rank_and_its_reason_on_each_surface",
       "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_refused_run_id_and_names_that_hold_markup_or_a_newline_are_listed_and_said_as_text",
       "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_second_session_s_own_file_is_listed_with_why_and_said_once",
-      "tests/test_page_first_run_commands.py::test_the_page_s_two_commands_give_a_served_store_that_lists_both_runs_judged",
       "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_every_answer_the_page_reads_hold_no_secret_part_and_the_cleaned_names",
       "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_the_answers_hold_no_secret_part_of_a_checkpoint"
     ]
@@ -25855,7 +25854,8 @@
         "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[alone]",
         "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[planted]",
         "tests/test_unsloth_recipe.py::test_the_driver_refuses_when_the_callback_module_was_imported_before_unsloth",
-        "tests/test_unsloth_recipe.py::test_the_driver_saves_the_recipe_model_and_its_widened_twin"
+        "tests/test_unsloth_recipe.py::test_the_driver_saves_the_recipe_model_and_its_widened_twin",
+        "tests/test_page_first_run_commands.py::test_the_page_s_two_commands_give_a_served_store_that_lists_both_runs_judged"
       ]
     },
     {
