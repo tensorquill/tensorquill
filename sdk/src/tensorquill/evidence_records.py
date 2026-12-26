@@ -842,10 +842,48 @@ def _json_text(value: Any) -> str:
 _SAMPLES_HERE = f"\x00tensorquill samples {secrets.token_hex(16)}\x00"
 
 
+def _replica_settings_cleaned(evidence: Mapping[str, Any]) -> Mapping[str, Any]:
+    """`evidence` as it is written or handed on: the texts of its replica's table of settings (`replica`'s
+    `settings`) and of the copy of an entry of it a run incident holds (`numerical_settings` of `run_incidents`, the
+    replica incident's), the names and values at every depth, through the shared cleaner (`manifest.sanitize_text`),
+    where two names read the same once cleaned the first kept. A new object; `evidence` is not changed, so the table's
+    reader (`evidence_provenance_replica`) reads it as the run's status holds it, and compares nothing cleaned."""
+    replica = evidence.get("replica")
+    table = isinstance(replica, Mapping) and "settings" in replica
+    incidents = evidence.get("run_incidents")
+    copied = isinstance(incidents, list) and any(
+        isinstance(incident, Mapping) and "numerical_settings" in incident for incident in incidents)
+    if not table and not copied:
+        return evidence
+
+    def cleaned(value: Any) -> Any:
+        if isinstance(value, str):
+            return _manifest.sanitize_text(value)
+        if isinstance(value, Mapping):
+            out: dict[Any, Any] = {}
+            for key, inner in value.items():
+                out.setdefault(_manifest.sanitize_text(key) if isinstance(key, str) else key, cleaned(inner))
+            return out
+        if isinstance(value, (list, tuple)):
+            return [cleaned(item) for item in value]
+        return value
+
+    out = dict(evidence)
+    if table:
+        out["replica"] = {**replica, "settings": cleaned(replica["settings"])}
+    if copied:
+        out["run_incidents"] = [
+            {**incident, "numerical_settings": cleaned(incident["numerical_settings"])}
+            if isinstance(incident, Mapping) and "numerical_settings" in incident else incident
+            for incident in incidents]
+    return out
+
+
 def _evidence_text(evidence: Mapping[str, Any], samples_text: str | None = None) -> str:
-    """The text `write_evidence` writes. With `samples_text`, the text of `evidence["samples"]`
-    made beforehand (`_Incremental.samples_text`), which is put in the place the samples have in the
-    rest of the text, as `json.dumps` puts a list: "[" + its items joined by "," + "]"."""
+    """The text `write_evidence` writes, its replica's table of settings cleaned (`_replica_settings_cleaned`). With
+    `samples_text`, the text of `evidence["samples"]` made beforehand (`_Incremental.samples_text`), which is put in the
+    place the samples have in the rest of the text, as `json.dumps` puts a list: "[" + its items joined by "," + "]"."""
+    evidence = _replica_settings_cleaned(evidence)
     if samples_text is not None and "samples" in evidence:
         rest = _json_text({key: (_SAMPLES_HERE if key == "samples" else value) for key, value in evidence.items()})
         here = json.dumps(_SAMPLES_HERE)

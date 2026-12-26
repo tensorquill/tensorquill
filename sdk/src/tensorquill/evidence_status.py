@@ -74,9 +74,13 @@ def read_watchdog(source: str | Path | Mapping[str, Any] | None) -> dict[str, An
     at least 0 (`ranks[].rank`), `ranks[].<key>` for a field of an entry (the entry stays), `run_state.reasons`,
     `duplicate_batches` for one whose own `kind` is another, and `pauses` for an entry without its four numbers. No
     server writes another type; only a status damaged by hand or by a disk holds one. An absent field is not named, and
-    a key this reader does not know is kept as it is. The texts the server copies from a sender (a rank's `phase`, its
-    `capture_stopped` reason, its `liveness_reason`, the texts of its `ended`, and the phase names of `pauses`) go
-    through the shared cleaner (`manifest.sanitize_text`) here, once.
+    a key this reader does not know is kept. Every text of the status kept, a key of an object too, goes through the
+    shared cleaner (`manifest.sanitize_text`) here, once: the texts the server copies from a sender (a rank's `phase`,
+    its `capture_stopped` reason, its `liveness_reason`, the texts of its `ended`, the phase names of `pauses`), the
+    server's own words (`summary`, a rank's `state`, `stream`, `severity`, `stopped_as`, an incident's `kind`), which
+    the cleaner keeps as they are, and the texts under a key this reader does not know. A rank's `stack`, a stall
+    incident's `stuck_at` and the judge's table of settings (`replica`'s `settings`) are kept as given
+    (`_texts_cleaned` says why).
     """
     if source is None:
         return None
@@ -158,11 +162,10 @@ _RANK_FIELDS: dict[str, Any] = {
     "severity": _or_null(_text), "stack": _object, "state": _text, "stopped_as": _text, "stream": _text,
     "superseded_rows": _whole, "work": _or_null(_whole),
 }
-_ENDED_TEXTS = ("state", "outcome", "exception", "reason", "seen")
 
 
 def _read_fields(document: dict[str, Any]) -> "_LookedStatus":
-    """`document` as `read_watchdog` returns it: each field at the server's type, the sender's texts cleaned, and
+    """`document` as `read_watchdog` returns it: each field at the server's type, its texts cleaned, and
     `not_read` naming what was left out. The caller's document and its values are not changed."""
     named: set[str] = set()
     status = _LookedStatus(document)
@@ -179,7 +182,7 @@ def _read_fields(document: dict[str, Any]) -> "_LookedStatus":
         kept: dict[str, Any] = {}
         for phase, stats in (pauses.items() if isinstance(pauses, Mapping) else ()):
             if isinstance(stats, Mapping) and all(_number(stats.get(key)) for key in _PAUSE_NUMBERS):
-                kept.setdefault(_manifest.sanitize_text(str(phase)), stats)
+                kept[str(phase)] = stats
             else:
                 named.add("pauses")
         if not isinstance(pauses, Mapping):
@@ -202,41 +205,54 @@ def _read_fields(document: dict[str, Any]) -> "_LookedStatus":
                 named.add(f"ranks[].{key}")
                 continue
             kept[key] = value
-        entries.append(_sender_texts_cleaned(kept))
+        entries.append(kept)
     status["ranks"] = entries
-    if isinstance(status.get("incidents"), list):
-        status["incidents"] = [_incident_texts_cleaned(incident) if isinstance(incident, Mapping) else incident
-                               for incident in status["incidents"]]
+    cleaned = _texts_cleaned(status, given={"ranks": ("stack",), "incidents": ("stuck_at",)})
+    status.clear()
+    status.update(cleaned)
     status.not_read = tuple(sorted(named))
     return status
 
 
-def _incident_texts_cleaned(incident: Mapping[str, Any]) -> dict[str, Any]:
-    """An incident of the status with the sender's texts cleaned where the server copied them in: a stall incident
-    holds the entries of the ranks it names (`ranks`) and the stopped rank's `capture_stopped` (server/src/watchdog/
-    run_state.rs `progress_incidents`)."""
-    cleaned = _sender_texts_cleaned(dict(incident))
-    for key in ("ranks", "other_ranks"):
-        if isinstance(cleaned.get(key), list):
-            cleaned[key] = [_sender_texts_cleaned(dict(entry)) if isinstance(entry, Mapping) else entry
-                            for entry in cleaned[key]]
-    return cleaned
+def _texts_cleaned(status: Mapping[str, Any], given: Mapping[str, tuple[str, ...]]) -> dict[str, Any]:
+    """`status` with every text in it, a key of an object too, through the shared cleaner (`manifest.sanitize_text`),
+    once, each different text cleaned once however often it stands; where two keys of one object read the same once
+    cleaned, the first is kept. Numbers, booleans and null are as given, and so are the keys `given` names, for each
+    object of the list under a top-level key: a rank's `stack` and a stall incident's `stuck_at`, the frames of where a
+    stopped rank's main thread was, whose file names the stack grouping reads (the name after `site-packages`, else
+    the base name, and a library's file told by its path). The judge's table of settings (`replica`'s `settings`) is
+    kept as given too: its reader leaves out a setting whose name or value holds a credential or a private path, which
+    the cleaner would shorten into one it compares. The server writes its own fixed words in the other places, which
+    the cleaner keeps as they are, so a status a server wrote reads as written."""
+    texts: dict[str, str] = {}
 
+    def text(raw: str) -> str:
+        clean = texts.get(raw)
+        if clean is None:
+            clean = texts[raw] = _manifest.sanitize_text(raw)
+        return clean
 
-def _sender_texts_cleaned(entry: dict[str, Any]) -> dict[str, Any]:
-    """A rank's entry, or a stall incident of the status or the copy of an entry it holds (`_incident_texts_cleaned`),
-    with the texts the server copied from the sender through the shared cleaner (`manifest.sanitize_text`): `phase`,
-    `liveness_reason`, the `reason` of `capture_stopped` and the texts of `ended`."""
-    for key in ("phase", "liveness_reason"):
-        if _text(entry.get(key)):
-            entry[key] = _manifest.sanitize_text(entry[key])
-    if isinstance(entry.get("capture_stopped"), Mapping) and _text(entry["capture_stopped"].get("reason")):
-        entry["capture_stopped"] = {**entry["capture_stopped"],
-                                    "reason": _manifest.sanitize_text(entry["capture_stopped"]["reason"])}
-    if isinstance(entry.get("ended"), Mapping):
-        entry["ended"] = {key: _manifest.sanitize_text(value) if key in _ENDED_TEXTS and _text(value) else value
-                          for key, value in entry["ended"].items()}
-    return entry
+    def walk(value: Any, kept: tuple[str, ...] = (), within: Mapping[str, tuple[str, ...]] | None = None) -> Any:
+        if isinstance(value, str):
+            return text(value)
+        if isinstance(value, Mapping):
+            out: dict[Any, Any] = {}
+            for key, inner in value.items():
+                if within is not None and key in within and isinstance(inner, list):
+                    inner = [walk(item, within[key]) for item in inner]
+                elif within is not None and key == "replica" and isinstance(inner, Mapping):
+                    inner = walk(inner, ("settings",))
+                elif key not in kept:
+                    inner = walk(inner)
+                out.setdefault(text(key) if isinstance(key, str) else key, inner)
+            return out
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(walk(item) for item in value)
+        return value
+
+    return walk(status, within=given)
 
 
 REPORT_GRACE_SECONDS = 30.0

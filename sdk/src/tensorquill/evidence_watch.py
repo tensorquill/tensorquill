@@ -169,7 +169,7 @@ def _found_by_now() -> dict[int, Any] | None:
 def _hand_on(on_update: Any, evidence: dict[str, Any], written: Path, found_by: dict[int, Any] | None) -> None:
     _HANDED.found_by = found_by
     try:
-        on_update(evidence, written)
+        on_update(_ev_records._replica_settings_cleaned(evidence), written)
     finally:
         _HANDED.found_by = None
 
@@ -655,7 +655,7 @@ def _watch_records(source: Path, output: str | Path | None, *, interval: float, 
             path = Path(output) if output else Path(f"{evidence['run_id']}.all-ranks.evidence.json")
             written = _ev_records._write_output(evidence, path, output is not None, compact_window)
             if on_update is not None:
-                on_update(evidence, written)
+                on_update(_ev_records._replica_settings_cleaned(evidence), written)
             if trigger is not None:
                 trigger.look(evidence, written)
 

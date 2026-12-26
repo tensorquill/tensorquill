@@ -15,8 +15,7 @@ finished run read healthy over an `incidents`, a `duplicate_batches`, a rank ent
 writes, and names what it dropped (`not_read`) from a fixed vocabulary that never holds a value of the file. Every
 reader lists one run-level `not_checked` entry with check `status` for them, the run reads degraded, and
 `job_stalled` and `rank_silent` (and `duplicate_batches` in the all-ranks view) read unavailable when a field they are
-judged from is named. The texts the server copies from a sender (a rank's `phase`, its capture stop's `reason`, its
-`liveness_reason`, the texts of its `ended`, and the phase names of `pauses`) go through the shared cleaner
+judged from is named. Every text of the status it keeps, a key of an object too, goes through the shared cleaner
 (`manifest.sanitize_text`) there, once.
 
 The store is written by hand, or by a real server, whose `watchdog.json` is then altered.
@@ -400,7 +399,7 @@ def test_several_names_are_one_entry_in_the_server_s_key_order_each_once(tmp_pat
 
 def test_an_absent_field_is_never_named_and_a_key_not_known_stays(tmp_path):
     """A status that leaves out every field it may leave out, and holds keys this reader does not know, at the top and
-    in a rank's entry: nothing is named, the unknown keys are kept as they are, and the run reads healthy."""
+    in a rank's entry: nothing is named, the unknown keys are kept, their texts cleaned, and the run reads healthy."""
     run = _by_hand(tmp_path / "store")
 
     def change(status):
@@ -416,7 +415,7 @@ def test_an_absent_field_is_never_named_and_a_key_not_known_stays(tmp_path):
     status = _edit(run, change)
     read = evidence_status.read_watchdog(status)
     assert read.not_read == () and evidence_status._status_not_read(read) == []
-    assert read["later_key"] == {"a": [1, "b"]} and read["another"] == PRIVATE
+    assert read["later_key"] == {"a": [1, "b"]} and read["another"] == "<redacted:private_path>"
     assert [entry["later"] for entry in read["ranks"]] == [[1], [1]]
     assert evidence_status.read_watchdog(run / "watchdog.json").not_read == ()
 
