@@ -706,8 +706,8 @@ def test_the_all_ranks_status_of_a_two_rank_run_folder(start, store):
     # The parts made by hand are empty, so no call is given that their tools would refuse.
     assert found["incident"]["grad_norm"] == 9.0 and found["look_next_target"]["rank"] == 0
     assert found["look_next_target"]["verified"] is False and "look_next" not in found
-    # The parts made by hand are empty: the error says the parts or pyarrow, and the server goes on.
-    assert re.search("stored parts|pyarrow", client.error("get_series", name="blocks.1.weight", rank=1))
+    # The parts made by hand are empty: the error says the part is not readable Parquet, and the server goes on.
+    assert client.error("get_series", name="blocks.1.weight", rank=1).startswith("part is not readable Parquet at ")
     assert client.request("ping")["result"] == {}
 
 
