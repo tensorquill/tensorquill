@@ -49,9 +49,6 @@ def list_runs(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]:
         raise ToolError(f"the runs at {folder} cannot be listed ({error}).") from None
     projects: dict[str, int] = {}
     for row in rows:
-        _own(row.get("path"))  # the run's own file or folder and its evidence file, which a row names
-        if isinstance(row.get("evidence"), Mapping):
-            _own(row["evidence"].get("path"))
         projects[row["project"]] = projects.get(row["project"], 0) + 1
     if project is not None:
         if project not in projects:
@@ -59,6 +56,10 @@ def list_runs(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]:
             raise ToolError(f"no run of project {project!r} at {folder}. Projects there: {known}.")
         rows = [row for row in rows if row["project"] == project]
     shown = rows[:limit]
+    for row in shown:
+        _own(row.get("path"))  # the run's own file or folder and its evidence file, which a row shown names
+        if isinstance(row.get("evidence"), Mapping):
+            _own(row["evidence"].get("path"))
     return {
         "folder": str(folder),
         "projects": projects,

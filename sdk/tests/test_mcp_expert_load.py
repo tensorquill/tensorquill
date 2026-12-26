@@ -24,8 +24,11 @@ Needs neither pyarrow nor the server program, but the store test, which needs bo
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import importlib.util
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -477,6 +480,60 @@ def test_records_changed_since_a_cursor_are_flagged_with_the_number_of_routers_b
     assert list(changed["expert_load"]["routers"]) == [_router(2), "late.router"]
 
 
+def test_a_cursor_given_on_another_source_is_refused_and_one_of_the_older_form_is_not_a_cursor(tmp_path):
+    rows = _rows(3, 4, steps=3)
+    here = mcp_server.Source(_write(tmp_path / "a" / f"{RUN}.rank0.jsonl", rows))
+    there = mcp_server.Source(_write(tmp_path / "b" / f"{RUN}.rank0.jsonl", rows))
+    linked = tmp_path / "link.rank0.jsonl"
+    linked.symlink_to(here.path)
+    cursor = _answer(here, limit=1)[0]["pagination"]["next_cursor"]
+    assert _refused(there, cursor=cursor) == (
+        "`cursor` was given for another source than the one this server reads: a cursor goes on with the list it was"
+        " given for. Leave `cursor` out to start the list here.")
+    for source in (here, mcp_server.Source(linked)):
+        page = _answer(source, cursor=cursor)[0]
+        assert list(page["expert_load"]["routers"]) == [_router(1), _router(2)]
+        assert page["pagination"]["snapshot_changed_since_cursor"] is False
+    digest = hashlib.sha256(json.dumps([[n, e] for n, e in ev.build_evidence(rows)["expert_load"]["routers"].items()],
+                                       sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    older = {"v": 1, "tool": TOOL, "offset": 1, "rank": None, "all_ranks": False, "total": 3, "digest": digest}
+    text = base64.urlsafe_b64encode(json.dumps(older, separators=(",", ":"), sort_keys=True).encode("ascii"))
+    assert _refused(here, cursor=text.rstrip(b"=").decode("ascii")) == (
+        "`cursor` is not a cursor get_expert_load gave: pass `pagination.next_cursor` exactly as it was returned,"
+        " or leave `cursor` out to start the list again.")
+
+
+def test_the_rank_a_call_without_one_answered_agrees_with_its_cursor(tmp_path):
+    for source, other in ((mcp_server.Source(_folder(tmp_path)), 1),
+                          (mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", _rows(3, 4))), 1)):
+        first = _answer(source, limit=1)[0]
+        cursor = first["pagination"]["next_cursor"]
+        answered = first["rank"]["rank"] if "rank" in first else first["source"]["rank"]
+        assert answered == 0
+        alone = _answer(source, cursor=cursor)[0]
+        assert _answer(source, cursor=cursor, rank=0)[0] == alone
+        assert list(alone["expert_load"]["routers"]) == [_router(1), _router(2)]
+        assert _refused(source, cursor=cursor, rank=other) == DISAGREES.format(name="rank")
+    pooled = _answer(mcp_server.Source(_folder(tmp_path)), all_ranks=True, limit=1)[0]["pagination"]["next_cursor"]
+    assert _refused(mcp_server.Source(_folder(tmp_path)), cursor=pooled, rank=0) == DISAGREES.format(name="rank")
+
+
+def test_a_router_asked_by_a_name_another_router_s_reads_as_once_cleaned_is_said_to_be_the_one_named_so(tmp_path):
+    signed, plain = "https://example.com/r.router?sig=abc123", "https://example.com/r.router"
+    source = mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", [_row(0, {signed: [3, 1], plain: [1, 3]})]))
+    walked, line = _answer(source)
+    assert list(walked["expert_load"]["routers"]) == [plain, f"{plain} #2"] and b"abc123" not in line
+    asked, line = _answer(source, router=plain)
+    assert asked["expert_load"]["routers"] == {plain: ev.build_evidence(
+        [_row(0, {signed: [3, 1], plain: [1, 3]})])["expert_load"]["routers"][plain]} and b"abc123" not in line
+    assert asked["note"] == (
+        "Another router of this block has a name that held text that is not shown and reads as this one's once"
+        " cleaned, so in a reply without `router` either may be shown as this name and the other with a number after"
+        " it: the entry here is the router named so in the run.")
+    alone = mcp_server.Source(_write(tmp_path / "alone" / f"{RUN}.rank0.jsonl", [_row(0, {plain: [1, 3], "b": [2]})]))
+    assert "note" not in _answer(alone, router=plain)[0]
+
+
 # --- refusals ------------------------------------------------------------------------------------------------------
 
 
@@ -602,6 +659,32 @@ def _real_store(tmp_path: Path, rows: dict[int, list[dict]]) -> Path:
         if server.process.poll() is None:
             server.kill()
     return root / "runs" / RUN
+
+
+def test_a_store_read_without_pyarrow_says_so_where_no_series_call_is_given(tmp_path, monkeypatch):
+    run = _fake_store(tmp_path, behind=False)
+    for rank in (0, 1):
+        path = run / f"rank={rank}" / "incidents.json"
+        report = json.loads(path.read_text())
+        report["expert_load"] = ev.build_evidence(_big(rank))["expert_load"]
+        path.write_text(json.dumps(report))
+    without = ("get_series does not answer this call here, so no series call is given: it reads a store's step records"
+               " with pyarrow (the SDK's `flight` extra), which is not installed here. One expert's share over the"
+               " steps is read with get_series from this store once pyarrow is installed, or from the rank's own"
+               " records file.")
+    if importlib.util.find_spec("pyarrow") is not None:
+        entry = _answer(mcp_server.Source(run), rank=1)[0]["expert_load"]["routers"]["moe.router"]
+        assert "series_call" not in entry and entry["series_note"] == NO_SERIES
+    for name in ("pyarrow", "pyarrow.parquet", "pyarrow.dataset", "pyarrow.compute"):
+        monkeypatch.setitem(sys.modules, name, None)
+    for arguments in ({"rank": 1}, {"all_ranks": True}):
+        answer = _answer(mcp_server.Source(run), **arguments)[0]
+        entry = answer["expert_load"]["routers"]["moe.router"]
+        assert "series_call" not in entry and entry["series_note"] == without and "`series_note`" in answer["note"]
+    reply = mcp_protocol.call_tool(mcp_server.Source(run), 8, {"name": "get_series", "arguments": {
+        "name": "moe.router", "kind": "router", "expert": 1, "rank": 1}})
+    assert reply["result"]["isError"] is True
+    assert reply["result"]["content"][0]["text"].startswith("reading a store's step records needs pyarrow")
 
 
 def test_the_series_call_of_a_store_the_real_server_wrote_is_answered_for_a_rank_and_pooled(tmp_path):

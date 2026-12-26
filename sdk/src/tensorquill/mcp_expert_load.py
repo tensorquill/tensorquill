@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from typing import Any, Callable, Mapping
 
 from . import evidence_status as _ev_status
@@ -33,6 +34,9 @@ _NOT_A_CURSOR = ("`cursor` is not a cursor get_expert_load gave: pass `paginatio
 _DISAGREES = ("`{name}` does not agree with `cursor`: a cursor goes on with the list it was given for."
               " Pass it with `limit` alone, or leave it out to start another list.")
 _LISTS = ("counts", "left_out")
+_ANOTHER_SOURCE = ("`cursor` was given for another source than the one this server reads: a cursor goes on with the list"
+                   " it was given for. Leave `cursor` out to start the list here.")
+_PYARROW_REFUSED = "reading a store's step records needs pyarrow"
 
 NO_ROUTER = "No router's counts are in what was read, so the block holds no router: that is an answer, not an error."
 NOT_CURRENT = ("this rank's report is not current, so nothing is said about its expert load; an empty block here does"
@@ -48,13 +52,20 @@ POOLED_SERIES = "`series_call` reads rank {rank}'s share of one expert alone, no
 NAME_CHANGED = ("A router's name held text that is not shown, so it is shown changed in this reply: `router` with the"
                 " name shown does not find it, and its `series_call` does not reach it; read its entry by paging"
                 " without `router`.")
+NO_PYARROW = ("get_series does not answer this call here, so no series call is given: it reads a store's step records"
+              " with pyarrow (the SDK's `flight` extra), which is not installed here. One expert's share over the steps"
+              " is read with get_series from this store once pyarrow is installed, or from the rank's own records file.")
+NAME_TAKEN = ("Another router of this block has a name that held text that is not shown and reads as this one's once"
+              " cleaned, so in a reply without `router` either may be shown as this name and the other with a number"
+              " after it: the entry here is the router named so in the run.")
 
 
 def _cursor(offset: int, rank: int | None, all_ranks: bool, total: int, digest: str) -> str:
     """Where the routers go on, as one word of letters and digits: the selection (`rank`, `all_ranks`), the offset,
-    and the number and a digest of the routers the page was cut from, encoded as `mcp_incidents._cursor` encodes
-    its own. It holds no text of the run: the digest is a SHA-256."""
-    bound = {"v": 1, "tool": "get_expert_load", "offset": offset, "rank": rank, "all_ranks": all_ranks,
+    and the number and a digest of the routers the page was cut from and of the source they were read from
+    (`_digest`), encoded as `mcp_incidents._cursor` encodes its own. It holds no text of the run: the digest is made
+    of two halves of SHA-256s."""
+    bound = {"v": 2, "tool": "get_expert_load", "offset": offset, "rank": rank, "all_ranks": all_ranks,
              "total": total, "digest": digest}
     text = json.dumps(bound, separators=(",", ":"), sort_keys=True)
     return base64.urlsafe_b64encode(text.encode("ascii")).rstrip(b"=").decode("ascii")
@@ -70,7 +81,7 @@ def _read_cursor(text: Any) -> dict[str, Any]:
         if not isinstance(text, str) or not 0 < len(text) <= 512 or not text.isascii() or not text.isalnum():
             raise ValueError
         bound = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
-        if not (isinstance(bound, dict) and set(bound) == {"v", "tool", *_BOUND} and bound["v"] == 1
+        if not (isinstance(bound, dict) and set(bound) == {"v", "tool", *_BOUND} and bound["v"] == 2
                 and bound["tool"] == "get_expert_load" and whole(bound["offset"]) and whole(bound["total"])
                 and (bound["rank"] is None or whole(bound["rank"])) and type(bound["all_ranks"]) is bool
                 and isinstance(bound["digest"], str) and _cursor(*(bound[key] for key in _BOUND)) == text):
@@ -80,12 +91,23 @@ def _read_cursor(text: Any) -> dict[str, Any]:
     return bound
 
 
-def _answered(source: Source, arguments: dict[str, Any]) -> bool:
+def _digest(source: Source, entries: Any) -> str:
+    """The first half of the SHA-256 of `entries`, then the first half of the SHA-256 of the path `source` reads, made
+    absolute with its links followed: a cursor given on one source is told from one given on another."""
+    block = hashlib.sha256(json.dumps(entries, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    where = hashlib.sha256(os.fsencode(os.path.realpath(source.path))).hexdigest()
+    return block[:32] + where[:32]
+
+
+def _answered(source: Source, arguments: dict[str, Any]) -> bool | str:
     """Whether `get_series` answers `arguments` on `source` as written and reaches that router's expert. It is asked
     the call itself: a folder of records files, an all-ranks evidence file and an evidence file with no records beside
-    it hold no step records it reads, and a store's need pyarrow."""
+    it hold no step records it reads, and a store's need pyarrow; where it refuses a store's for want of pyarrow,
+    `NO_PYARROW` is given for False."""
     try:
         found = get_series(source, arguments)
+    except ToolError as error:
+        return NO_PYARROW if str(error).startswith(_PYARROW_REFUSED) else False
     except Exception:  # noqa: BLE001  a call that fails in any way is not one to name
         return False
     return (found.get("name"), found.get("kind")) == (arguments["name"], "router") and "expert_share" in (
@@ -104,12 +126,13 @@ def _without_lists(source: Source, entry: Mapping[str, Any], name: str, rank: in
         else:
             out[key] = value
     arguments = {"name": name, "kind": "router", "expert": 1, **({"rank": rank} if rank is not None else {})}
-    if _answered(source, arguments):
+    answered = _answered(source, arguments)
+    if answered is True:
         out["series_call"] = {"tool": "get_series", "arguments": arguments}
         if pooled:
             out["series_note"] = POOLED_SERIES.format(rank=rank)
     else:
-        out["series_note"] = NO_SERIES
+        out["series_note"] = answered or NO_SERIES
     return out
 
 
@@ -161,12 +184,15 @@ def get_expert_load(source: Source, arguments: Mapping[str, Any],
     `offset`, at most `limit`, that it accepts, never fewer than one. A router that does not fit even alone is given
     without its per-expert lists, with the get_series call that reads one expert only where that call is answered
     (`_without_lists`). What still does not fit is left to the cut every reply has.
-    `shown_as` is how a router's name is shown; where it shows one otherwise, `note` says so.
+    `shown_as` is how a router's name is shown; where it shows one otherwise, `note` says so, and where `router` names
+    a router whose name another router's reads as once cleaned, `note` says that too.
 
     A cursor carries the selection (`rank`, `all_ranks`), the offset, and the number and a digest of the routers of
-    the whole block; an argument beside it that names another selection, `router` included, is refused. When the
-    block read now is not the one the cursor was given for, `snapshot_changed_since_cursor` is true and
-    `previous_total` is the number it had; the page is cut from the block as it is now."""
+    the whole block and of the source; an argument beside it that names another selection, `router` included, is
+    refused, but for a `rank` beside a cursor of a call that gave none, which is the rank that call answered. A cursor
+    given on another source is refused. When the block read now is not the one the cursor was given for,
+    `snapshot_changed_since_cursor` is true and `previous_total` is the number it had; the page is cut from the block
+    as it is now."""
     rank = _integer(arguments, "rank", minimum=0)
     limit = _integer(arguments, "limit", minimum=1)
     all_ranks = arguments.get("all_ranks")
@@ -176,10 +202,16 @@ def get_expert_load(source: Source, arguments: Mapping[str, Any],
     if router is not None and not isinstance(router, str):
         raise ToolError(f"`router` must be a string, a router's name as the block gives it, not {router!r}.")
     held = _read_cursor(arguments["cursor"]) if arguments.get("cursor") is not None else None
+    late = None
     if held is not None:
+        if held["digest"][32:] != _digest(source, None)[32:]:
+            raise ToolError(_ANOTHER_SOURCE)
         for name, given, bound in (("rank", rank, held["rank"]), ("all_ranks", all_ranks, held["all_ranks"]),
                                    ("router", router, None)):
             if given is not None and given != bound:
+                if name == "rank" and bound is None and not held["all_ranks"]:
+                    late = given
+                    continue
                 raise ToolError(_DISAGREES.format(name=name))
         rank, all_ranks = held["rank"], held["all_ranks"]
     all_ranks = bool(all_ranks)
@@ -187,16 +219,19 @@ def get_expert_load(source: Source, arguments: Mapping[str, Any],
         raise ToolError("`all_ranks` and `rank` cannot be given together: `all_ranks` reads the routers pooled over"
                         " every rank, `rank` one rank's own.")
     head, block, series_rank = _block(source, rank, all_ranks)
+    if late is not None and late != series_rank:
+        raise ToolError(_DISAGREES.format(name="rank"))
     routers = (block.get("routers") if isinstance(block, Mapping) else None) or {}
     names = list(routers)
+    taken = False
     if router is not None:
         if router not in routers:
             raise ToolError(f"no router named {router!r} in this block, which holds {len(names)}: get_expert_load"
                             " without `router` lists them.")
         names = [router]
+        taken = any(other != router and shown_as(other) == router for other in routers)
     total = len(names)
-    digest = hashlib.sha256(json.dumps([[name, routers[name]] for name in names], sort_keys=True,
-                                       default=str).encode("utf-8")).hexdigest()
+    digest = _digest(source, [[name, routers[name]] for name in names])
     offset = held["offset"] if held is not None else 0
     asked_rank = None if all_ranks else rank
 
@@ -229,6 +264,8 @@ def get_expert_load(source: Source, arguments: Mapping[str, Any],
             notes.append(LISTS_OMITTED)
         if any(shown_as(name) != name for name in page):
             notes.append(NAME_CHANGED)
+        if taken:
+            notes.append(NAME_TAKEN)
         if notes:
             answer["note"] = " ".join(notes)
         return answer

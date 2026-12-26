@@ -334,13 +334,30 @@ def test_a_withheld_name_is_said_and_each_call_reads_its_extremum_with_the_name_
         answer = _ask(capture, {"name": asked, "kind": "scalar", "max_points": 1}, 256)
         # The maximum at 17 is kept; the minimum's first point, 0, is left out.
         assert answer["steps"] == [17] and answer["thinning"]["extrema_omitted_from_points"] == [0]
-        said = ("The series' name is withheld in this reply, in each call of thinning.exact_lookup_calls too: made with"
-                " the name that was asked for, each call reads the series.")
+        said = ("The series' name is shown changed in this reply, in each call of thinning.exact_lookup_calls too: made"
+                " with the name that was asked for, each call reads the series.")
         assert (answer["name"] != asked) == withheld and (said in answer["note"]) == withheld
         for call, step in zip(answer["thinning"]["exact_lookup_calls"], (17, 0)):
             assert (call["arguments"]["name"] != asked) == withheld
             looked = _ask(capture, {**call["arguments"], "name": asked}, 256)
             assert step in looked["steps"]
+
+
+def test_a_name_only_part_of_which_is_cleaned_is_said_to_be_shown_changed_not_withheld(tmp_path):
+    """A logged value whose name holds a private path among plain words shows those words: the note says the name is
+    shown changed, and does not call it withheld, and each call made with the name asked reads its extremum."""
+    asked = "eval loss of /home/alice/run"
+    rows = [{"schema_version": 1, "run_id": "r", "rank": 0, "attempt": 1, "step": s,
+             "scalars": {asked: 50.0 if s == 17 else 1.0}} for s in range(30)]
+    capture = tmp_path / "part.rank0.jsonl"
+    capture.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    answer = _ask(capture, {"name": asked, "kind": "scalar", "max_points": 1}, 256)
+    assert answer["name"] != asked and answer["name"].startswith("eval loss of ") and "alice" not in answer["name"]
+    assert ("The series' name is shown changed in this reply, in each call of thinning.exact_lookup_calls too: made"
+            " with the name that was asked for, each call reads the series.") in answer["note"]
+    assert "withheld" not in answer["note"]
+    for call, step in zip(answer["thinning"]["exact_lookup_calls"], (17, 0)):
+        assert step in _ask(capture, {**call["arguments"], "name": asked}, 256)["steps"]
 
 
 def test_two_extrema_at_one_step_of_an_attempt_are_one_step_left_out_and_one_call(tmp_path):

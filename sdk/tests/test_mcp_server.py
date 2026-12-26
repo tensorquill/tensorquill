@@ -972,6 +972,27 @@ def test_list_runs_gives_the_runs_beside_this_one_by_project(start, kept):
     assert "takes no argument named 'path'" in client.error("list_runs", path=str(kept))
 
 
+def test_list_runs_names_as_its_own_the_paths_of_the_rows_it_shows_alone(kept, monkeypatch):
+    """The paths the server names as its own are those of the rows shown, after the project and the limit: not every
+    run's in the folder."""
+    from tensorquill import mcp_other_runs
+
+    noted: list[str] = []
+    monkeypatch.setattr(mcp_other_runs, "_own", lambda path: path is None or noted.append(str(path)) or path)
+    source = mcp_server.Source(kept / "run-2.rank0.jsonl")
+    for arguments, shown in (({"project": "granite", "limit": 1}, ["run-1"]), ({"project": "llama"}, ["run-3"]),
+                             ({"limit": 2}, None)):
+        noted.clear()
+        reply = mcp_server.call_tool(source, 1, {"name": "list_runs", "arguments": arguments})
+        rows = json.loads(reply["result"]["content"][0]["text"])["runs"]
+        if shown is not None:
+            assert [row["run_id"] for row in rows] == shown
+        assert len(rows) == (2 if shown is None else len(shown))
+        assert sorted(Path(path).name for path in noted) == sorted(
+            name for row in rows for name in (f"{row['run_id']}.rank0.jsonl",)
+            + ((f"{row['run_id']}.rank0.evidence.json",) if "path" in row["evidence"] else ()))
+
+
 def test_list_runs_reads_an_evidence_file_whose_run_state_is_not_an_object_as_unreadable(start, kept):
     """One such file beside a run stopped the whole tool with AttributeError until Dec 2, 2026."""
     (kept / "old-run.rank0.evidence.json").write_text(json.dumps({"run_state": "healthy", "incidents": []}))

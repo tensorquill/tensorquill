@@ -4771,7 +4771,13 @@
     "tests/test_guidance_values_and_limits.py::test_a_list_of_an_unknown_record_cut_at_the_top_or_inside_a_list_of_objects_is_marked_and_one_of_ten_is_not",
     "tests/test_guidance_values_and_limits.py::test_a_not_checked_reason_cut_at_the_text_limit_says_where_the_whole_text_is",
     "tests/test_guidance_values_and_limits.py::test_a_reason_the_sanitizer_replaces_whole_is_not_said_to_be_cut",
-    "tests/test_guidance_values_and_limits.py::test_the_parameters_of_a_not_checked_entry_cut_at_ten_are_marked_under_their_entry"
+    "tests/test_guidance_values_and_limits.py::test_the_parameters_of_a_not_checked_entry_cut_at_ten_are_marked_under_their_entry",
+    "tests/test_mcp_expert_load.py::test_a_cursor_given_on_another_source_is_refused_and_one_of_the_older_form_is_not_a_cursor",
+    "tests/test_mcp_expert_load.py::test_a_router_asked_by_a_name_another_router_s_reads_as_once_cleaned_is_said_to_be_the_one_named_so",
+    "tests/test_mcp_expert_load.py::test_a_store_read_without_pyarrow_says_so_where_no_series_call_is_given",
+    "tests/test_mcp_expert_load.py::test_the_rank_a_call_without_one_answered_agrees_with_its_cursor",
+    "tests/test_mcp_series_extrema.py::test_a_name_only_part_of_which_is_cleaned_is_said_to_be_shown_changed_not_withheld",
+    "tests/test_mcp_server.py::test_list_runs_names_as_its_own_the_paths_of_the_rows_it_shows_alone"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

@@ -554,8 +554,8 @@ def _whole_series(source: Source, name: str, kind: str | None, stat: str | None,
     groups from the end and says so under `truncated`. Measured on Dec 25, 2026 (macOS, CPU), over 1,400 steps with
     200 entries of `not_checked`, at the default `max_points` and a margin of 256 or 512 bytes: 64 groups of 8 ranks
     show 48 of 64 (over 60 steps with no entry, all 64 fit, one step each); 8 groups of 8 ranks show no step from a
-    parameter name of 2,470 letters at 256 (2,452 at 512), and with 2,500 letters 6 of the 8 groups, every call
-    keeping the whole name.
+    parameter name of 2,467 letters at 256 (2,452 at 512; these first lengths measured again on Dec 26, 2026), and
+    with 2,500 letters 6 of the 8 groups, every call keeping the whole name.
 
     A name with no group, no step's entry and no `not_combined` reason is refused, as when no rank labels a slice,
     also where a rank's records were kept out of a span of steps."""
@@ -1058,8 +1058,8 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
                 " over_range covers every recorded point in the range; an extremum not shown is listed under"
                 " thinning.extrema_omitted_from_points, and thinning.exact_lookup_calls holds for each extremum a call"
                 f" that reads the points within {LOOKUP_SPAN} steps of it."
-                + (" The series' name is withheld in this reply, in each call of thinning.exact_lookup_calls too: made"
-                   " with the name that was asked for, each call reads the series." if withheld else "")
+                + (" The series' name is shown changed in this reply, in each call of thinning.exact_lookup_calls too:"
+                   " made with the name that was asked for, each call reads the series." if withheld else "")
                 + " Narrow start and end to see each step."
             )
         if fits(answer) or cap == 0:
