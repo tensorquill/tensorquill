@@ -130,12 +130,9 @@ def worker(root, length, selector, arm):
     os.chdir(work)
     target = destination(root, length, selector, arm)
     target.mkdir(exist_ok=True)
-    if rank == 0 and selector > 0:
+    if selector > 0:
         source = destination(root, length, -1, "on" if arm == "own" else "off") / "checkpoint" / f"step-{selector}"
-        copied = shutil.copytree(source, target / "checkpoint" / source.name)
-        for path in source.rglob("*"):
-            if path.is_file():
-                assert path.read_bytes() == (copied / path.relative_to(source)).read_bytes()
+        restore(source, target / "checkpoint" / source.name, rank)
     cfg = configuration(length, selector)
     cfg.dump_folder = str(target)
     path = target / f"rank{rank}.jsonl"
@@ -297,3 +294,30 @@ def compare(root):
             for rank in range(2):
                 check_history(histories[first, rank, -1], histories[arm, rank, 2], histories[arm, rank, 1])
     print("Review CUDA, FA3, NCCL, compiler logs and host timelines separately before accepting compatibility.")
+
+
+def restore(source, final, rank, bound=300):
+    """Put the fresh run's save at ``final`` for this launch's native load: every rank calls it, before it builds
+    its configuration and its trainer, and through files alone (a barrier would add a collective to the launch).
+
+    Rank 0 copies the save to ``final`` with ``.partial`` appended, a name TorchTitan 0.4.0 never takes for a
+    step folder (it reads only names that match ``step-(0|[1-9]\\d*)`` whole), compares the bytes, and only then
+    renames the copy to ``final``, so no rank ever sees ``final`` before it is whole. A leftover of an earlier
+    launch under either name stops it. Every other rank waits for ``final`` and raises after ``bound`` seconds.
+    """
+    import time
+
+    if rank == 0:
+        partial = final.with_name(final.name + ".partial")
+        assert not final.exists() and not partial.exists(), final
+        copied = shutil.copytree(source, partial)
+        for path in source.rglob("*"):
+            if path.is_file():
+                assert path.read_bytes() == (copied / path.relative_to(source)).read_bytes()
+        partial.rename(final)
+        return
+    deadline = time.monotonic() + bound
+    while not final.exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"rank {rank} waited {bound} s for rank 0 to copy {final}")
+        time.sleep(0.1)

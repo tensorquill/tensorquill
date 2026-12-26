@@ -4621,7 +4621,16 @@
     "tests/test_a_second_session_into_a_closed_file.py::test_a_stop_behind_an_object_without_path_is_warned_once_and_reads_current",
     "tests/test_a_second_session_into_a_closed_file.py::test_a_stop_through_the_file_sink_or_an_object_that_names_its_file_reads_stopped_in_every_reader[own_path]",
     "tests/test_a_second_session_into_a_closed_file.py::test_a_stop_through_the_file_sink_or_an_object_that_names_its_file_reads_stopped_in_every_reader[refused]",
-    "tests/test_a_second_session_into_a_closed_file.py::test_a_stop_through_the_file_sink_or_an_object_that_names_its_file_reads_stopped_in_every_reader[subclass]"
+    "tests/test_a_second_session_into_a_closed_file.py::test_a_stop_through_the_file_sink_or_an_object_that_names_its_file_reads_stopped_in_every_reader[subclass]",
+    "tests/test_titan_gpu_restore.py::test_a_copy_not_yet_whole_has_a_name_torchtitan_never_takes_for_a_step_folder",
+    "tests/test_titan_gpu_restore.py::test_a_copy_that_differs_by_one_byte_stops_rank_0_is_kept_and_never_lets_the_other_rank_go_on",
+    "tests/test_titan_gpu_restore.py::test_a_leftover_of_an_interrupted_launch_stops_the_copy_and_is_kept[step-2.partial]",
+    "tests/test_titan_gpu_restore.py::test_a_leftover_of_an_interrupted_launch_stops_the_copy_and_is_kept[step-2]",
+    "tests/test_titan_gpu_restore.py::test_every_rank_of_every_launch_that_restores_calls_restore_before_the_configuration_is_built",
+    "tests/test_titan_gpu_restore.py::test_the_final_name_never_holds_a_copy_that_is_not_whole",
+    "tests/test_titan_gpu_restore.py::test_the_other_rank_goes_on_only_when_the_copy_is_whole_and_equal[folder half copied]",
+    "tests/test_titan_gpu_restore.py::test_the_other_rank_goes_on_only_when_the_copy_is_whole_and_equal[folder missing]",
+    "tests/test_titan_gpu_restore.py::test_the_other_rank_stops_with_an_error_naming_the_folder_and_rank_when_no_copy_comes"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
