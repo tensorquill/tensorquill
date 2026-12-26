@@ -137,7 +137,7 @@ from ._batch_plan import BatchNote, SessionPlan, add_note, checked_plan, noted, 
 from .disabled import DisabledSession
 from .capture_stats import (
     STATS, _SEEN, _LOW_PRECISION, LayerFilter, _first_tensor, _PLAIN_TYPES, _compiled_subclass, _output_unread,
-    _Traced, _stats_hook, _short, _short_cleaned, _DTensor, _real, _version_setter_takes_sequences, _VERSION_SETTER_TAKES_SEQUENCES,
+    _Traced, _stats_hook, _message, _short, _short_cleaned, _DTensor, _real, _version_setter_takes_sequences, _VERSION_SETTER_TAKES_SEQUENCES,
     _restore_versions, _NotRecomputed, _add_compiled, _copy_rows, _entropy_update_compiled, _row_max_compiled, _set_row_compiled, _mark_static,
     _leaf_layers, _block_layers, _root_leaf, _select_layers, _recomputing, _Evaluating, _evaluating, _Held,
     _skip_forward, _add_square, _SQUARE_SPLIT, _SQUARE_SHIFT, _SQUARE_SHRINK, _SQUARE_TINY, _SQUARE_GROW_SHIFT,
@@ -5741,7 +5741,9 @@ class Session:
             pass
         on_writer = cause is self._error
         if what is None:
-            what = f"its sink raised {_short(cause)}" if on_writer else str(cause)
+            what = f"its sink raised {_short(cause)}" if on_writer else _message(cause)
+            if what is None:
+                what = type(cause).__name__
         if on_writer or reason == "sink_error":
             kept = "the records written before that are kept, the steps still queued for the writer are passed over"
         elif reason == "close_timeout":

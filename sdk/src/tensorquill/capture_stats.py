@@ -246,8 +246,21 @@ def _stats_hook(
     return hook
 
 
+def _message(error: BaseException) -> str | None:
+    """The message of an error caught in a hook or on the optimizer step's path, read for a warning on the console
+    and never kept. None when asking for it raises an `Exception` (an error whose `__str__` raises), so the warning
+    names the type alone and nothing is raised into training. A `KeyboardInterrupt` raised while the text is made is
+    not caught: it comes out into training."""
+    try:
+        return str(error)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _short(error: BaseException) -> str:
-    text = " ".join(f"{type(error).__name__}: {error}".split()).replace("; ", ", ")
+    message = _message(error)
+    name = type(error).__name__
+    text = " ".join((name if message is None else f"{name}: {message}").split()).replace("; ", ", ")
     return text if len(text) <= 200 else text[:199] + "…"
 
 
