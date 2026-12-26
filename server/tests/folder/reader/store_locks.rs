@@ -220,8 +220,8 @@ fn same_flags_restarts(restarts: usize, records: bool) {
     std::fs::create_dir_all(&records_folder).unwrap();
     let path = records_folder.join("fr-restarts.rank0.jsonl");
     std::fs::write(&path, "").unwrap();
-    let http = format!("127.0.0.1:{}", free_port());
-    let flight = format!("127.0.0.1:{}", free_port());
+    let (http, flight) = two_free_ports();
+    let (http, flight) = (format!("127.0.0.1:{http}"), format!("127.0.0.1:{flight}"));
     let (s, r) = (
         store.to_str().unwrap().to_string(),
         records_folder.to_str().unwrap().to_string(),
@@ -475,10 +475,8 @@ fn r8_no_port_is_held_unserved_while_the_lock_is_waited_for() {
         dir.path(),
     );
     holder.wait_said("listening on");
-    let (flight, http) = (
-        format!("127.0.0.1:{}", free_port()),
-        format!("127.0.0.1:{}", free_port()),
-    );
+    let (flight, http) = two_free_ports();
+    let (flight, http) = (format!("127.0.0.1:{flight}"), format!("127.0.0.1:{http}"));
     let waiting = server_process(
         &[
             "--store",

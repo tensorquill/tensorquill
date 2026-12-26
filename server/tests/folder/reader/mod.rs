@@ -1021,6 +1021,15 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// Two ports free now, for the two listeners of one server: both are bound before either is let go. Two ports taken
+/// one after the other can be one port (on Linux about once in 17,000 pairs, measured on Dec 26, 2026; never in
+/// 20,000 on macOS), and a server refuses one port named for both its listeners.
+fn two_free_ports() -> (u16, u16) {
+    let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let second = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    (first.local_addr().unwrap().port(), second.local_addr().unwrap().port())
+}
+
 /// A sender over Flight to a port, as the SDK's sender works: one row a step, the stream's acknowledgements read,
 /// and after a stream ends a new one, sending again from the step after the last acknowledged (the watermark
 /// drops what the store holds).
