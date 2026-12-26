@@ -1194,6 +1194,7 @@
     "tensorquill-server::read_api catalog_type_list::every_type_of_the_case_is_classified_as_it_expects",
     "tensorquill-server::read_api catalog_type_list::the_case_holds_every_type_on_the_lists",
     "tensorquill-server::read_api judge_intake::a_bare_server_reads_every_rank_unknown_naming_the_judge_also_after_a_restart",
+    "tensorquill-server::read_api judge_intake::a_report_nesting_serde_jsons_reserved_key_is_refused_and_the_server_goes_on",
     "tensorquill-server::read_api judge_intake::a_store_whose_reports_the_old_engine_wrote_is_read_and_served",
     "tensorquill-server::read_api judge_intake::every_answer_code_is_in_a_case",
     "tensorquill-server::read_api judge_intake::judge_puts_leave_no_connection_behind",

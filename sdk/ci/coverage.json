@@ -13199,7 +13199,8 @@
       "tests/test_release_checks.py::test_the_source_trees_files_are_what_git_tracks_or_outside_a_checkout_every_file_but_bytecode[check_archives-git-checkout]",
       "tests/test_release_checks.py::test_the_source_trees_files_are_what_git_tracks_or_outside_a_checkout_every_file_but_bytecode[check_archives-no-checkout]",
       "tests/test_release_checks.py::test_the_source_trees_files_are_what_git_tracks_or_outside_a_checkout_every_file_but_bytecode[installed_layouts-git-checkout]",
-      "tests/test_release_checks.py::test_the_source_trees_files_are_what_git_tracks_or_outside_a_checkout_every_file_but_bytecode[installed_layouts-no-checkout]"
+      "tests/test_release_checks.py::test_the_source_trees_files_are_what_git_tracks_or_outside_a_checkout_every_file_but_bytecode[installed_layouts-no-checkout]",
+      "tests/test_native_inventory.py::test_every_test_function_of_the_server_is_named_in_the_native_inventory"
     ],
     "cpu-3.11-2.6 extras server": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x04\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"
