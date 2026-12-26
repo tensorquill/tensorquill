@@ -10,6 +10,8 @@ server's answers. The cases:
   beside 128 rank summaries;
 - 3,000 incidents, which cannot all be listed;
 - errors that repeat long text under long request ids, an unknown tool, the tool list;
+- the tool list over a server process, which cannot be cut: its line with a short id is the size the README says,
+  and it passes the cap from a request id of about 1,700 characters, as the README says too;
 - an incident whose kind alone is longer than the line, which no cut can make fit;
 - a capture and an evidence file written before labels were cleaned, with a signed URL, a key and private paths.
 """
@@ -18,6 +20,7 @@ from __future__ import annotations
 import copy
 import importlib
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -27,7 +30,7 @@ import pytest
 
 from tensorquill import mcp_server
 
-from test_mcp_server import Client, child_env
+from test_mcp_server import SDK, Client, child_env
 
 CAP = 50_000
 MARGINS = (256, 512)
@@ -359,6 +362,53 @@ def _over_stdio(tmp_path, revision: str, calls: list[tuple]) -> list[dict]:
         return replies
     finally:
         client.kill()
+
+
+REVISIONS = ("handshake", "2026-07-28")
+
+
+def _tool_list_sizes_said() -> dict[str, int]:
+    """The tool list's line with a short id on each revision, as the README's sentence gives it."""
+    said = re.search(r"the tool list \(`tools/list`, ([\d,]+) bytes with a short id, ([\d,]+) on the 2026-07-28 revision\)",
+                     " ".join((SDK / "README.md").read_text(encoding="utf-8").split()))
+    assert said, "the README no longer gives the tool list's size in its sentence of the longer reply lines"
+    return dict(zip(REVISIONS, (int(number.replace(",", "")) for number in said.groups())))
+
+
+def _tool_list_lines(tmp_path, revision: str, ids: list) -> list[bytes]:
+    """The lines, each with its newline, that a server process writes for `tools/list` with each of `ids`, read as
+    they come (the client's own check of a line's size is not made: some are meant to be longer)."""
+    meta = {"params": {"_meta": MODERN}} if revision == "2026-07-28" else {}
+    (tmp_path / "cwd").mkdir()
+    client = Client(tmp_path / "x.jsonl", cwd=tmp_path / "cwd", log=tmp_path / "server.log")
+    try:
+        if not meta:
+            client.initialize()
+        lines = []
+        for request_id in ids:
+            client.send_line(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": "tools/list", **meta}).encode())
+            lines.append(client.lines.get(timeout=client.WAIT))
+            assert lines[-1] is not None and json.loads(lines[-1])["id"] == request_id
+        assert client.close() == 0
+        return lines
+    finally:
+        client.kill()
+
+
+@pytest.mark.parametrize("revision", REVISIONS)
+def test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives(tmp_path, revision):
+    """`tools/list` is answered whole and cannot be cut, so the README says how long its line is and from which request
+    id it passes the cap. A description that changes the line's size fails here until that sentence is brought along."""
+    [line] = _tool_list_lines(tmp_path, revision, [1])
+    assert len(line) == _tool_list_sizes_said()[revision]
+
+
+@pytest.mark.parametrize("revision", REVISIONS)
+def test_the_tool_list_grows_by_its_request_id_alone_and_passes_the_cap_past_about_1700_characters(tmp_path, revision):
+    ids = [1, "x" * 1700, "x" * 3000]
+    short, within, over = map(len, _tool_list_lines(tmp_path, revision, ids))
+    assert (within - short, over - short) == tuple(len(json.dumps(request_id)) - 1 for request_id in ids[1:])
+    assert within <= CAP < over, (within, over)
 
 
 @pytest.mark.parametrize("revision", ["handshake", "2026-07-28"])
@@ -829,3 +879,9 @@ def test_one_attempt_of_forty_with_500_steps_written_again_and_an_absent_one_hol
         assert answer is None and wire(reply, margin) <= CAP and text.startswith("rank 0 has no attempt 99")
         assert (f"{numbers[7]} (superseded from step 80), then 24 not listed, {numbers[32]} (superseded from step 330),"
                 in text) and text.endswith(f"{numbers[-1]} (active). No other attempt is read in its place.")
+
+
+def test_the_agent_page_and_the_docstring_say_the_tool_list_can_pass_the_cap():
+    page = " ".join((SDK / "AGENT_INSTRUCTIONS.md").read_text(encoding="utf-8").split())
+    assert "but the tool list (`tools/list`) when its request id is longer than about 1,700 characters" in page
+    assert "The tool list is never cut" in " ".join(mcp_server.__doc__.split())

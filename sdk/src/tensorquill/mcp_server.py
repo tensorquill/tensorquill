@@ -27,7 +27,8 @@ file, starts no process and opens no connection, and nothing in it can pause, st
 run: while a tool call is answered, an audit hook refuses any of that on the answering thread, and
 the hook stays in the server's process. An answer is at most `MAX_ANSWER_BYTES` long: a series is
 thinned to `DEFAULT_POINTS` points with the stride reported, and anything else that is too long is
-cut, with a note of where, the incidents last. What a run recorded as a signed URL, a credential or
+cut, with a note of where, the incidents last. The tool list is never cut, and it passes that length
+when its request id is longer than about 1,700 characters. What a run recorded as a signed URL, a credential or
 a private path is not shown.
 
 The protocol is the MCP Python SDK's, since Dec 4, 2026: its low-level `Server` over stdio, from the

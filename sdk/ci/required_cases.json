@@ -4902,7 +4902,8 @@
     "tests/test_mcp_failure_log.py::test_the_words_of_an_error_chained_to_the_failure_are_not_logged[context]",
     "tests/test_mcp_series_as_sent.py::test_a_name_the_cleaner_lengthens_keeps_every_column_as_long_as_the_steps",
     "tests/test_mcp_series_as_sent.py::test_a_series_whose_names_the_cleaner_keeps_answers_as_measured_as_recorded",
-    "tests/test_mcp_series_as_sent.py::test_a_whole_series_of_a_name_the_cleaner_lengthens_keeps_its_groups_aligned"
+    "tests/test_mcp_series_as_sent.py::test_a_whole_series_of_a_name_the_cleaner_lengthens_keeps_its_groups_aligned",
+    "tests/test_mcp_bounded_replies.py::test_the_agent_page_and_the_docstring_say_the_tool_list_can_pass_the_cap"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -5097,7 +5098,11 @@
     "tests/test_mcp_bounded_replies.py::test_the_server_lists_all_47_incidents_of_the_128_rank_case_on_its_own_lines",
     "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[2026-07-28]",
     "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]",
-    "tests/test_mcp_failure_log.py::test_over_stdio_a_failure_inside_a_tool_logs_no_planted_text_and_the_next_call_is_answered"
+    "tests/test_mcp_failure_log.py::test_over_stdio_a_failure_inside_a_tool_logs_no_planted_text_and_the_next_call_is_answered",
+    "tests/test_mcp_bounded_replies.py::test_the_tool_list_grows_by_its_request_id_alone_and_passes_the_cap_past_about_1700_characters[2026-07-28]",
+    "tests/test_mcp_bounded_replies.py::test_the_tool_list_grows_by_its_request_id_alone_and_passes_the_cap_past_about_1700_characters[handshake]",
+    "tests/test_mcp_bounded_replies.py::test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives[2026-07-28]",
+    "tests/test_mcp_bounded_replies.py::test_the_tool_list_with_a_short_id_is_the_size_the_readme_gives[handshake]"
   ],
   "frameworks": [
     "tests/test_trl_sft_lora.py::test_published_trl_recipe",

@@ -22,7 +22,7 @@ Most agent hosts take an entry like this one:
 {"mcpServers": {"tensorquill": {"command": "python", "args": ["-m", "tensorquill.mcp_server", "PATH"]}}}
 ```
 
-The server has nine tools and all nine only read. Seven answer about the run at `PATH`: `list_incidents`, `get_incident`, `get_series`, `get_all_ranks_status`, `get_step_context`, `get_expert_load` and `get_run_summary`. Two look at the runs kept beside it: `list_runs` and `compare_runs`. It reads `PATH` again at every call, so the answers follow a run that is still going. No answer is longer than 50,000 bytes.
+The server has nine tools and all nine only read. Seven answer about the run at `PATH`: `list_incidents`, `get_incident`, `get_series`, `get_all_ranks_status`, `get_step_context`, `get_expert_load` and `get_run_summary`. Two look at the runs kept beside it: `list_runs` and `compare_runs`. It reads `PATH` again at every call, so the answers follow a run that is still going. No answer is longer than 50,000 bytes, but the tool list (`tools/list`) when its request id is longer than about 1,700 characters.
 
 The server does not send this page. It sends its tools' descriptions and a short paragraph of its own, so put this page in the agent's instructions yourself.
 
