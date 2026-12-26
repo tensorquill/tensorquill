@@ -19871,7 +19871,13 @@
       "tests/test_hook_path_reads_no_error_text.py::test_no_handler_on_the_hook_and_step_path_reads_a_caught_errors_text",
       "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_that_is_refused_is_refused_by_name[fused]",
       "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_that_is_refused_is_refused_by_name[no_momentum]",
-      "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_that_is_refused_is_refused_by_name[sparse]"
+      "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_that_is_refused_is_refused_by_name[sparse]",
+      "tests/test_mcp_incident_continuation.py::test_a_page_cut_to_one_incident_keeps_its_pagination_whole_and_cuts_another_part_of_the_answer",
+      "tests/test_sanitizer_paths_names_and_queries.py::test_an_opted_in_folder_whose_path_holds_a_makers_signature_with_a_value_is_replaced[/data/freq-signature=0.5-shown2]",
+      "tests/test_sanitizer_paths_names_and_queries.py::test_an_opted_in_folder_whose_path_holds_a_makers_signature_with_a_value_is_replaced[/data/q-signature=v2-shown0]",
+      "tests/test_sanitizer_paths_names_and_queries.py::test_an_opted_in_folder_whose_path_holds_a_makers_signature_with_a_value_is_replaced[/data/x-amz-signature/train-shown3]",
+      "tests/test_sanitizer_paths_names_and_queries.py::test_an_opted_in_folder_whose_path_holds_a_makers_signature_with_a_value_is_replaced[/data/x-amz-signature=1/train-shown1]",
+      "tests/test_summary_lines_sanitized.py::test_watching_one_rank_and_every_rank_keep_the_paths_the_command_was_called_with"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

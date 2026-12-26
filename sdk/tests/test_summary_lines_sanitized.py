@@ -1,7 +1,7 @@
 """The lines the evidence command printed before it printed guidance (the summary of `incident_summary`, the lines for
-checks not made, the run's end and the `Run state:` line), with every string of the run passed through the shared
-sanitizer (`manifest.sanitize_text`) before the one-line formatting, and every line that holds nothing the sanitizer
-replaces as it was."""
+checks not made, the run's end and the `Run state:` line), with every string of the run passed through the text
+cleaner of the readers (`manifest._safe_text`) before the one-line formatting, and every line that holds nothing the
+cleaner replaces as it was."""
 
 from __future__ import annotations
 
@@ -143,12 +143,12 @@ def test_lines_with_nothing_private_are_byte_for_byte_those_made_without_the_san
     assert private != incident_summary(planted_by_the_cases) and "sk-PLANTED" not in private
 
 
-def planted_records():
+def planted_records(layer=LOCAL):
     """Records whose layer output is not finite at step 7, the layer named by a private path."""
     rows = cases.no_batch_records()
     for row in rows:
         if "layers" in row:
-            row["layers"] = {LOCAL if name == "blocks.0" else name: stats for name, stats in row["layers"].items()}
+            row["layers"] = {layer if name == "blocks.0" else name: stats for name, stats in row["layers"].items()}
     return "".join(json.dumps(row) + "\n" for row in rows)
 
 
@@ -220,6 +220,42 @@ def test_the_paths_the_command_was_called_with_are_kept_and_a_path_under_them_is
     (line,) = [line for line in lines if line.startswith("Not checked (traincheck): ")]
     assert str(missing) in line and "<redacted:private_path>" not in line, line
     assert_told_without_the_path(lines)
+
+
+def test_watching_one_rank_and_every_rank_keep_the_paths_the_command_was_called_with(tmp_path, monkeypatch, capsys):
+    """The two other places the summary is printed from, `--watch` on one rank and `--rank all` (watched or not), keep
+    a path the command was called with where it stands whole, as the one look does: here a layer named by the path of
+    the records the command reads."""
+    from tensorquill import evidence as command_module, evidence_watch
+
+    records = tmp_path / "run.rank0.jsonl"
+    records.write_text(planted_records(str(records)))
+    watch = evidence_watch.watch
+
+    class Clock:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def sleep(self, seconds):
+            pass
+
+    monkeypatch.setattr(evidence_watch, "time", Clock())
+    monkeypatch.setattr(evidence_watch, "watch",
+                        lambda *given, **options: watch(*given, **{**options, "polls": 2, "trigger": Handed()}))
+    monkeypatch.setattr(sys, "argv", ["tensorquill", str(records), "-o", str(tmp_path / "evidence.json"), "--watch",
+                                      "--interval", "0"])
+    command_module.main()
+    watched = capsys.readouterr().out.split("\n")
+    folder = tmp_path / "tensorquill-out"
+    folder.mkdir()
+    for rank in (0, 1):
+        (folder / f"guide.rank{rank}.jsonl").write_text("".join(
+            json.dumps({**json.loads(row), "rank": rank}) + "\n" for row in planted_records(str(folder)).splitlines()))
+    every = command(tmp_path, str(folder), "--rank", "all", "-o", str(tmp_path / "all.json"))
+    for lines, typed in ((watched, records), (every, folder)):
+        assert not any("<redacted:private_path>" in line for line in lines), lines
+        assert any(line.startswith(f"NaN or Inf at step 7 in {typed}") or
+                   line.startswith(f"  - NaN or Inf at step 7 in {typed}") for line in lines), lines
 
 
 def test_a_document_nested_a_thousand_levels_or_holding_itself_does_not_raise():

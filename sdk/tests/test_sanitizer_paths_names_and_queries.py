@@ -389,6 +389,21 @@ def test_a_makers_signature_key_with_a_value_is_replaced_at_any_boundary(text):
     assert counts == {"redacted_credential": 1}
 
 
+@pytest.mark.parametrize("folder, shown", [
+    ("/data/q-signature=v2", ("<redacted:credential>", ["credential"])),
+    ("/data/x-amz-signature=1/train", ("<redacted:credential>", ["credential"])),
+    ("/data/freq-signature=0.5", ("/data/freq-signature=0.5", None)),
+    ("/data/x-amz-signature/train", ("/data/x-amz-signature/train", None)),
+])
+def test_an_opted_in_folder_whose_path_holds_a_makers_signature_with_a_value_is_replaced(folder, shown):
+    """The folder a script asks to record for a save or a load is read by the same credential check: a local path
+    that holds one of the makers' signature keys with `=` and a value is replaced, a name glued to such a key and the
+    key with no value are kept."""
+    from tensorquill.data import folder_text
+
+    assert folder_text(folder) == shown
+
+
 @pytest.mark.parametrize("text", [
     "sig=0.5 lr=0.1",
     "k?a=1& sig=abc",

@@ -214,6 +214,26 @@ def test_a_page_with_more_to_follow_holds_as_many_incidents_as_the_line_can(tmp_
     assert f"incidents: {pages[0]['returned']} of 200 items shown" in answer["truncated"]
 
 
+def test_a_page_cut_to_one_incident_keeps_its_pagination_whole_and_cuts_another_part_of_the_answer(tmp_path):
+    """`pagination` is never cut. A margin of 45,700 bytes leaves room for one incident and less: the fitter cuts the
+    rank summaries' entries and keeps the block whole, so the walk goes on from its `next_call`. Measured on Dec 26,
+    2026 with the file's path of 250 characters: from a margin of 45,525 to 45,850 bytes the page holds one incident
+    and the block is whole, and with the block not held its `next_offset`, `next_cursor` and `next_call` are cut."""
+    margin = 45_700
+    source = mcp_server.Source(storm(of_fixed_length(tmp_path)))
+    reply, first = ask(source, "list_incidents", {"limit": 200}, margin=margin)
+    assert first is not None and wire(reply, margin) <= CAP
+    block = first["pagination"]
+    assert PAGINATION <= set(block) <= PAGINATION | {"snapshot_changed_since_cursor", "previous_total"}, first["truncated"]
+    assert block["returned"] == len(first["incidents"]) == 1 and block["has_more"] and block["next_offset"] == 1
+    assert block["next_call"] == {"tool": "list_incidents", "arguments": {"cursor": block["next_cursor"], "limit": 200}}
+    assert any(note.startswith("ranks: ") for note in first["truncated"]), first["truncated"]
+    assert not any(note.startswith("pagination") for note in first["truncated"]), first["truncated"]
+    _, second = ask(source, "list_incidents", block["next_call"]["arguments"], request_id=2, margin=margin)
+    assert second["pagination"]["offset"] == 1
+    assert [i["id"] for i in first["incidents"] + second["incidents"]] == BY_PRIORITY[:1 + len(second["incidents"])]
+
+
 def test_the_default_order_is_kept_when_it_is_asked_for_and_when_the_page_fits(tmp_path):
     """The evidence's own order: for a page that fits with no order given, and for a whole walk when `default` is
     asked for, also where a page does not fit."""
