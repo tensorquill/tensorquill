@@ -719,8 +719,14 @@
    "make_fixture.py ranks = (0,) if case == \"no_rank1\" else (0, 1)",
    "known_update_fixture.py LAST_STEP = 12482",
    "../server/src/watchdog/run_state.rs \"detail\": format!(\"{count} observation{} listed, not counted as failures: {}\",",
-   "../server/src/watchdog/run_state.rs \"detail\": format!(\"{count} incident{} listed: {}\", if count == 1 { \"\" } else { \"s\" }, kinds.join(\", \")),",
+   "../server/src/watchdog/run_state.rs \"detail\": format!(\"{count} observation{} listed, not counted as failures: {}\",\nif count == 1 { \"\" } else { \"s\" }, kinds.join(\", \")),",
    "../server/ui/js/logic/kinds.js rank_silent: \"Rank silent\","
+  ],
+  "run_state_words": [
+   "src/tensorquill/evidence_status.py reasons.append(_reason(\"healthy\", \"observations\", f\"{len(observed)} observation{'s' if len(observed) != 1 else ''}\"",
+   "src/tensorquill/evidence_status.py f\" listed, not counted as failures: {', '.join(kinds)}\", kinds=kinds))",
+   "src/tensorquill/evidence_all_ranks.py incidents = [group[\"incident\"] for group in groups] + run_incidents",
+   "src/tensorquill/evidence_all_ranks.py incidents = [group[\"incident\"] for group in evidence.get(\"incident_groups\", ())]"
   ],
   "not_given": [
    "../server/ui/js/views/run.js function incidentRow(incident, key, run, known, ranks) {",
@@ -1177,6 +1183,10 @@
   "row": "Rank silent at step {step}: rank {rank} never connected.",
   "observations": "{count} observation{s} listed, not counted as failures: {kinds}."
  },
+ "run_state_words": {
+  "observations": "{count} observation{s} listed, not counted as failures: {kinds}",
+  "counted_by": "the run state of the evidence command, the report and MCP's status counts one observation for each kind and step, the ranks that show the same kind at the same step being one group"
+ },
  "not_given": {
   "the_page_s_incident_row": "the run page's incident row gives the class mark and the incident's sentence, no timing and no next check",
   "a_liveness_row": "a rank_silent row links to the ranks view and has no incident page of its own",
@@ -1231,7 +1241,7 @@
   "second_attempt_saw_it_through_its_load": true
  },
  "status_restart_rows": {
-  "what_it_counts": "superseded_rows is the watchdog's count of rows kept of an attempt that did not own the rank when the server took them (not the report's rows rolled back): 0 where each session's rows were streamed while it ran, the first session ending before the second started; the first session's 13 training rows (12470 through 12482) of each rank where its rows reach the server with or after the second session's, so that the second already owns the rank: a folder read after both sessions ended, whose one batch places the file's sessions in file order before any row is taken, and the second pass of the two, which brings the first session's rows after the second's; the count starts at 0 (progress.rs:321), grows as above (watchdog.rs:1121), and is carried from an earlier status's restart row into a server that starts on it (progress.rs:1102), which is how the two-pass case's later servers keep 13",
+  "what_it_counts": "superseded_rows is the watchdog's count of rows kept of an attempt that did not own the rank when the server took them (not the report's rows rolled back): 0 where each session's rows were streamed while it ran, the first session ending before the second started; the first session's 13 training rows (12470 through 12482) of each rank where its rows reach the server with or after the second session's, so that the second already owns the rank: a folder read after both sessions ended, whose one batch places the file's sessions in file order before any row is taken, and the second pass of the two, which brings the first session's rows after the second's; the count starts at 0 (progress.rs), grows as above (watchdog.rs), and is carried from an earlier status's restart row into a server that starts on it (progress.rs), which is how the two-pass case's later servers keep 13",
   "superseded_rows": {
    "sender": 0,
    "folder": 13,
@@ -1249,14 +1259,15 @@
    "pauses": {}
   },
   "why_fixed": {
-   "attempt_without_steps": "true from when an attempt takes over a rank that held an earlier one, or reopens a rank whose stream had finished, until that attempt stores a step: set then (progress.rs:409) or carried from an earlier status's restart row (progress.rs:1099); cleared by the owner's batch that moves its step (watchdog.rs:1457) and when a stored end or later step is restored (progress.rs:977, watchdog.rs:1092). Here the status is read once each rank's newest attempt's rows are stored, and an earlier status here carries false",
-   "dropped_rows": "written by the default (empty), counted when rows of a batch are dropped for a null key (watchdog.rs:1132) and carried from an earlier status's restart row (progress.rs:1103); no row of the plant has a null key, and an earlier status here carries none",
-   "refused_batches": "written by the default (empty), counted when a batch is refused (watchdog.rs:1186) and carried from an earlier status's restart row (progress.rs:1104); no batch of the plant is refused, and an earlier status here carries none",
-   "heartbeat_interval_seconds": "written by the default (0), by a beat (progress.rs:775) and carried from an earlier status's restart row (progress.rs:1064); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries 0",
-   "work": "written by the default (none), cleared at a new owner (progress.rs:417), set by a beat (progress.rs:772) and carried from an earlier status's restart row (progress.rs:1065); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries none",
-   "stepped": "set true in four ways, none of which happens here: by a beat whose work count rises (progress.rs:766), and no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler; for a rank a starting server takes up from the store because no status of its run names it (progress.rs:932), and for a rank whose store holds a later step of its attempt than the status it was restored from (watchdog.rs:1094), and each server here starts on an empty store or on the status the folder pass before it wrote after its last flush, which names both ranks at the steps stored; and carried from an earlier status's restart row (progress.rs:1013), which here reads false. It is set false by the default and at a new owner (progress.rs:415)",
-   "step_seconds": "written by the default (empty), cleared at a new owner (progress.rs:416), added to when a beat's work count rises (progress.rs:761) and carried from an earlier status's restart row (progress.rs:1068); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries none",
-   "pauses": "written by the default (empty), added to from a beat's phase (progress.rs:779) and carried from an earlier status's restart row (progress.rs:1034); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries none"
+   "attempt_without_steps": "true from when an attempt takes over a rank that held an earlier one, or reopens a rank whose stream had finished, until that attempt stores a step: set then (progress.rs) or carried from an earlier status's restart row (progress.rs); cleared by the owner's batch that moves its step (watchdog.rs) and when a stored end or later step is restored (progress.rs, watchdog.rs). Here the status is read once each rank's newest attempt's rows are stored, and an earlier status here carries false",
+   "dropped_rows": "written by the default (empty), counted when rows of a batch are dropped: for a null key, for a schema version the server does not read, and as a scalar record (record_version 2) with no seq (watchdog.rs), and carried from an earlier status's restart row (progress.rs); no row of the plant has a null key or a schema version the server does not read, and the plant writes no scalar record without its seq; an earlier status here carries none",
+   "refused_batches": "written by the default (empty), counted when a batch is refused (watchdog.rs) and carried from an earlier status's restart row (progress.rs); no batch of the plant is refused, and an earlier status here carries none",
+   "heartbeat_interval_seconds": "written by the default (0), by a beat (progress.rs) and carried from an earlier status's restart row (progress.rs); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries 0",
+   "work": "written by the default (none), cleared at a new owner (progress.rs), set by a beat (progress.rs) and carried from an earlier status's restart row (progress.rs); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries none",
+   "stepped": "set true in four ways, none of which happens here: by a beat whose work count rises (progress.rs), and no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler; for a rank a starting server takes up from the store because no status of its run names it (progress.rs), and for a rank whose store holds a later step of its attempt than the status it was restored from (watchdog.rs), and each server here starts on an empty store or on the status the folder pass before it wrote after its last flush, which names both ranks at the steps stored; and carried from an earlier status's restart row (progress.rs), which here reads false. It is set false by the default and at a new owner (progress.rs)",
+   "step_seconds": "written by the default (empty), cleared at a new owner (progress.rs), added to when a beat's work count rises (progress.rs) and carried from an earlier status's restart row (progress.rs); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries none",
+   "pauses": "written by the default (empty), added to from a beat's phase (progress.rs) and carried from an earlier status's restart row (progress.rs); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries none",
+   "liveness_not_checked": "on a folder route alone: the folder reader gives a reason for a rank whose liveness it cannot judge, here that no beat file stands beside the records file (folder/follow.rs), the rank's restart row carries it (progress.rs), and the plant writes no beat file; a rank whose rows were streamed is given none, so its row has no such key"
   },
   "on_a_folder_route": {
    "liveness_not_checked": "no beat file beside the records file"

@@ -19860,7 +19860,9 @@
       "tests/test_docs_guide_blocks.py::test_the_guide_says_the_support_verification_records[Hugging Face Trainer]",
       "tests/test_docs_guide_blocks.py::test_the_guide_says_the_support_verification_records[PyTorch Lightning]",
       "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/README.md]",
-      "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/RUN_ON_YOUR_JOB.md]"
+      "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/RUN_ON_YOUR_JOB.md]",
+      "tests/test_known_update_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
+      "tests/test_known_update_six_surfaces.py::test_every_value_a_restart_row_fixes_has_its_reason_and_no_reason_names_a_line_by_its_number"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -20725,7 +20727,6 @@
       "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[rank]",
       "tests/test_mcp_incident_followup.py::test_the_calls_reach_their_rows_on_a_store_the_real_server_wrote",
       "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_none_current_and_each_group_is_named",
-      "tests/test_known_update_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
       "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[clean]",
       "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[no_layer]",
       "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[no_rank1]",
@@ -20922,7 +20923,12 @@
       "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost in the server's incidents]",
       "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost]",
       "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]",
-      "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look"
+      "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look",
+      "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[clean]",
+      "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[no_layer]",
+      "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[no_refs]",
+      "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[order]",
+      "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[rollback]"
     ]
   },
   "exceptions": [
@@ -23122,7 +23128,6 @@
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
         "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]",
         "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_none_current_and_each_group_is_named",
-        "tests/test_known_update_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
         "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[clean]",
         "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[no_layer]",
         "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[no_rank1]",
@@ -23336,7 +23341,12 @@
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost in the server's incidents]",
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost]",
         "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]",
-        "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look"
+        "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[clean]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[no_layer]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[no_refs]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[order]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[rollback]"
       ]
     },
     {
@@ -25401,7 +25411,6 @@
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
         "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]",
         "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_none_current_and_each_group_is_named",
-        "tests/test_known_update_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
         "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[clean]",
         "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[no_layer]",
         "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[no_rank1]",
@@ -25615,7 +25624,12 @@
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost in the server's incidents]",
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost]",
         "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]",
-        "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look"
+        "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[clean]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[no_layer]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[no_refs]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[order]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[rollback]"
       ]
     },
     {
@@ -27108,7 +27122,6 @@
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
         "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]",
         "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_none_current_and_each_group_is_named",
-        "tests/test_known_update_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
         "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[clean]",
         "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[no_layer]",
         "tests/test_known_update_six_surfaces.py::test_only_the_withheld_rank_degrades_required_coverage[no_rank1]",
@@ -27322,7 +27335,12 @@
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost in the server's incidents]",
         "tests/test_status_field_not_read.py::test_the_texts_a_sender_gave_reach_no_reader_as_given[by a real server-rank 1 lost]",
         "tests/test_ui_browser.py::test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_it[chromium]",
-        "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look"
+        "tests/test_judge_cross_and_bad_parts.py::test_a_rank_whose_evidence_is_never_built_has_the_object_sent_once_and_not_again_at_each_look",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[clean]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[no_layer]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[no_refs]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[order]",
+        "tests/test_known_update_six_surfaces.py::test_the_run_state_lists_the_observations_in_its_own_words[rollback]"
       ]
     },
     {

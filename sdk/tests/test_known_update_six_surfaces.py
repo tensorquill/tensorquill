@@ -67,7 +67,8 @@ SERVER_MARKS = (pytest.mark.skipif(not HAS_BINARY, reason="tensorquill-server is
 
 
 def served(test):
-    """The marks of every test here but the Lightning twin's, which reads files alone and needs no server program."""
+    """The marks of every test here but the Lightning twin's and those of the expected file alone, which read files and
+    need no server program."""
     for mark in SERVER_MARKS:
         test = mark(test)
     return test
@@ -596,18 +597,19 @@ def _want_facts_of(case: str) -> dict:
     return incident
 
 
-@served
 def test_every_expected_fact_names_the_line_that_plants_it():
     """Each fact of expected.json is under a key of `plants`, and each citation `<file> <text>` of `plants` names one
     line by its text: the text stands on exactly one line of that file. Where a whole line stands on more than one line
     of its file, the citation quotes that line, a newline and the whole next line, and the pair stands on two
     consecutive lines at exactly one place. A line added or taken out elsewhere in the file fails nothing; a line put
-    between the two lines of a pair fails, as does a cited text changed or no longer unique."""
+    between the two lines of a pair fails, as does a cited text changed or no longer unique. A cited text has at least
+    10 characters, so that it names its line unmistakably. It reads files alone and runs without the server program."""
     plants = EXPECTED["plants"]
     for key, cites in plants.items():
         assert cites, key
         for cite in cites:
             name, text = cite.split(" ", 1)
+            assert len(text) >= 10, f"{key}: {cite!r}: a cited text of {len(text)} characters, fewer than 10"
             path = FIX / name if (FIX / name).exists() else SDK / name
             lines, pieces = path.read_text(encoding="utf-8").splitlines(), text.split("\n")
             places = sum(all(piece in lines[at + i] for i, piece in enumerate(pieces))
@@ -627,6 +629,17 @@ def test_every_expected_fact_names_the_line_that_plants_it():
 
     facts = {key: value for key, value in EXPECTED.items() if key not in ("about", "plants")}
     assert [p for p in leaves(facts, "") if not any(p == k or p.startswith(k + ".") for k in plants)] == []
+
+
+def test_every_value_a_restart_row_fixes_has_its_reason_and_no_reason_names_a_line_by_its_number():
+    """Each value of the status's restart rows that the plant fixes, the one a folder route adds among them, has its
+    reason under `why_fixed`; and no words of expected.json outside `plants` name a source line by its number, which
+    would go stale with no test failing: the lines are cited by their text under `plants`. It reads the expected file
+    alone and runs without the server program."""
+    want = EXPECTED["status_restart_rows"]
+    assert sorted(want["why_fixed"]) == sorted({**want["fixed_by_the_plant"], **want["on_a_folder_route"]})
+    words = json.dumps({key: value for key, value in EXPECTED.items() if key != "plants"})
+    assert re.findall(r"[\w/]+\.(?:rs|py|js):\d+", words) == []
 
 
 # Every case on every surface: the incidents, each with its rank, attempt and step, and nothing else.
@@ -1085,6 +1098,21 @@ def test_only_the_withheld_rank_degrades_required_coverage(cases, case):
         assert unknown == ([want["ranks_missing"]] if want["degraded_required"] else [])
         if not want["degraded_required"] and not want["incidents"]:
             assert state == {"reasons": [], "state": "healthy"}
+
+
+@pytest.mark.parametrize("case", [case for case in CASES if not _run_wide(case)])
+@served
+def test_the_run_state_lists_the_observations_in_its_own_words(cases, case):
+    """The run state of the evidence command, the report and MCP's status: the planted observations in the
+    product's sentence, one for each kind and step (the ranks that show a kind at a step are one group there), and
+    no such sentence where nothing was observed."""
+    got = cases[case]
+    groups = list(dict.fromkeys((i["kind"], i["step"]) for i in EXPECTED["cases"][case]["incidents"]
+                                if i["class"] == "observation"))
+    want = [EXPECTED["run_state_words"]["observations"].format(
+        count=len(groups), s="" if len(groups) == 1 else "s", kinds=", ".join(dict.fromkeys(k for k, _ in groups)))]
+    for state in (got["report"]["progress"]["run_state"], got["cli"]["run_state"], got["mcp"]["status"]["run_state"]):
+        assert [r["detail"] for r in state["reasons"] if r["code"] == "observations"] == (want if groups else []), state
 
 
 WORLD = f"world size {EXPECTED['world_size']}"

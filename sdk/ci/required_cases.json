@@ -5851,7 +5851,9 @@
     "tests/test_docs_guide_blocks.py::test_the_guide_says_the_support_verification_records[Hugging Face Trainer]",
     "tests/test_docs_guide_blocks.py::test_the_guide_says_the_support_verification_records[PyTorch Lightning]",
     "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/README.md]",
-    "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/RUN_ON_YOUR_JOB.md]"
+    "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/RUN_ON_YOUR_JOB.md]",
+    "tests/test_known_update_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
+    "tests/test_known_update_six_surfaces.py::test_every_value_a_restart_row_fixes_has_its_reason_and_no_reason_names_a_line_by_its_number"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

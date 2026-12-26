@@ -37,7 +37,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from urllib.request import urlopen
 
 import pytest
@@ -266,7 +266,8 @@ def _page(browser, address: str, words: str, incident: bool = False) -> dict:
     try:
         page.goto(f"http://{address}/#/runs/{quote(RUN, safe='')}")
         _shows(page, words)
-        got = {"run": _look(page), "rows": page.locator("a.incident-row").count()}
+        got = {"run": _look(page), "rows": page.locator("a.incident-row").count(),
+               "row_hrefs": page.eval_on_selector_all("a.incident-row", "els => els.map(e => e.getAttribute('href'))")}
         page.wait_for_selector("ul.setup-lines li")
         got["setup"] = page.eval_on_selector_all("ul.setup-lines li", "els => els.map(e => e.textContent)")
         got["hrefs"] = page.eval_on_selector_all("a", "els => els.map(e => e.getAttribute('href') || '')")
@@ -562,6 +563,18 @@ def _ranks_of(text) -> list[int]:
     return out
 
 
+def _page_rows(got: dict, hrefs: list) -> list:
+    """The page's incident rows as [kind, rank, attempt, step], each read from its address
+    (`#/runs/<run>/incidents/rank<R>:<kind>:<step>~attempt=<attempt>`, the step followed by `:` and the names of the
+    layers or modules the incident gives, where it gives any)."""
+    found = []
+    for href in hrefs:
+        line = re.fullmatch(r"#/runs/([^/]+)/incidents/rank(\d+):(\w+):(\d+)(?::.*)?~attempt=(\d+)", unquote(href))
+        assert line and line[1] == RUN, href
+        found.append([line[3], int(line[2]), _ordinal(got, int(line[2]), int(line[5])), int(line[4])])
+    return sorted(found)
+
+
 def _found(got: dict, surface: str) -> list:
     if surface == "cli":
         found = []
@@ -618,6 +631,7 @@ def test_the_planted_findings_on_every_surface(runs, case, surface):
         assert got["mcp"]["pages"][-1]["pagination"]["next_call"] is None
     else:
         assert got["page"]["rows"] == len(EXPECTED["findings"][planted])
+        assert _page_rows(got, got["page"]["row_hrefs"]) == _want(planted)
 
 
 @served
@@ -1182,15 +1196,21 @@ def test_another_rollback_s_stored_report_lays_out_three_attempts_and_names_what
 def test_another_rollback_s_findings_on_every_surface(again, surface):
     """Attempt 3's non_finite at 12480 on rank 0 (attempt 2's at that step was rolled back with it). Attempt 3 draws
     attempt 2's batches, the run's history it resumes against, so its resume matches; attempt 2's resume at 12476,
-    against attempt 1's history, stays a finding of attempt 2 on both ranks."""
+    against attempt 1's history, stays a finding of attempt 2 on both ranks. MCP's list names the attempt of the
+    non_finite incident's batch, and each row of the page its attempt in its address: each is read."""
     if surface in ("cli", "report"):
         assert _found(again, surface) == _want("again", grouped=True)
     elif surface == "http":
         assert _found(again, surface) == _want("again")
     elif surface == "mcp":
         assert _found(again, surface) == sorted([k, r, s] for k, r, _, s in EXPECTED["findings"]["again"])
+        batches = [[i["kind"], rank, _ordinal(again, rank, i["batch"]["attempt"]), i["step"]]
+                   for page in again["mcp"]["pages"] for i in page["incidents"] if i["kind"] == "non_finite"
+                   for rank in _ranks_of(i["on_ranks"])]
+        assert batches == [want for want in _want("again") if want[0] == "non_finite"]
     else:
         assert len(again["rows"]) == len(EXPECTED["findings"]["again"])
+        assert _page_rows(again, [href for href, _ in again["rows"]]) == _want("again")
 
 
 def _started(attempt: int) -> str:
@@ -1211,8 +1231,9 @@ def test_a_page_address_taken_for_the_second_attempt_never_opens_the_third_s(aga
 @served
 def test_an_mcp_continuation_taken_for_the_second_attempt_answers_for_it(again):
     """The MCP continuation of attempt 2's incident list, taken while attempt 2 was the run's and called once attempt
-    3 replaced it: it answers for attempt 2, refuses, or says the list changed; it never gives attempt 3's incident
-    as the next of attempt 2's."""
+    3 replaced it: it refuses, says the list changed, or answers for attempt 2. Only an answer that says the list
+    changed may give an incident of another attempt: one that does not say so gives no incident whose batch names an
+    attempt other than 2."""
     second, answer = again["attempts"][(0, 2)], again["calls"][0]
     assert "error" in answer or answer["pagination"].get("snapshot_changed_since_cursor") is True or all(
         incident.get("batch", {}).get("attempt") in (None, second) for incident in answer["incidents"]), answer
