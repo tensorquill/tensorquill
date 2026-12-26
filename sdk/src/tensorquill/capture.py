@@ -971,6 +971,7 @@ class Session:
         )
         self._update_table = plan.update_table if plan.update_table is not None else _updates.EMPTY
         self._names = _names_given if table is None else table.made()
+        self._checkpoint_names = _names.RecordedNames()
         said = self._names.news() if _names_given is None else None
         if said:
             _warn(said, stacklevel=2)
@@ -4736,7 +4737,7 @@ class Session:
     def _recorded_name(self, name: str, stacklevel: int) -> str:
         """`name` as the run records it (`capture_names`), said once in the session when a name was changed."""
         recorded = self._names.recorded(name)
-        said = self._names.news() if recorded != name else None
+        said = self._names.news(self._checkpoint_names.cleaned) if recorded != name else None
         if said:
             _warn(said, stacklevel=stacklevel)
         return recorded
@@ -6347,8 +6348,9 @@ class Session:
                         except Exception:  # noqa: BLE001
                             pass
                     try:
-                        self._sink.write(self._names.records(self._decode(block)))
-                        said = self._names.news() if self._names.cleaned else None
+                        self._sink.write(self._names.records(self._decode(block), self._checkpoint_names))
+                        cleaned = self._checkpoint_names.cleaned
+                        said = self._names.news(cleaned) if self._names.cleaned or cleaned else None
                         if said:
                             _warn(said)
                         if block.steps:

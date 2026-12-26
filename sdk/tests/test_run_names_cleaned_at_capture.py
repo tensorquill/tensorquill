@@ -290,7 +290,7 @@ def test_the_warning_sentence_counts_its_names():
     assert capture_names.warning(3) == (
         "TensorQuill records 3 names of this run in a cleaned form, because they held a private path or a credential: "
         "the records, the manifest and every reader show only the cleaned names, and two names that clean alike are "
-        "numbered (\" #2\").")
+        "numbered (\" #2\"); a checkpoint's names are numbered among themselves.")
 
 
 URL_C = "https://ckpt-host/w?X-Amz-Signature=inventedSIGNATUREzz04"
@@ -855,3 +855,571 @@ def test_ordinary_names_with_a_logged_loss_term_go_to_the_sink_as_they_were_made
     for record in (r for r in records if "training_loss" in r):
         assert record["training_loss"]["name"] == "train/loss"
         assert record["scalars"] == {"train/loss": 2.0, "eval/score": 1.0}
+
+
+CK_RUN = "ck-run"
+CK = {"other": "/Users/alice/extra", "inner": "/Users/alice/inner", "opt": "/Users/alice/opt-a",
+      "opt_url": "https://h/o?X-Amz-Signature=inventedSIGNATUREzz50", "data": "dataloader /Users/alice/dl",
+      "rng": "rng_/Users/alice/r", "weight": "/Users/alice/extra-weight", "note": "/Users/alice/note"}
+CK_PLAIN = {"other": "k-extra", "inner": "k-inner", "opt": "k-opt-a", "opt_url": "k-opt-b", "data": "dataloader k-dl",
+            "rng": "rng_k-r", "weight": "k-extra-weight", "note": "k-note"}
+CK_SECRETS = ("alice", "zz50", "zz51")
+
+
+class TwoHeads(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.body = nn.Linear(4, 4)
+        self.head = nn.Linear(4, 1)
+
+    def forward(self, x):
+        return self.head(self.body(x))
+
+
+def _ck_state(model, opts, step, names):
+    weights = dict(model.state_dict())
+    weights[names["weight"]] = torch.zeros(2)
+    return {"model": weights, names["opt"]: opts[0].state_dict(), names["opt_url"]: opts[1].state_dict(),
+            "scheduler": {"last_epoch": step, "_step_count": step + 1, "_last_lr": [1e-3]},
+            names["other"]: 1.5, "trainer": {names["inner"]: "x", "step": step + 1}, "global_step": step + 1,
+            names["data"]: {"samples_seen": 8 * (step + 1)}, names["rng"]: {"python": 1}}
+
+
+FIRST_SECRET = {"/Users/alice/first-scalar": 1.0, "https://h/q?X-Amz-Signature=inventedSIGNATUREzz51": 2.0,
+                "/Users/alice/again": 3.0, "/Users/alice/third": 4.0}
+FIRST_PLAIN = {"k-first-scalar": 1.0, "k-q": 2.0, "k-again": 3.0, "k-third": 4.0}
+
+
+def _ck_attempts(folder: Path, names, *, other_first=None, keep_optimizer=True, extra=None):
+    """Two attempts of one run: the first trains 4 steps and saves `names`' state (and a hand-written note naming
+    `names["note"]`); the second loads it before its first step (after logging other private names first, with
+    the scalars `other_first`), trains 3 more and saves again. The records, in order, and the records file."""
+    old = os.environ.get("TENSORQUILL_DIR")
+    os.environ["TENSORQUILL_DIR"] = str(folder)
+    try:
+        saved = None
+        for first, steps in ((0, 4), (4, 3)):
+            torch.manual_seed(0)
+            model = TwoHeads()
+            opts = [torch.optim.Adam(model.body.parameters(), lr=1e-3),
+                    torch.optim.Adam(model.head.parameters(), lr=1e-3)]
+            with warnings.catch_warnings(record=True):
+                warnings.simplefilter("always")
+                session = tensorquill.init(model, run_id=CK_RUN, every=1, heartbeat_seconds=None, stack_seconds=None,
+                                           start_step=first)
+                if first and other_first:
+                    session.log(other_first)
+                if saved is not None:
+                    session.checkpoint(saved, event="load", model_state=saved["model"])
+                    if keep_optimizer:
+                        for o, key in zip(opts, (names["opt"], names["opt_url"])):
+                            o.load_state_dict(saved[key])
+                for step in range(first, first + steps):
+                    for o in opts:
+                        o.zero_grad()
+                    model(torch.ones(2, 4)).sum().backward()
+                    for o in opts:
+                        o.step()
+                    if step == 1 and not first:
+                        session.checkpoint_manifest({"components": {}, "other": [names["note"]],
+                                                     "counters": {names["note"] + "/c": 3}})
+                    if step == first + steps - 1:
+                        saved = _ck_state(model, opts, step, names)
+                        if extra is not None:
+                            saved.update(extra)
+                        session.checkpoint(saved, event="save")
+                session.close()
+    finally:
+        if old is None:
+            os.environ.pop("TENSORQUILL_DIR", None)
+        else:
+            os.environ["TENSORQUILL_DIR"] = old
+    [path] = folder.glob(f"{CK_RUN}.rank*.jsonl")
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line], path
+
+
+def _ck_strings(records, door):
+    """Each string a checkpoint door holds over the run's records."""
+    found = []
+    for record in records:
+        checkpoint = record.get("checkpoint") or {}
+        notes = [checkpoint.get("save"), checkpoint.get("load"), *(checkpoint.get("more_saves") or [])]
+        for note in (n for n in notes if isinstance(n, dict)):
+            components = note.get("components") or {}
+            if door == "other":
+                found += note.get("other", [])
+            elif door in ("optimizer keys", "data keys", "rng keys"):
+                found += (components.get(door.split()[0]) or {}).get("keys", [])
+            elif door == "optimizers key":
+                found += [o.get("key") for o in note.get("optimizers", [])]
+            elif door == "note counters":
+                found += [key for key in (note.get("counters") or {}) if key != "global_step"]
+            elif door == "unexpected tensor names":
+                found += ((note.get("tensors") or {}).get("unexpected") or {}).get("names", [])
+    return found
+
+
+@pytest.fixture(scope="module")
+def ck_secret(tmp_path_factory):
+    return _ck_attempts(tmp_path_factory.mktemp("ck-secret"), CK)
+
+
+CK_DOORS = {"other": ("other", "inner", "note"), "optimizer keys": ("opt", "opt_url"),
+            "optimizers key": ("opt", "opt_url"), "data keys": ("data",), "rng keys": ("rng",),
+            "unexpected tensor names": ("weight",), "note counters": ("note",)}
+
+
+@pytest.mark.parametrize("door", list(CK_DOORS))
+def test_a_string_a_checkpoint_gives_is_recorded_cleaned_at_each_door(ck_secret, door):
+    """Each string of a save's or a load's record that the script or the file gives (a top-level key the manifest
+    does not recognise, a nested one, the key of each component, of each optimizer, a tensor of the checkpoint the
+    model lacks, a hand-written note's) is recorded cleaned: no secret part, every string left as it is by the
+    cleaning, and as many strings as were given."""
+    from tensorquill.capture_names import settled
+
+    records, _ = ck_secret
+    strings = _ck_strings(records, door)
+    assert strings, door
+    text = json.dumps(strings)
+    assert not any(secret in text for secret in CK_SECRETS), strings
+    assert all(settled(s) == s for s in strings)
+    given = {CK[name] for name in CK_DOORS[door]} | {f"trainer.{CK['inner']}", CK["note"] + "/c"}
+    assert {s for s in strings if s not in given} and not {s for s in strings if s in given}
+
+
+def test_no_secret_part_of_a_checkpoint_in_the_records_file_or_the_evidence(ck_secret, tmp_path):
+    records, path = ck_secret
+    text = path.read_text(encoding="utf-8")
+    assert not any(secret in text for secret in CK_SECRETS)
+    out = tmp_path / "evidence.json"
+    _cli(tmp_path, str(path), "-o", str(out))
+    assert not any(secret in out.read_text(encoding="utf-8") for secret in CK_SECRETS)
+
+
+def _verdict(records_path: Path, folder: Path, given) -> str:
+    """The evidence command's JSON for a records file, with the names masked, the times and the scalars an incident
+    shows beside it (keyed by their names, so ordered by them) left out."""
+    import re
+
+    out = folder.parent / f"{folder.name}-verdict.json"
+    _cli(folder.parent, str(records_path.parent), "--rank", "all", "-o", str(out))
+    evidence = json.loads(out.read_text(encoding="utf-8"))
+    for key in ("written_at_ms", "records_folder", "read_from", "run", "view_version"):
+        evidence.pop(key, None)
+
+    def without_scalars(value):
+        if isinstance(value, dict):
+            return {k: without_scalars(v) for k, v in value.items() if k != "scalars"}
+        return [without_scalars(v) for v in value] if isinstance(value, list) else value
+
+    text = json.dumps(without_scalars(evidence), sort_keys=True)
+    for name in sorted(given, key=len, reverse=True):
+        text = text.replace(json.dumps(name)[1:-1], "NAME")
+    text = re.sub(r"<redacted:[a-z_]+>( #\d+)?", "NAME", text)
+    return re.sub(r"\b1\d{12}\b|-?\d+\.\d{4,}(e-?\d+)?", "T", text)
+
+
+@pytest.mark.parametrize("keep_optimizer", [True, False], ids=["loaded", "optimizer not loaded"])
+def test_a_checkpoint_saved_in_one_session_and_loaded_in_the_next_is_judged_as_with_ordinary_names(tmp_path,
+                                                                                              keep_optimizer):
+    """The same state saved in one session and loaded in the next, with keys named by private paths and a signed URL,
+    the first session recording a hand-written note's private names before its save, so that the load's keys are
+    recorded under other numbers than the save's, and the second logging other private names first, is judged
+    exactly as the same run with ordinary keys: the evidence, names masked, is equal. The judge reads no checkpoint
+    key's text across sessions."""
+    secret, secret_path = _ck_attempts(tmp_path / "secret", CK, other_first=FIRST_SECRET,
+                                       keep_optimizer=keep_optimizer)
+    plain, plain_path = _ck_attempts(tmp_path / "plain", CK_PLAIN, other_first=FIRST_PLAIN,
+                                     keep_optimizer=keep_optimizer)
+    masked_secret = _verdict(secret_path, tmp_path / "secret",
+                             [*CK.values(), f"trainer.{CK['inner']}", *FIRST_SECRET, "https://h/q"])
+    masked_plain = _verdict(plain_path, tmp_path / "plain",
+                            [*CK_PLAIN.values(), f"trainer.{CK_PLAIN['inner']}", *FIRST_PLAIN])
+    numbered = {event: note["other"] for record in secret for event, note in (record.get("checkpoint") or {}).items()
+                if event in ("save", "load") and isinstance(note, dict) and record["step"] in (3, 4)
+                and len(note.get("other", [])) > 1}
+    assert numbered["save"] != numbered["load"], numbered
+    assert masked_secret.count("resume_incomplete") == masked_plain.count("resume_incomplete")
+    assert masked_secret == masked_plain
+
+
+def test_two_private_keys_of_one_checkpoint_stay_two(tmp_path):
+    """Two top-level keys that clean alike stay two in the record: two recorded names, each left as it is."""
+    records, _ = _ck_attempts(tmp_path, CK, extra={"/Users/alice/a": 1.0, "/Users/alice/b": 2.0})
+    for record in records:
+        save = (record.get("checkpoint") or {}).get("save")
+        if isinstance(save, dict) and len(save.get("other", [])) >= 4:
+            assert len(set(save["other"])) == len(save["other"]), save["other"]
+            assert not any("alice" in name for name in save["other"])
+            return
+    raise AssertionError("no save with the extra keys")
+
+
+def test_odd_checkpoint_keys_behave_as_before_and_reach_no_record_raw(tmp_path):
+    """A key that is not a string, an empty key, a key of 100,000 characters holding a private path and 10,000
+    keys: training goes on, every step is recorded, `other` keeps its cap of 20, and no secret part is recorded."""
+    many = {f"/Users/alice/k{i}": i for i in range(10_000)}
+    extra = {5: 1.0, "": 2.0, "/Users/alice/" + "x" * 100_000: 3.0, **many}
+    records, path = _ck_attempts(tmp_path, CK, extra=extra)
+    steps = sorted(r["step"] for r in records if r.get("seq") is None and "layers" in r)
+    assert steps == list(range(7))
+    saves = [(r.get("checkpoint") or {}).get("save") for r in records]
+    assert all(len(s.get("other", [])) <= 20 for s in saves if isinstance(s, dict))
+    assert "alice" not in path.read_text(encoding="utf-8")
+
+
+def test_an_ordinary_checkpoint_is_recorded_as_given(tmp_path):
+    """With ordinary keys a save's and a load's strings are recorded byte for byte as given."""
+    records, _ = _ck_attempts(tmp_path, CK_PLAIN)
+    assert set(_ck_strings(records, "other")) == {"k-extra", "trainer.k-inner", "trainer.step", "k-note"}
+    assert set(_ck_strings(records, "optimizers key")) == {"k-opt-a", "k-opt-b"}
+    assert _ck_strings(records, "unexpected tensor names") == ["k-extra-weight"]
+
+
+def test_the_store_and_the_answers_hold_no_secret_part_of_a_checkpoint(ck_secret, tmp_path):
+    """Served by the server program: the store's incidents.json and every Parquet row (the checkpoint column too),
+    and the run's incidents, its rank report and its rows as the page reads them hold no secret part of a
+    checkpoint, a tensor the model lacks included."""
+    pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+    from _judge_harness import HAS_BINARY, Served, judged
+
+    if not HAS_BINARY:
+        pytest.skip("tensorquill-server is not built")
+    _, path = ck_secret
+    served = Served(tmp_path, path.parent, tmp_path / "store")
+    try:
+        served.wait_for(lambda: judged(served.store, CK_RUN, {0: 6}), "the rank judged through its last step")
+        found = {"store incidents.json": (served.store / "runs" / CK_RUN / "rank=0" / "incidents.json").read_text()}
+        found["store rows"] = json.dumps([pq.read_table(p).to_pylist() for p in served.store.rglob("*.parquet")],
+                                         default=str)
+        for answer in (f"/v1/runs/{CK_RUN}/incidents", f"/v1/runs/{CK_RUN}/ranks/0/report",
+                       f"/v1/runs/{CK_RUN}/ranks/0/rows?page_size=100"):
+            code, body = served.get(answer)
+            assert code == 200, (answer, body)
+            found[answer] = json.dumps(body)
+    finally:
+        assert served.stop() == 0, served.said()
+    assert {where: [s for s in CK_SECRETS if s in text] for where, text in found.items()} == {w: [] for w in found}
+    assert "checkpoint_json" in found["store rows"] and "<redacted:private_path>" in found["store rows"]
+
+
+SERIES_RUN = "series-run"
+METRIC, METRIC_KEY = "/Users/alice/metric", "/Users/alice/ckpt-key"
+SERIES_ORDERS = {"saved after the first log, loaded before it": (False, True),
+                 "saved before the first log, loaded before it": (True, True),
+                 "saved after the first log, loaded after it": (False, False),
+                 "saved before the first log, loaded after it": (True, False)}
+
+
+def _series_attempts(folder: Path, save_first: bool, load_first: bool) -> tuple[list[dict], Path]:
+    """Two sessions of one run, of 4 steps each, that log a scalar named by a private path after each optimizer step
+    (so it rides the next step's record, and the last one of a session none) and save, then load, a state with a key
+    named by a private path: the save at the first session's first step before the first log, or at its last step
+    after it; the load before the second session's first step, or at its second step after its first log. The
+    records and the records file."""
+    old = os.environ.get("TENSORQUILL_DIR")
+    os.environ["TENSORQUILL_DIR"] = str(folder)
+    try:
+        saved = None
+        for first in (0, 4):
+            torch.manual_seed(0)
+            model = nn.Linear(4, 1)
+            opt = torch.optim.SGD(model.parameters(), lr=1e-3)
+            with warnings.catch_warnings(record=True):
+                warnings.simplefilter("always")
+                session = tensorquill.init(model, run_id=SERIES_RUN, every=1, heartbeat_seconds=None,
+                                           stack_seconds=None, start_step=first)
+                if saved is not None and load_first:
+                    session.checkpoint(saved, event="load", model_state=saved["model"])
+                for step in range(first, first + 4):
+                    opt.zero_grad()
+                    model(torch.ones(2, 4)).sum().backward()
+                    opt.step()
+                    if saved is not None and not load_first and step == first + 1:
+                        session.checkpoint(saved, event="load", model_state=saved["model"])
+                    if first == 0 and step == 0 and save_first:
+                        saved = {"model": model.state_dict(), "optimizer": opt.state_dict(), METRIC_KEY: 1,
+                                 "global_step": step + 1}
+                        session.checkpoint(saved, event="save")
+                    session.log({METRIC: 1.0 + step})
+                    if first == 0 and step == 3 and not save_first:
+                        saved = {"model": model.state_dict(), "optimizer": opt.state_dict(), METRIC_KEY: 1,
+                                 "global_step": step + 1}
+                        session.checkpoint(saved, event="save")
+                session.close()
+    finally:
+        if old is None:
+            os.environ.pop("TENSORQUILL_DIR", None)
+        else:
+            os.environ["TENSORQUILL_DIR"] = old
+    [path] = folder.glob(f"{SERIES_RUN}.rank*.jsonl")
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line], path
+
+
+@pytest.mark.parametrize("save_first, load_first", list(SERIES_ORDERS.values()), ids=list(SERIES_ORDERS))
+def test_a_checkpoint_saved_and_loaded_with_a_private_key_leaves_a_logged_scalar_one_series(tmp_path, save_first,
+                                                                                          load_first):
+    """A scalar named by a private path, logged in two sessions of one run that save and load a state with a key
+    named by a private path, has one recorded name on every record, whatever the order of the save, the load and the
+    first log: the checkpoint's strings are numbered in a table of their own. `get_series` answers it as one series
+    of the 6 steps recorded."""
+    from tensorquill import mcp_server
+
+    records, path = _series_attempts(tmp_path, save_first, load_first)
+    logged = [r for r in records if r.get("seq") is None and r.get("scalars")]
+    assert [r["step"] for r in logged] == [1, 2, 3, 5, 6, 7], logged
+    assert all(list(r["scalars"]) == ["<redacted:private_path>"] for r in logged), logged
+    reply = mcp_server.call_tool(mcp_server.Source(path), 1,
+                                 {"name": "get_series", "arguments": {"name": "<redacted:private_path>"}})["result"]
+    assert not reply["isError"], reply
+    series = json.loads(reply["content"][0]["text"])
+    assert series["steps"] == [1, 2, 3, 5, 6, 7], series
+    assert all(r.get("checkpoint") is None or "alice" not in json.dumps(r["checkpoint"]) for r in records)
+
+
+def _one_save(folder: Path, logged_first: int) -> dict:
+    """The save note of a session that logs `logged_first` scalars named by private paths, then saves a state whose
+    keys are named by private paths."""
+    old = os.environ.get("TENSORQUILL_DIR")
+    os.environ["TENSORQUILL_DIR"] = str(folder)
+    try:
+        torch.manual_seed(0)
+        model = TwoHeads()
+        opts = [torch.optim.Adam(model.body.parameters(), lr=1e-3), torch.optim.Adam(model.head.parameters(), lr=1e-3)]
+        with warnings.catch_warnings(record=True):
+            warnings.simplefilter("always")
+            session = tensorquill.init(model, run_id=CK_RUN, every=1, heartbeat_seconds=None, stack_seconds=None)
+            for step in range(3):
+                for o in opts:
+                    o.zero_grad()
+                model(torch.ones(2, 4)).sum().backward()
+                if step == 0:
+                    session.log({f"/Users/alice/logged-{i}": 1.0 for i in range(logged_first)})
+                for o in opts:
+                    o.step()
+                if step == 1:
+                    session.checkpoint(_ck_state(model, opts, step, CK), event="save")
+            session.close()
+    finally:
+        if old is None:
+            os.environ.pop("TENSORQUILL_DIR", None)
+        else:
+            os.environ["TENSORQUILL_DIR"] = old
+    [path] = folder.glob(f"{CK_RUN}.rank*.jsonl")
+    [save] = [r["checkpoint"]["save"] for r in map(json.loads, path.read_text(encoding="utf-8").splitlines())
+              if isinstance((r.get("checkpoint") or {}).get("save"), dict)]
+    return save
+
+
+def test_a_checkpoint_keys_cleaning_is_unchanged_by_the_scalars_logged_before_it(tmp_path):
+    """The strings of a save are recorded the same whether no scalar or five named by private paths were logged
+    before it: a cleaned key's number does not depend on the scalars' names."""
+    alone, after = _one_save(tmp_path / "alone", 0), _one_save(tmp_path / "after", 5)
+    shown = ("other", "components", "optimizers", "tensors", "counters")
+    assert {k: alone.get(k) for k in shown} == {k: after.get(k) for k in shown}
+    assert "<redacted:private_path> #2" in json.dumps(alone)
+    assert "alice" not in json.dumps(alone)
+
+
+def _optimizer_keys(folder: Path, hand_written: bool) -> list[str]:
+    """The `optimizers` keys a save records where an optimizer's key is not a component's key: two optimizers saved
+    as a list under one key (`<key>.0`, `<key>.1`), or a hand-written note naming one optimizer and no component."""
+    old = os.environ.get("TENSORQUILL_DIR")
+    os.environ["TENSORQUILL_DIR"] = str(folder)
+    try:
+        model = nn.Linear(4, 1)
+        opts = [torch.optim.Adam(model.parameters()), torch.optim.SGD(model.parameters(), lr=1e-3, momentum=0.9)]
+        with warnings.catch_warnings(record=True):
+            warnings.simplefilter("always")
+            session = tensorquill.init(model, run_id=CK_RUN, every=1, heartbeat_seconds=None, stack_seconds=None)
+            for step in range(3):
+                for o in opts:
+                    o.zero_grad()
+                model(torch.ones(2, 4)).sum().backward()
+                for o in opts:
+                    o.step()
+                if step == 1 and hand_written:
+                    session.checkpoint_manifest({"components": {}, "optimizers": [{"key": CK["opt"], "step": 2}]})
+                elif step == 1:
+                    session.checkpoint({"model": model.state_dict(), CK["opt"]: [o.state_dict() for o in opts]},
+                                       event="save")
+            session.close()
+    finally:
+        if old is None:
+            os.environ.pop("TENSORQUILL_DIR", None)
+        else:
+            os.environ["TENSORQUILL_DIR"] = old
+    [path] = folder.glob(f"{CK_RUN}.rank*.jsonl")
+    assert "alice" not in path.read_text(encoding="utf-8")
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return _ck_strings(records, "optimizers key")
+
+
+@pytest.mark.parametrize("hand_written", [False, True], ids=["a list of optimizers", "a hand-written note"])
+def test_an_optimizers_key_that_is_no_components_key_is_recorded_cleaned(tmp_path, hand_written):
+    """An optimizer's key that no component's key repeats (`<key>.0` of a list of optimizers, or the key a
+    hand-written note gives) is recorded cleaned, one recorded name for each."""
+    from tensorquill.capture_names import settled
+
+    keys = _optimizer_keys(tmp_path, hand_written)
+    assert len(keys) == (1 if hand_written else 2) and len(set(keys)) == len(keys), keys
+    assert all(isinstance(k, str) and settled(k) == k and "alice" not in k for k in keys), keys
+
+
+NESTED_FOLDERS = {"in a component": {"components": {"model": {"keys": ["model"], "folder": "/Users/alice/nested"}}},
+                  "removed parts in a component": {"components": {"model": {"keys": ["model"],
+                                                                            "folder_removed": ["/Users/alice/gone"]}}},
+                  "in an optimizer entry": {"optimizers": [{"key": "o", "step": 1, "folder": "/Users/alice/opt"}]},
+                  "in another object": {"extra": {"folder": "/Users/alice/extra"}}}
+
+
+def _one_note(where: Path, note: dict, **options) -> tuple[list[dict], str]:
+    """A session of 3 steps that records `note` with `checkpoint_manifest` after its second step (with `options`):
+    the records and the records file's text."""
+    old = os.environ.get("TENSORQUILL_DIR")
+    os.environ["TENSORQUILL_DIR"] = str(where)
+    try:
+        model = nn.Linear(4, 1)
+        opt = torch.optim.SGD(model.parameters(), lr=1e-3)
+        with warnings.catch_warnings(record=True):
+            warnings.simplefilter("always")
+            session = tensorquill.init(model, run_id=CK_RUN, every=1, heartbeat_seconds=None, stack_seconds=None)
+            for step in range(3):
+                opt.zero_grad()
+                model(torch.ones(2, 4)).sum().backward()
+                opt.step()
+                if step == 1:
+                    session.checkpoint_manifest({"counters": {"global_step": 2}, **note}, **options)
+            session.close()
+    finally:
+        if old is None:
+            os.environ.pop("TENSORQUILL_DIR", None)
+        else:
+            os.environ["TENSORQUILL_DIR"] = old
+    [path] = where.glob(f"{CK_RUN}.rank*.jsonl")
+    text = path.read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines() if line], text
+
+
+@pytest.mark.parametrize("note", list(NESTED_FOLDERS.values()), ids=list(NESTED_FOLDERS))
+def test_a_folder_key_a_hand_written_note_nests_is_cleaned_like_any_string(tmp_path, note):
+    """A key named `folder` or `folder_removed` that a hand-written note holds below its top level (in a component,
+    an optimizer's entry or any other object) is a string of the note like any other: its value is recorded cleaned.
+    Only the `folder` the capture writes directly in a save, a load or an entry of `more_saves` is kept as given."""
+    from tensorquill.capture_names import settled
+
+    records, text = _one_note(tmp_path, note)
+    assert "alice" not in text
+    [save] = [r["checkpoint"]["save"] for r in records if isinstance((r.get("checkpoint") or {}).get("save"), dict)]
+    nested = json.dumps(save)
+    assert "<redacted:private_path>" in nested and "folder" in nested
+    assert all(settled(s) == s for s in _ck_strings(records, "other"))
+
+
+@pytest.mark.parametrize("event", ["save", "load"])
+def test_the_folder_the_capture_records_for_a_save_or_a_load_reads_as_before(tmp_path, event):
+    """The `folder` a script asks to record is written by the capture directly in the save or the load and kept as
+    before: a local path as given, a URL without its query, the parts taken out under `folder_removed`."""
+    from tensorquill.data import folder_text
+
+    for name, given in (("local", "/Users/alice/run/ckpt-7"),
+                        ("url", "https://store.example/run/ckpt-7?X-Amz-Signature=inventedSIGNATUREzz52")):
+        records, _ = _one_note(tmp_path / name, {"components": {}}, event=event, folder=given)
+        [note] = [r["checkpoint"][event] for r in records if isinstance((r.get("checkpoint") or {}).get(event), dict)]
+        shown, removed = folder_text(given)
+        assert note["folder"] == shown, note
+        assert note.get("folder_removed") == removed, note
+    assert shown != given and removed
+
+
+def _second_save_and_load(where: Path, given: str) -> list[dict]:
+    """A session of 4 steps that records two saves after its second step, the first with `given` as the folder to
+    record (the second save of the step takes the record's `save` and moves it to `more_saves`), and a load of that
+    folder after its third step: the records."""
+    old = os.environ.get("TENSORQUILL_DIR")
+    os.environ["TENSORQUILL_DIR"] = str(where)
+    try:
+        model = nn.Linear(4, 1)
+        opt = torch.optim.SGD(model.parameters(), lr=1e-3)
+        with warnings.catch_warnings(record=True):
+            warnings.simplefilter("always")
+            session = tensorquill.init(model, run_id=CK_RUN, every=1, heartbeat_seconds=None, stack_seconds=None)
+            for step in range(4):
+                opt.zero_grad()
+                model(torch.ones(2, 4)).sum().backward()
+                opt.step()
+                if step == 1:
+                    session.checkpoint_manifest({"components": {}, "counters": {"global_step": 2}}, folder=given)
+                    session.checkpoint_manifest({"components": {}, "counters": {"global_step": 2}},
+                                                folder="/Users/alice/run/ckpt-second")
+                if step == 2:
+                    session.checkpoint_manifest({"components": {}, "counters": {"global_step": 2}}, event="load",
+                                                folder=given)
+            session.close()
+    finally:
+        if old is None:
+            os.environ.pop("TENSORQUILL_DIR", None)
+        else:
+            os.environ["TENSORQUILL_DIR"] = old
+    [path] = where.glob(f"{CK_RUN}.rank*.jsonl")
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def test_the_folder_the_capture_records_for_a_save_moved_to_more_saves_and_its_later_load_reads_as_before(tmp_path):
+    """With two saves of one step, the folder a script asks to record for the one in `more_saves` is written by the
+    capture directly in that entry and kept as before, as is the same folder at a later load: a local path as given,
+    a URL without its query, the parts taken out under `folder_removed`."""
+    from tensorquill.data import folder_text
+
+    for name, given in (("local", "/Users/alice/run/ckpt-7"),
+                        ("url", "https://store.example/run/ckpt-7?X-Amz-Signature=inventedSIGNATUREzz52")):
+        records = _second_save_and_load(tmp_path / name, given)
+        [entry] = [m for r in records for m in (r.get("checkpoint") or {}).get("more_saves", [])]
+        [load] = [r["checkpoint"]["load"] for r in records if isinstance((r.get("checkpoint") or {}).get("load"), dict)]
+        shown, removed = folder_text(given)
+        for note in (entry, load):
+            assert note["folder"] == shown, note
+            assert note.get("folder_removed") == removed, note
+    assert shown != given and removed
+
+
+def _warned(folder: Path, scalar: bool) -> list[str]:
+    """The cleaning's warnings of a session that saves a state with private keys (two, or one with a private scalar
+    logged on the same step) and logs no other cleaned name."""
+    from tensorquill.capture_names import WARNING_ONE
+
+    old = os.environ.get("TENSORQUILL_DIR")
+    os.environ["TENSORQUILL_DIR"] = str(folder)
+    try:
+        model = nn.Linear(4, 1)
+        opt = torch.optim.SGD(model.parameters(), lr=1e-3)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            session = tensorquill.init(model, run_id=CK_RUN, every=1, heartbeat_seconds=None, stack_seconds=None)
+            for step in range(3):
+                opt.zero_grad()
+                model(torch.ones(2, 4)).sum().backward()
+                if step == 1 and scalar:
+                    session.log({"/Users/alice/metric": 1.0})
+                opt.step()
+                if step == 1:
+                    keys = {"/Users/alice/k1": 1} if scalar else {"/Users/alice/k1": 1, "/Users/alice/k2": 2}
+                    session.checkpoint({"model": model.state_dict(), **keys}, event="save")
+            session.close()
+    finally:
+        if old is None:
+            os.environ.pop("TENSORQUILL_DIR", None)
+        else:
+            os.environ["TENSORQUILL_DIR"] = old
+    head = WARNING_ONE.split(" 1 name ")[0]
+    return [str(w.message) for w in caught if str(w.message).startswith(head)]
+
+
+@pytest.mark.parametrize("scalar", [False, True], ids=["two checkpoint keys", "a checkpoint key and a scalar"])
+def test_the_one_warning_counts_the_names_of_both_tables(tmp_path, scalar):
+    """The one warning of the cleaning, said once, counts the checkpoint's cleaned names with the run's: two private
+    keys of a save and no other cleaned name are 2 names, and one private key with one private scalar are 2."""
+    from tensorquill.capture_names import warning
+
+    assert _warned(tmp_path, scalar) == [warning(2)]

@@ -30,7 +30,8 @@ The writer thread gives each block of records through `records` before the sink 
 block is passed on as it is, the same objects; otherwise every string of every record, a key of an object too, that is
 a changed given name is written as its recorded name: one dictionary lookup a string, whatever the number of changed
 names. So a name that stands whole in a record (a module, a loss term's name and the scalar its value is logged
-under, a scalar of `log()`, a probe's attention label, a declared frozen reason) is put there as the script gave it,
+under, a scalar of `log()`, a probe's attention label, a declared frozen reason; each string of a checkpoint's save or
+load but the folder the capture records where asked, in a table of its own) is put there as the script or the file gave it,
 entered in the table where the session meets it, and mapped once, by the writer; a recorded name is never entered
 again, and a name the script gives that reads like the recorded name of another stays apart from it. A sentence the
 session composes from a name is composed from the recorded name where it is made: a router's refusal, also the router
@@ -56,7 +57,7 @@ from . import manifest as _manifest
 
 WARNING = ("TensorQuill records {count} names of this run in a cleaned form, because they held a private path or a "
            "credential: the records, the manifest and every reader show only the cleaned names, and two names that "
-           "clean alike are numbered (\" #2\").")
+           "clean alike are numbered (\" #2\"); a checkpoint's names are numbered among themselves.")
 WARNING_ONE = ("TensorQuill records 1 name of this run in a cleaned form, because it held a private path or a "
                "credential: the records, the manifest and every reader show only the cleaned name.")
 _UNREADABLE = "<redacted:unparseable_uri>"
@@ -111,13 +112,14 @@ class RecordedNames:
             found = self._recorded.get(name)
             return found if found is not None else self._enter(name, clean)
 
-    def news(self) -> str | None:
-        """The warning to give now: once in a session, when the cleaning changed a name."""
+    def news(self, more: int = 0) -> str | None:
+        """The warning to give now: once in a session, when the cleaning changed a name (`more`: those another table
+        of the session changed, counted with these)."""
         with self._lock:
-            if self.said or not self.cleaned:
+            if self.said or not self.cleaned + more:
                 return None
             self.said = True
-            return warning(self.cleaned)
+            return warning(self.cleaned + more)
 
     def _enter(self, name: str, clean: str) -> str:
         found = self._free(clean)
@@ -147,10 +149,13 @@ class RecordedNames:
             families.add(clean)
         return clean
 
-    def records(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def records(self, records: list[dict[str, Any]], checkpoints: RecordedNames | None = None) -> list[dict[str, Any]]:
         """`records` as the sink gets them: the names of their scalars (the names the script gave, a loss term's too)
-        and the sentence of an unread skip flag entered here first, then, where any name was changed, every string that is a changed given name written as
-        its recorded name: one dictionary lookup a string. The same list when no name was changed. Measured on an
+        and the sentence of an unread skip flag entered here first, and the strings of a record's `checkpoint` object
+        in `checkpoints`, the session's table for them alone (`_enter_strings`), so that a save or a load never moves
+        the recorded name of anything else; then, where any name was changed, every string that is a changed given name
+        written as its recorded name, by `checkpoints` inside a `checkpoint` object and by this table elsewhere: one
+        dictionary lookup for each string. The same list when no name was changed. Measured on an
         Apple M1 Pro under load, Dec 25, 2026: a block of 49 records of 2,000 layers each, 148 ms once any name was
         changed, 0.39 ms for 49 ordinary records; the number of changed names does not change it."""
         for record in records:
@@ -162,9 +167,53 @@ class RecordedNames:
             why = record.get("step_skipped_not_read")
             if isinstance(why, str) and why not in self._recorded:
                 self.recorded(why)
-        if not self.changed:
+            checkpoint = record.get("checkpoint")
+            if checkpoints is not None and isinstance(checkpoint, dict):
+                checkpoints._enter_strings(checkpoint)
+        if not self.changed and (checkpoints is None or not checkpoints.changed):
             return records
-        return [self._swap(record) for record in records]
+        if checkpoints is None:
+            return [self._swap(record) for record in records]
+        return [{self.changed.get(key, key) if isinstance(key, str) else key:
+                 checkpoints._swap(item) if key == "checkpoint" else self._swap(item) for key, item in record.items()}
+                for record in records]
+
+    def _enter_strings(self, value: Any) -> None:
+        """Enter each string of a record's checkpoint object, a key or a value, at any depth: the keys of the state a
+        save or a load was given (also of a component, an optimizer, a hand-written note), the names of its tensors
+        and files, and the rest, all given by the script or the file. The `folder` and `folder_removed` the capture
+        writes directly in a save, a load or an entry of `more_saves`, where the script asked to record a location, are
+        left as they are recorded (the location kept as given but its URL parts, unless the same text was already
+        recorded cleaned as another of the checkpoint's strings); a key of either name anywhere else is a string like
+        any other, key and value cleaned. Each object is walked once, so one that holds
+        itself (a hand-written note may) is left to the writer as before. The walk runs on the writer thread, which
+        holds the interpreter's lock while it cleans, so the training steps after a save wait for it: about 0.3 s in
+        all for a save whose 10,000 keys named by private paths each reach the record (each holding random state), 7 ms
+        without the cleaning (macOS, Apple M1 Pro, Dec 26, 2026), nothing to notice for an ordinary save."""
+        more = value.get("more_saves") if isinstance(value, dict) else None
+        notes = {id(note) for note in (value.get("save"), value.get("load"), *(more if isinstance(more, list) else ()))
+                 if isinstance(note, dict)} if isinstance(value, dict) else set()
+        stack, seen = [value], set()
+        while stack:
+            item = stack.pop()
+            if isinstance(item, str):
+                if item not in self._recorded:
+                    self.recorded(item)
+                continue
+            if not isinstance(item, (dict, list, tuple)) or id(item) in seen:
+                continue
+            seen.add(id(item))
+            if isinstance(item, dict):
+                located = id(item) in notes
+                for key in item:
+                    if located and key in ("folder", "folder_removed"):
+                        continue
+                    if isinstance(key, str) and key not in self._recorded:
+                        self.recorded(key)
+                kept = [child for key, child in item.items() if not (located and key in ("folder", "folder_removed"))]
+                stack.extend(reversed(kept))
+            else:
+                stack.extend(reversed(item))
 
     def _swap(self, value: Any) -> Any:
         if isinstance(value, str):
