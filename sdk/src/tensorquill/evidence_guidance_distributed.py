@@ -127,6 +127,10 @@ def _observed_drift(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict
     if len(gaps) > _guide._LIST_LIMIT:
         notes.append(look.say("{count} more step(s) of this launch and group that were not compared are not listed"
                               " here.", count=len(gaps) - _guide._LIST_LIMIT))
+    omitted = _guide._whole(coverage.get("not_compared_omitted")) if coverage is not None else None
+    if omitted:
+        notes.append(look.say("The document leaves out {count} more step(s) that were not compared, whose launch and"
+                              " group it does not give.", count=omitted))
     settings = incident.get("numerical_settings")
     if isinstance(settings, Mapping) and settings.get("not_recorded"):
         notes.append(look.say("The numerical settings of rank(s) {ranks} were not recorded: whether these replicas are"
@@ -160,7 +164,11 @@ def _observed_drift(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict
                             ("whether the settings let the replicas match bit for bit", "bitwise_expected")),
         "measured": [look.measured("kind_checks.replica_drift.coverage",
                                    {key: coverage.get(key) for key in ("steps", "compared", "missing_ranks")},
-                                   note="The run's count of the steps with observations and of those compared.")
+                                   note="The run's count of the steps with observations and of those compared." + (
+                                       look.say(" missing_ranks lists {count} ranks; the first {limit} are shown.",
+                                                count=len(coverage["missing_ranks"]), limit=_guide._LIST_LIMIT)
+                                       if isinstance(coverage.get("missing_ranks"), list)
+                                       and len(coverage["missing_ranks"]) > _guide._LIST_LIMIT else ""))
                      if coverage is not None else
                      look.measured("kind_checks.replica_drift.coverage", status="missing",
                                    note="The document does not say how many steps were compared.")],
@@ -223,6 +231,7 @@ def _collective(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str
         notes.append("The size of the group is not recorded.")
     block = look.block("flight_recorder")
     ignored = _guide._whole(block.get(_IGNORED)) if block is not None else None
+    held = block.get(_DUMPED) if block is not None else None
     if ignored:
         notes.append(look.say("{count} collective(s) from before the start of a rank's buffer were left out of the"
                               " analysis.", count=ignored))
@@ -255,10 +264,12 @@ def _collective(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str
             ("first number of the sequence that every dump of the group still holds", _BUFFER),
             ("the analyzer's own words on the mismatch", "mismatch"), ("problems the analyzer counted", "problems")),
         "measured": [look.measured("evidence.flight_recorder",
-                                   {key: block.get(key) for key in ("version", "groups", "collectives", "problem_count",
-                                                                    "newest_dump_time", "incomplete_dumps", _IGNORED)},
-                                   note="The analysis as this document keeps it; newest_dump_time is a file time of the"
-                                        " host that holds the dumps.")
+                                   {key: block.get(key) for key in (_DUMPED, "collectives", "problem_count",
+                                                                    "incomplete_dumps", _IGNORED)},
+                                   note="The analysis as this document keeps it." + (
+                                       look.say(" The block lists {count} dumped ranks; the first {limit} are shown.",
+                                                count=len(held), limit=_guide._LIST_LIMIT)
+                                       if isinstance(held, list) and len(held) > _guide._LIST_LIMIT else ""))
                      if block is not None else
                      _guide._no_block(look, "flight_recorder", "The document keeps no block of the analysis beside the"
                                                                " incident.")],

@@ -26,8 +26,8 @@ RECORDS = [{"run_id": "r", "step": s, "grad_norm": 1.0} for s in range(9)]
 ITERATIONS = ". TrainCheck counts its own iterations, which match TensorQuill's steps only without gradient accumulation"
 SEVERAL = "TrainCheck's summaries of {traces} traces list at least {count} violated invariants (an invariant named in" \
           " several traces is counted once), the first at its step {first}: "
-KEPT = ". The steps given are those of the violations the incident keeps; a violation it does not keep may be earlier" \
-       " or later"
+KEPT = ". The steps given are those of the violations the incident keeps; it may not keep every violation, and one it" \
+       " does not keep may be earlier or later"
 COUNT_FACT = "distinct invariants violated, over every file read"
 
 
@@ -242,3 +242,54 @@ def test_a_name_whose_violations_give_two_relations_gives_both(tmp_path):
     evidence = _traces(tmp_path / "results", [first], [second])
     assert _observed(evidence) == _sentence(evidence, "a", f"{first['relation_type']}, {second['relation_type']}", 2,
                                             first["first_step"], second["last_step"]), _observed(evidence)
+
+
+def test_the_clause_on_kept_steps_does_not_say_a_violation_was_left_out_where_ten_were_kept_and_none_cut(tmp_path):
+    evidence = _traces(tmp_path / "results", _named(3, 5), _named(3, 5))
+    assert len(evidence["incidents"][0]["violations"]) == SHOWN
+    for text in (_line(evidence), _observed(evidence)):
+        assert KEPT[2:] in text and "; a violation it does not keep may be" not in text, text
+
+
+def _hand_written(folder: Path, *traces: list[dict]) -> dict:
+    """Summaries as a hand-written file may hold them: a step or a count TrainCheck itself does not write."""
+    for number, violations in enumerate(traces):
+        path = folder / f"trace_{number}" / "violations_summary.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"first_violation_step": None, "distinct_invariants_violated": len(violations),
+                                    "violations": violations}), encoding="utf-8")
+    return tensorquill.build_evidence(RECORDS, traincheck=folder)
+
+
+def test_a_negative_occurrence_count_is_not_summed_or_given_as_a_count(tmp_path):
+    negative, counted = _seen("a", 3, 4, -7), _seen("a", 5, 6, 3)
+    evidence = _hand_written(tmp_path / "two", [negative], [counted])
+    assert [v["occurrences"] for v in evidence["incidents"][0]["violations"]] == [-7, 3]
+    assert _observed(evidence) == _sentence(evidence, "a", "APIContainRelation", f"at least {counted['occurrences']}",
+                                            3, 6), _observed(evidence)
+    alone = _hand_written(tmp_path / "one", [negative])
+    assert "-7 time(s)" not in _observed(alone) and ", not recorded time(s), from its step 3" in _observed(alone)
+    ordinary = _hand_written(tmp_path / "ordinary", [counted])
+    assert ", 3 time(s), from its step 5 to its step 6." in _observed(ordinary)
+
+
+def test_a_relation_that_is_not_text_reads_not_recorded(tmp_path):
+    listed, given = {**_seen("a", 3, 4, 1), "relation_type": ["x", "y"]}, _seen("a", 5, 6, 1)
+    evidence = _hand_written(tmp_path / "two", [listed], [given])
+    assert _observed(evidence) == _sentence(evidence, "a", "not recorded, APIContainRelation", 2, 3, 6), \
+        _observed(evidence)
+    for number, relation in enumerate(({"k": 1}, 5, ["x"])):
+        alone = _hand_written(tmp_path / f"one-{number}", [{**_seen("a", 3, 4, 1), "relation_type": relation}])
+        assert "the first listed is a (not recorded), 1 time(s)" in _observed(alone), _observed(alone)
+
+
+def test_a_violation_with_no_step_is_said_beside_the_steps_of_its_name(tmp_path):
+    stepped = _seen("a", 3, 4, 1)
+    for number, missing in enumerate(({"first_step": None, "last_step": None}, {"last_step": None},
+                                       {"first_step": None})):
+        evidence = _hand_written(tmp_path / f"missing-{number}", [stepped],
+                                 [{**_seen("a", 5, 6, 1), **missing}])
+        assert _observed(evidence).endswith("; one or more of its violations give no first or last step."), \
+            _observed(evidence)
+    whole = _hand_written(tmp_path / "whole", [stepped], [_seen("a", 5, 6, 1)])
+    assert _observed(whole) == _sentence(whole, "a", "APIContainRelation", 2, 3, 6), _observed(whole)

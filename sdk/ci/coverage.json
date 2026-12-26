@@ -18389,7 +18389,20 @@
       "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[an offset file at the same offset with other counts]",
       "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[an offset file of another run]",
       "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[the file cut shorter]",
-      "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[the file replaced by other bytes]"
+      "tests/test_sender_confirmed_across_streams.py::test_what_was_confirmed_is_not_kept_for_another_file_or_offset_file[the file replaced by other bytes]",
+      "tests/test_guidance_data_resume.py::test_a_config_entry_cut_by_the_detector_counts_its_fields_from_differences_count_and_a_cut_load_list_is_marked",
+      "tests/test_guidance_data_resume.py::test_fields_of_a_resume_entry_that_are_not_shown_are_counted",
+      "tests/test_guidance_data_resume.py::test_the_attempt_that_drew_a_looked_up_batch_is_not_said_to_have_drawn_its_own_first_batch",
+      "tests/test_guidance_distributed_system.py::test_memory_imbalance_with_more_than_ten_named_ranks_says_the_others_are_not_shown",
+      "tests/test_guidance_distributed_system.py::test_memory_imbalance_with_no_ranks_list_is_called_no_rank_s",
+      "tests/test_guidance_distributed_system.py::test_rank_lists_of_a_measurement_cut_to_ten_say_so",
+      "tests/test_guidance_distributed_system.py::test_the_flight_recorder_measurement_reads_the_keys_the_block_keeps",
+      "tests/test_guidance_distributed_system.py::test_the_system_module_s_docstring_names_every_module_it_imports",
+      "tests/test_guidance_distributed_system.py::test_uncompared_steps_the_document_left_out_are_counted_beside_those_it_lists",
+      "tests/test_traincheck_names_listed_once.py::test_a_negative_occurrence_count_is_not_summed_or_given_as_a_count",
+      "tests/test_traincheck_names_listed_once.py::test_a_relation_that_is_not_text_reads_not_recorded",
+      "tests/test_traincheck_names_listed_once.py::test_a_violation_with_no_step_is_said_beside_the_steps_of_its_name",
+      "tests/test_traincheck_names_listed_once.py::test_the_clause_on_kept_steps_does_not_say_a_violation_was_left_out_where_ten_were_kept_and_none_cut"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

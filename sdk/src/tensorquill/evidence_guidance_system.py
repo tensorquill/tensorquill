@@ -12,7 +12,9 @@ file: it names no rank, its step is that tool's own count, and no step record of
 A reading that was not taken is said as not read and never as zero or as none. No form says what a device, a process
 or a rank did wrong.
 
-Imports `evidence_guidance_common` and the detectors' constants."""
+Imports `evidence_guidance_common`; from `evidence_system` the detectors' constants and `_count`; from
+`evidence_liveness` `rank_is_stopped`; and from the TrainCheck reader, `invariants`, its `SHOWN`, the helpers that read
+its incident (`_from_several`, `_lists_every_violation`, `_names`) and the clause `_STEPS_KEPT`."""
 
 from __future__ import annotations
 
@@ -208,6 +210,8 @@ def _rank_of(key: Any) -> int | None:
 
 def _memory_imbalance(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str, Any]:
     incident, evidence = look.incident, look.evidence
+    if look.across is None:
+        look.across = []
     peaks = incident.get("peak_allocated") if isinstance(incident.get("peak_allocated"), Mapping) else {}
     compared = sorted(rank for rank in map(_rank_of, peaks) if rank is not None)
     over = look.across or []
@@ -227,9 +231,12 @@ def _memory_imbalance(look: "_guide._Look", microbatch: Mapping[str, Any]) -> di
                               ranks=unknown))
     if len(compared) > _guide._LIST_LIMIT:
         named = [rank for rank in shown if rank in over]
+        unshown = len([rank for rank in over if rank in compared]) - len(named)
         notes.append(look.say("peak_allocated holds {count} ranks; the peaks of rank(s) {named}, which the incident"
-                              " names, and of the first {others} others are listed.", count=len(compared), named=named,
-                              others=len(shown) - len(named)))
+                              " names, " + ("and of the first {others} others " if len(shown) > len(named) else "")
+                              + "are listed" + ("; the peaks of {unshown} more rank(s) the incident names are not shown"
+                                                if unshown > 0 else "") + ".",
+                              count=len(compared), named=named, others=len(shown) - len(named), unshown=unshown))
     ranks = _guide._at(evidence, "kind_checks.memory_imbalance.ranks")
     return {
         "summary": look.say("Across the compared ranks {compared}, the peak allocated memory of rank(s) {over} is at"
@@ -240,7 +247,11 @@ def _memory_imbalance(look: "_guide._Look", microbatch: Mapping[str, Any]) -> di
                             ("median of the compared ranks' peaks, bytes", "median_peak_allocated"),
                             *((f"peak allocated bytes of rank {rank}", f"peak_allocated.{rank}") for rank in shown)),
         "measured": [look.measured("kind_checks.memory_imbalance.ranks", ranks[1],
-                                   note="The run's reading of which ranks had a memory reading to compare.")
+                                   note="The run's reading of which ranks had a memory reading to compare." + "".join(
+                                       look.say(" {key} lists {count} ranks; the first {limit} are shown.", key=key,
+                                                count=len(held), limit=_guide._LIST_LIMIT)
+                                       for key, held in list(ranks[1].items())[:_guide._LIST_LIMIT]
+                                       if isinstance(held, list) and len(held) > _guide._LIST_LIMIT))
                      if ranks[0] and isinstance(ranks[1], Mapping) else
                      look.measured("kind_checks.memory_imbalance.ranks", status="missing",
                                    note="The document does not list ranks left out for want of a reading.")],
@@ -498,7 +509,7 @@ def _stall_step(look: "_guide._Look", stopped: list[Mapping[str, Any]],
                 look.say("The incident's step {step} is the last step of a rank that is not stopped: this guidance"
                          " gives no step for the incident's location.", step=step))
     return (look.say("No listed rank's entry carries the incident's step {step} (a rank that finished is not listed,"
-                     " and where no rank has a stored step the reader writes 0): it is given as no stored step.",
+                     " and where no rank has a stored step the reader writes 0): it is given for no listed rank.",
                      step=step),
             look.say("The incident's step {step} is no stored step of a listed rank: this guidance gives no step for"
                      " the incident's location.", step=step))
@@ -705,18 +716,23 @@ def _traincheck_violation(look: "_guide._Look", microbatch: Mapping[str, Any]) -
     for index, _ in listed[:_guide._LIST_LIMIT]:
         facts += _each(look, "violations", index, _VIOLATION_LABELS)
     exact = not several or (whole and first.get("every_count", True)) or first.get("occurrences") is None
+    times, relation = first.get("occurrences"), first.get("relation_type")
+    if not several:
+        times = times if _guide._whole(times) is not None else None
+        relation = relation if isinstance(relation, str) else None
     summary = look.say("TrainCheck's summaries at {source} list at least {count} violated invariant(s) (an invariant"
                        " named in several traces is counted once); the first listed is {name} ({relation}), "
                        + ("{times}" if exact else "at least {times}") + " time(s)" if several else
                        "TrainCheck's results at {source} report {count} violated invariant(s); the first listed is"
                        " {name} ({relation}), {times} time(s)", source=incident.get("source"),
-                       count=violated, name=first.get("display_name"),
-                       relation=first.get("relation_type"), times=first.get("occurrences"))
+                       count=violated, name=first.get("display_name"), relation=relation, times=times)
     if first.get("first_step") is None:
         summary += ", with no step given."
     else:
-        summary += look.say(", from its step {first} to its step {last}.", first=first.get("first_step"),
+        summary += look.say(", from its step {first} to its step {last}", first=first.get("first_step"),
                             last=first.get("last_step"))
+        summary += "; one or more of its violations give no first or last step." if not first.get(
+            "every_step", True) else "."
     if several and not whole:
         summary += " " + _invariants._STEPS_KEPT + "."
     return {

@@ -157,18 +157,19 @@ def _whole(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-_STEPS_KEPT = ("The steps given are those of the violations the incident keeps; a violation it does not keep may be"
-               " earlier or later")
+_STEPS_KEPT = ("The steps given are those of the violations the incident keeps; it may not keep every violation, and"
+               " one it does not keep may be earlier or later")
 
 
 def _names(incident: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Each name the incident's `violations` carry, once, in the order first listed, with what the violations of that
     name the incident keeps give together: `first_step`, the earliest; `last_step`, the latest; `occurrences`, their
-    sum, or None where none gives one; `every_count`, whether each gives one; `relation_type`, the one they give, or
-    the list of each they give. The incident summary's line and the guidance's summary give a name from this alone.
-    Where the incident does not keep every violation (`_lists_every_violation`), one it does not keep may add to each.
-    A violation that is not an object or has no name of text is passed over, and a step or a count that is not an
-    integer is read as not given."""
+    sum, or None where none gives one; `every_count`, whether each gives one; `every_step`, whether each gives both
+    steps; `relation_type`, the one they give, or the list of each they give. The incident summary's line and the
+    guidance's summary give a name from this alone. Where the incident does not keep every violation
+    (`_lists_every_violation`), one it does not keep may add to each. A violation that is not an object or has no name
+    of text is passed over; a step that is not an integer, a count that is not an integer of 0 or more and a relation
+    that is not text are read as not given."""
     named: dict[str, list[Mapping[str, Any]]] = {}
     listed = incident.get("violations")
     for entry in listed if isinstance(listed, list) else ():
@@ -178,13 +179,15 @@ def _names(incident: Mapping[str, Any]) -> list[dict[str, Any]]:
     for name, entries in named.items():
         firsts = [v["first_step"] for v in entries if _whole(v.get("first_step"))]
         lasts = [v["last_step"] for v in entries if _whole(v.get("last_step"))]
-        counts = [v["occurrences"] for v in entries if _whole(v.get("occurrences"))]
+        counts = [v["occurrences"] for v in entries if _whole(v.get("occurrences")) and v["occurrences"] >= 0]
         relations: list[Any] = []
         for v in entries:
-            if v.get("relation_type") not in relations:
-                relations.append(v.get("relation_type"))
+            relation = v.get("relation_type") if isinstance(v.get("relation_type"), str) else None
+            if relation not in relations:
+                relations.append(relation)
         out.append({"display_name": name, "first_step": min(firsts, default=None),
                     "last_step": max(lasts, default=None), "occurrences": sum(counts) if counts else None,
                     "every_count": len(counts) == len(entries),
+                    "every_step": all(_whole(v.get("first_step")) and _whole(v.get("last_step")) for v in entries),
                     "relation_type": relations[0] if len(relations) == 1 else relations})
     return out

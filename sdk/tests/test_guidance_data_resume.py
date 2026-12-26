@@ -1052,3 +1052,74 @@ def test_a_restored_count_that_is_only_the_least_is_said_as_at_least():
     restored, _ = case("COMPLETE", PLAN + " plan_inconsistent")
     assert "count of completed updates was taken" in restored["timing"]["lag_basis"]
     assert "lower_bound" not in restored["next_check"]["inspect"]
+
+
+def test_fields_of_a_resume_entry_that_are_not_shown_are_counted():
+    evidence = cases.COMPLETE["resume_lr_change"]()
+    entry = evidence["incidents"][0]["changes"][0]
+    whole = len(entry)
+    assert whole < evidence_guidance_resume._FIELDS
+    ordinary, _ = one(copy.deepcopy(evidence), "resume_lr_change")
+    assert not any("field(s) of resume" in note for note in ordinary["incomplete_evidence_notes"])
+    entry["a b"] = 1
+    spaced, _ = one(copy.deepcopy(evidence), "resume_lr_change")
+    assert "1 more field(s) of resume 1 are not listed here." in spaced["incomplete_evidence_notes"]
+    entry.update({f"extra_{n}": n for n in range(evidence_guidance_resume._FIELDS)})
+    wide, _ = one(copy.deepcopy(evidence), "resume_lr_change")
+    shown = [fact for fact in wide["observed"]["facts"] if fact["source_field"].startswith("changes.0.")]
+    assert len(shown) == evidence_guidance_resume._FIELDS - 1 and len(entry) == whole + 1 + evidence_guidance_resume._FIELDS
+    assert f"{whole + 2} more field(s) of resume 1 are not listed here." in wide["incomplete_evidence_notes"]
+    assert "An entry is shown whole" not in evidence_guidance_resume.__doc__
+
+
+def test_a_config_entry_cut_by_the_detector_counts_its_fields_from_differences_count_and_a_cut_load_list_is_marked():
+    evidence = cases.COMPLETE["resume_config_mismatch"]()
+    ordinary, _ = one(copy.deepcopy(evidence), "resume_config_mismatch")
+    note = measured(ordinary)["evidence.resume_config"]["note"]
+    assert note == ("Every load's state: differs is in this incident; weights_only is a load of weights alone, which is"
+                    " compared and never reported; unavailable was not compared.")
+    entry = evidence["incidents"][0]["changes"][0]
+    entry["differences"] = [{"field": f"f{n:02d}", "saved": 1, "current": 2} for n in range(16)]
+    entry["differences_count"], entry["fields_compared"] = 20, 30
+    block = evidence["resume_config"]
+    block["loads"] = [{**block["loads"][0], "state": "matched"} for _ in range(16)]
+    block["loads_compared"], block["loads_unavailable"] = 18, 2
+    guidance, _ = one(copy.deepcopy(evidence), "resume_config_mismatch")
+    assert ("differs from the current one in 20 of 30 fields compared (f00, f01, f02, f03, f04, f05, f06, f07, f08, f09"
+            " and 10 more);") in guidance["observed"]["summary"]
+    shown = measured(guidance)["evidence.resume_config"]
+    assert shown["value"]["states"] == ["matched"] * 10
+    assert shown["note"] == (
+        "The state of each load shown: differs is in this incident; weights_only is a load of weights alone, which is"
+        " compared and never reported; unavailable was not compared. The block lists the last 16 of the 20 loads"
+        " judged; the first 10 of them are shown.")
+    block["loads"], block["loads_compared"], block["loads_unavailable"] = block["loads"][:12], 12, 0
+    entry["differences"], entry["differences_count"] = entry["differences"][:12], 12
+    twelve, _ = one(copy.deepcopy(evidence), "resume_config_mismatch")
+    assert "(f00, f01, f02, f03, f04, f05, f06, f07, f08, f09 and 2 more);" in twelve["observed"]["summary"]
+    assert measured(twelve)["evidence.resume_config"]["note"].endswith(
+        " unavailable was not compared. The block lists 12 loads; the first 10 of them are shown.")
+    for count, mark in ((10, ""), (11, " The block lists 11 loads; the first 10 of them are shown.")):
+        block["loads"], block["loads_compared"], block["loads_unavailable"] = block["loads"][:1] * count, count, 0
+        shown = measured(one(copy.deepcopy(evidence), "resume_config_mismatch")[0])["evidence.resume_config"]
+        assert shown["value"]["states"] == ["matched"] * min(count, 10)
+        assert shown["note"] == ("Every load's state" if not mark else "The state of each load shown") + (
+            ": differs is in this incident; weights_only is a load of weights alone, which is compared and never"
+            " reported; unavailable was not compared.") + mark, count
+
+
+def test_the_attempt_that_drew_a_looked_up_batch_is_not_said_to_have_drawn_its_own_first_batch():
+    evidence = cases.COMPLETE["resume_data_mismatch"]()
+    entry = evidence["incidents"][0]["changes"][0]
+    assert (entry["attempt"], entry["previous_attempt"]) == (2, 1)
+    entry.update({"basis": "lookup", "expected_hash": None, "matched_step": 2, "batches_apart": 3})
+    guidance, _ = one(copy.deepcopy(evidence), "resume_data_mismatch")
+    assert guidance["observed"]["summary"].endswith(
+        "the earlier records hold no batch hash at that step (finding repeated, basis lookup); attempt 1 drew the first"
+        " batch of attempt 2 at step 2, 3 step(s) away.")
+    assert "drew its first batch" not in json.dumps(guidance)
+    entry.update({"inside": True, "position": {"step": 4, "from": "save"}})
+    inside, _ = one(copy.deepcopy(evidence), "resume_data_mismatch")
+    assert inside["observed"]["summary"].endswith(
+        "the earlier records hold no batch hash at step 4, at which the load resumes (finding repeated, basis lookup);"
+        " attempt 1 drew the batch on that record at step 2, 3 step(s) away.")

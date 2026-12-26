@@ -507,10 +507,11 @@ def test_a_stall_before_any_stored_step_does_not_call_the_default_a_stored_step(
     assert (guidance["location"]["ranks"], guidance["location"]["step"]) == ([0, 1], None)
     assert guidance["timing"]["interval_note"] == (
         "No listed rank's entry carries the incident's step 0 (a rank that finished is not listed, and where no rank"
-        " has a stored step the reader writes 0): it is given as no stored step." + CLOCKS)
+        " has a stored step the reader writes 0): it is given for no listed rank." + CLOCKS)
     assert ("The incident's step 0 is no stored step of a listed rank: this guidance gives no step for the incident's"
             " location.") in notes(guidance)
     assert not re.search(r"step 0 is (a|the) ", json.dumps(guidance))
+    assert "given as no stored step" not in json.dumps(guidance)
 
 
 def test_a_stalled_job_s_step_held_by_a_rank_that_is_not_stopped_is_called_that_rank_s():
@@ -747,3 +748,108 @@ def test_the_hand_written_analysis_is_what_pytorch_s_analyzer_gives_for_the_dump
             real, written = analyze_flight_recorder(folder), cases.analysis(kind, world)
             assert isinstance(real.pop("newest_dump_time"), float) and written.pop("newest_dump_time") == cases.DUMP_TIME
             assert real == written, (kind, world)
+
+
+def test_uncompared_steps_the_document_left_out_are_counted_beside_those_it_lists():
+    evidence = cases.INCOMPLETE["replica_drift"]()
+    coverage = evidence["kind_checks"]["replica_drift"]["coverage"]
+    assert len(coverage["not_compared"]) == 1 and "not_compared_omitted" not in coverage
+    plain_notes = notes(one(copy.deepcopy(evidence), "replica_drift")[0])
+    assert not any("leaves out" in note for note in plain_notes)
+    coverage["not_compared_omitted"] = 75
+    found = notes(one(evidence, "replica_drift")[0])
+    assert (f"Step {cases.OBSERVED_GAP_STEP} of launch L1, group 0, 1 was not compared (insufficient, missing rank(s)"
+            " 1).") in found
+    assert ("The document leaves out 75 more step(s) that were not compared, whose launch and group it does not"
+            " give.") in found
+    assert len(found) == len(plain_notes) + 1
+
+
+def test_the_flight_recorder_measurement_reads_the_keys_the_block_keeps():
+    for kind in ("collective_hang", "collective_desync"):
+        guidance, _ = case("COMPLETE", kind)
+        evidence = cases.COMPLETE[kind]()
+        held = evidence["flight_recorder"]
+        shown = measured(guidance)["evidence.flight_recorder"]
+        assert shown["value"] == held and None not in shown["value"].values()
+        assert shown["note"] == "The analysis as this document keeps it."
+    evidence = cases.COMPLETE["collective_hang"]()
+    evidence["flight_recorder"]["dumped_ranks"] = list(range(12))
+    wide, _ = one(evidence, "collective_hang")
+    shown = measured(wide)["evidence.flight_recorder"]
+    assert shown["value"]["dumped_ranks"] == list(range(10))
+    assert shown["note"] == "The analysis as this document keeps it. The block lists 12 dumped ranks; the first 10 are shown."
+    for count, mark in ((10, ""), (11, " The block lists 11 dumped ranks; the first 10 are shown.")):
+        evidence = cases.COMPLETE["collective_hang"]()
+        evidence["flight_recorder"]["dumped_ranks"] = list(range(count))
+        shown = measured(one(evidence, "collective_hang")[0])["evidence.flight_recorder"]
+        assert shown["value"]["dumped_ranks"] == list(range(min(count, 10)))
+        assert shown["note"] == "The analysis as this document keeps it." + mark, count
+
+
+def test_memory_imbalance_with_more_than_ten_named_ranks_says_the_others_are_not_shown():
+    guidance, incident = one(cases.imbalance_evidence({**dict.fromkeys(range(13), 20), **dict.fromkeys(range(13, 25), 30)}),
+                             "memory_imbalance")
+    assert incident["ranks"] == list(range(13, 25)) and len(incident["peak_allocated"]) == 25
+    assert [name for name in facts(guidance) if name.startswith("peak_allocated.")] == [
+        f"peak_allocated.{rank}" for rank in range(13, 23)]
+    held = [note for note in notes(guidance) if note.startswith("peak_allocated holds")]
+    assert held == ["peak_allocated holds 25 ranks; the peaks of rank(s) 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, which"
+                    " the incident names, are listed; the peaks of 2 more rank(s) the incident names are not shown."]
+    assert "first 0" not in json.dumps(guidance)
+    few, _ = one(cases.imbalance_evidence({**dict.fromkeys(range(11), 20), 11: 30}), "memory_imbalance")
+    assert ("peak_allocated holds 12 ranks; the peaks of rank(s) 11, which the incident names, and of the first 9"
+            " others are listed.") in notes(few)
+    assert not any("are not shown" in note for note in notes(few))
+
+
+def test_memory_imbalance_with_no_ranks_list_is_called_no_rank_s():
+    incident = {"kind": "memory_imbalance", "step": 3, "peak_allocated": {"0": 20 * cases.GIB, "1": 30 * cases.GIB},
+                "median_peak_allocated": 25 * cases.GIB}
+    found, = guide._read_guidance({"rank": 0, "incidents": [incident]}, sanitize=str)
+    assert contract_problems(found) == []
+    assert wording_problems(guide._read_guidance({"rank": 0, "incidents": [incident]}, sanitize=marked)[0]) == []
+    place = found["location"]
+    assert (place["scope"], place["rank"], place["ranks"], place["attempt"]) == ("cross_rank", None, [], None)
+    named, _ = case("COMPLETE", "memory_imbalance")
+    assert (named["location"]["scope"], named["location"]["ranks"]) == ("cross_rank", [2])
+
+
+def test_the_system_module_s_docstring_names_every_module_it_imports():
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(evidence_guidance_system))
+    imported = [alias.name for node in tree.body if isinstance(node, ast.ImportFrom) and node.level == 1
+                for alias in node.names]
+    assert imported and all(f"`{name}" in evidence_guidance_system.__doc__ for name in imported), imported
+
+
+def test_rank_lists_of_a_measurement_cut_to_ten_say_so():
+    evidence = cases.imbalance_evidence({**dict.fromkeys(range(3), 20), 3: 30, **dict.fromkeys(range(4, 16), None)})
+    guidance, _ = one(evidence, "memory_imbalance")
+    shown = measured(guidance)["kind_checks.memory_imbalance.ranks"]
+    assert shown["value"] == {"checked": [0, 1, 2, 3], "unavailable": list(range(4, 14))}
+    assert shown["note"] == ("The run's reading of which ranks had a memory reading to compare. unavailable lists 12"
+                             " ranks; the first 10 are shown.")
+    few, _ = case("INCOMPLETE", "memory_imbalance")
+    assert measured(few)["kind_checks.memory_imbalance.ranks"]["note"] == (
+        "The run's reading of which ranks had a memory reading to compare.")
+    for count, mark in ((10, ""), (11, " unavailable lists 11 ranks; the first 10 are shown.")):
+        edge = cases.imbalance_evidence({**dict.fromkeys(range(3), 20), 3: 30, **dict.fromkeys(range(4, 4 + count), None)})
+        shown = measured(one(edge, "memory_imbalance")[0])["kind_checks.memory_imbalance.ranks"]
+        assert shown["value"] == {"checked": [0, 1, 2, 3], "unavailable": list(range(4, 4 + min(count, 10)))}
+        assert shown["note"] == "The run's reading of which ranks had a memory reading to compare." + mark, count
+    drift = cases.INCOMPLETE["replica_drift"]()
+    coverage = drift["kind_checks"]["replica_drift"]["coverage"]
+    plain_note = measured(one(copy.deepcopy(drift), "replica_drift")[0])["kind_checks.replica_drift.coverage"]["note"]
+    assert plain_note == "The run's count of the steps with observations and of those compared."
+    coverage["missing_ranks"] = list(range(12))
+    shown = measured(one(drift, "replica_drift")[0])["kind_checks.replica_drift.coverage"]
+    assert shown["value"]["missing_ranks"] == list(range(10))
+    assert shown["note"] == plain_note + " missing_ranks lists 12 ranks; the first 10 are shown."
+    for count, mark in ((10, ""), (11, " missing_ranks lists 11 ranks; the first 10 are shown.")):
+        coverage["missing_ranks"] = list(range(count))
+        shown = measured(one(copy.deepcopy(drift), "replica_drift")[0])["kind_checks.replica_drift.coverage"]
+        assert shown["value"]["missing_ranks"] == list(range(min(count, 10)))
+        assert shown["note"] == plain_note + mark, count

@@ -2,8 +2,9 @@
 `resume_incomplete` and `resume_config_mismatch`.
 
 Each of these incidents lists the resumes it found under `changes`, every entry with its own step, rank and attempt.
-An entry is shown whole, field by field under its own place in the list, so that two attempts that resumed at one step
-stay apart and no value of one is read beside the step of the other. An entry is one of two shapes. A resume is an attempt
+An entry is shown field by field under its own place in the list, so that two attempts that resumed at one step
+stay apart and no value of one is read beside the step of the other: its first sixteen fields whose names are
+identifiers, with a note of how many others are not shown. An entry is one of two shapes. A resume is an attempt
 that begins at the entry's `step`. A load inside an attempt (`inside`) is a checkpoint loaded on a later record of an
 attempt: its `step` is the record that carries the load, and what it is compared with stands at the step the load
 resumes at (`position`), or the load was recorded after the last step taken (`after_step`). Three more steps are kept
@@ -69,10 +70,17 @@ def _facts(look: "_guide._Look") -> list[dict[str, Any]]:
 
 def _cap(look: "_guide._Look", limit: int) -> list[str]:
     resumes, listed = _guide._whole(look.incident.get("resumes")), look.incident.get("changes")
+    notes = []
     if resumes is not None and isinstance(listed, list) and resumes > len(listed):
-        return [look.say("The incident lists {listed} of {resumes} resumes (at most {limit}); the others are not"
-                         " shown.", listed=len(listed), resumes=resumes, limit=limit)]
-    return []
+        notes.append(look.say("The incident lists {listed} of {resumes} resumes (at most {limit}); the others are not"
+                              " shown.", listed=len(listed), resumes=resumes, limit=limit))
+    for index, entry in enumerate(listed if isinstance(listed, list) else ()):
+        if isinstance(entry, Mapping):
+            shown = sum(isinstance(key, str) and key.isidentifier() for key in list(entry)[:_FIELDS])
+            if len(entry) > shown:
+                notes.append(look.say("{count} more field(s) of resume {index} are not listed here.",
+                                      count=len(entry) - shown, index=index + 1))
+    return notes
 
 
 def _inside(entry: Mapping[str, Any]) -> bool:
@@ -191,9 +199,10 @@ def _resume_data_mismatch(look: "_guide._Look", microbatch: Mapping[str, Any]) -
             said += "; no recorded step holds that batch"
         elif basis == "lookup":
             # With nothing at the compared step, `previous_attempt` is the attempt that drew the matched batch.
-            said += look.say("; attempt {previous} drew " + batch + " at step {matched}, {apart} step(s) away",
-                             previous=entry.get("previous_attempt"), matched=entry.get("matched_step"),
-                             apart=entry.get("batches_apart"))
+            drawn = batch if inside else "the first batch of attempt {attempt}"
+            said += look.say("; attempt {previous} drew " + drawn + " at step {matched}, {apart} step(s) away",
+                             previous=entry.get("previous_attempt"), attempt=entry.get("attempt"),
+                             matched=entry.get("matched_step"), apart=entry.get("batches_apart"))
         else:
             said += look.say("; the earlier records hold that batch at step {matched}, {apart} step(s) away, and the"
                              " entry does not name the attempt that drew it", matched=entry.get("matched_step"),
@@ -325,10 +334,14 @@ def _resume_config_mismatch(look: "_guide._Look", microbatch: Mapping[str, Any])
         differences = entry.get("differences")
         fields = [item.get("field") for item in (differences if isinstance(differences, list) else ())
                   if isinstance(item, Mapping)]
+        counted = _guide._whole(entry.get("differences_count"))
+        more = (counted if counted is not None and counted >= len(fields) else len(fields)) - _guide._LIST_LIMIT
         said = look.say("Attempt {attempt} of rank {rank} loaded a checkpoint at step {step} whose saved"
                         " configuration differs from the current one in {count} of {compared} fields compared"
-                        " ({fields})", attempt=entry.get("attempt"), rank=entry.get("rank"), step=entry.get("step"),
-                        count=entry.get("differences_count"), compared=entry.get("fields_compared"), fields=fields)
+                        " ({fields}", attempt=entry.get("attempt"), rank=entry.get("rank"), step=entry.get("step"),
+                        count=entry.get("differences_count"), compared=entry.get("fields_compared"),
+                        fields=fields[:_guide._LIST_LIMIT])
+        said += (look.say(" and {more} more", more=more) if fields and more > 0 else "") + ")"
         if checkpoint is None:
             said += "; the load names no checkpoint"
             notes.append(look.say("The load of attempt {attempt} at step {step} names no checkpoint: which save its"
@@ -354,11 +367,23 @@ def _resume_config_mismatch(look: "_guide._Look", microbatch: Mapping[str, Any])
     if isinstance(held, Mapping):
         loads = held.get("loads") if isinstance(held.get("loads"), list) else []
         states = [load.get("state") for load in loads if isinstance(load, Mapping)]
+        compared, unread = _guide._whole(held.get("loads_compared")), _guide._whole(held.get("loads_unavailable"))
+        judged = compared + unread if compared is not None and unread is not None else None
+        cut = ""
+        if judged is not None and judged > len(states):
+            cut = look.say(" The block lists the last {listed} of the {judged} loads judged", listed=len(states),
+                           judged=judged)
+        elif len(states) > _guide._LIST_LIMIT:
+            cut = look.say(" The block lists {listed} loads", listed=len(states))
+        if cut:
+            cut += (look.say("; the first {limit} of them are shown", limit=_guide._LIST_LIMIT)
+                    if len(states) > _guide._LIST_LIMIT else "") + "."
         block = look.measured("evidence.resume_config",
                               {"saves": held.get("saves"), "loads_compared": held.get("loads_compared"),
                                "loads_unavailable": held.get("loads_unavailable"), "states": states},
-                              note="Every load's state: differs is in this incident; weights_only is a load of weights"
-                                   " alone, which is compared and never reported; unavailable was not compared.")
+                              note=("The state of each load shown" if cut else "Every load's state")
+                                   + ": differs is in this incident; weights_only is a load of weights alone, which is"
+                                   " compared and never reported; unavailable was not compared." + cut)
         if "unavailable" in states:
             notes.append(look.say("{count} load(s) read unavailable in the resume_config block: their configuration"
                                   " was not compared.", count=states.count("unavailable")))
