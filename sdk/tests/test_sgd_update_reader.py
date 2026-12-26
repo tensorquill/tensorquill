@@ -13,6 +13,7 @@ A healthy run has no `update_spike`; the rate times 30 after warm-up is one, at 
 from __future__ import annotations
 
 import math
+import warnings
 
 import pytest
 import torch
@@ -255,3 +256,92 @@ def test_the_rate_times_30_after_warm_up_is_an_update_spike_at_its_step():
     at = 2 * ev.UPDATE_WINDOW + 4
     found = [i for i in _long_run(spike_at=at)["incidents"] if i["kind"] == "update_spike"]
     assert [(i["step"], i["class"]) for i in found] == [(at, "anomaly")]
+
+
+EMPTY_CASES = {
+    "plain": {},
+    "momentum": {"momentum": 0.9},
+    "nesterov": {"momentum": 0.9, "nesterov": True},
+    "nesterov, decay": {"momentum": 0.9, "nesterov": True, "weight_decay": 0.1},
+}
+
+
+class _WithEmpty(nn.Module):
+    """An ordinary parameter and one of no elements, both with a gradient (the empty one's is empty)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        torch.manual_seed(0)
+        self.weight = nn.Parameter(torch.randn(3, 4))
+        self.empty = nn.Parameter(torch.empty(0))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x @ self.weight.T + self.empty.sum()
+
+
+def _run_with_empty(settings, *, poison=False, steps=6):
+    """`steps` updates of `_WithEmpty` under SGD read by `SGDReader`, the optimizer hooks ending the steps; returns the
+    records and what TensorQuill warned. With `poison` a NaN is put in the ordinary parameter's gradient before the
+    first step."""
+    model = _WithEmpty()
+    opt = torch.optim.SGD(model.parameters(), lr=0.05, **settings)
+    sink = tensorquill.MemorySink()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with tensorquill.init(model, sink=sink, every=2, updates=True, weights=False, layers=(),
+                              update_readers={torch.optim.SGD: cu.SGDReader()}):
+            for step in range(steps):
+                opt.zero_grad()
+                model(torch.randn(8, 4)).pow(2).mean().backward()
+                if poison and step == 0:
+                    model.weight.grad[0, 0] = float("nan")
+                opt.step()
+    return sink.records, [str(w.message) for w in caught if "TensorQuill" in str(w.message)]
+
+
+@pytest.mark.parametrize("settings", list(EMPTY_CASES.values()), ids=list(EMPTY_CASES))
+def test_a_parameter_with_no_elements_has_nothing_to_measure(settings):
+    """Its size would be 0 / 0: it is given as nothing to measure, as the built-in Adam reading gives it, so nothing is
+    refused, said or warned, it is not reported as left out, and the update-spike rule is checked on the other
+    parameter."""
+    records, said = _run_with_empty(settings)
+    assert said == [] and [r for r in records if "update_not_read" in r] == []
+    assert [sorted(r.get("update_rms", {})) for r in records] == [["weight"]] * 6
+    evidence = tensorquill.build_evidence(records)
+    assert evidence["kind_checks"]["update_spike"]["value"] == "checked"
+    assert "not_checked" not in evidence and evidence["run_state"]["state"] == "healthy"
+
+
+@pytest.mark.parametrize("settings", list(EMPTY_CASES.values()), ids=list(EMPTY_CASES))
+@pytest.mark.parametrize("dtype", [torch.float32, torch.complex64], ids=["real", "complex"])
+def test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other(settings, dtype):
+    """Read alone over two steps (the second reads a momentum buffer): None for the empty parameter, and for the other
+    the very size, bit for bit, the reader gives an optimizer that holds it alone, also for a complex parameter, whose
+    size counts its real view."""
+    torch.manual_seed(0)
+    weight, empty = nn.Parameter(torch.randn(3, 4, dtype=dtype)), nn.Parameter(torch.empty(0, dtype=dtype))
+    lone = nn.Parameter(weight.detach().clone())
+    opt = torch.optim.SGD([weight, empty], lr=0.05, **settings)
+    alone = torch.optim.SGD([lone], lr=0.05, **settings)
+    reader = cu.SGDReader()
+    for _ in range(2):
+        for p in (weight, lone):
+            p.grad = p.detach() * 0.5 + 1
+        empty.grad = torch.empty(0, dtype=dtype)
+        pending, pending_alone = reader.before(opt), reader.before(alone)
+        opt.step()
+        alone.step()
+        out, out_alone = reader.after(opt, pending), reader.after(alone, pending_alone)
+    assert set(out) == {weight, empty} and out[empty] is None
+    assert out[weight].dtype == out_alone[lone].dtype == torch.float32 and math.isfinite(out[weight].item())
+    assert out[weight].item().hex() == out_alone[lone].item().hex()
+
+
+def test_a_direction_that_is_not_finite_is_still_refused_on_the_device_and_said():
+    """A NaN in the gradient of a parameter with elements still gives a size that is not finite, refused on the device
+    and said under update_not_read; the empty parameter is named nowhere."""
+    records, _ = _run_with_empty({"momentum": 0.9}, poison=True)
+    said = [r["update_not_read"]["SGD"] for r in records if "update_not_read" in r]
+    assert said and all("not a finite number of 0 or more for weight" in s and "empty" not in s for s in said)
+    assert "update_rms" not in records[0]
+    assert tensorquill.build_evidence(records)["kind_checks"]["update_spike"]["value"] == "unavailable"

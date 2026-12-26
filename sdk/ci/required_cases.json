@@ -4601,7 +4601,20 @@
     "tests/test_skip_step_update_reader.py::test_a_parameter_the_reader_leaves_out_of_its_answer_is_still_reported_as_omitted[weight]",
     "tests/test_skip_step_update_reader.py::test_a_parameter_with_no_elements_has_nothing_to_measure_as_under_the_built_in_adam_reading",
     "tests/test_skip_step_update_reader.py::test_a_size_that_is_not_finite_is_still_refused_on_the_device_and_said",
-    "tests/test_skip_step_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_others"
+    "tests/test_skip_step_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_others",
+    "tests/test_sgd_update_reader.py::test_a_direction_that_is_not_finite_is_still_refused_on_the_device_and_said",
+    "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_has_nothing_to_measure[momentum]",
+    "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_has_nothing_to_measure[nesterov, decay]",
+    "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_has_nothing_to_measure[nesterov]",
+    "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_has_nothing_to_measure[plain]",
+    "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[complex-momentum]",
+    "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[complex-nesterov, decay]",
+    "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[complex-nesterov]",
+    "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[complex-plain]",
+    "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[real-momentum]",
+    "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[real-nesterov, decay]",
+    "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[real-nesterov]",
+    "tests/test_sgd_update_reader.py::test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_other[real-plain]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

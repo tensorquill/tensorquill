@@ -435,9 +435,11 @@ class SGDReader(UpdateReader):
     before SGD applies the gradient.
 
     Not read, said by name: a sparse gradient, and `fused=True` (the fused step unscales a GradScaler's gradient inside
-    its kernel). Register it for SGD explicitly: `update_readers={torch.optim.SGD: SGDReader()}`. Each combination
-    of momentum (and its first step), dampening, `maximize`, `nesterov` and coupled `weight_decay` is checked against
-    the parameter's actual float32 change in `tests/test_sgd_update_reader.py` (CPU, Dec 14, 2026)."""
+    its kernel). A parameter of no elements has nothing to measure: it is given None, as the built-in Adam reading
+    gives it no size, and nothing is said. Register it for SGD explicitly: `update_readers={torch.optim.SGD:
+    SGDReader()}`. Each combination of momentum (and its first step), dampening, `maximize`, `nesterov` and coupled
+    `weight_decay` is checked against the parameter's actual float32 change in `tests/test_sgd_update_reader.py` (CPU,
+    Dec 14, 2026)."""
 
     reads_before_step = True
 
@@ -502,6 +504,9 @@ class SGDReader(UpdateReader):
                     continue
                 if p.grad.is_sparse:
                     out[p] = SGD_REASONS["sparse"].format(name=tuple(p.shape))
+                    continue
+                if p.numel() == 0:
+                    out[p] = None
                     continue
                 lr, momentum = group["lr"], group["momentum"]
                 if p in before:
