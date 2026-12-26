@@ -111,6 +111,33 @@ def test_a_run_of_several_ranks_reads_rank_zero_or_the_rank_given(folder, monkey
     assert "the run written to last in tensorquill-out, pair, has records of ranks 0-1, not of rank 5" in absent.stderr
 
 
+@pytest.mark.parametrize("run_id, shown", [("job password=hunter2", "<redacted:credential>"),
+                                           ("exp-X-Amz-Signature=abcd1234", "<redacted:credential>"),
+                                           ("plain-run", "plain-run")], ids=["password", "signed_query", "kept"])
+def test_a_rank_the_run_lacks_is_refused_with_the_run_id_through_the_sanitizer(folder, run_id, shown):
+    """`init` takes a run ID of a credential's shape; the refusal names it as the sanitizer gives it, as the line that
+    says which run is read does. An ID the sanitizer keeps is named as before."""
+    _run(run_id)
+    absent = _cli("tensorquill-out", "--rank", "3", cwd=folder)
+    assert absent.returncode == 2
+    assert absent.stderr.strip().splitlines()[-1].split("error: ", 1)[1] == (
+        f"the run written to last in tensorquill-out, {shown}, has records of rank 0, not of rank 3: choose a rank it"
+        " has with --rank N, or pass a records file")
+    assert not any(planted in absent.stderr for planted in ("hunter2", "password=", "abcd1234", "Signature="))
+
+
+def test_a_rank_the_run_lacks_is_refused_with_a_format_character_escaped(folder):
+    """`init` takes a run ID holding a format character (U+202E); the refusal gives it escaped, as the line that
+    says which run is read does."""
+    _run("a\u202eb")
+    absent = _cli("tensorquill-out", "--rank", "3", cwd=folder)
+    assert absent.returncode == 2
+    assert absent.stderr.strip().splitlines()[-1].split("error: ", 1)[1] == (
+        "the run written to last in tensorquill-out, a\\u202eb, has records of rank 0, not of rank 3: choose a rank it"
+        " has with --rank N, or pass a records file")
+    assert "\u202e" not in absent.stderr
+
+
 def test_watch_reads_the_newest_runs_file(folder):
     _run("watched")
     done = subprocess.Popen([sys.executable, "-m", "tensorquill", "tensorquill-out", "--watch", "--interval", "0.2"],

@@ -26,6 +26,7 @@ import tensorquill
 from _report_names import names, tied
 from _store_server import needs_server
 from tensorquill import evidence_report as rep
+from tensorquill.manifest import sanitize_text
 
 SRC = str(Path(tensorquill.__file__).resolve().parents[1])
 ENTRY_NAMES = ("console", "module")
@@ -432,12 +433,13 @@ def _expected_stem(run_id):
 def test_an_unsafe_run_id_becomes_a_safe_name_in_the_destination_folder(tree, run_id):
     """The two long IDs name a manifest whose name is too long: 150 two-byte letters make 309 bytes with the suffix,
     over the 255 bytes Linux allows, and 159 characters, within the 255 macOS allows; 300 letters are over both. Such
-    a run is read as having no manifest, and the report is made."""
+    a run is read as having no manifest, and the report is made. The name is made from the run ID the report gives,
+    after the sanitizer, which replaces `../../escape` whole as a private path."""
     (tree / "src" / "odd.evidence.json").write_text(json.dumps(evidence(run_id=run_id)), encoding="utf-8")
     above = snapshot(tree / "src")
     done = run([tree / "src" / "odd.evidence.json"], tree / "out")
     assert done.returncode == 0, done.stderr
-    stem = _expected_stem(run_id)
+    stem = _expected_stem(sanitize_text(run_id))
     assert sorted(os.listdir(tree / "out")) == [f"{stem}.rank0.report.json", f"{stem}.rank0.report.md"]
     assert len(f"{stem}.rank0.report.json".encode()) <= 255
     assert snapshot(tree / "src") == above

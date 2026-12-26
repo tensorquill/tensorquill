@@ -327,7 +327,8 @@ def _records_folder_rank(source: Path, rank: int | None, parser: argparse.Argume
     ranks = sorted(files)
     held = f"rank{'s' if len(ranks) > 1 else ''} {_ev_common._rank_ranges(ranks, 8)}"
     if rank is not None and rank not in files:
-        parser.error(f"the run written to last in {source}, {run['run_id']}, has records of {held}, not of "
+        said = _ev_common.one_line(_manifest.sanitize_text(run["run_id"]))
+        parser.error(f"the run written to last in {source}, {said}, has records of {held}, not of "
                      f"rank {rank}: choose a rank it has with --rank N, or pass a records file")
     chosen = rank if rank is not None else 0 if 0 in files else ranks[0]
     from . import evidence_report_runs as _report_runs
@@ -447,7 +448,8 @@ def _main() -> None:
         "its store, `python -m tensorquill send [<records file or folder> ...] --endpoint URL` sends a run's "
         "records files to a server after the run, and `python -m tensorquill report <evidence or records file, or "
         "folder>` writes a sealed single-run report of a saved evidence file, of one rank's records file or of a run "
-        "of a folder of records files (each has its own --help). A file or folder named "
+        "of a folder of records files, or of a run kept in a server's store (`runs/<run_id>`, or `rank=<N>` in it) "
+        "(each has its own --help). A file or folder named "
         "`runs`, `compare`, `serve`, `send` or `report` is read as ./runs, ./compare, ./serve, ./send or ./report.",
     )
     parser.add_argument(

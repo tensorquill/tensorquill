@@ -917,6 +917,31 @@ def test_a_file_whose_rows_name_two_runs_is_refused_with_the_evidence_command_s_
     assert not list(tmp_path.glob("rep*")) and sorted(p.name for p in folder.iterdir()) == [path.name]
 
 
+@pytest.mark.parametrize("run_id, listed", [
+    ("job password=hunter2", "'<redacted:credential>', 'ok'"),
+    ("exp-X-Amz-Signature=abcd1234", "'<redacted:credential>', 'ok'"),
+    ("plain-run", "'ok', 'plain-run'"),
+], ids=["password", "signed_query", "kept"])
+def test_the_refusal_of_a_file_of_two_runs_names_each_run_through_the_sanitizer(tmp_path, run_id, listed):
+    """`init` takes a run ID of a credential's shape, and the sanitizer replaces it whole: the refusal of a file that
+    holds two runs names it so, in the report, in the evidence command and for every other caller of
+    `check_one_run`. An ID the sanitizer keeps is named as before."""
+    folder = _folder(tmp_path)
+    path = _lines(folder, [{**_row(0, 1, 0.0), "run_id": run_id}, {**_row(1, 1, 1.0), "run_id": "ok"}])
+    expected = (f"these records come from more than one run ({listed}): evidence is of one rank of one run, so read"
+                " each run's records on their own. A record with no run_id (written before it existed) is of no"
+                " named run, and joins only records that have none either")
+    done = _cli(folder, str(path), "-o", str(tmp_path / "rep"))
+    evidence = _evidence_cli(folder, str(path), "-o", str(tmp_path / "ev.json"))
+    assert done.returncode == evidence.returncode == 2
+    for said in (done.stderr, evidence.stderr):
+        assert said.strip().splitlines()[-1].split("error: ", 1)[1] == expected
+        assert not any(planted in said for planted in ("hunter2", "password=", "abcd1234", "Signature="))
+    with pytest.raises(ValueError) as refused:
+        _ev_records.check_one_run([{"run_id": run_id}, {"run_id": "ok"}])
+    assert str(refused.value) == expected
+
+
 def test_logged_rows_of_one_run_alone_still_give_a_report(tmp_path):
     folder = _folder(tmp_path)
     path = _lines(folder, [_scalar(1, 1, 0, 1.0), _scalar(2, 1, 1, 2.0)])

@@ -18559,7 +18559,18 @@
       "tests/test_mcp_incident_continuation.py::test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list[1-resumed0]",
       "tests/test_mcp_incident_continuation.py::test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list[2-resumed1]",
       "tests/test_mcp_incident_continuation.py::test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list[2-resumed2]",
-      "tests/test_mcp_incident_continuation.py::test_another_rank_s_batch_of_a_later_attempt_in_a_saved_all_ranks_view_is_a_change_of_the_list"
+      "tests/test_mcp_incident_continuation.py::test_another_rank_s_batch_of_a_later_attempt_in_a_saved_all_ranks_view_is_a_change_of_the_list",
+      "tests/test_command_line_records_folder.py::test_a_rank_the_run_lacks_is_refused_with_a_format_character_escaped",
+      "tests/test_command_line_records_folder.py::test_a_rank_the_run_lacks_is_refused_with_the_run_id_through_the_sanitizer[kept]",
+      "tests/test_command_line_records_folder.py::test_a_rank_the_run_lacks_is_refused_with_the_run_id_through_the_sanitizer[password]",
+      "tests/test_command_line_records_folder.py::test_a_rank_the_run_lacks_is_refused_with_the_run_id_through_the_sanitizer[signed_query]",
+      "tests/test_rank_file_report.py::test_the_refusal_of_a_file_of_two_runs_names_each_run_through_the_sanitizer[kept]",
+      "tests/test_rank_file_report.py::test_the_refusal_of_a_file_of_two_runs_names_each_run_through_the_sanitizer[password]",
+      "tests/test_rank_file_report.py::test_the_refusal_of_a_file_of_two_runs_names_each_run_through_the_sanitizer[signed_query]",
+      "tests/test_selected_run_report.py::test_a_rank_of_logged_rows_alone_in_two_files_keeps_the_run_s_name",
+      "tests/test_selected_run_report.py::test_one_run_gets_one_default_name_from_its_records_file_its_saved_evidence_and_its_folder[kept]",
+      "tests/test_selected_run_report.py::test_one_run_gets_one_default_name_from_its_records_file_its_saved_evidence_and_its_folder[password]",
+      "tests/test_selected_run_report.py::test_one_run_gets_one_default_name_from_its_records_file_its_saved_evidence_and_its_folder[signed_query]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

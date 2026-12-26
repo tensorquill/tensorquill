@@ -1263,7 +1263,8 @@ def _read_sources(path: Path) -> tuple[Any, Any, Path | None, list[str]]:
 
 
 def _stem(evidence: Mapping[str, Any], path: Path, scope: Mapping[str, Any]) -> str:
-    """The name the files are given: the run's ID, or for a document without one the input's name less
+    """The name the files are given: the run's ID through `manifest.sanitize_text`, as the report's `scope.run_id`
+    gives it, for every kind of input, or for a document without one the input's name less
     `.evidence.json`, made safe by `manifest.conform_run_id`, then `.rank<N>` where the report's `scope` says it
     covers rank N alone (`single_rank_disclaimer`, with `rank` a number). A report of every rank, or of a job of one
     rank whose report is the run's, keeps the run's name alone. No rank is added for a rank the evidence does not
@@ -1274,6 +1275,8 @@ def _stem(evidence: Mapping[str, Any], path: Path, scope: Mapping[str, Any]) -> 
     if not isinstance(run_id, str) or not run_id:
         name = path.name
         run_id = name[:-len(".evidence.json")] if name.lower().endswith(".evidence.json") else path.stem
+    else:
+        run_id = _manifest.sanitize_text(run_id)
     stem = _manifest._safe_run_id_component(_manifest.conform_run_id(run_id))
     rank = _whole(scope.get("rank"))
     return f"{stem}.rank{rank}" if scope.get("single_rank_disclaimer") and rank is not None else stem

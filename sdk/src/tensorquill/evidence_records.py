@@ -608,7 +608,7 @@ def check_one_run(records: Iterable[Mapping[str, Any]]) -> None:
     runs = sorted({run_of(r) for r in records})
     if len(runs) > 1:
         raise ValueError(
-            f"these records come from more than one run ({', '.join(repr(run) if run else 'no run_id' for run in runs)}):"
+            f"these records come from more than one run ({', '.join(repr(_manifest.sanitize_text(run)) if run else 'no run_id' for run in runs)}):"
             " evidence is of one rank of one run, so read each run's records on their own. A record with no run_id"
             " (written before it existed) is of no named run, and joins only records that have none either"
         )

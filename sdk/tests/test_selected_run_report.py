@@ -237,6 +237,57 @@ def test_rank_of_a_folder_carries_the_rank_in_the_name_where_the_report_says_it_
         tied(out)
 
 
+@pytest.mark.parametrize("run_id, stem", [("job password=hunter2", "<redacted-credential>"),
+                                          ("exp-X-Amz-Signature=abcd1234", "<redacted-credential>"),
+                                          ("plain-run", "plain-run")], ids=["password", "signed_query", "kept"])
+def test_one_run_gets_one_default_name_from_its_records_file_its_saved_evidence_and_its_folder(
+        tmp_path, run_id, stem):
+    """A run of one rank reported from its records file, from its evidence saved beside it and from its folder, with
+    and without `--rank 0`, and again once the resumed job wrote a file of its own name for the rank: the two files
+    are named from the report's own run ID, which the sanitizer replaces whole for an ID of a credential's shape.
+    An ID the sanitizer keeps names them as before. `-o` names them as given."""
+    folder = tmp_path / "tensorquill-out"
+    folder.mkdir()
+    records = _write(folder / f"{run_id}.rank0.jsonl", [_row(run_id, 0, s) for s in range(4)])
+    _manifest_of(folder, run_id, world=1)
+    saved = folder / "saved.evidence.json"
+    assert _evidence_cli(tmp_path, SRC, str(records), "-o", str(saved)).returncode == 0
+    ways = {"records": [records], "records_rank": [records, "--rank", "0"], "saved": [saved], "folder": [folder],
+            "folder_rank": [folder, "--rank", "0"], "saved_prefix": [saved, "-o", "x"],
+            "folder_one_file": [folder, "-o", "x.report.json"]}
+    for resumed in (False, True):
+        if resumed:
+            _write(folder / "again.jsonl", [_row(run_id, 0, s, SECOND) for s in range(4, 6)])
+            ways = {"resumed_folder": [folder], "resumed_folder_rank": [folder, "--rank", "0"]}
+        for way, args in ways.items():
+            out = tmp_path / way
+            out.mkdir()
+            done = _cli(out, *map(str, args))
+            assert done.returncode == 0, (way, done.stderr)
+            expected = "x" if "-o" in args else stem
+            assert names(out) == [f"{expected}.report.json", f"{expected}.report.md"], way
+            assert [Path(line).name for line in done.stdout.splitlines()] == names(out)
+            assert _written(out)["scope"]["run_id"] == ("<redacted:credential>" if "redacted" in stem else run_id)
+            assert not any(planted in name for planted in ("hunter2", "password=", "abcd1234", "Signature=")
+                           for name in names(out))
+
+
+def test_a_rank_of_logged_rows_alone_in_two_files_keeps_the_run_s_name(tmp_path):
+    """Rank 0 of run `r` holds logged rows alone, in its own file and in the resumed job's: the report of the rank
+    names no run of its own, and the files keep the name of the run the folder holds, not the folder's."""
+    folder = tmp_path / "logged-only"
+    folder.mkdir()
+    for name, attempt in (("r.rank0.jsonl", FIRST), ("again.jsonl", SECOND)):
+        _write(folder / name, [{"schema_version": 2, "record": "scalars", "run_id": "r", "rank": 0,
+                                "attempt": attempt, "step": 5, "seq": 0, "ts": 1.0, "scalars": {"eval/loss": 1.5}}])
+    for given, stem in (([], "r"), (["--rank", "0"], "r.rank0")):
+        out = tmp_path / f"out{len(given)}"
+        out.mkdir()
+        done = _cli(out, str(folder), *given)
+        assert done.returncode == 0, done.stderr
+        assert names(out) == [f"{stem}.report.json", f"{stem}.report.md"]
+
+
 def test_the_reports_of_two_ranks_and_of_every_rank_lie_side_by_side_in_one_folder(places):
     folder, out = places
     _plant(folder, "pair", [0, 1], world=2)
