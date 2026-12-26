@@ -7,15 +7,18 @@ with a name or a list of `fnmatch` patterns, those of them whose name matches. P
 first name `named_parameters` gives, with the others as its aliases; a frozen name that shares its storage with a
 trainable parameter is not watched (it is not frozen). Buffers (a BatchNorm's running statistics) are never watched.
 Refused by name, with the reason, and never compared: a parameter on meta, a DTensor (a shard is not gathered), a
-flattened FSDP1 parameter, a sparse or nested one, an empty one, a 16-byte element type, a tensor subclass with its
-own dispatch (a class below `torch.Tensor` in its type's method resolution order defines `__torch_dispatch__` itself,
-which `nn.Parameter` does not: a packed or quantized weight whose dispatch decides what an op on it returns, so its
-elements are never read, and the check neither runs an op it refuses nor makes a copy of it), and every parameter of a
-model `capture_options._sharded` finds sharded across ranks. A tensor that becomes refused after `init` (a replaced
-attribute) is refused at the next check, with the same words and under the same key of the records as one refused at
-`init`. A Python subclass of `nn.Parameter` with no dispatch of its own is read as a `Parameter` is: its stored values
-are what is compared, so a base of another library whose codes are the parameter is compared by its codes, and scales
-such a class keeps in an attribute are not watched. A scope that leaves nothing watched makes the check unavailable.
+flattened FSDP1 parameter, a sparse or nested one, an empty one, a
+16-byte element type, a tensor subclass with its own dispatch (a class below `torch.Tensor` in its type's method
+resolution order defines `__torch_dispatch__` itself, which `nn.Parameter` does not: a packed or quantized weight
+whose dispatch decides what an op on it returns, so its elements are never read, and the check neither runs an op it
+refuses nor makes a copy of it), and every parameter of a model `capture_options._sharded` finds sharded across
+ranks. A tensor that becomes refused after `init` (a replaced attribute) is refused at the next check, with the same
+words and under the same key of the records as one refused at `init`; it stays counted in a record's `watched`, the
+tensors registered at `init`, where one refused at `init` was never registered, and `compared` counts those compared
+at the check. A Python subclass of `nn.Parameter` with no dispatch of its own is read as a `Parameter` is: its stored
+values are what is compared, so a base of another library whose codes are the parameter is compared by its codes, and
+scales such a class keeps in an attribute are not watched. A scope that leaves nothing watched makes the check
+unavailable.
 
 The method, for each watched tensor: `samples` positions (64 by default; all of them for a smaller tensor), one in
 each of `samples` equal stretches of its elements in row-major order, at a place inside the stretch fixed by its name

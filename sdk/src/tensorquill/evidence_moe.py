@@ -1179,8 +1179,10 @@ class _ExpertLoad:
     last step of the records read, the steps with counts (`steps`) and those without (`steps_without_counts`: the
     record held no counts for the router, as when the capture refused it or left it out); `complete` is true only
     when every step held counts, every step gave one `top_k`, the router kept its size, and no step in the window was
-    written more than once (`repeated_steps` names such steps). It speaks of the steps recorded: a step with no record
-    between the first and the last (records lost before a resume, or a loop that numbers its own steps, which
+    written more than once (`repeated_steps` names such steps) in the rows read, or by an attempt that started the
+    numbering again (the window then starts in it, and the earlier attempt's rows of the step are not read); a step
+    written twice only in rows a resume replaced leaves it complete. It speaks of the steps recorded: a step with no
+    record between the first and the last (records lost before a resume, or a loop that numbers its own steps, which
     `Session.step(step=n)` takes without asking that they follow one another) is not seen, and only `steps` below
     `last_step - first_step + 1` shows it. `counts` is the sum per expert. `max_vio` and
     `min_over_median` are `_load_ratios` of that sum, not given where the size or `top_k` changed in the window or
@@ -1200,12 +1202,19 @@ class _ExpertLoad:
 
     def __init__(self, router_sizes: Mapping[str, int]) -> None:
         self.routers = {str(name): _LoadWindow() for name in router_sizes}
+        self.read: dict[int, Any] = {}
+        self.twice: set[int] = set()
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "_ExpertLoad":
         for record in records:
             if record.get("seq") is not None:
                 continue
             step = int(record["step"])
+            if self.routers:
+                if step in self.read:
+                    self.twice.add(step)
+                else:
+                    self.read[step] = record.get("attempt", 0)
             moe, top, unassigned, left_out = (
                 found if isinstance(found := record.get(key), Mapping) else {}
                 for key in ("moe", "moe_top_k", "moe_unassigned", "moe_left_out"))
@@ -1238,8 +1247,11 @@ class _ExpertLoad:
 
     def block(self, repeated: Iterable[int] = ()) -> dict[str, Any] | None:
         """The block, or None when no router held counts. `repeated` are the rank's steps written more than once
-        (`_RepeatedSteps.steps`): a window that holds one is not complete."""
-        written_again = sorted(repeated)
+        (`_RepeatedSteps.steps`): a window that holds one read more than once, or read in the attempt the window
+        starts in, is not complete."""
+        starts_in = next(iter(self.read.values()), None)
+        written_again = sorted(step for step in repeated
+                               if step in self.twice or (step in self.read and self.read[step] == starts_in))
         routers: dict[str, Any] = {}
         for name, window in self.routers.items():
             if window.counts is None:
@@ -1287,12 +1299,17 @@ def _group_load(by_rank: Mapping[int, Any], ranks: Iterable[int], world: Any = N
     same first step, last step and number of steps (the steps between are not compared), experts and `top_k`. Else
     no counts and no ratio, and `not_computed` says why (`group`: `rank_missing`, `rank_incomplete`,
     `experts_differ`, `top_k_differs`, `windows_differ`); each rank's own entry stays as it is, in
-    `expert_load_by_rank`. A rank ratio is never averaged. `unassigned` and `left_out` are summed only when every rank
+    `expert_load_by_rank`. A rank whose capture stopped is the exception: the all-ranks view gives its blocks
+    neither to `_rank_blocks` nor here, so it has no entry in `expert_load_by_rank`, it is in `ranks` without a
+    block, no router is pooled (`rank_missing`), and when every rank stopped the view has no `expert_load`. A rank
+    ratio is never averaged. `unassigned` and `left_out` are summed only when every rank
     gave them, else null with `rank_missing_counter` (`not_recorded` when no rank gave them). None when no rank has a
     block.
 
     `world`, the world size a status or manifest gives, counts the ranks `ranks` leaves out (above the ranks a reader
-    lists): while any is left out, no router is pooled (`rank_missing`). `missing_ranks` lists the first
+    lists): while any is left out, no router is pooled (`rank_missing`). A rank whose records are all absent and that
+    neither `ranks` nor `world` names is not known: without a status or a manifest that gives the world size, the
+    ranks read are pooled as the whole, `complete` true, and `ranks` names them. `missing_ranks` lists the first
     `MISSING_RANKS_LISTED` ranks missing, in order, and `missing_ranks_total`, only when the list is cut, counts them
     all. A pooled entry has no `missing_ranks`, `unassigned_steps` or `left_out_steps`; one not pooled has no `window`,
     `complete`, `top_k`, `counts` or ratio."""

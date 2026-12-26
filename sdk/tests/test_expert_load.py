@@ -242,6 +242,21 @@ def test_a_resume_from_a_checkpoint_keeps_the_newer_rows_and_reads_complete():
     assert not any(i["kind"] == "repeated_steps" for i in evidence["incidents"])
 
 
+def test_a_step_written_twice_only_in_rows_a_resume_replaced_leaves_the_window_complete():
+    # Attempt 1 wrote steps 0 to 3, step 3 twice; attempt 2 resumed at step 2 and ran to 5. The rows read are steps 0
+    # and 1 of attempt 1 ([1, 1] twice) and 2 to 5 of attempt 2 ([2, 2] four times) = [10, 10] over 6 steps, none
+    # read twice. The run still reports step 3 as written again.
+    rows = [_row(s, [1, 1], attempt=1) for s in (0, 1, 2, 3, 3)] + [_row(s, [2, 2], attempt=2) for s in range(2, 6)]
+    evidence = ev.build_evidence(rows)
+    entry = evidence["expert_load"]["routers"]["r"]
+    assert entry["counts"] == [10, 10] and entry["complete"] is True
+    assert entry["window"] == {"first_step": 0, "last_step": 5, "steps": 6, "steps_without_counts": 0}
+    assert [i["steps"] for i in evidence["incidents"] if i["kind"] == "repeated_steps"] == [[3]]
+    judge = ev.RankJudge()
+    assert judge.feed(rows) == "ok"
+    assert judge.evidence()["expert_load"] == evidence["expert_load"]
+
+
 # --- one code path: the judge, fed whole and in parts -------------------------------------------------------------
 
 
