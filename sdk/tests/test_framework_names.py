@@ -299,6 +299,11 @@ def _marks(tree):
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
             constants[node.targets[0].id] = _literal(node.value, constants)
+        elif (isinstance(node, ast.Assign) and isinstance(node.targets[0], (ast.Tuple, ast.List))
+              and isinstance(node.value, (ast.Tuple, ast.List)) and len(node.targets[0].elts) == len(node.value.elts)):
+            for target, value in zip(node.targets[0].elts, node.value.elts):
+                if isinstance(target, ast.Name):
+                    constants[target.id] = _literal(value, constants)
         if isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name):
             items = lists.get(node.iter.id) if isinstance(node.iter, ast.Name) else node.iter
             if isinstance(items, (ast.List, ast.Tuple, ast.Set)):
@@ -472,6 +477,8 @@ def test_core_framework_names_have_only_the_reviewed_uses(tmp_path):
         "if kind == 'peft_config': pass", "from torch.distributed import _functional_collectives",
         "lookup('OLMoE')", "def helper(x): return x.sync_gradients", "warning(f'{obj.main_grad}')",
         "a = 'peft_'\nb = 'config'\ngetattr(obj, a + b)", "key = f'rng_state_{rank}.pth'",
+        "key, other = 'step_skipped', 'name'\nhasattr(obj, key)", "(key, size) = ('sampler', 1)\ngetattr(loader, key)",
+        "[name, other] = ['another_training_library', 'x']\nimportlib.import_module(name)",
     ):
         file.write_text(line + "\n")
         with pytest.raises(ValueError, match="core/readers/extra.py"):

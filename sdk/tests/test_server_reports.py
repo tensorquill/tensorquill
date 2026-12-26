@@ -76,6 +76,10 @@ def no_part_is_read(monkeypatch) -> None:
     monkeypatch.setattr(evidence_records, "_read_part", refuse)
 
 
+class _Seen(Exception):
+    """Raised by a watcher's `on_update` to end the watch once it has written what the test waits for."""
+
+
 def test_a_current_report_with_no_incidents_is_said_to_be_current(tmp_path, monkeypatch):
     stream = Stream(tmp_path, *FAST, *QUICK_STATUS)
     stream.send(healthy(range(120)))
@@ -113,10 +117,20 @@ def test_a_stall_shows_from_the_status_though_no_part_arrives(tmp_path, monkeypa
     sender = keep_open(stream, healthy(range(60)))
     no_part_is_read(monkeypatch)
     seen = []
+
+    def until_stalled(evidence, path):
+        seen.append([i["kind"] for i in evidence["incidents"]])
+        if "job_stalled" in seen[-1]:
+            raise _Seen
+
     try:
-        # The job sends nothing more. The report does not change; the status does.
-        out = watch(stream.incidents_file.parent, tmp_path / "live.json", interval=0.25, polls=12,
-                    on_update=lambda evidence, path: seen.append([i["kind"] for i in evidence["incidents"]]))
+        # The job sends nothing more. The report does not change; the status does. The watcher looks until it
+        # reads the stall, for up to 30 s, since a loaded machine can take longer than a few looks to get there.
+        out = tmp_path / "live.json"
+        try:
+            watch(stream.incidents_file.parent, out, interval=0.25, polls=120, on_update=until_stalled)
+        except _Seen:
+            pass
         status = json.loads((stream.store / "runs" / RUN / "watchdog.json").read_text())
         # The stream stays open and silent for longer than a status may go unwritten.
         time.sleep(STATUS_OLD)

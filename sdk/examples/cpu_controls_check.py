@@ -9,7 +9,8 @@ checked and report nothing.
   rank 2 issues `all_gather` where ranks 0, 1 and 3 issue `all_reduce`, and none of the four completes. Needs
   PyTorch 2.10 or later, whose analyzer reads the dumps.
 - `memory_imbalance`: one records file per rank for four ranks, with the `system.cuda` object a session writes at a
-  flush (`tensorquill.system.CudaMemory.read`; the `nvml` part is left out), read with `all_ranks_evidence(FOLDER)`.
+  flush (`tensorquill.system.CudaMemory.read`; the `nvml` part is left out), and the run's manifest
+  (`cpu-controls.run.json`, `world_size` 4) that names the ranks to expect, read with `all_ranks_evidence(FOLDER)`.
   Planted: rank 2 peaks at 30 GiB where ranks 0, 1 and 3 peak at 20, 21 and 23 GiB; in the control it peaks at 22.
 - `traincheck_violation`: the `violations_summary.json` that `traincheck-check` writes for a trace into its results
   directory (`build_violations_summary`, TrainCheck at `775bbc3`), read with `build_evidence(records, traincheck=DIR)`.
@@ -22,7 +23,9 @@ CPU; it says nothing about a GPU, about what the producer writes on a real job, 
 
 Exit status: 0 when every case asked for passed; 1 when one failed; 3 when one could not be judged and none failed
 (NOT PROVEN: the reader did not check the kind, or not from every rank's input, so an arm that reports nothing proves
-nothing; `collective_desync` reads so on a PyTorch older than 2.10); 2 for bad arguments.
+nothing; `collective_desync` reads so on a PyTorch older than 2.10); 2 for bad arguments. A case that raises ends the
+script with a traceback and exit status 1, and the cases after it are not run. `--out` is not checked for files left
+from an earlier run: they are read with the ones written here, so give it a new or empty folder.
 
 Run on December 24, 2026 on an Apple M1 Pro (macOS, Python 3.12.3, PyTorch 2.15.0): the three cases passed, exit 0, in
 about one second.
@@ -71,8 +74,9 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "group": {"id": "0", "desc": "0:default_pg", "size": 4}, "collective": "all_reduce", "collective_seq_id": 6,
         "expected_ranks": [0, 1, 2, 3], "missing_ranks": [], "dumped_ranks": [0, 1, 2, 3], "incomplete_dumps": False,
     },
-    # The median of 20, 21, 30 and 23 GiB is 22 GiB: rank 2 is over 1.25 times it and over 1 GiB above it, and rank 3
-    # is neither. Dated at the ranks' last reading, step 39.
+    # The median of 20, 21, 30 and 23 GiB is 22 GiB: rank 2 is over 1.25 times it and over 1 GiB above it. Rank 3 is
+    # 1 GiB above it, which meets the rule's margin, and is kept out by the factor alone: it is under 1.25 times it.
+    # Dated at the ranks' last reading, step 39.
     "memory_imbalance": {
         "kind": "memory_imbalance", "step": 39, "ranks": [2], "median_peak_allocated": float(22 * GIB),
         "peak_allocated": {"0": 20 * GIB, "1": 21 * GIB, "2": 30 * GIB, "3": 23 * GIB},
