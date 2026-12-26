@@ -116,7 +116,7 @@ def _finish(process: subprocess.Popen) -> str:
 
 
 @pytest.fixture(scope="module")
-def cases(tmp_path_factory):
+def cases(tmp_path_factory, request):
     """Each case written by the fixture's own processes, then read by every surface at one point."""
     from playwright.sync_api import sync_playwright
 
@@ -129,10 +129,21 @@ def cases(tmp_path_factory):
                 folder.mkdir()
                 streamed[case] = Streamed(folder, folder / "store", "--ui", *WATCHDOG)
         _generate(root, folders, streamed)
-        return _read_cases(folders, streamed, sync_playwright)
+        return _read_cases(folders, streamed, lambda: _playwright(request, sync_playwright))
     finally:
         for server in streamed.values():
             server.stop()
+
+
+def _playwright(request, sync_playwright):
+    """The pytest-playwright plugin's session Playwright where the plugin is loaded, else one of this module's own: the
+    plugin's stays open to the session's end once a test has asked for it, and the sync API refuses to start another
+    beside it in the same thread."""
+    from contextlib import nullcontext
+
+    if request.config.pluginmanager.hasplugin("playwright"):
+        return nullcontext(request.getfixturevalue("playwright"))
+    return sync_playwright()
 
 
 def _generate(root: Path, folders: dict, streamed: dict) -> None:
