@@ -16,8 +16,9 @@ changes the step, the guard `capture._not_adam` applies to Adam's subclasses. Tw
 neither a subclass of the other, are ambiguous: the optimizer is not read, and the reason says so.
 
 A reader gives, for each parameter of its optimizer's groups, keyed by the parameter tensor itself: a detached real 0-d
-tensor on the parameter's device (measured, a 0 included), None (not updated on this step), or a string (not readable,
-with the reason). `value_refusal` holds the checks made on the host, from Python-side attributes only (no value is
+tensor on the parameter's device (measured, a 0 included), None (not updated on this step, or nothing to measure, as a
+rank's shard of no elements: nothing is said, and it is not taken as left out), or a string (not readable, with the
+reason). `value_refusal` holds the checks made on the host, from Python-side attributes only (no value is
 read, so no device sync). A value that is not finite or is below 0 is refused on the device by the session, with no
 sync (held by a test that needs CUDA), and said when the record is built.
 

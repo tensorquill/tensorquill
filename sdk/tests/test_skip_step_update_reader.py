@@ -475,3 +475,101 @@ def test_the_reader_makes_no_host_read(auto, given):
         counts[updates] = syncs.count
         session.close()
     assert counts[True] == counts[False]
+
+
+class _WithEmpty(torch.nn.Module):
+    """An ordinary parameter and one of no elements, as a rank holds of a one-element bias sharded over two ranks
+    under FSDP2 (1 and 0); the empty one has a gradient, also empty, and the optimizer keeps empty moments for it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        torch.manual_seed(0)
+        self.weight = torch.nn.Parameter(torch.randn(3, 4, dtype=torch.float64))
+        self.empty = torch.nn.Parameter(torch.empty(0, dtype=torch.float64))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x @ self.weight.T + self.empty.sum()
+
+
+def _train_with_empty(optimizer, readers=None, *, between=None, steps=6):
+    """`steps` updates of `_WithEmpty`, read with `record_updates` after each step; returns the records and what
+    TensorQuill warned. `between(optimizer, model)` runs between the step and `record_updates`."""
+    model = _WithEmpty()
+    optim = optimizer(model.parameters(), lr=1e-2)
+    sink = tensorquill.MemorySink()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        session = tensorquill.init(model, sink=sink, capture="full", every=2, auto_step=False, updates=True,
+                                   grads=True, update_readers=readers, run_id="empty")
+        for _ in range(steps):
+            model(torch.randn(5, 4, dtype=torch.float64)).square().mean().backward()
+            optim.step()
+            if between is not None:
+                between(optim, model)
+            session.record_updates(optim)
+            session.step()
+            optim.zero_grad()
+        session.close()
+    return sink.records, [str(w.message) for w in caught if "TensorQuill" in str(w.message)]
+
+
+def test_a_parameter_with_no_elements_has_nothing_to_measure_as_under_the_built_in_adam_reading():
+    """The empty parameter's size would be 0 / 0: it is given as nothing to measure, so nothing is refused or said, it
+    is not reported as left out, the update-spike rule is checked on the ordinary parameter, and the records' update
+    rows and what is not checked are those the built-in reading of `torch.optim.AdamW` gives the same model."""
+    records, said = _train_with_empty(FactorAdamW, {FactorAdamW: SkipStepAdamWReader()})
+    builtin, builtin_said = _train_with_empty(torch.optim.AdamW)
+    assert said == [] and builtin_said == []
+    assert [r for r in records if "update_not_read" in r] == []
+    assert [sorted(r.get("update_rms", {})) for r in records] == [["weight"]] * 6
+    assert ([(sorted(r.get("update_rms", {})), r.get("update_not_read")) for r in records]
+            == [(sorted(r.get("update_rms", {})), r.get("update_not_read")) for r in builtin])
+    evidence, builtin_evidence = tensorquill.build_evidence(records), tensorquill.build_evidence(builtin)
+    assert evidence["kind_checks"]["update_spike"]["value"] == "checked"
+    assert evidence["kind_checks"]["update_spike"] == builtin_evidence["kind_checks"]["update_spike"]
+    assert evidence.get("not_checked") == builtin_evidence.get("not_checked") and "not_checked" not in evidence
+
+
+def test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_size_for_the_others():
+    """Read alone after a step: None for the empty parameter, and for the ordinary one the very size, bit for bit, the
+    reader gives an optimizer that holds the ordinary parameter alone with the same state."""
+    model = _WithEmpty()
+    optim = FactorAdamW(model.parameters())
+    model(torch.randn(5, 4, dtype=torch.float64)).square().mean().backward()
+    optim.step()
+    out = SkipStepAdamWReader().after(optim, None)
+    assert set(out) == {model.weight, model.empty} and out[model.empty] is None
+    alone = FactorAdamW([model.weight])
+    alone.state[model.weight] = optim.state[model.weight]
+    alone._step_skipped = optim.step_skipped
+    expected = SkipStepAdamWReader().after(alone, None)[model.weight]
+    assert out[model.weight].dtype == expected.dtype == torch.float32 and out[model.weight].dim() == 0
+    assert out[model.weight].item().hex() == expected.item().hex() and math.isfinite(expected.item())
+
+
+def test_a_size_that_is_not_finite_is_still_refused_on_the_device_and_said():
+    """A NaN in the moment of a parameter with elements still gives a size that is not finite, refused on the device and
+    said under update_not_read; the empty parameter is named nowhere."""
+    def poison(optim, model):
+        optim.state[model.weight]["exp_avg"][0, 0] = float("nan")
+
+    records, _ = _train_with_empty(FactorAdamW, {FactorAdamW: SkipStepAdamWReader()}, between=poison)
+    said = [r["update_not_read"]["FactorAdamW"] for r in records if "update_not_read" in r]
+    assert said and all("not a finite number of 0 or more for weight" in s and "empty" not in s for s in said)
+    assert all("update_rms" not in r for r in records)
+    assert tensorquill.build_evidence(records)["kind_checks"]["update_spike"]["value"] == "unavailable"
+
+
+@pytest.mark.parametrize("left_out", ["weight", "empty"])
+def test_a_parameter_the_reader_leaves_out_of_its_answer_is_still_reported_as_omitted(left_out):
+    """A reader that leaves a parameter out of its answer altogether, the empty one included, is said to have given no
+    value for it; the empty parameter given as None is never counted among those."""
+    class LeavesOut(SkipStepAdamWReader):
+        def after(self, optimizer, before):
+            out = super().after(optimizer, before)
+            return {p: v for p, v in out.items() if (p.numel() == 0) == (left_out == "weight")}
+
+    records, _ = _train_with_empty(FactorAdamW, {FactorAdamW: LeavesOut()})
+    said = [r["update_not_read"]["FactorAdamW"] for r in records if "update_not_read" in r]
+    assert said == [f"its update reader gave no value for 1 parameter(s) that have a gradient, the first {left_out}"]
+    assert [sorted(r.get("update_rms", {})) for r in records] == [["weight"] if left_out == "empty" else []] * 6
