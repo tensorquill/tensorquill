@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -1192,14 +1193,19 @@ def test_another_rollback_s_findings_on_every_surface(again, surface):
         assert len(again["rows"]) == len(EXPECTED["findings"]["again"])
 
 
+def _started(attempt: int) -> str:
+    """An attempt that is a start time in ms, as the page says it (logic/ranks.js attemptWords)."""
+    return "the attempt started " + datetime.fromtimestamp(attempt / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S") + " UTC"
+
+
 @served
 def test_a_page_address_taken_for_the_second_attempt_never_opens_the_third_s(again):
     """The page's address of attempt 2's non_finite incident, taken while attempt 2 was the run's, opened once attempt
     3 replaced it: it says attempt 2's finding was replaced and opens no incident in its place, never attempt 3's."""
     second, third = again["attempts"][(0, 2)], again["attempts"][(0, 3)]
     assert again["old_view"] not in again["new_views"].values()
-    assert f"It named a finding of attempt {second}, which was replaced" in again["old_view"], again["old_view"]
-    assert f"now belongs to attempt {third}" in again["old_view"], again["old_view"]
+    assert f"It named a finding of {_started(second)}, which was replaced" in again["old_view"], again["old_view"]
+    assert f"now belongs to {_started(third)}" in again["old_view"], again["old_view"]
 
 
 @served
