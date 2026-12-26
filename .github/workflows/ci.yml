@@ -61,7 +61,9 @@ defaults:
 # release tag named on Nov 29, 2026 (read with the GitHub API), so a moved tag cannot change what runs here. The
 # versions before ran on Node 20, which GitHub has retired: each job carried a warning and was forced onto Node 24.
 # Node 24 is the newest runtime an action can declare on that date, so no later Node can be chosen here. A
-# self-hosted runner (the GPU job) needs runner version 2.327.1 or later for them.
+# self-hosted runner (the GPU job) needs runner version 2.327.1 or later for them. Each `uses:` line reads
+# `@<commit> # vX.Y.Z`, the version alone in the comment, the form Dependabot rewrites when it proposes a newer commit
+# (.github/dependabot.yml).
 
 env:
   # Longest files first, using per-environment medians from successful CI reports.
@@ -605,8 +607,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -644,7 +646,7 @@ jobs:
         run: |
           python -c "import pyarrow.flight, accelerate; from transformers import Trainer"
           test "$("$TENSORQUILL_SERVER_BIN" protocol)" = "$(python -c 'from tensorquill.judge import PROTOCOL; print(PROTOCOL)')"
-          python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra -o junit_family=xunit1 --junitxml="$CASES_REPORT" tests/test_integration_twins.py tests/test_framework_harnesses.py tests/test_quantized_adamw_lora.py tests/test_reply_terminator_trl_collator.py tests/test_trl_sft_lora.py tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only tests/test_scalar_store_seams.py::test_hugging_face_s_eval_on_start_baseline_reaches_the_store_as_a_scalar_only_record
+          python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra -o junit_family=xunit1 --junitxml="$CASES_REPORT" tests/test_integration_twins.py tests/test_framework_harnesses.py tests/test_quantized_adamw_lora.py tests/test_reply_terminator_trl_collator.py tests/test_trl_sft_lora.py tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only tests/test_scalar_store_seams.py::test_hugging_face_s_eval_on_start_baseline_reaches_the_store_as_a_scalar_only_record tests/test_page_first_run_commands.py::test_the_page_s_two_commands_give_a_served_store_that_lists_both_runs_judged
           python -c "$CASES_CHECK"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -662,8 +664,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -707,8 +709,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -746,11 +748,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -898,6 +900,21 @@ jobs:
           for copy in THIRD-PARTY-LICENSES ../sdk/THIRD-PARTY-LICENSES ../THIRD-PARTY-LICENSES; do
             cmp -s "$RUNNER_TEMP/THIRD-PARTY-LICENSES" "$copy" || { echo "::error::$copy is not what server/Cargo.lock gives: in server/, run cargo fetch --locked && cargo about generate --frozen -c about.toml about.hbs | tr -d '\r' > THIRD-PARTY-LICENSES and copy it to sdk/ and to the root"; exit 1; }
           done
+      - name: Licences, bans and sources of the crates (cargo-deny)
+        # server/deny.toml: a crate under a licence not on its list, a wildcard requirement, or a crate from another
+        # registry or from git fails here. Advisories are not checked here: their database changes by the day, and no
+        # finding of it may fail the gate; supply-chain.yml checks them every week and server-wheels.yml before an upload.
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          cargo install --locked cargo-deny@0.22.3
+          cargo deny --manifest-path server/Cargo.toml check licenses bans sources
+      - name: No unused dependency (cargo-machete)
+        if: ${{ !cancelled() }}
+        working-directory: server
+        run: |
+          cargo install --locked cargo-machete@0.10.1
+          cargo machete
 
   server:
     name: Ingest server and end-to-end streaming, shard ${{ matrix.shard }} of 4
@@ -1002,6 +1019,9 @@ jobs:
     # may be counted as an error instead or as well, so that equality is exact only when no shard had an error).
     name: Every test of the sharded jobs in exactly one shard
     needs: [changes, cpu, extras, server, frameworks, olmo-core, trackers, torchtitan]
+    outputs:
+      # The checks' findings that name no producer that failed: the gate reads it (sdk/ci/summary.py).
+      own_findings: ${{ steps.summary.outputs.own_findings }}
     permissions:
       actions: read
       contents: read
@@ -1125,15 +1145,37 @@ jobs:
               print(f"{job} in total: " + ", ".join(f"{count} {outcome}" for outcome, count in sorted(totals.items())))
           for line in wrong:
               print(f"::error::{line}")
+          pathlib.Path("findings-partition.txt").write_text("".join(f"{line}\n" for line in wrong), encoding="utf-8")
           sys.exit(1 if wrong else 0)
       - name: Require each named pass in its designated job
         if: ${{ !cancelled() }}
+        shell: bash
         env:
           CPU_MATRIX: ${{ needs.changes.outputs.cpu_matrix }}
           PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          python sdk/ci/check_outcomes.py
-          python sdk/ci/check_coverage.py
+          set -eo pipefail
+          python sdk/ci/check_outcomes.py | tee findings-outcomes.txt
+          python sdk/ci/check_coverage.py | tee findings-coverage.txt
+      - name: The run's evidence, each failing case once
+        # Read after the checks, whatever they found; it decides nothing (sdk/ci/summary.py).
+        id: summary
+        if: ${{ !cancelled() }}
+        env:
+          CPU_MATRIX: ${{ needs.changes.outputs.cpu_matrix }}
+        run: |
+          python sdk/ci/summary.py findings-partition.txt findings-outcomes.txt findings-coverage.txt | tee summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: run-summary
+          path: |
+            jobs.json
+            findings-*.txt
+            summary.md
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   package:
     name: Build, twine check, clean-venv smoke
@@ -1224,6 +1266,10 @@ jobs:
           import json, os, sys
 
           RESULTS = ("success", "failure", "cancelled", "skipped")
+          # What each job needs besides changes, as its needs: line says (tests/test_ci_summary.py holds the two alike).
+          AFTER = {"frameworks": ["server-binary"], "olmo-core": ["server-binary"], "server": ["server-binary"],
+                   "shards-check": ["cpu", "extras", "frameworks", "olmo-core", "server", "torchtitan", "trackers"]}
+
           wrong = []
           try:
               needs = json.loads(os.environ.get("NEEDS") or "null")
@@ -1251,7 +1297,14 @@ jobs:
               print(f"documents only: {docs_only}; required: {', '.join(required)}")
               for job in required:
                   if results.get(job) != "success":
-                      wrong.append(f"{job}: {results.get(job)}, where this run needed it to succeed")
+                      # A job that failed or was skipped only because one it needs did not succeed. shards-check
+                      # counts so only when its summary found nothing beyond those producers.
+                      before = [f"{need} ({results.get(need)})" for need in AFTER.get(job, []) if results.get(need) != "success"]
+                      own = (needs[job].get("outputs") or {}).get("own_findings") if job == "shards-check" else "0"
+                      if before and own == "0":
+                          wrong.append(f"{job}: {results.get(job)}, only after {', '.join(before)}")
+                      else:
+                          wrong.append(f"{job}: {results.get(job)}, where this run needed it to succeed")
               for job, result in sorted(results.items()):
                   if job not in required and result in ("failure", "cancelled"):
                       wrong.append(f"{job}: {result}")

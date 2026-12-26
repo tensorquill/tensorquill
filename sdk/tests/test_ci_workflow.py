@@ -128,7 +128,7 @@ def test_partition_rejects_duplicate_and_omitted_membership_even_with_same_total
     for broken in (False, True):
         if broken:
             (ids / "shard.txt").write_text(cases[0] + "1 test collected\n")
-        proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
+        proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, cwd=tmp_path)
         assert proc.returncode == int(broken), proc.stdout + proc.stderr
         if broken:
             assert "in no shard: " + cases[-1].strip() in proc.stdout
@@ -270,4 +270,8 @@ def test_the_lint_step_installs_the_ruff_that_the_dev_extra_pins():
     lint = job("package").split("- name: Lint with Ruff", 1)[1].split("\n      - ", 1)[0]
     assert len(pinned) == 1 and pinned[0].startswith("ruff=="), dev
     assert re.findall(r"ruff==[\w.]+", lint) == pinned, lint
-    assert "ruff check " in lint
+    # The whole step: no `|| true`, no line taken out, the whole tree from the root (experiments/ too), and no
+    # continue-on-error in the step or the job.
+    assert lint == (" (lint only; no formatter)\n        working-directory: ${{ github.workspace }}\n        run: |\n"
+                    f'          python -m pip install "{pinned[0]}"\n          ruff check --output-format=github .'), lint
+    assert "continue-on-error" not in job("package")

@@ -1,0 +1,29 @@
+# cargo-deny's settings for tensorquill-server. Every gate runs `cargo deny --manifest-path server/Cargo.toml check
+# licenses bans sources` (ci.yml, the server-rust job); advisories and yanked crates are checked by the scheduled
+# workflow (supply-chain.yml) and before an upload (server-wheels.yml), since the advisory database changes by the day
+# and nothing found there may fail the gate.
+
+[graph]
+# The targets server/about.toml names: the three the platform wheels carry the program for, and x86_64-apple-darwin,
+# where the sdist may build it. Every feature, so that the S3 and GCS stores are read whether built or not.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+all-features = true
+
+[licenses]
+# The one list of licences a crate may be under: the same seven as server/about.toml's `accepted`. A crate under
+# any other licence (a copyleft one among them) fails the check.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "ISC", "BSD-3-Clause", "BSD-2-Clause", "Zlib"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[advisories]
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and no fixed version exists; besides this crate, arrow-arith, arrow-array, arrow-cast, parquet and object_store require it. Accepted Dec 26, 2026, to be reviewed by Mar 31, 2027." },
+]

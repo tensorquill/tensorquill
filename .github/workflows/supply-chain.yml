@@ -1,0 +1,107 @@
+name: Supply chain
+
+# Every week, and when started by hand: the known advisories of the server's crates (and their yanked versions) and of
+# the SDK's Python dependencies. No job of ci.yml needs a job of this file, so nothing found here can fail the gate for
+# main: the advisory databases change by the day, and the gate must give the same answer for the same commit. A
+# finding is read and acted on, through a gate/ branch: the crate or package updated, or, where no fixed version exists,
+# an ignore entry in server/deny.toml with its reason and a date to review it. Each finding is also one line of the
+# form "<crate or package> <version>: <advisory>: <what>".
+#
+# GitHub starts a scheduled workflow on the default branch alone. server-wheels.yml runs the same check of the crates
+# (the crates job's step, word for word) before an upload.
+
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crates:
+    name: Advisories and yanked versions of the server's crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cargo-deny check advisories
+        run: |
+          cargo install --locked cargo-deny@0.22.3
+          status=0
+          cargo deny --format json --manifest-path server/Cargo.toml check advisories 2> "$RUNNER_TEMP/advisories.json" || status=$?
+          python3 - "$RUNNER_TEMP/advisories.json" <<'EOF'
+          import json, sys
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          said = 0
+          for line in lines:
+              try:
+                  found = json.loads(line)
+              except ValueError:
+                  continue
+              fields = found.get("fields") or {}
+              if found.get("type") == "diagnostic" and fields.get("severity") == "error":
+                  crate = ((fields.get("graphs") or [{}])[0] or {}).get("Krate") or {}
+                  advisory = (fields.get("advisory") or {}).get("id") or fields.get("code")
+                  print(f"::error::{crate.get('name')} {crate.get('version')}: {advisory}: {fields.get('message')}")
+                  said += 1
+          if not said:
+              print("\n".join(lines))
+          EOF
+          exit $status
+
+  python:
+    name: Advisories of the SDK's dependencies, ${{ matrix.set }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The runtime dependency and each extra of sdk/pyproject.toml, one cell each.
+        set: [runtime, torch, dev, lightning, huggingface, flight, nvml, mcp]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: pip-audit
+        # The set as pip resolves it, PyTorch from its CPU index, audited at each version without its local label
+        # (2.16.0+cpu as 2.16.0): advisories name the upstream version, and PyPI, which pip-audit asks, holds no local
+        # one. A package that could not be audited fails the cell, as a finding does.
+        env:
+          SET: ${{ matrix.set }}
+        run: |
+          python -m pip install "pip-audit==2.10.1"
+          python -c 'import sys, tomllib; p = tomllib.load(open("sdk/pyproject.toml", "rb"))["project"]; print("\n".join(p["dependencies"] if sys.argv[1] == "runtime" else p["optional-dependencies"][sys.argv[1]]))' "$SET" > "$RUNNER_TEMP/requirements.txt"
+          python -m pip install --dry-run --ignore-installed --quiet --report "$RUNNER_TEMP/resolved.json" --requirement "$RUNNER_TEMP/requirements.txt" --extra-index-url https://download.pytorch.org/whl/cpu
+          python - "$RUNNER_TEMP/resolved.json" > "$RUNNER_TEMP/pinned.txt" <<'PINS'
+          import json, sys
+          for package in json.load(open(sys.argv[1], encoding="utf-8"))["install"]:
+              print(f"{package['metadata']['name']}=={package['metadata']['version'].split('+')[0]}")
+          PINS
+          cat "$RUNNER_TEMP/pinned.txt"
+          status=0
+          pip-audit --disable-pip --no-deps --requirement "$RUNNER_TEMP/pinned.txt" --progress-spinner off --format json --output "$RUNNER_TEMP/audit.json" || status=$?
+          python - "$RUNNER_TEMP/audit.json" <<'EOF'
+          import json, sys
+          try:
+              found = json.load(open(sys.argv[1], encoding="utf-8"))
+          except (OSError, ValueError) as error:
+              print(f"::error::pip-audit wrote no report ({error})")
+              sys.exit(0)
+          said = []
+          for package in found.get("dependencies", []):
+              for vuln in package.get("vulns", []):
+                  fixed = ", ".join(vuln.get("fix_versions") or []) or "no fixed version"
+                  said.append(f"::error::{package.get('name')} {package.get('version')}: {vuln.get('id')}: fixed in {fixed}")
+              if package.get("skip_reason"):
+                  said.append(f"::error::{package.get('name')}: not audited: {package['skip_reason']}")
+          for line in dict.fromkeys(said):
+              print(line)
+          sys.exit(1 if any(package.get("skip_reason") for package in found.get("dependencies", [])) else 0)
+          EOF
+          exit $status

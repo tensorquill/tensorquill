@@ -1,0 +1,50 @@
+# Dependabot proposes, once a week, newer versions of the actions the workflows use, of the server's crates and of
+# the SDK's Python dependencies, each kind in grouped pull requests.
+#
+# For maintainers: an update lands through a gate/ branch like any other change (the commit pushed to gate/<sha>,
+# main moved to it once "Gate for main" passed), never by merging Dependabot's pull request. The pull request is where
+# the update is read.
+# - A crate update changes server/Cargo.lock, so THIRD-PARTY-LICENSES must be generated again in the same change: in
+#   server/, `cargo fetch --locked && cargo about generate --frozen -c about.toml about.hbs | tr -d '\r' >
+#   THIRD-PARTY-LICENSES`, then copied to sdk/ and to the root. CI's notice step fails until the three match the lock.
+# - The actions stay pinned by commit: Dependabot proposes a newer commit and rewrites the `# vX.Y.Z` comment beside it.
+# - Read by hand, since Dependabot reads neither: sdk/packaging/framework-pins.txt (the pinned framework job's
+#   versions) and rust-toolchain.toml. No docker entry: the one Dockerfile is an example (sdk/examples/multi_host),
+#   and the manylinux images are named in run lines, which Dependabot does not read.
+
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
+  - package-ecosystem: cargo
+    directory: /server
+    schedule:
+      interval: weekly
+    # A crate goes to the first group whose patterns it matches.
+    groups:
+      arrow-parquet-object-store:
+        patterns:
+          - arrow
+          - arrow-*
+          - parquet
+          - object_store
+      crates:
+        patterns:
+          - "*"
+  - package-ecosystem: pip
+    directory: /sdk
+    # framework-pins.txt is updated by hand.
+    exclude-paths:
+      - "packaging/framework-pins.txt"
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns:
+          - "*"

@@ -20,7 +20,8 @@ name: Wheels
 # would build from whatever the branch is then and fill the gaps with files of another commit under the same version.
 #
 # Every action is pinned to the commit its tag named on Dec 2, 2026 (for the PyPI upload, the head of its
-# release/v1 branch), read with the GitHub API, the tag and the release it was in a comment beside it: a tag
+# release/v1 branch, which v1.14.3 named), read with the GitHub API, and that version alone in a comment beside it
+# (`@<commit> # vX.Y.Z`, the form Dependabot rewrites when it proposes a newer commit, .github/dependabot.yml): a tag
 # moved later cannot change what builds or uploads the files.
 
 on:
@@ -52,8 +53,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 (v7.0.1)
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7 (v7.1.0)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Build the sdist, and from it the py3-none-any wheel
@@ -68,12 +69,12 @@ jobs:
           python sdk/packaging/check_archives.py dist
           python sdk/packaging/check_wheel.py wheel dist/tensorquill-*-py3-none-any.whl any
           twine check --strict dist/*
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7 (v7.0.2)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdist
           path: dist/*.tar.gz
           if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7 (v7.0.2)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel-any
           path: dist/*.whl
@@ -100,11 +101,11 @@ jobs:
             runner: macos-15
             arch: arm64
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 (v7.0.1)
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7 (v7.1.0)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8 (v8.0.2)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdist
           path: sdist
@@ -159,7 +160,7 @@ jobs:
             /tmp/venv/bin/tensorquill-server --help
             /tmp/venv/bin/tensorquill-server protocol
           '
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7 (v7.0.2)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel-${{ matrix.platform }}
           path: wheelhouse/*.whl
@@ -191,11 +192,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 (v7.0.1)
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7 (v7.1.0)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8 (v8.0.2)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheel-*
           merge-multiple: true
@@ -261,11 +262,11 @@ jobs:
             python: "3.12"
             torch-index: https://download.pytorch.org/whl/cpu
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 (v7.0.1)
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7 (v7.1.0)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8 (v8.0.2)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheel-*
           merge-multiple: true
@@ -308,23 +309,60 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 (v7.0.1)
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7 (v7.1.0)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8 (v8.0.2)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "{sdist,wheel-*}"
           merge-multiple: true
           path: dist
       - run: python sdk/packaging/check_wheel.py release dist
 
+  advisories:
+    # Before an upload: the known advisories and yanked versions of the server's crates, the step of supply-chain.yml's
+    # crates job word for word, so that no version goes up with a known advisory or a yanked crate in its lock. Only
+    # when the workflow is started by hand with `publish` set; publish needs it.
+    name: Advisories and yanked versions of the server's crates, before an upload
+    if: github.event_name == 'workflow_dispatch' && inputs.publish != 'none'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cargo-deny check advisories
+        run: |
+          cargo install --locked cargo-deny@0.22.3
+          status=0
+          cargo deny --format json --manifest-path server/Cargo.toml check advisories 2> "$RUNNER_TEMP/advisories.json" || status=$?
+          python3 - "$RUNNER_TEMP/advisories.json" <<'EOF'
+          import json, sys
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          said = 0
+          for line in lines:
+              try:
+                  found = json.loads(line)
+              except ValueError:
+                  continue
+              fields = found.get("fields") or {}
+              if found.get("type") == "diagnostic" and fields.get("severity") == "error":
+                  crate = ((fields.get("graphs") or [{}])[0] or {}).get("Krate") or {}
+                  advisory = (fields.get("advisory") or {}).get("id") or fields.get("code")
+                  print(f"::error::{crate.get('name')} {crate.get('version')}: {advisory}: {fields.get('message')}")
+                  said += 1
+          if not said:
+              print("\n".join(lines))
+          EOF
+          exit $status
+
   publish:
     # Runs only when a person starts the workflow and picks a target, after every build and check passed. The upload
     # is authorized by PyPI trusted publishing: PyPI checks this repository, this file's name (server-wheels.yml) and
     # the environment name (testpypi or pypi) against the publisher set up on the project.
     name: Publish to ${{ inputs.publish }}
-    needs: [sdist, build, install, installed, release-set]
+    needs: [sdist, build, install, installed, release-set, advisories]
     if: >-
       github.event_name == 'workflow_dispatch' &&
       (inputs.publish == 'testpypi' || (inputs.publish == 'pypi' && github.ref == 'refs/heads/main'))
@@ -335,11 +373,11 @@ jobs:
     permissions:
       id-token: write # the short-lived identity PyPI exchanges for an upload; no stored secret
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 (v7.0.1)
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7 (v7.1.0)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8 (v8.0.2)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "{sdist,wheel-*}"
           merge-multiple: true
@@ -348,14 +386,14 @@ jobs:
         run: python sdk/packaging/check_wheel.py release dist
       - name: Upload to TestPyPI
         if: inputs.publish == 'testpypi'
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 (v1.14.3)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: dist
           skip-existing: true
       - name: Upload to PyPI
         if: inputs.publish == 'pypi'
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 (v1.14.3)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist
           skip-existing: true
@@ -376,8 +414,8 @@ jobs:
           - runner: ubuntu-latest
           - runner: macos-15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 (v7.0.1)
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7 (v7.1.0)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Linux, in containers
