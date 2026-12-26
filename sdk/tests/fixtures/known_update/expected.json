@@ -567,7 +567,7 @@
    "README.md | `resume_data_mismatch` | observation |"
   ],
   "routes": [
-   "README.md session = tensorquill.init(model, routers=..., endpoint=\"grpc://127.0.0.1:50051\")  # or TENSORQUILL_ENDPOINT",
+   "README.md session = tensorquill.init(model, endpoint=\"grpc://127.0.0.1:50051\")  # or TENSORQUILL_ENDPOINT",
    "make_fixture.py if not key.startswith(\"TENSORQUILL\") or key == \"TENSORQUILL_ENDPOINT\"",
    "README.md **Reading a folder instead of streaming.**",
    "make_fixture.py served(records, out / \"served\", ranks)"
