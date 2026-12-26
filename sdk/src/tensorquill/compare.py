@@ -96,6 +96,7 @@ from . import runs_ranks as _runs_ranks
 from . import runs_rows as _runs_rows
 from .jsontext import loads as _json_loads
 from .identity import MalformedRecordError
+from .evidence_records import _PartNotRead
 from .evidence_rank import judged_rank, rank_conflict
 from . import evidence_kinds as _ev_kinds
 from . import evidence_moe as _ev_moe
@@ -557,6 +558,9 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows
         end = _ev_batch.ended_entry(read_status_once(folder / "watchdog.json"), picked) or _ev_batch.STILL_OPEN
         try:
             records = load_records(folder, rank=picked, all_attempts=True)
+        except _PartNotRead as error:
+            return _unread_store_rank(run, folder, folders, picked,
+                                      f"{look['state']}: {look['reason']}; its parts could not be read here ({error})")
         except MalformedRecordError:
             raise
         except (OSError, ValueError, ImportError) as error:
@@ -693,6 +697,10 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
             applied = applied_thresholds(look["report"]) if isinstance(look.get("report"), Mapping) else {}
             try:
                 records = load_records(folder, rank=number, all_attempts=True)
+            except _PartNotRead as error:
+                unknown[number] = not_read[number] = (f"{look['state']}: {look['reason']}; its parts could not be read "
+                                                      f"here ({error})")
+                continue
             except MalformedRecordError:
                 raise
             except (OSError, ValueError, ImportError) as error:
@@ -888,6 +896,8 @@ def _store_setup_records(opened, rows):
                 if records:
                     seen = True
                     yield from records
+        except _PartNotRead:
+            rows["unread_ranks"][number] = "read_error"
         except MalformedRecordError:
             raise
         except (OSError, ValueError, ImportError):
@@ -1650,6 +1660,8 @@ def where_runs_part(opened: list[Mapping[str, Any]], labels: list[str], *, read_
 
     try:
         read = [_step_records(run["records"].get("paths") or run["records"]["path"], run["records"]["rank"]) for run in opened]
+    except _PartNotRead as error:
+        return {"state": "no_records", "detail": f"the step records could not be read for where the runs part ({error})"}
     except MalformedRecordError:
         raise
     except (OSError, ValueError, ImportError) as error:
@@ -1766,6 +1778,8 @@ def _where_ranks_part(opened: list[Mapping[str, Any]], labels: list[str]) -> dic
         for label, own in zip(labels, paths):
             try:
                 read.append(_step_records(own[rank], rank))
+            except _PartNotRead as error:
+                not_read.setdefault(rank, []).append(f"{label}: its step records could not be read ({error})")
             except MalformedRecordError:
                 raise
             except (OSError, ValueError, ImportError) as error:

@@ -743,9 +743,13 @@ def _read_part(path: Path) -> list[dict[str, Any]]:
         import pyarrow.parquet as pq
     except ImportError as error:
         raise ImportError('reading Parquet parts needs pyarrow: pip install pyarrow') from error
+    import pyarrow as pa
     from .flight_rows import row_to_record
 
-    table = pq.read_table(path, partitioning=None)
+    try:
+        table = pq.read_table(path, partitioning=None)
+    except pa.ArrowException:
+        raise _PartNotRead(path) from None
     try:
         return [row_to_record(row) for row in table.to_pylist()]
     except _NOT_READ as error:
@@ -757,6 +761,19 @@ def _read_part(path: Path) -> list[dict[str, Any]]:
 
 
 _NOT_READ = (TypeError, ValueError, AttributeError, LookupError, NotImplementedError, OverflowError)
+
+
+class _PartNotRead(MalformedRecordError):
+    """A part file that pyarrow cannot read as Parquet: a file of other bytes under a part's name, a part cut short, one
+    of no bytes, one whose footer was changed. The server creates a part whole (a create-only put: on local disk a
+    staging file named `<part>#<n>`, which no listing of parts takes, linked to the part's name), so a part that does
+    not read is damage, not a part still being written. Refused as a record that cannot be read is, naming the part,
+    and no row of it is read."""
+
+    def __init__(self, path: Path) -> None:
+        reason = "it is damaged, cut short or another file under a part's name, so no row of it is read"
+        ValueError.__init__(self, f"part is not readable Parquet at {path}: {reason}")
+        self.field, self.value, self.where, self.reason = "part", None, str(path), reason
 
 
 def _column_not_read(table: Any) -> Any:

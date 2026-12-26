@@ -2,11 +2,21 @@
 text, a struct, a number or a map of numbers, `moe_stats` as text, `probe_json` as a number, or a column of its own whose time zone is
 not known here or whose time is past the year 9999. The readers refuse the part in one sentence that names it and the column, as they
 refuse a record whose identity is not valid; until Dec 22, 2026 the command line ended in a traceback ("not enough values to unpack")
-that named neither."""
+that named neither.
+
+A part file that cannot be read as Parquet at all (a text file under a part's name, a part cut short, one of no bytes, one
+whose last 8 bytes were changed) is refused the same way, in one sentence that names the part: until Dec 26, 2026 the
+command line ended in pyarrow's traceback (`ArrowInvalid`), `load_records` and `build_evidence` raised it, and the MCP tools
+answered with pyarrow's words. The server creates a part whole, so such a part is damage, not a part still being written."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from _store_server import Server, cli, needs_server, put, stored, until
-from tensorquill import evidence
+from tensorquill import evidence, mcp_server
 from tensorquill.identity import MalformedRecordError
 
 pa = pytest.importorskip("pyarrow")
@@ -32,11 +42,11 @@ def retyped(batch, name, make):
     return batch.set_column(at, name, make(batch.num_rows)) if at >= 0 else batch.append_column(name, make(batch.num_rows))
 
 
-def rows_of_a_part():
+def rows_of_a_part(steps=range(3), run="r"):
     from tensorquill import flight
 
-    rows = [flight.record_to_row({"schema_version": 1, "run_id": "r", "rank": 0, "attempt": 1, "step": step, "grad_norm": 1.0,
-                                  "probe": {"module": "m"}}) for step in range(3)]
+    rows = [flight.record_to_row({"schema_version": 1, "run_id": run, "rank": 0, "attempt": 1, "step": step, "grad_norm": 1.0,
+                                  "probe": {"module": "m"}}) for step in steps]
     return pa.Table.from_pylist(rows, schema=flight.flight_schema())
 
 
@@ -74,3 +84,145 @@ def test_the_command_line_names_the_part_and_the_column(tmp_path, case):
     code, _, said = cli(store, "r", tmp_path / "out.json")
     assert "Traceback" not in said, f"the command line ends with exit {code}: {said.strip().splitlines()[-1]}"
     assert code == 2 and f"error: {name} is " in said and "part-00000004-00000005.parquet" in said, said
+
+
+DAMAGE = {
+    "a text file under a part's name": lambda whole: b"not a part\n",
+    "a part cut to half its bytes": lambda whole: whole[: len(whole) // 2],
+    "a part of zero bytes": lambda whole: b"",
+    "a part whose last 8 bytes were changed": lambda whole: whole[:-8] + bytes(byte ^ 0x5A for byte in whole[-8:]),
+}
+
+
+def refusal(part):
+    return f"part is not readable Parquet at {part}: it is damaged, cut short or another file under a part's name, so no row of it is read"
+
+
+def write_part(folder, steps, run="r"):
+    import pyarrow.parquet as pq
+
+    folder.mkdir(parents=True, exist_ok=True)
+    part = folder / f"part-{steps[0]:08d}-{steps[-1]:08d}.parquet"
+    pq.write_table(rows_of_a_part(steps, run), part)
+    return part
+
+
+def damaged(part, case):
+    part.write_bytes(DAMAGE[case](part.read_bytes()))
+    return part
+
+
+def damaged_store(tmp_path, case):
+    """A store with run `r`, whose rank 0 holds a whole part of steps 0 to 2 and a part of steps 3 to 5 damaged as `case`
+    says, and run `r2`, whole; and a folder of parts that holds the same two parts."""
+    attempt = tmp_path / "store" / "runs" / "r" / "rank=0" / "attempt=1"
+    write_part(attempt, range(3))
+    bad = damaged(write_part(attempt, range(3, 6)), case)
+    write_part(tmp_path / "store" / "runs" / "r2" / "rank=0" / "attempt=1", range(6), run="r2")
+    write_part(tmp_path / "parts", range(3))
+    damaged(write_part(tmp_path / "parts", range(3, 6)), case)
+    return attempt.parent.parent, bad
+
+
+@pytest.mark.parametrize("case", DAMAGE)
+def test_a_part_that_is_not_readable_parquet_is_refused_by_its_name_by_every_library_reader(tmp_path, case):
+    folder, bad = damaged_store(tmp_path, case)
+    reads = {
+        "_read_part": lambda: evidence._read_part(bad),
+        "load_records of the part": lambda: evidence.load_records(bad),
+        "load_records of the run": lambda: evidence.load_records(folder, rank=0),
+        "load_records of a folder of parts": lambda: evidence.load_records(tmp_path / "parts"),
+        "build_evidence of the run": lambda: evidence.build_evidence(folder, rank=0),
+        "build_evidence of the rank's folder": lambda: evidence.build_evidence(folder / "rank=0"),
+    }
+    for name, read in reads.items():
+        with pytest.raises(MalformedRecordError) as refused:
+            read()
+        assert not isinstance(refused.value, pa.ArrowException), name
+        where = tmp_path / "parts" / bad.name if "folder of parts" in name else bad
+        assert str(refused.value) == refusal(where), (name, str(refused.value))
+
+
+INPUTS = {
+    "a store's run folder with --rank 0": lambda folder, bad, out: [str(folder), "--rank", "0", "-o", str(out)],
+    "a store's run folder": lambda folder, bad, out: [str(folder), "-o", str(out)],
+    "a rank's folder": lambda folder, bad, out: [str(folder / "rank=0"), "-o", str(out)],
+    "a folder of parts": lambda folder, bad, out: [str(folder.parents[2] / "parts"), "-o", str(out)],
+    "a folder of parts with --rank 0": lambda folder, bad, out: [str(folder.parents[2] / "parts"), "--rank", "0", "-o", str(out)],
+    "the part itself": lambda folder, bad, out: [str(bad), "-o", str(out)],
+}
+COMPARISONS = {
+    "a comparison of two runs": lambda folder, bad, out: ["compare", "r", "r2", "--source", str(folder.parents[1]), "-o", str(out)],
+    "a comparison of rank 0 of two runs": lambda folder, bad, out: ["compare", "r", "r2", "--source", str(folder.parents[1]),
+                                                                   "--rank", "0", "-o", str(out)],
+}
+
+
+@pytest.mark.parametrize("case, given", [*((case, "a store's run folder with --rank 0") for case in DAMAGE),
+                                         *(("a text file under a part's name", given) for given in INPUTS
+                                           if given != "a store's run folder with --rank 0")])
+def test_the_command_line_refuses_a_part_that_is_not_readable_parquet_in_one_line(tmp_path, case, given):
+    folder, bad = damaged_store(tmp_path, case)
+    out = tmp_path / "out.json"
+    done = subprocess.run([sys.executable, "-m", "tensorquill", *INPUTS[given](folder, bad, out)], capture_output=True, text=True,
+                          timeout=120, cwd=tmp_path)
+    where = tmp_path / "parts" / bad.name if "folder of parts" in given else bad
+    assert "Traceback" not in done.stderr, done.stderr.strip().splitlines()[-1]
+    assert (done.returncode, done.stderr) == (2, f"tensorquill: error: {refusal(where)}\n"), (done.returncode, done.stderr)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("given", COMPARISONS)
+def test_a_comparison_goes_on_past_a_part_that_is_not_readable_parquet_and_says_so_in_the_packages_words(tmp_path, given):
+    """`compare` leaves a rank whose parts it cannot read as not judged and compares what is left, as it did: status 0,
+    the comparison written, and that rank's reason holds the refusal's words where it held pyarrow's."""
+    folder, bad = damaged_store(tmp_path, "a text file under a part's name")
+    out = tmp_path / "out.json"
+    done = subprocess.run([sys.executable, "-m", "tensorquill", *COMPARISONS[given](folder, bad, out)], capture_output=True,
+                          text=True, timeout=120, cwd=tmp_path)
+    assert "Traceback" not in done.stderr, done.stderr.strip().splitlines()[-1]
+    assert (done.returncode, done.stderr) == (0, ""), (done.returncode, done.stderr)
+    said = f"its parts could not be read here ({refusal(bad)})"
+    written = json.loads(out.read_text(encoding="utf-8"))
+    [read] = [r["read_from"] for r in written["runs"] if r["run_id"] == "r"]
+    assert said in done.stdout and said in read["unknown_why"]["0"]
+    assert (read["unknown_ranks"], read["judged_ranks"]) == ([0], [])
+    assert [r["read_from"].get("unknown_ranks", []) for r in written["runs"] if r["run_id"] == "r2"] == [[]]
+    assert not [word for word in ("ArrowInvalid", "pyarrow", "magic bytes") if word in done.stdout + out.read_text(encoding="utf-8")]
+
+
+def test_a_watch_that_meets_such_a_part_after_its_first_write_says_nothing_from_it_on_is_judged(tmp_path):
+    """As for a part that holds a record it cannot read: the evidence of the parts before it, whose `not_checked` holds a
+    `records` entry with the refusal's words, the run degraded, then the same refusal a single look gives."""
+    attempt = tmp_path / "runs" / "r" / "rank=0" / "attempt=1"
+    write_part(attempt, range(3))
+    seen = []
+
+    def grow(found, written):
+        seen.append(json.loads(Path(written).read_text()))
+        if len(seen) == 1:
+            damaged(write_part(attempt, range(3, 6)), "a part cut to half its bytes")
+            write_part(attempt, range(6, 9))
+
+    with pytest.raises(MalformedRecordError) as raised:
+        evidence.watch(attempt.parent, tmp_path / "out.json", interval=0.0, polls=4, on_update=grow, server_reports=False)
+    bad = attempt / "part-00000003-00000005.parquet"
+    assert str(raised.value) == refusal(bad)
+    with pytest.raises(MalformedRecordError) as single:
+        evidence.build_evidence(attempt.parent)
+    assert str(single.value) == str(raised.value)
+    assert len(seen) == 2 and "not_checked" not in seen[0]
+    assert json.loads((tmp_path / "out.json").read_text()) == seen[1]
+    (entry,) = [item for item in seen[1]["not_checked"] if item["check"] == "records"]
+    assert entry["reason"] == f"{refusal(bad)}; nothing from that record on is judged"
+    assert seen[1]["run_state"]["state"] == "degraded"
+    assert seen[1]["kind_checks"]["repeated_steps"]["records"] == 3
+
+
+@pytest.mark.parametrize("tool, arguments", [("get_series", {"name": "grad_norm"}), ("get_step_context", {"step": 1})])
+def test_the_mcp_tools_that_read_parts_answer_such_a_part_with_the_refusal(tmp_path, tool, arguments):
+    folder, _ = damaged_store(tmp_path, "a part of zero bytes")
+    reply = mcp_server.call_tool(mcp_server.Source(folder), 1, {"name": tool, "arguments": arguments})["result"]
+    text = reply["content"][0]["text"]
+    assert reply["isError"] and text.startswith("part is not readable Parquet at "), text
+    assert "inside the server" not in text and "Arrow" not in text, text
