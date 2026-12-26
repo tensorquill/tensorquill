@@ -77,6 +77,185 @@ fn the_listing_reads_ranks_and_lists_what_it_does_not_read() {
     );
 }
 
+/// A file that ends as a records file and names no rank (a rank's second session given a file of its own, either
+/// form, a copy, a name with a newline) is listed with why, beside a rank's file whose run ID the server refuses,
+/// which keeps its reason. Not listed: a hidden file, a folder, a name that is only the ending, and every file of
+/// another ending (the end marker, stop notice, beat file, manifest, an offset, notes, a partly written temporary).
+#[test]
+fn a_file_that_names_no_rank_is_listed_with_why_and_no_other_file_is() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "r.rank0.jsonl",
+        "again-0.jsonl",
+        "again-1.jsonl.gz",
+        "r.rank0.bak.jsonl",
+        "two\nlines.jsonl",
+        "<img src=x onerror=alert(1)>.rank0.jsonl",
+        ".again-2.jsonl",
+        ".jsonl",
+        ".jsonl.gz",
+        "again.JSONL",
+        "again.jsonl.bak",
+        "r.rank0.jsonl.gz.123.0123456789ab.tmp",
+        ".again-0.jsonl.123.tmp",
+        "r.rank0.end.json",
+        "r.rank0.beat.json",
+        "r.rank0.stop.json",
+        "r.run.json",
+        "r.rank0.offset",
+        "notes.md",
+        "jsonl",
+    ] {
+        std::fs::write(dir.path().join(name), b"").unwrap();
+    }
+    std::fs::create_dir_all(dir.path().join("store.jsonl")).unwrap();
+    std::fs::create_dir_all(dir.path().join("store")).unwrap();
+    let listing = list(dir.path()).unwrap();
+    let ranks: Vec<(String, i32)> = listing.ranks.keys().map(|k| (k.run_id.clone(), k.rank)).collect();
+    assert_eq!(ranks, vec![("r".into(), 0)]);
+    let listed: BTreeMap<&str, &str> = listing
+        .listed
+        .iter()
+        .map(|l| (l.file.as_str(), l.reason.as_str()))
+        .collect();
+    let not_named = tensorquill_server::folder::NOT_NAMED_REASON;
+    let refused = "its run ID holds a character other than letters, digits, '-', '_' and '.'; nothing of it is stored";
+    assert_eq!(
+        listed,
+        BTreeMap::from([
+            ("<img src=x onerror=alert(1)>.rank0.jsonl", refused),
+            ("again-0.jsonl", not_named),
+            ("again-1.jsonl.gz", not_named),
+            ("r.rank0.bak.jsonl", not_named),
+            ("two\nlines.jsonl", not_named),
+        ])
+    );
+    assert!(not_named.starts_with("not named <run_id>.rank<N>.jsonl (or .jsonl.gz)"));
+}
+
+/// The reader over the real ingest on `records` (each step stored as it comes), listed and polled every 50 ms, with
+/// what stops it.
+async fn reader_over(
+    records: &Path,
+    store: &Path,
+) -> (
+    Progress,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<Result<tensorquill_server::folder::Stopped<Fr4Sink>, String>>,
+    Arc<Ingest>,
+    tokio::task::JoinHandle<()>,
+) {
+    let ingest = ingest_on(store, 1);
+    let flusher = ingest.spawn_flusher();
+    let progress = Progress::default();
+    let mut config = FolderConfig::new(records);
+    config.list_interval = Duration::from_millis(50);
+    config.poll_interval = Duration::from_millis(50);
+    config.cores = Some(2);
+    config.filesystem = Some(FsKind::Local);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let reader = tokio::spawn(run(
+        config,
+        Arc::new(Fr4Sink::new(ingest.clone())),
+        Arc::new(OffsetStore::local(store).unwrap()),
+        progress.clone(),
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    (progress, stop, reader, ingest, flusher)
+}
+
+/// Thousands of files that name no rank: every one is counted (`listed`), the first 50 by name are named, and the
+/// rank's own file is read all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thousands_of_files_that_name_no_rank_are_each_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (records, store) = (dir.path().join("records"), dir.path().join("store"));
+    std::fs::create_dir_all(&records).unwrap();
+    write_records(&records.join("fr-many.rank0.jsonl"), "fr-many", 0..5);
+    for n in 0..3000 {
+        std::fs::write(records.join(format!("own-{n:04}.jsonl")), b"").unwrap();
+    }
+    let (progress, stop, reader, ingest, flusher) = reader_over(&records, &store).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !(progress.summary(50).listed == 3000 && stored(&store, "fr-many").len() == 5)
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let summary = progress.summary(50);
+    stop.send(()).unwrap();
+    let left = reader.await.unwrap().unwrap();
+    ingest.stop([flusher]).await.unwrap();
+    drop(left);
+    assert_eq!((summary.listed, summary.listed_first.len()), (3000, 50));
+    assert_eq!(summary.listed_first[0].file, "own-0000.jsonl");
+    assert_eq!(summary.listed_first[49].file, "own-0049.jsonl");
+    assert!(summary
+        .listed_first
+        .iter()
+        .all(|l| l.reason == tensorquill_server::folder::NOT_NAMED_REASON));
+    assert_eq!(stored(&store, "fr-many").len(), 5);
+}
+
+/// A file that names no rank made after the reader started is listed at the listing that sees it, and leaves the list
+/// once removed, as a second writer's file does (`a_file_listed_and_then_removed_is_no_longer_listed`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_that_names_no_rank_made_later_is_listed_and_leaves_the_list_once_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (records, store) = (dir.path().join("records"), dir.path().join("store"));
+    std::fs::create_dir_all(&records).unwrap();
+    write_records(&records.join("fr-later.rank0.jsonl"), "fr-later", 0..5);
+    let (progress, stop, reader, ingest, flusher) = reader_over(&records, &store).await;
+    let listed = |progress: &Progress| -> Vec<(String, String)> {
+        progress
+            .snapshot()
+            .listed
+            .into_iter()
+            .map(|listed| (listed.file, listed.reason))
+            .collect()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while progress.snapshot().listings < 2 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(listed(&progress), Vec::<(String, String)>::new());
+    let own = records.join("again-0.jsonl");
+    write_records(&own, "fr-later", 5..10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while listed(&progress).is_empty() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        listed(&progress),
+        [(
+            "again-0.jsonl".to_string(),
+            tensorquill_server::folder::NOT_NAMED_REASON.to_string()
+        )]
+    );
+    assert_eq!(progress.summary(10).listed, 1);
+    std::fs::remove_file(&own).unwrap();
+    let removed_at = progress.snapshot().listings;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !(listed(&progress).is_empty() && progress.snapshot().listings > removed_at + 1)
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(listed(&progress), Vec::<(String, String)>::new());
+    assert_eq!(progress.summary(10).listed, 0);
+    stop.send(()).unwrap();
+    let left = reader.await.unwrap().unwrap();
+    ingest.stop([flusher]).await.unwrap();
+    drop(left);
+    assert_eq!(
+        stored(&store, "fr-later").len(),
+        5,
+        "nothing of the file that names no rank is stored"
+    );
+}
+
 /// The folder's own modification time (a file made and removed in it changes it) and each entry's name, size and
 /// time.
 fn listing_of(folder: &Path) -> (std::time::SystemTime, Vec<(String, u64, std::time::SystemTime)>) {

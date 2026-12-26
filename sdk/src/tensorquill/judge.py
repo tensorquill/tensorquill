@@ -2523,6 +2523,40 @@ def _status(address: str) -> dict[str, Any] | None:
         connection.close()
 
 
+def _one_line(text: str) -> str:
+    """`text` with each character that is not printable (a newline, a control character) written as its escape, so it
+    cannot make or overwrite a line of this command's output."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
+
+
+def _not_read_lines(records: Any, said: set[str], more_said: int) -> tuple[list[str], int]:
+    """This command's lines for the files the folder reader lists and does not read (`/v1/status`'s `records`):
+    one for each file of `listed_first` not in `said` (which it adds to), its name written as Python writes a string
+    (quoted, a newline or control character escaped) and its reason on the same line; and, when `listed` counts more
+    files than the status names and more than the count last said (`more_said`), one line with that count. Returns
+    the lines and the count said."""
+    lines: list[str] = []
+    if not isinstance(records, dict):
+        return lines, more_said
+    first = [entry for entry in records.get("listed_first") or [] if isinstance(entry, dict)
+             and isinstance(entry.get("file"), str)]
+    for entry in first:
+        name = entry["file"]
+        if name in said:
+            continue
+        said.add(name)
+        reason = entry.get("reason")
+        lines.append(f"the records folder's file {name!r} is not read: "
+                     f"{_one_line(reason) if isinstance(reason, str) else 'no reason given'}")
+    listed = records.get("listed")
+    more = listed - len(first) if isinstance(listed, int) and not isinstance(listed, bool) else 0
+    if more > more_said:
+        lines.append(f"{more} more files of the records folder are not read: /v1/status counts them (records.listed)"
+                     f" and names the first {len(first)}")
+        more_said = more
+    return lines, more_said
+
+
 class _Child:
     """The server as a child: its two streams passed through line by line, as they are, and what its start
     lines say (the read API's address, and the store a --records server chose)."""
@@ -2886,7 +2920,15 @@ def serve_main(argv: list[str]) -> int:
             _say(f"the page: http://{child.address}/")
         threading.Thread(target=lambda: (child.exited.wait(), stop.set()), daemon=True).start()
         failed = ""
+        reads_folder = _flag_value(args, "--records")[0]
+        not_read: set[str] = set()
+        more_said = 0
         while not stop.is_set():
+            if reads_folder:
+                found = _status(child.address)
+                lines, more_said = _not_read_lines((found or {}).get("records"), not_read, more_said)
+                for line in lines:
+                    _say(line)
             try:
                 judge.look(stop)
                 failed = ""

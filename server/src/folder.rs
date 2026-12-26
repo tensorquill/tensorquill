@@ -16,7 +16,10 @@
 //!   restart ([`list_following`]). A second writer's
 //!   `<run_id>.rank<N>.<pid>.jsonl`
 //!   is listed and never stored (section 7, Q12 a). A rank of 100,000 or more (`watchdog::MAX_RANKS`), or a
-//!   run ID ingest does not take as a folder's name, is listed with the reason and nothing of it is read.
+//!   run ID ingest does not take as a folder's name, is listed with the reason and nothing of it is read. So is a
+//!   file whose name ends as a records file (`.jsonl`, `.jsonl.gz`) and names no rank, such as a rank's second
+//!   session given a file of its own ([`NOT_NAMED_REASON`]); a hidden file, a folder and a file of any other ending
+//!   are not listed. Every such file is counted; the read API names the first 50 by name.
 //! - **Following** (`follow`): from the offset saved in the store (`offset`), moved only once the rows are stored
 //!   (F4). The folder is looked at every [`FolderConfig::list_interval`] (1 s, F6), as cheaply as what can change
 //!   allows (`Watcher`): a full listing when the folder's own times change and every 30 s, otherwise one `stat` of
@@ -352,11 +355,31 @@ fn files_sig(folder: &Path, name: &RecordsName) -> (u64, bool) {
     (hash.finish().max(1), linked)
 }
 
+/// Why a file that ends as a records file and names no rank is not read (`not_named_records`): a rank's second
+/// session given a file of its own (`sink=tensorquill.JsonlSink(<folder>/again-0.jsonl)`), say, which the SDK's
+/// readers of a folder read.
+pub const NOT_NAMED_REASON: &str = "not named <run_id>.rank<N>.jsonl (or .jsonl.gz), the one name of a rank's \
+     records file this server reads, so nothing of it is stored; tensorquill <folder> and tensorquill report <folder> \
+     read such a file";
+
+/// Whether a name of the folder ends as a records file (`.jsonl` or `.jsonl.gz` after at least one character, as
+/// `sink.records_suffix` reads it) and is not a rank's ([`records_name`]): such a file is listed and not read. A hidden
+/// name (`.` first) is not: the SDK writes no records file so, and an editor's or a copy's files often are.
+fn not_named_records(name: &str) -> bool {
+    let ends = [names::GZIP_SUFFIX, names::RECORDS_SUFFIX]
+        .iter()
+        .any(|suffix| name.len() > suffix.len() && name.ends_with(suffix));
+    ends && !name.starts_with('.') && records_name(name).is_none()
+}
+
 /// Lists the records folder (see the module): its own entries, not folders below it. An entry whose name is a
 /// records file's but which is not a regular file, or cannot be read (a link that loops, say), is listed with
 /// the reason. Two files that name one rank (`r.rank7.jsonl` and `r.rank007.jsonl`, both rank 7 as Python's
 /// `int` reads them, or `r.rank7.jsonl` and `r.rank7.jsonl.gz`): the one written as the SDK writes it is read, the
-/// plain form before the gzip one, else the first by name, and the other listed.
+/// plain form before the gzip one, else the first by name, and the other listed. An entry that ends as a records file
+/// and names no rank, not hidden and not a folder by its own type, is listed with [`NOT_NAMED_REASON`] (the type comes
+/// with the listing on the platforms that give it, so no `stat` is added); a name that is not UTF-8 is passed over, as
+/// before.
 pub fn list(folder: &Path) -> std::io::Result<Listing> {
     list_following(folder, &BTreeMap::new())
 }
@@ -370,9 +393,16 @@ pub fn list_following(folder: &Path, followed: &BTreeMap<RankKey, String>) -> st
     let mut listing = Listing::default();
     let mut candidates: BTreeMap<RankKey, Vec<RecordsName>> = BTreeMap::new();
     let mut names: Vec<String> = Vec::new();
+    let mut not_named: Vec<String> = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let Ok(entry) = entry else { continue };
         if let Some(name) = entry.file_name().to_str() {
+            if not_named_records(name) {
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    not_named.push(name.to_string());
+                }
+                continue;
+            }
             names.push(name.to_string());
         }
     }
@@ -383,6 +413,9 @@ pub fn list_following(folder: &Path, followed: &BTreeMap<RankKey, String>) -> st
             reason,
         })
     };
+    for name in not_named {
+        listed(&mut listing, &name, NOT_NAMED_REASON.to_string());
+    }
     for name in names {
         let Some(records) = records_name(&name) else { continue };
         match std::fs::metadata(folder.join(&name)) {

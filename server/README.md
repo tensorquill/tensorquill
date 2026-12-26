@@ -380,6 +380,16 @@ one skipped line (`lines_skipped`).
 writes it, the plain form before the gzip one, and lists the other with the reason; the two are
 never merged. The followed file stays the rank's until the server stops.
 
+**Files not read.** A file whose name ends in `.jsonl` or `.jsonl.gz` and that is not read is
+listed with why: one that names no rank, such as a rank's second session given a file of its own
+(`sink=tensorquill.JsonlSink("tensorquill-out/again-0.jsonl")`), which `tensorquill <folder>` and
+`tensorquill report <folder>` read; the other of two files that name one rank; a second writer's
+`<run_id>.rank<N>.<pid>.jsonl`; a rank of 100,000 or more; and a rank's file whose run ID holds a
+character other than letters, digits, `-`, `_` and `.`. A hidden name or a folder that names no
+rank is not listed, nor is a file of another ending (the end marker, beat file, manifest, notes).
+`python -m tensorquill serve` says each listed file once on its own output, its name quoted on one
+line.
+
 **The store.** Without `--store` the parts go to a store of the folder's own in your cache folder,
 `$XDG_CACHE_HOME/tensorquill/stores/<folder name>-<key>`, or
 `~/Library/Caches/tensorquill/stores/...` on macOS and `~/.cache/tensorquill/stores/...` elsewhere,
@@ -409,7 +419,8 @@ out, however long it lasts: the rank waits, says so once on standard error, and 
 
 **Progress.** With `--http-listen`, the read API's `/v1/status` shows the reader's progress as
 `records`: its ranks and how many have caught up, the bytes present, read and stored, the lines
-skipped and left out, the first 50 ranks behind, and the files listed and not read with why.
+skipped and left out, the first 50 ranks behind, and the files listed and not read: how many
+(`listed`), and the first 50 by name with why (`listed_first`).
 
 **Liveness and ends.** Beside each records file the SDK keeps a beat file
 (`<run_id>.rank<N>.beat.json`), and at its close an end marker (`.end.json`) or a stop notice
