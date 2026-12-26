@@ -105,8 +105,11 @@ def run_page(page, out_file, text=None):
         if kind == "setup" and outcome["outcome"] == "failed":
             setup_failed = outcome
         elif kind == "block":
-            results[ident] = setup_failed or outcome
+            results[ident], last = setup_failed or outcome, ident
             setup_failed = None
+    if setup_failed and results and results[last]["outcome"] != "failed":
+        results[last] = {"outcome": "failed",
+                         "reason": "a hidden block after the page's last block failed:\n" + setup_failed["reason"]}
     Path(out_file).write_text(json.dumps(results), encoding="utf-8")
 
 
@@ -152,6 +155,18 @@ def test_every_python_block_runs_or_says_why(outcomes, guide, ident):
             pytest.skip(result["reason"])
 
 
+@pytest.mark.parametrize("hidden", ["x += 1", "raise RuntimeError('the hidden block failed')"],
+                         ids=["passes", "fails"])
+def test_a_hidden_block_after_a_page_s_last_block_is_held_by_that_block(tmp_path, hidden):
+    text = f"# Page\n\n```python\nx = 1\n```\n\n<!-- invisible-code-block: python\n{hidden}\n-->\n"
+    run_page("page.md", tmp_path / "outcomes.json", text)
+    (result,) = json.loads((tmp_path / "outcomes.json").read_text(encoding="utf-8")).values()
+    if hidden.startswith("raise"):
+        assert result["outcome"] == "failed" and "the hidden block failed" in result["reason"], result
+    else:
+        assert result == {"outcome": "passed"}
+
+
 @pytest.mark.parametrize("guide", PAGES)
 def test_every_skip_on_a_page_gives_its_reason(guide):
     bare = [example.line for kind, _, example in examples(document(guide), guide)
@@ -182,6 +197,16 @@ def test_the_front_page_names_no_framework_before_the_plain_loop():
     assert not FRAMEWORKS.search(text[:loop]), FRAMEWORKS.search(text[:loop])
 
 
+@pytest.mark.parametrize("guide", ["sdk/README.md", "sdk/RUN_ON_YOUR_JOB.md"])
+def test_the_plain_loop_is_the_first_block_that_starts_a_session(guide):
+    """These pages name the extras in their install lists before any block, so the front page's rule is held on
+    their blocks: the first that starts a session is the plain loop, and no block before it names a framework."""
+    blocks = [example.parsed for kind, _, example in examples(document(guide), guide) if kind == "block"]
+    first = next(n for n, code in enumerate(blocks) if "tensorquill.init(" in code or "integrations" in code)
+    assert "tensorquill.init(model" in blocks[first] and "integrations" not in blocks[first], blocks[first]
+    assert not FRAMEWORKS.search("".join(blocks[:first + 1])), FRAMEWORKS.search("".join(blocks[:first + 1]))
+
+
 # Each framework entry, the row of sdk/VERIFICATION.md it rests on (by the words of its first two columns) and the
 # state it quotes from that row. The entry says the state in the row's own words and no healthier one.
 SUPPORT = {
@@ -196,7 +221,11 @@ SUPPORT = {
     "OLMo-core": ("OLMo-core 2.6.0's trainer with TensorQuill's callback", "Run on a GPU on Dec 18, 2026 at `5a8c6cd3`"),
     "TorchTitan 0.4.0": ("TorchTitan 0.4.0's standard trainer", "Tested on CPU only"),
 }
-HEALTHIER = ("Run on a GPU", "Tested on CPU only", "verified", "Verified", "proven", "supported on")
+HEALTHIER = ("Run on a GPU", "Tested on CPU only", "verified", "Verified", "proven", "supported on", "Ran on", "ran on",
+             "on a GPU", "on GPUs")
+# The paragraph of sdk/RUN_ON_YOUR_JOB.md after each of these callback lists says the support of that entry.
+GUIDE = {"Hugging Face Trainer": "**Hugging Face Trainer callback details:**",
+         "PyTorch Lightning": "**PyTorch Lightning callback details:**"}
 
 
 def _rows():
@@ -225,6 +254,19 @@ def test_each_framework_entry_says_the_support_verification_records(entry):
     assert len(support) == 1, support
     said = support[0]
     assert state in said
+    for word in HEALTHIER:
+        assert said.count(word) <= state.count(word), (word, said)
+
+
+@pytest.mark.parametrize("entry", GUIDE)
+def test_the_guide_says_the_support_verification_records(entry):
+    row_key, state = SUPPORT[entry]
+    (row,) = [value for key, value in _rows().items() if row_key in key]
+    assert state in row
+    lines = (SDK / "RUN_ON_YOUR_JOB.md").read_text(encoding="utf-8").splitlines()
+    after = lines[lines.index(GUIDE[entry]) + 1:]
+    said = next(line for line in after if line.strip() and not line.startswith("- "))
+    assert state in said, said
     for word in HEALTHIER:
         assert said.count(word) <= state.count(word), (word, said)
 

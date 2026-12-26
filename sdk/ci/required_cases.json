@@ -5845,7 +5845,13 @@
     "tests/test_guidance_cli.py::test_identical_batches_are_not_compared_at_a_step_the_rank_wrote_more_than_once_or_may_have[True]",
     "tests/test_guidance_cli.py::test_the_cue_stands_under_each_group_only_on_some_ranks_and_under_each_incident_of_the_run_as_a_whole",
     "tests/test_mcp_bounded_replies.py::test_the_sentences_the_sdk_itself_composes_of_such_modules_come_back_whole",
-    "tests/test_mcp_expert_load.py::test_compact_evidence_alone_that_kept_the_router_s_samples_around_an_incident_names_the_call_it_answers"
+    "tests/test_mcp_expert_load.py::test_compact_evidence_alone_that_kept_the_router_s_samples_around_an_incident_names_the_call_it_answers",
+    "tests/test_docs_guide_blocks.py::test_a_hidden_block_after_a_page_s_last_block_is_held_by_that_block[fails]",
+    "tests/test_docs_guide_blocks.py::test_a_hidden_block_after_a_page_s_last_block_is_held_by_that_block[passes]",
+    "tests/test_docs_guide_blocks.py::test_the_guide_says_the_support_verification_records[Hugging Face Trainer]",
+    "tests/test_docs_guide_blocks.py::test_the_guide_says_the_support_verification_records[PyTorch Lightning]",
+    "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/README.md]",
+    "tests/test_docs_guide_blocks.py::test_the_plain_loop_is_the_first_block_that_starts_a_session[sdk/RUN_ON_YOUR_JOB.md]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

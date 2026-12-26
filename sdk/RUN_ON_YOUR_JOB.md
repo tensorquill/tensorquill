@@ -191,7 +191,8 @@ Install the `huggingface` extra (section 1). The callback opens the session when
 <!-- invisible-code-block: python
 import warnings
 
-warnings.filterwarnings("ignore", module="lightning")
+# Without TensorBoard installed, Lightning warns that its default logger is the CSV logger.
+warnings.filterwarnings("ignore", message="Starting from v1.9.0, `tensorboardX` has been removed", module="lightning")
 -->
 
 ```python
@@ -364,7 +365,7 @@ If you start several ranks with plain `torchrun` (no `--rdzv-id`, so `TORCHELAST
 - **A failed run.** `Trainer` has no event for an exception. The callback closes its session when the process ends, when `callback.close()` is called, or at the next `train()`, and writes the end marker as raised. In a process that goes on after the raise (a notebook, a caught `KeyboardInterrupt`), call `callback.close()` in a `finally:`. A rank that torchrun stops with SIGTERM because another rank failed loses its newest step and leaves no marker.
 - Other keyword arguments go to `tensorquill.init`, for example `routers=` or `probe=`.
 
-Tested on CPU, one process, with Transformers 5.23.0 and Accelerate 1.15.0, and with their development versions (5.24.0.dev0, 1.16.0.dev0), plus TRL `SFTTrainer` on CPU. An interrupted run was also run on two CPU ranks under torchrun, and `on_train_begin` was tested directly on CPU (one process) with FSDP2 (`fully_shard`, 1-rank Gloo) and an FSDP1 wrapper stand-in to verify `routers="auto"` router-only capture. Not tested: `Trainer` with FSDP, DeepSpeed, `nn.DataParallel` (several GPUs in one process), and a GPU.
+Run on a GPU: `trainer-fp16`, `trainer-bf16` and `trainer-fp32` exited 0 at `87dbd39` (Dec 3, 2026), one process on one A100 ([VERIFICATION.md](VERIFICATION.md)). Tested on CPU, one process, with Transformers 5.23.0 and Accelerate 1.15.0, and with their development versions (5.24.0.dev0, 1.16.0.dev0), plus TRL `SFTTrainer` on CPU. An interrupted run was also run on two CPU ranks under torchrun, and `on_train_begin` was tested directly on CPU (one process) with FSDP2 (`fully_shard`, 1-rank Gloo) and an FSDP1 wrapper stand-in to verify `routers="auto"` router-only capture. Not tested: `Trainer` with FSDP, DeepSpeed, and `nn.DataParallel` (several GPUs in one process).
 
 **PyTorch Lightning callback details:**
 
@@ -376,7 +377,7 @@ Tested on CPU, one process, with Transformers 5.23.0 and Accelerate 1.15.0, and 
 - **`routers="auto"`.** Because a `LightningModule` is a user subclass, the callback walks `named_children()` and, when it finds a unique registered MoE child module (usually `self.model`, plain or FSDP1/FSDP2-wrapped), calls `tensorquill.init` on that child with `routers="auto"` unless you pass `routers=` (and targets that child when you pass `routers="auto"`). If zero or more than one distinct registered child is found, it leaves `pl_module` as the target without turning `routers="auto"` on.
 - Other keyword arguments go to `tensorquill.init`, for example `capture="full"` or `probe=`.
 
-Tested on CPU with Lightning 2.6.5, on one process and on two with `strategy="ddp_spawn"`. Combining it with `torch.compile` under Lightning has not been tested.
+Run on a GPU on Nov 24, 2026 (`ec089de`), and again on two L40S at `c772c4a8` (Dec 13, 2026): DDP, and FSDP wrapped by block, with no probe configured under FSDP; one process tested on CPU only ([VERIFICATION.md](VERIFICATION.md)). Tested on CPU with Lightning 2.6.5, on one process and on two with `strategy="ddp_spawn"`. Combining it with `torch.compile` under Lightning has not been tested.
 
 ### Ray, or several processes outside one process group
 
