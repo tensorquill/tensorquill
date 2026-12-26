@@ -12978,7 +12978,11 @@
       "tests/test_plain_loop_makes_the_olmo_core_callbacks_calls.py::test_saves_handed_over_only_after_the_last_update_are_all_on_its_record_none_lost",
       "tests/test_ci_workflow.py::test_every_required_case_of_a_targeted_job_is_one_its_pytest_command_runs[frameworks]",
       "tests/test_ci_workflow.py::test_every_required_case_of_a_targeted_job_is_one_its_pytest_command_runs[olmo-core]",
-      "tests/test_ci_workflow.py::test_every_required_case_of_a_targeted_job_is_one_its_pytest_command_runs[torchtitan]"
+      "tests/test_ci_workflow.py::test_every_required_case_of_a_targeted_job_is_one_its_pytest_command_runs[torchtitan]",
+      "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[cpu-3.11-2.6]",
+      "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[cpu-3.14-2.15]",
+      "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[extras]",
+      "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[server]"
     ],
     "cpu-3.11-2.6 extras server": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x04\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"

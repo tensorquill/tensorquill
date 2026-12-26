@@ -96,6 +96,20 @@ def test_every_required_case_of_a_targeted_job_is_one_its_pytest_command_runs(na
     assert not unrun, unrun
 
 
+@pytest.mark.parametrize("cell", ["cpu-3.11-2.6", "cpu-3.14-2.15", "extras", "server"])
+def test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell(cell):
+    """The plan weighs a test file it has no measured time for by its size alone. On Dec 26, 2026 the times were five
+    days old, 144 of 619 test files had none, those held a third of a cell's seconds, and one shard of three was stopped
+    by its 45-minute limit at 94% of its tests with none failed. A cell with more than a tenth of its files unmeasured
+    is refreshed from the reports of a run that passed."""
+    import json
+
+    measured = json.loads((SDK / "ci/shard_seconds.json").read_text())[cell]
+    files = {path.relative_to(SDK).as_posix() for pattern in ("test_*.py", "*_test.py") for path in (SDK / "tests").rglob(pattern)}
+    unmeasured = sorted(files - set(measured))
+    assert len(unmeasured) * 10 <= len(files), f"{len(unmeasured)} of {len(files)} test files have no measured time, such as {unmeasured[:3]}"
+
+
 def test_partition_rejects_duplicate_and_omitted_membership_even_with_same_totals(tmp_path):
     script = job("shards-check").split("      - name: Compare the shards' lists and runs")[1]
     script = textwrap.dedent(script.split("        run: |\n", 1)[1].split("      - name:")[0])

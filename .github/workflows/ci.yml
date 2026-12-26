@@ -306,8 +306,12 @@ jobs:
     # cell whose tests had all passed was stopped at 45 minutes during the example scripts that follow them. Since
     # Dec 4, 2026 each cell runs as CPU_SHARDS shards (three; the changes job, above), each about a third of the
     # suite (SHARD_PLAN, at the top): from those figures about 9 to 15 minutes of tests a shard, a projection not yet
-    # measured on a runner, plus the install and the two collections below.
-    timeout-minutes: 45
+    # measured on a runner, plus the install and the two collections below. On Dec 26, 2026 (619 test files) the
+    # tests of a cell took 77 minutes with Python 3.11 and 108 with Python 3.14 on GitHub-hosted runners, 26 and 36
+    # minutes a shard when the plan's times are current, and a shard of the second, planned from older times, was
+    # stopped at 45 minutes at 94% of its tests with none failed; the limit is 60 since then, as for the two
+    # sharded jobs below.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       # SHORT_CELLS by default, FULL_CELLS nightly and with full=true, each cell once for each of its shards (the
