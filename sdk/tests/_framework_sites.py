@@ -892,6 +892,9 @@ ALLOWED = [
         ('evidence_guidance_distributed.py', '_collective', 'number = incident.get(_NUMBER)', 1),
         ('evidence_guidance_system.py', '_traincheck_violation', 'violated = incident.get(_VIOLATED)', 1),
     ]),
+    ('Read a field of the flight recorder block of the judged evidence, a plain object the reader made, to say it in a guidance sentence; no dump, summary file or library object is read.', [
+        ('evidence_guidance_distributed.py', '_collective', 'held = block.get(_DUMPED) if block is not None else None', 1),
+    ]),
 ]
 
 CONVENTIONS = [
@@ -909,7 +912,7 @@ CONVENTIONS = [
         ('router_registry.py', '_rows', 'if getattr(module, "_is_fsdp_managed_module", False) is True or getattr(weight, "_fsdp_flattened", False) is True:', 1),
         ('router_registry.py', '_rows', 'for attr in ("out_features", "num_experts"):', 1),
         ('router_registry.py', '_problem', 'held = getattr(module if layout.owner is None else owner, "top_k", None)', 1),
-        ('router_registry.py', 'resolve', 'config = inner if entry.source is None else getattr(inner, entry.source, None)', 1),
+        ('router_registry.py', '_resolve', 'config = inner if entry.source is None else getattr(inner, entry.source, None)', 1),
         ('preflight.py', '_router_checks', 'auto = (_router_registry.resolve(m.module) if router_readers is None else _router_registry.resolve(m.module, router_readers=router_readers))', 1),
     ]),
     ('Watched block output', [
