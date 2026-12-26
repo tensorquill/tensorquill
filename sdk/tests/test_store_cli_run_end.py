@@ -34,15 +34,22 @@ CLOSED = {"ended": {"state": "closed", "outcome": "closed"}}
     ([CLOSED, _raised("ValueError"), {}], ["Run end: the session of rank 1 was closed by an exception (ValueError)."]),
     ([_raised("ValueError"), _raised(None), _raised("KeyError"), _raised("KeyError")],
      ["Run end: the sessions of ranks 0-3 were closed by an exception (KeyError, ValueError, unknown)."]),
-    ([CLOSED, {"ended": {"state": "without_notice", "seen": "clean_close_without_end"}}, {"ended": "raised"}], []),
+    ([CLOSED, {"ended": {"state": "without_notice", "seen": "clean_close_without_end"}}], []),
+    ([CLOSED, {"ended": "raised"}], []),
 ])
 def test_the_text_of_every_rank_names_the_exceptions_that_closed_sessions(tmp_path, capsys, monkeypatch, entries, wanted):
+    """An end that is no exception gives no line and changes no verdict. An `ended` that is not of the type the server writes
+    (the last row's text) gives no line either: it is not read, and the run says that its status was not checked."""
     out = tmp_path / "all.json"
     monkeypatch.setattr(sys, "argv", ["tensorquill", str(_store(tmp_path, *entries)), "--rank", "all", "-o", str(out)])
     ev.main()
     said = capsys.readouterr().out
     assert [line for line in said.splitlines() if line.startswith("Run end")] == wanted, said
-    assert "Run state: healthy" in said, "such an end changes no verdict"
+    if all(isinstance(entry.get("ended", {}), dict) for entry in entries):
+        assert "Run state: healthy" in said, "such an end changes no verdict"
+    else:
+        assert "Not checked (status)" in said and "(ranks[].ended)" in said, said
+        assert "Run state: degraded (not checked: status)" in said, said
     assert ("closed_by_exception" in json.loads(out.read_text())["watchdog"]) == bool(wanted)
 
 
