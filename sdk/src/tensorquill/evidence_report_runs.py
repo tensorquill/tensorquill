@@ -255,7 +255,12 @@ def _members(run: Mapping[str, Any], folder: Path) -> tuple[tuple[str, ...], lis
 
 def _one_reading(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]) -> dict[str, Any]:
     """One reading of `run`: the all-ranks view, each rank judged once (`evidence_report._judged`, keeping each
-    rank's judge), and each judged rank's scalar-only records with its count of lines left out."""
+    rank's judge), and each judged rank's every record, the scalar-only ones in their place, with its count of lines
+    left out, for the rank's attempts and evaluations. A judged rank in several files is read again from the files
+    the all-ranks view names for it (`records.ranks`), by the same `compare._rank_reading`, every record of the rank
+    with the scalar-only ones, as the view reads them; the end it gives is not used here, the view's is. A rank the view did not judge
+    is still opened file by file for one fact alone, its reach: the highest step any of its files holds, with no
+    order of attempts and no end."""
     from . import compare as _compare
     from . import evidence_all_ranks as _ev_all_ranks
     from . import evidence_records as _ev_records
@@ -293,11 +298,16 @@ def _one_reading(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]) 
     ranks_files = ((read["opened"] or {}).get("records") or {}).get("ranks") or {}
     for rank in sorted(judges):
         where = ranks_files.get(rank)
-        rows: list[dict[str, Any]] = []
-        for path in ([where] if isinstance(where, str) else list(where or ())):
-            found, torn = _ev_records._load_counted(Path(path), rank, scalars=True)
-            rows += found
-            left_out[rank] = left_out.get(rank, 0) + torn
+        read_paths = [Path(path) for path in ([where] if isinstance(where, str) else list(where or ()))]
+        if not read_paths:
+            every[rank] = []
+            continue
+        rows, torn = _ev_records._load_counted(read_paths[0], rank, scalars=True)
+        if read_paths[1:]:
+            rows, torn, _, _ = _compare._rank_reading(
+                read_paths[0], tuple(read_paths[1:]), rank, rows, torn, {},
+                lambda p, rank=rank: _ev_records._load_counted(p, rank, scalars=True))
+        left_out[rank] = torn
         every[rank] = rows
     return {"read": read, "view": view, "judges": judges, "every": every, "left_out": left_out, "settings": settings,
             "reach": reach, "reach_unread": unread}

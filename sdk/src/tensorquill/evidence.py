@@ -635,7 +635,7 @@ def _main() -> None:
     try:
         every, left_out = _ev_records._load_counted(args.input, None if whole_file else rank, scalars=whole_file)
         if more:
-            every, left_out, ended = _compare._rank_reading(
+            every, left_out, ended, _ = _compare._rank_reading(
                 args.input, more, rank, every, left_out, ended, lambda p: _ev_records._load_counted(p, None, scalars=True))
     except OSError as error:
         if not whole_file:

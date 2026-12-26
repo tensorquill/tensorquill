@@ -1687,7 +1687,7 @@ def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any
         first = files[min(files)]
         ended = read_end_marker(first)
         try:
-            records, unfinished = _compare._read_local(first)
+            records, unfinished = _compare._read_local(first, scalars=True)
         except OSError as error:
             held_out[min(files)] = ("not_read", _compare.not_read_just_now(first.name, error))
             files.pop(min(files))

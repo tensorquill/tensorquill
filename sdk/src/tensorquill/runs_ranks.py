@@ -132,8 +132,12 @@ def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None) 
     What is kept is each attempt's first record in each file (all the order needs) and its
     steps, 8 bytes each (a step at or above 2**63, which no 8 bytes hold, in a list beside them:
     lane AO-6, BUG-29, where such a step was dropped and the last step read 0); never the records. `last_step` (None for no step), `order` (oldest
-    first), `report` (`attempt_order_report`'s entry for the rank) and `holders`, the files that
-    hold the newest attempt's records, in the order given."""
+    first), `report` (`attempt_order_report`'s entry for the rank), `run_ids`, the run IDs each file holds records
+    of, `files`, each file given summed up as `compare._rank_end` reads a file: its path, the attempts of its
+    records not already read (`new`) and its last record of each attempt (`last`), a scalar-only record counted as
+    any record, as it is in the attempts' order, and `newest`, the newest record of the newest attempt. Those are
+    the only records kept: one for each attempt of each file. The rank's end is not read here: the listing gives `_rank_end` these summaries
+    with each file's end marker (`runs_rows._split_end`), the rule every reader of the folder takes the end from."""
     from array import array
     from bisect import bisect_left
 
@@ -144,26 +148,36 @@ def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None) 
     steps: dict[tuple[str, Any], array] = {}
     wide: dict[tuple[str, Any], list[int]] = {}
     holders: dict[tuple[str, Any], list[Path]] = {}
+    summaries: list[dict[str, Any]] = []
+    newest_at: dict[Any, Any] = {}
     for path in paths:
         mine: set[int] = set()
         here: dict[tuple[str, Any], dict[str, Any]] = {}
+        summary: dict[str, Any] = {"path": str(path), "new": set(), "last": {}}
+        summaries.append(summary)
         for line, record in _file_lines(path):
-            if _record_rank(record) != rank or is_scalar_record(record):
+            if _record_rank(record) != rank:
                 continue
+            scalar = is_scalar_record(record)
             attempt = record.get("attempt", 0)
             try:
                 found = (run_of(record), attempt)
                 hash(found)
             except TypeError:
                 continue
-            if path not in holders.setdefault(found, []):
+            summary["last"][record.get("attempt")] = record
+            if not scalar and path not in holders.setdefault(found, []):
                 holders[found].append(path)
             line_key = hash(line.strip())
             mine.add(line_key)
             if line_key in seen:
                 continue
+            summary["new"].add(record.get("attempt"))
+            newest_at[record.get("attempt")] = record
             if found not in here:
                 here[found] = {"run_id": found[0], "rank": rank, "attempt": attempt, "ts": record.get("ts")}
+            if scalar:
+                continue
             step = record.get("step")
             if isinstance(step, int) and not isinstance(step, bool):
                 held = steps.setdefault(found, array("q"))
@@ -181,7 +195,8 @@ def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None) 
     keys = list(report)
     picked = next((k for k in keys if k[0] == run_id), keys[0] if keys else None)
     if picked is None:
-        return {"last_step": None, "order": [], "report": None, "holders": [], "run_ids": run_ids}
+        return {"last_step": None, "order": [], "report": None, "run_ids": run_ids, "files": summaries,
+                "newest": None}
     order = report[picked]["order"]
     chosen: list[dict[str, Any]] = []
     firsts = {key: min(min(held, default=math.inf), min(wide.get(key, ()), default=math.inf))
@@ -194,9 +209,8 @@ def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None) 
         keep = {ordered[0], ordered[-1]} | {ordered[at - 1] for cut in cuts if (at := bisect_left(ordered, cut)) > 0}
         chosen += [{"run_id": run, "rank": rank, "attempt": attempt, "step": step} for step in sorted(keep)]
     kept = resolve_attempts(chosen, order={(picked[0], rank): order})
-    newest = order[-1] if order else None
     return {"last_step": max((r["step"] for r in kept), default=None), "order": order, "report": report[picked],
-            "holders": holders.get((picked[0], newest), []), "run_ids": run_ids}
+            "run_ids": run_ids, "files": summaries, "newest": newest_at.get(order[-1]) if order else None}
 
 
 def _run_ids_by_rank(tail: Iterable[Mapping[str, Any]], scanned: Mapping[int, list[tuple[str, Any]]]) -> dict[int, set[str]]:

@@ -283,7 +283,7 @@ from .runs_rows import (  # noqa: F401
     _store_row,
     run_row,
     _local_end,
-    _newest_end,
+    _split_end,
 )
 from .runs_listing import (  # noqa: F401
     _below_precision_text,

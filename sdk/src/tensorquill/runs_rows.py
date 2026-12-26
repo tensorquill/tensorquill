@@ -788,11 +788,11 @@ def _local_end(files: Mapping[int, Path], missing: Mapping[int, str] | None = No
     each file has a marker that matches it; otherwise `not_closed`, with the ranks: still running,
     killed or never closed look the same from the files. A rank the manifest's world size counts
     and that has no file, or whose file was not read (`missing`, with why), is not known to have
-    closed one. A rank whose records are in several files (`split`, `_rank_across_files`) is read
-    from the file its newest attempt wrote (`_newest_end`). A store's run has no such cell: the
+    closed one. A rank whose records are in several files (`split`, `_rank_across_files`, which names them) ended
+    as the one reading of its files says (`_split_end`). A store's run has no such cell: the
     server's status says how each stream ended. `beyond` counts ranks above the ones a reader
     lists (XC6): none of them is known to have closed a file, and they are a count, not a list."""
-    ends = {number: _newest_end(split[number]) if number in (split or {}) else read_end_marker(path)
+    ends = {number: _split_end(split[number]) if number in (split or {}) else read_end_marker(path)
             for number, path in files.items()}
     closed = sorted(n for n, end in ends.items() if end["state"] == "closed")
     raised = sorted(n for n, end in ends.items() if end["state"] == "closed" and end.get("outcome") == "raised")
@@ -817,23 +817,20 @@ def _local_end(files: Mapping[int, Path], missing: Mapping[int, str] | None = No
     return found
 
 
-def _newest_end(across: Mapping[str, Any]) -> dict[str, Any]:
-    """How a rank whose records are in several files ended: by the end marker of a file that
-    holds its newest attempt, in contract 1's order (lane X5, CLI-13: the first file's marker was
-    read, which may be an attempt the resume replaced). `closed` when one of those files has a
-    marker of that attempt (or one that names none); a copy of the file has no marker of its own,
-    and the marker of an older attempt's file says nothing of the newest."""
-    order, holding = across.get("order") or [], across.get("holders") or []
-    if not holding:
-        return {"state": "not_closed", "detail": "no file holds a step of the rank's newest attempt, so it is not known"
-                " to have closed"}
-    newest = order[-1]
-    read = [(path, read_end_marker(path)) for path in holding]
-    for _, end in read:
-        if end["state"] == "closed" and end.get("attempt") in (None, newest):
-            return end
-    path, end = read[0]
-    other = next((end.get("attempt") for _, end in read if end["state"] == "closed"), None)
-    detail = (f"the end marker beside it is attempt {other}'s" if other is not None else end["detail"])
-    return {**end, "state": "not_closed" if end["state"] == "closed" else end["state"],
-            "detail": f"{path.name}, the file of the rank's newest attempt ({newest}): {detail}"}
+def _split_end(across: Mapping[str, Any]) -> dict[str, Any]:
+    """How a rank whose records are in several files ended: the end `compare._rank_end`, the rule every reader of the
+    folder takes it from, gives from the summary of each file the stream of them made (`_rank_across_files`: only
+    each file's last record of each attempt is kept) and each file's end marker: the end told by the files that hold
+    the rank's newest record, a scalar-only one included, or the stop notice of a later session that recorded
+    nothing. An end other than `closed` names the file it was taken from and the attempt."""
+    from . import compare as _compare
+
+    files = [{**summary, "end": read_end_marker(summary["path"])} for summary in across.get("files") or ()]
+    order = across.get("order") or []
+    path, end = _compare._rank_end(files, across["newest"] if order else _compare.NO_RECORD)
+    if end.get("state") == "closed":
+        return dict(end)
+    newest = end.get("attempt")
+    if newest is None and order:
+        newest = order[-1]
+    return {**end, "detail": f"{Path(path).name}, the file of the rank's newest attempt ({newest}): {end.get('detail')}"}

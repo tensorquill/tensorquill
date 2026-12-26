@@ -409,10 +409,10 @@ def test_a_file_that_cannot_be_read_now_is_a_rank_not_read(places, monkeypatch):
     _plant(folder, "pair", [0, 1], world=2)
     real = compare._read_local
 
-    def refusing(path):
+    def refusing(path, **options):
         if Path(path).name == "pair.rank1.jsonl":
             raise PermissionError(13, "Permission denied")
-        return real(path)
+        return real(path, **options)
 
     monkeypatch.setattr(compare, "_read_local", refusing)
     report = _report(folder)

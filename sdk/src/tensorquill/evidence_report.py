@@ -398,9 +398,9 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
     step) before any guidance is made of it, and the evidence built as `build_evidence` builds it.
     The rank's stored place is the judge's: the newest attempt and the last training step that counts after the
     rollbacks, which a scalar-only record never moves. `more` are the rank's other files of a folder (a resumed job's
-    file of a name of its own): their records not already read are read after the file's, in the attempts' order
-    across the files, as the all-ranks reading reads them, and the rank's end is the end of the file that holds its
-    newest record (`compare._rank_end`), as every reader of a folder takes it."""
+    file of a name of its own): the rank is read by `compare._rank_reading`, as every reader of a folder reads it,
+    so their records not already read are taken in the attempts' order across the files, and the rank's end is the
+    end told by the files that hold its newest record (`compare._rank_end`)."""
     from . import compare as _compare
     from . import evidence_records as _ev_records
     from . import sink as _sink
@@ -408,14 +408,8 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
     ended = _sink.read_end_marker(path)
     every, left_out = _ev_records._load_counted(path, None, scalars=True)
     if more:
-        seen = {_compare._record_key(r) for r in every}
-        per_file = [every]
-        for extra in more:
-            found, cut = _ev_records._load_counted(extra, None, scalars=True)
-            per_file.append(_compare._not_read_yet(found, seen))
-            left_out += cut
-        every = _compare._across_files(per_file, [path.name, *(extra.name for extra in more)])[0]
-        files_read = dict(zip(map(str, [path, *more]), per_file))
+        every, left_out, ended, _ = _compare._rank_reading(
+            path, more, rank, every, left_out, ended, lambda p: _ev_records._load_counted(p, None, scalars=True))
     in_file = sorted({int(r.get("rank", 0)) for r in every})
     held = sorted({int(r.get("rank", 0)) for r in every if not _ev_records.is_scalar_record(r)})
     if rank is not None and every and rank not in in_file:
@@ -436,9 +430,6 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
         raise _Refused(str(error)) from None
     attempts, scalars = _ev_records._attempt_timeline(own)
     training, _ = _ev_records.set_apart_scalars(own)
-    if more:
-        ended = _compare._rank_end(training, files_read, {p: ended if p == str(path) else _sink.read_end_marker(p)
-                                                          for p in files_read})[1]
     rows: dict[tuple[Any, int], int] = {}
     by_attempt: dict[Any, list[dict[str, Any]]] = {}
     for record in training:
