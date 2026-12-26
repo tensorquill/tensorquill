@@ -458,3 +458,61 @@ def test_a_run_let_go_holds_no_evidence_and_a_later_report_or_look_for_its_rank_
     made = json.loads(sent["/v1/judge/runs/plans/cross-rank"])
     found = made["replica"]["batch_plan"]["incidents"]
     assert found and all("guidance" not in incident for incident in found)
+
+
+def test_a_rank_judged_again_whose_report_waits_a_look_has_the_object_sent_again_with_its_guidance(tmp_path, monkeypatch):
+    """A rank judged again from its first part holds no evidence until its next report. When that report is not made in
+    the look that judged the rank again (its evidence could not be built; tried at the next look), the object of that
+    look goes with its batch plan finding and without guidance. The look in which that rank's report is taken makes the
+    object again, and it is the object a judge that never failed sends for the same parts. The parts are written as the
+    server writes them."""
+    from tensorquill import evidence_rank as ev_rank
+    from test_judge_listing_work import _part
+
+    store = tmp_path / "store"
+    rows = [dict(r, run_id="plans") for r in _plans()]
+    for rank in (0, 1, 2):
+        own = [r for r in rows if r["rank"] == rank]
+        _part(store, "plans", rank, own[0]["attempt"], own)
+
+    def judge_of(objects):
+        judge = jd.Judge(store, "127.0.0.1:1", "token", log=lambda line: None, interval=3600.0)
+        judge.put = lambda path, body: (objects.append(json.loads(body)) if path.endswith("/cross-rank") else None,
+                                        (204, "", ""))[1]
+        return judge
+
+    def findings(made):
+        return made["replica"]["batch_plan"]["incidents"]
+
+    objects: list = []
+    judge = judge_of(objects)
+    judge.look()
+    assert findings(objects[-1]) and all("guidance" in i for i in findings(objects[-1]))
+    own = [r for r in rows if r["rank"] == 0]
+    last = max(r["step"] for r in own)
+    _part(store, "plans", 0, own[0]["attempt"], [dict(own[-1], step=step) for step in (last + 1, last + 2)])
+    feed, report, called = ev_rank.RankJudge.feed, judge.report, []
+
+    def start_over(self, records):
+        called.append("start_over")
+        monkeypatch.setattr(ev_rank.RankJudge, "feed", feed)
+        return ev_rank.START_OVER
+
+    def not_built(folder, state):
+        called.append("not_built")
+        judge.report = report
+        raise RuntimeError("the evidence could not be built")
+
+    monkeypatch.setattr(ev_rank.RankJudge, "feed", start_over)
+    judge.report = not_built
+    judge.look()
+    state = judge.ranks[("plans", 0)]
+    assert called == ["start_over", "not_built"] and state.rebuilds == 1 and state.pending and state.held is None
+    assert findings(objects[-1]) and all("guidance" not in i for i in findings(objects[-1]))
+    sent = len(objects)
+    judge.look()
+    assert not state.pending and state.held is not None and len(objects) == sent + 1
+    fresh: list = []
+    judge_of(fresh).look()
+    assert fresh and objects[-1] == fresh[-1]
+    assert findings(objects[-1]) and all("guidance" in i for i in findings(objects[-1]))

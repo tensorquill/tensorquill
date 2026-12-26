@@ -4787,7 +4787,8 @@
     "tests/test_expert_load.py::test_a_step_written_twice_only_in_rows_a_resume_replaced_leaves_the_window_complete",
     "tests/test_mcp_incident_continuation.py::test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list[1]",
     "tests/test_mcp_incident_continuation.py::test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list[2]",
-    "tests/test_recovery_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it"
+    "tests/test_recovery_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
+    "tests/test_guidance_cross_rank.py::test_a_rank_judged_again_whose_report_waits_a_look_has_the_object_sent_again_with_its_guidance"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

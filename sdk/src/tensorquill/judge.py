@@ -474,7 +474,8 @@ def _guided(made: dict[str, Any], per_rank: Mapping[int, Mapping[str, Any]],
     """`made` with the guidance of its batch plan and loss weighting findings made from the judge's own view
     (`_held_view`, `_with_view_guidance`); `made` as it is where that view cannot be composed. Stored cross-rank
     guidance is the judge's view at the time of the report: a rank the judge holds no evidence for in this pass is
-    not in it, and a reader then says of that rank what it reads itself."""
+    not in it, and a reader then says of that rank what it reads itself. Where a finding then goes without guidance,
+    the object is made again once such a rank's report is taken (`_Run.unguided`)."""
     try:
         view = _held_view(made, per_rank, status)
     except Exception:  # noqa: BLE001  the object goes as it would without guidance
@@ -1443,10 +1444,12 @@ def _batch_plan_waits(replica: Any) -> bool:
 
 class _Run:
     """What the judge keeps of one run between looks: its replica comparison, the generation of each rank's
-    `RankCross` it was given, and when its cross-rank object may be made next (`Judge`)."""
+    `RankCross` it was given, and when its cross-rank object may be made next (`Judge`). `unguided` holds the ranks the
+    judge held no evidence for when its last object taken had a finding without guidance: the report of such a rank,
+    once taken, has the object made again."""
 
     __slots__ = ("replica", "given", "next_at", "took", "remakes", "remake_look", "last_remake", "last_made",
-                 "pending_sent", "retry_batches")
+                 "pending_sent", "retry_batches", "unguided")
 
     def __init__(self, tolerance: float) -> None:
         self.replica = RunReplica(tolerance)
@@ -1459,6 +1462,7 @@ class _Run:
         self.last_made: dict[str, Any] | None = None
         self.pending_sent = False
         self.retry_batches: tuple[dict[int, tuple[int, int]], dict[str, Any] | None, list[int]] | None = None
+        self.unguided: set[int] = set()
 
 
 class _Stopped(Exception):
@@ -2109,6 +2113,8 @@ class Judge:
         if status == 204:
             state.pending = False
             self._said.pop(("put", run, rank), None)
+            if (held := self.runs.get(run)) is not None and rank in held.unguided:
+                self.dirty.add(run)
         elif status == 409 and code == "report_before_held":
             if state.waits_at is not None:
                 # The unreadable part, not a concurrent writer, accounts for the shorter prefix. Retry that part.
@@ -2244,6 +2250,10 @@ class Judge:
             self._said.pop(("cross", run), None)
             self._said.pop(("remake", run), None)
             held.last_made, held.pending_sent = (made if whole else None), False
+            replica = made.get("replica")
+            held.unguided = set(crosses) - set(held_evidence) if whole and any(
+                isinstance(item, Mapping) and "guidance" not in item for name in ("batch_plan", "loss_weighting")
+                if isinstance(block := replica.get(name), Mapping) for item in block.get("incidents") or ()) else set()
         else:
             self._say(("cross", run), f"run {run}: the cross-rank object was not taken ({status or 'no answer'} {code}:"
                       f" {message}); tried again at the next look")
