@@ -18,9 +18,10 @@ of its newest stored part, compared whole (`evidence_status._same_place`): equal
 one place. A rank that is not current gives no finding as the run's; its report is kept as `last_known`, with the
 attempt and step it was judged through, its incidents and when the store wrote it. The run state is the view's, so a
 rank that is not current is among its unknown ranks (`ranks_unknown`) and the run reads no healthier than the stored
-reports; where the view says no step was judged (`no_steps`) while a stored report judged steps that are not current,
-the reason says instead, for each such rank, why it is not current and how far that judgment and the records reach
-(`report_not_current`; "behind the records" only of `records_newer`). Such a rank gets one next
+reports; where no current report judged a step while a stored report judged steps that are not current, the reason
+says, for each such rank, why it is not current and how far that judgment and the records reach
+(`report_not_current`; "behind the records" only of `records_newer`), in the view itself (`_as_the_report_says`), so
+that every reader of the view says it alike, never "no step has been judged yet". Such a rank gets one next
 check of the group `coverage_recovery` and no row of the coverage buckets: a reason of the run state is not a check.
 The run's freshness is current only when every rank the status or the store names has a current stored report: a rank
 with nothing stored is not current (`nothing_judged`), is among `scope.ranks_stale_or_unjudged` and is the only kind
@@ -215,8 +216,7 @@ def _store_rules(folders: Mapping[int, Path], looks: Mapping[int, Mapping[str, A
     otherwise a current rank whose `attempts.json` is there but cannot be read is `earlier_attempt`, with why. Gives
     the looks with the rules applied (`adjusted`), those ranks (`unreadable`) and whether the thresholds disagree
     (`disagree`). Every reader of a store's ranks takes its looks through here."""
-    unreadable = {n for n, look in looks.items() if n in folders and look.get("stored_order") is None
-                  and os.path.lexists(folders[n] / _ev_records.ATTEMPT_ORDER_FILE)}
+    unreadable = _unreadable_orders(folders, looks)
     current = {n: look for n, look in looks.items() if look["state"] == "current"}
     groups = _ev_thresholds._thresholds_by_rank({n: _ev_thresholds.applied_thresholds(look["report"])
                                                  for n, look in current.items()})
@@ -232,6 +232,39 @@ def _store_rules(folders: Mapping[int, Path], looks: Mapping[int, Mapping[str, A
             look = {**look, "state": _ev_status.EARLIER_ATTEMPT, "reason": _ORDER_UNREADABLE}
         adjusted[n] = look
     return {"adjusted": adjusted, "unreadable": unreadable, "disagree": disagree}
+
+
+def _unreadable_orders(folders: Mapping[int, Path], looks: Mapping[int, Mapping[str, Any]]) -> set[int]:
+    """The ranks whose `attempts.json` is there but could not be read."""
+    return {n for n, look in looks.items() if n in folders and look.get("stored_order") is None
+            and os.path.lexists(folders[n] / _ev_records.ATTEMPT_ORDER_FILE)}
+
+
+def _as_the_report_says(view: dict[str, Any], folders: Mapping[int, Path], looks: Mapping[int, Mapping[str, Any]],
+                        status: Mapping[str, Any] | None, ruled: Mapping[str, Any] | None = None) -> None:
+    """The all-ranks view of a store's run folder made to say its run state and freshness as the report says them,
+    from the report's rows of the view's ranks (`_freshness_rows`): its `no_steps` replaced where a stored report
+    judged steps that are not current (`_behind_not_unjudged`), and its freshness block, where that says no rank was
+    judged (`nothing_judged`), given the run's `why` (`_run_freshness`) and, where that counts the steps not judged
+    (one rank behind its records in the same attempt), its judged and stored steps, and where every rank is behind
+    its records in the same attempt, the lowest step a rank was judged through. A block the watcher made from
+    what it remembers of a rank's last current report is kept as it is. Every reader of a store's view gets it from
+    here (`evidence_all_ranks._all_ranks_whole`): the report, `all_ranks_evidence`, the watcher, the evidence it
+    writes and the MCP server's tools. `looks` have the report's two rules applied; `ruled` is `_store_rules`'s, which
+    the watcher does not keep: without it the ranks whose order could not be read are found again from `looks` and
+    `folders`. A look under other thresholds, the other ranks' or the reader's own, reads `thresholds_changed`."""
+    disagree = bool(ruled and ruled["disagree"]) or any(look.get("state") == "other_thresholds"
+                                                         for look in looks.values())
+    ranks = _freshness_rows(view, ruled["unreadable"] if ruled else _unreadable_orders(folders, looks), disagree,
+                            sorted(e["rank"] for e in view["ranks"]))
+    view["run_state"] = _behind_not_unjudged(view.get("run_state"), ranks)
+    block, fresh = view.get("freshness"), _run_freshness(ranks, status)
+    if isinstance(block, Mapping) and block.get("why") == "nothing_judged" and fresh["current"] is False:
+        judged = [(r["judged_place"] or {}).get("step") for r in ranks]
+        steps = ({"judged_to_step": fresh["judged_to_step"], "records_to_step": fresh["records_to_step"]}
+                 if fresh["unjudged_steps"] is not None else {"judged_to_step": min(judged)}
+                 if fresh["why"] == "records_newer" and judged and all(type(s) is int for s in judged) else {})
+        view["freshness"] = {**block, **steps, "why": fresh["why"]}
 
 
 def _store_look(run: Path, rank: int | None = None, *, watchdog: str | Path | None = None,
@@ -255,7 +288,8 @@ def _store_look(run: Path, rank: int | None = None, *, watchdog: str | Path | No
         folders = {n: folder for n, folder in folders.items() if n == rank}
         adjusted = {n: look for n, look in adjusted.items() if n == rank}
     other = dict(other) if other else {"traincheck": None, "flight_recorder": None, "flight_recorder_prefix": None}
-    view = _ev_all_ranks._all_ranks_whole(run, folders, adjusted, status, _ev_status._status_age(status), other)
+    view = _ev_all_ranks._all_ranks_whole(run, folders, adjusted, status, _ev_status._status_age(status), other,
+                                          ruled=ruled)
     return {"view": view, "status": status, "looks": looks, "adjusted": adjusted, "unreadable": ruled["unreadable"],
             "disagree": ruled["disagree"], "folders": folders}
 
@@ -438,7 +472,6 @@ def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated
     groups = [g for g in view.get("incident_groups") or () if rank is None or rank in g.get("ranks", ())]
     evidence["incident_groups"] = [_with_stored_attempt(g, texts) for g in groups]
     evidence.pop("freshness", None)
-    evidence["run_state"] = _behind_not_unjudged(evidence.get("run_state"), ranks)
     scope["ranks_missing"] = [r["rank"] for r in ranks if r["report_state"] == "nothing_stored"]
     freshness = _run_freshness(ranks, reading["status"])
     nowhere = {"attempt": None, "step": None}
@@ -456,14 +489,6 @@ def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated
     return _ev_report._summary(evidence, generated_at_utc=generated_at_utc, manifest=manifest,
                                changed_sources=tuple(changed), concurrent_modification_detected=bool(changed),
                                store=store)
-
-
-def _older_judge(revision: Any) -> bool:
-    """Whether a stored report's `judge_revision` (None when it has none) is not this version's: neither the judge's
-    revision nor its mark for a report sent without batches."""
-    from . import judge as _judge
-
-    return revision not in (_judge._JUDGE_REVISION, _judge._WITHOUT_BATCHES)
 
 
 def _behind_not_unjudged(state: Any, ranks: list[Mapping[str, Any]]) -> Any:

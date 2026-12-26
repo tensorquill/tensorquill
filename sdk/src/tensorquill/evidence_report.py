@@ -261,9 +261,13 @@ def _progress(evidence: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[st
     fresh = evidence.get("freshness")
     if isinstance(fresh, Mapping):
         judged, stored = _whole(fresh.get("judged_to_step")), _whole(fresh.get("records_to_step"))
+        own = [d["stored_last_step"] - d["report_last_step"] for d in (e.get("detection") or {} for e in
+               evidence.get("ranks") or ()) if _whole(d.get("report_last_step")) is not None
+               and _whole(d.get("stored_last_step")) is not None and d.get("report_attempt") == d.get("stored_attempt")]
         freshness = {"stated": True, "current": fresh.get("current"), "why": fresh.get("why"),
                      "judged_to_step": fresh.get("judged_to_step"), "records_to_step": fresh.get("records_to_step"),
-                     "unjudged_steps": (stored - judged if judged is not None and stored is not None and stored >= judged
+                     "unjudged_steps": (min(stored - judged, max(own, default=stored - judged))
+                                        if judged is not None and stored is not None and stored >= judged
                                         else None)}
     else:
         freshness = {"stated": False, "current": None, "why": None, "judged_to_step": None, "records_to_step": None,

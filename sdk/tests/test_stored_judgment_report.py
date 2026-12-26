@@ -86,8 +86,13 @@ def make_case(root: Path, case: str) -> Path:
         folder = run_folder(root, run, [finished(0, A2, 12480)])
         rank_folder(folder, 0, [(A1, 12000, 12480), (A2, 12000, 12480)],
                     stored_report(records, attempt=A2, last_step=12480), order=(A1, A2))
-    elif case == "equal_step_two_attempts":
-        folder = run_folder(root, run, [finished(0, A2, 12480)])
+    elif case in ("equal_step_two_attempts", "equal_step_status_without_attempt", "equal_step_without_status"):
+        entry = finished(0, A2, 12480)
+        if case == "equal_step_status_without_attempt":
+            entry.pop("attempt")
+        folder = run_folder(root, run, [entry])
+        if case == "equal_step_without_status":
+            (folder / "watchdog.json").unlink()
         rank_folder(folder, 0, [(A1, 12000, 12480), (A2, 12000, 12480)],
                     stored_report(rows(run, 0, A1, 12000, 12480, nan_at=12460), attempt=A1, last_step=12480),
                     order=(A1, A2))
@@ -134,6 +139,8 @@ def make_case(root: Path, case: str) -> Path:
 PLANTED = {
     "current": {0: (True, None, (A2, 12480), (A2, 12480), 0, False)},
     "equal_step_two_attempts": {0: (False, "earlier_attempt", (A1, 12480), (A2, 12480), None, False)},
+    "equal_step_status_without_attempt": {0: (False, "earlier_attempt", (A1, 12480), (A2, 12480), None, False)},
+    "equal_step_without_status": {0: (False, "earlier_attempt", (A1, 12480), (A2, 12480), None, False)},
     "earlier_attempt_by_status": {0: (False, "earlier_attempt", (A1, 12480), (A1, 12480), None, False)},
     "judged_behind": {0: (False, "records_newer", (A2, 12460), (A2, 12480), 20, False)},
     "thresholds_changed": {0: (False, "thresholds_changed", (A2, 12480), (A2, 12480), None, False),
@@ -147,6 +154,8 @@ PLANTED = {
 STORED_INCIDENTS = {
     "current": {(0, "repeated_steps", 12000, A2), (0, "non_finite", 12460, A2)},
     "equal_step_two_attempts": {(0, "non_finite", 12460, A1)},
+    "equal_step_status_without_attempt": {(0, "non_finite", 12460, A1)},
+    "equal_step_without_status": {(0, "non_finite", 12460, A1)},
     "thresholds_changed": {(0, "non_finite", 12460, A2)},
 }
 
@@ -329,8 +338,6 @@ def test_a_report_of_an_older_judge_is_read_as_it_is_and_its_revision_said(tmp_p
     [entry] = report["progress"]["ranks"]
     said = stored.get("judge_revision")
     assert entry["current"] is True and entry["judge_revision"] == said
-    assert store_report._older_judge(said) is (older != "this")
-    assert store_report._older_judge(WITHOUT_BATCHES) is False
 
 
 def test_a_report_an_older_server_wrote_is_not_judged(tmp_path, no_pyarrow):
@@ -625,6 +632,72 @@ def test_a_judgment_not_current_is_said_behind_the_records_only_when_it_is(tmp_p
     assert reason["detail"] == "; ".join(said)
     whys = {r["rank"]: r["why"] for r in report["progress"]["ranks"]}
     assert ("behind the records" in reason["detail"]) is ("records_newer" in whys.values())
+
+
+def _said(state):
+    return [(r["code"], r["detail"]) for r in state["reasons"]]
+
+
+def _fresh(block):
+    return tuple(block[k] for k in ("current", "why", "judged_to_step", "records_to_step", "unjudged_steps"))
+
+
+@pytest.mark.parametrize("case", ["judged_behind", "missing_report"])
+def test_every_reader_of_a_store_says_how_far_its_stored_judgment_reaches_as_its_report_does(tmp_path, no_pyarrow,
+                                                                                            case):
+    from tensorquill import mcp_source, mcp_status
+    from tensorquill.evidence import all_ranks_evidence, watch
+    from tensorquill.evidence_status import run_state_line
+
+    folder = make_case(tmp_path, case)
+    report, _ = store_report._store_document(folder, generated_at_utc=NOW)
+    # What `tensorquill <run> --rank all` prints and saves, the public look, the report of the saved evidence and
+    # the MCP server's status of every rank.
+    saved = json.loads(watch(folder, tmp_path / "all.json", interval=0.0, polls=1, rank="all").read_text())
+    view = all_ranks_evidence(folder)
+    of_saved = rep._summary(saved, generated_at_utc=NOW)
+    status = mcp_status.get_all_ranks_status(mcp_source.Source(folder), {})
+    said = _said(report["progress"]["run_state"])
+    for state in (saved["run_state"], view["run_state"], of_saved["progress"]["run_state"], status["run_state"]):
+        assert _said(state) == said
+    fresh = _fresh(report["progress"]["freshness"])
+    assert _fresh(of_saved["progress"]["freshness"]) == _fresh(status["freshness"]) == fresh
+    told = [x for x in rep._markdown(of_saved).splitlines() if x.startswith(("- **Run state", "  - `", "- **Fresh"))]
+    lines = [run_state_line(saved), run_state_line(view), "\n".join(told),
+             json.dumps([status["run_state"], status["freshness"]])]
+    words = ("no step has been judged yet", "nothing judged yet", "nothing_judged", "no step judged")
+    if case == "judged_behind":
+        assert [code for code, _ in said] == ["report_not_current", "ranks_unknown"]
+        assert fresh == (False, "records_newer", 12460, 12480, 20)
+        assert all(word not in line for word in words for line in lines)
+        assert run_state_line(saved).endswith("; as of step 12460; records reach step 12480")
+    else:
+        assert [code for code, _ in said] == ["no_steps", "ranks_unknown"]
+        assert fresh == (False, "nothing_judged", None, 12480, None)
+        assert all(word in line for word in words[:2] for line in lines[:2])
+        assert "no step judged" in lines[2] and "nothing_judged" in lines[3]
+
+
+@pytest.mark.parametrize("case", [c for c in PLANTED if not all(rank[0] for rank in PLANTED[c].values())])
+def test_the_report_of_saved_evidence_of_every_rank_says_the_store_s_freshness(tmp_path, no_pyarrow, case):
+    from tensorquill.evidence import watch
+
+    folder = make_case(tmp_path, case)
+    report, _ = store_report._store_document(folder, generated_at_utc=NOW)
+    saved = json.loads(watch(folder, tmp_path / "all.json", interval=0.0, polls=1, rank="all").read_text())
+    stored, of_saved = report["progress"]["freshness"], rep._summary(saved, generated_at_utc=NOW)["progress"]["freshness"]
+    assert (of_saved["current"], of_saved["why"]) == (stored["current"], stored["why"])
+    if len(PLANTED[case]) == 1:
+        assert (of_saved["records_to_step"], of_saved["unjudged_steps"]) == (stored["records_to_step"],
+                                                                              stored["unjudged_steps"])
+
+
+@pytest.mark.parametrize("case", ["equal_step_status_without_attempt", "equal_step_without_status"])
+def test_an_equal_step_of_an_earlier_attempt_gives_no_finding_also_where_the_status_names_no_attempt(
+        tmp_path, no_pyarrow, case):
+    report, _ = store_report._store_document(make_case(tmp_path, case), generated_at_utc=NOW)
+    assert report["incidents"] == [] and report["scope"]["ranks_covered"] == []
+    assert report["progress"]["run_state"]["state"] == "unknown"
 
 def test_a_rank_s_folder_reports_that_rank_alone_by_both_readings(tmp_path):
     pytest.importorskip("pyarrow")
@@ -1045,3 +1118,62 @@ def test_the_command_refuses_with_the_folder_as_it_was_typed_and_writes_nothing(
         done = command(args, tmp_path, pyarrow=pyarrow)
         assert done.returncode == 2 and said in done.stderr, (args, done.stderr)
         assert "Traceback" not in done.stderr and checksums(tmp_path) == before
+
+
+def test_a_store_of_two_ranks_both_judged_behind_is_said_judged_as_of_the_lowest_step(tmp_path, no_pyarrow):
+    from tensorquill.evidence import watch
+    from tensorquill.evidence_status import run_state_line
+
+    run = "run-two-behind"
+    folder = run_folder(tmp_path, run, [finished(0, A2, 12480), finished(1, A2, 12480)], world_size=2)
+    for rank in (0, 1):
+        rank_folder(folder, rank, [(A2, 12000, 12460), (A2, 12461, 12480)],
+                    stored_report(rows(run, rank, A2, 12000, 12460), attempt=A2, last_step=12460), order=(A2,))
+    saved = json.loads(watch(folder, tmp_path / "all.json", interval=0.0, polls=1, rank="all").read_text())
+    assert run_state_line(saved).endswith("; as of step 12460; records reach step 12480")
+    fresh = rep._summary(saved, generated_at_utc=NOW)["progress"]["freshness"]
+    assert (fresh["why"], fresh["judged_to_step"], fresh["records_to_step"]) == ("records_newer", 12460, 12480)
+
+
+def test_a_store_read_under_the_reader_s_own_thresholds_is_not_said_behind_its_records(tmp_path, no_pyarrow):
+    from tensorquill.evidence import all_ranks_evidence
+
+    view = all_ranks_evidence(make_case(tmp_path, "current"), starve_window=20)
+    reason = view["run_state"]["reasons"][0]
+    assert reason["code"] == "report_not_current" and "(thresholds_changed)" in reason["detail"]
+    assert "behind the records" not in reason["detail"]
+
+
+def _apart(tmp_path):
+    from tensorquill.evidence import watch
+
+    run = "run-two-apart"
+    folder = run_folder(tmp_path, run, [finished(0, A2, 12480), finished(1, A2, 12500)], world_size=2)
+    for rank, judged, stored in ((0, 12440, 12480), (1, 12460, 12500)):
+        rank_folder(folder, rank, [(A2, 12000, judged), (A2, judged + 1, stored)],
+                    stored_report(rows(run, rank, A2, 12000, judged), attempt=A2, last_step=judged), order=(A2,))
+    return json.loads(watch(folder, tmp_path / "all.json", interval=0.0, polls=1, rank="all").read_text())
+
+
+def test_a_store_of_two_ranks_judged_behind_at_different_steps_is_said_judged_as_of_the_lowest(tmp_path, no_pyarrow):
+    from tensorquill.evidence_status import run_state_line
+
+    assert run_state_line(_apart(tmp_path)).endswith("; as of step 12440; records reach step 12500")
+
+
+def test_the_report_of_such_a_store_counts_no_more_unjudged_steps_than_a_rank_has(tmp_path, no_pyarrow):
+    fresh = rep._summary(_apart(tmp_path), generated_at_utc=NOW)["progress"]["freshness"]
+    assert (fresh["judged_to_step"], fresh["records_to_step"], fresh["unjudged_steps"]) == (12440, 12500, 40)
+
+
+def test_the_report_of_a_store_whose_ranks_are_behind_by_different_widths_counts_the_widest(tmp_path, no_pyarrow):
+    from tensorquill.evidence import watch
+
+    run = "run-two-widths"
+    folder = run_folder(tmp_path, run, [finished(0, A2, 12480), finished(1, A2, 12490)], world_size=2)
+    for rank, judged, stored in ((0, 12440, 12480), (1, 12470, 12490)):
+        rank_folder(folder, rank, [(A2, 12000, judged), (A2, judged + 1, stored)],
+                    stored_report(rows(run, rank, A2, 12000, judged), attempt=A2, last_step=judged), order=(A2,))
+    evidence = json.loads(watch(folder, tmp_path / "all.json", interval=0.0, polls=1, rank="all").read_text())
+    fresh = rep._summary(evidence, generated_at_utc=NOW)["progress"]["freshness"]
+    assert (fresh["judged_to_step"], fresh["records_to_step"], fresh["unjudged_steps"]) == (12440, 12490, 40)

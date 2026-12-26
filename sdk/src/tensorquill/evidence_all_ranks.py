@@ -1582,10 +1582,16 @@ def _all_ranks_whole(
     status: Mapping[str, Any] | None,
     status_age: float | None,
     other_sources: Mapping[str, Any],
+    *,
+    ruled: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The whole all-ranks evidence of one look: `_all_ranks_evidence`, how old the status is
     when that is too old, and the run state. A rank whose current report the status shows to be
-    an earlier attempt's is `earlier_attempt` here (`_earlier_attempt_looks`)."""
+    an earlier attempt's is `earlier_attempt` here (`_earlier_attempt_looks`). The run state and
+    the freshness block say how far a stored judgment that is not current reaches as the store's
+    report says it (`evidence_report_store._as_the_report_says`, given `ruled`, its rules' answer)."""
+    from . import evidence_report_store as _ev_store
+
     looks = _earlier_attempt_looks(looks, status)
     looks = {n: ({**look, "freshness": _ev_status.freshness_block(
                  (look.get("report") or {}).get("last_step"), (look.get("stored") or (None, None))[1],
@@ -1600,6 +1606,7 @@ def _all_ranks_whole(
     if (block := _all_ranks_freshness(evidence, looks)) is not None:
         evidence["freshness"] = block
     evidence["run_state"] = _all_ranks_run_state(evidence, looks, status, status_age)
+    _ev_store._as_the_report_says(evidence, folders, looks, status, ruled)
     return evidence
 
 
