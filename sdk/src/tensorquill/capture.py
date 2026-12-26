@@ -906,6 +906,33 @@ def _drop_kept_hooks(model: nn.Module, but: Any) -> None:
         pass
 
 
+_GRAD_WARNING = r"The \.grad attribute of a Tensor that is not a leaf Tensor"
+_COMPILER_MODULES = r"torch\._(dynamo|subclasses)\."
+
+
+def _ignore_compiler_grad_warning() -> None:
+    """Put in place, when it is not in `warnings.filters` already, one warnings filter that ignores PyTorch's warning
+    "The .grad attribute of a Tensor that is not a leaf Tensor" where PyTorch's compiler raises it (`torch._dynamo.*`
+    and `torch._subclasses.*`). Each `init` looks for it, so a filter list put back by `warnings.catch_warnings()` or
+    emptied by `warnings.resetwarnings()` gets it again, and a filter the user added after an earlier `init`, such as
+    `warnings.simplefilter("error")`, stays ahead of it.
+
+    When a model's own graph break makes the compiler give up a forward, each forward hook is compiled as a frame of its
+    own, taking the block's output, which is not a leaf and requires gradients. The compiler reads `.grad` on every such
+    input and hides its warning by replacing `warnings.showwarning`, which `python -W error` does not honour, so the
+    warning was raised into training from capture's hooks. PyTorch 2.6 hid it with a filter of its own on this message,
+    in place only around that read. Measured on Dec 26, 2026: it raised on PyTorch 2.15.0 and 2.11.0 (macOS, Python
+    3.12) and not on 2.6.0 (Linux, Python 3.11). TensorQuill never takes the filter out, not at `close()` either: the
+    hooks stay registered and their frames can still be compiled. A filter list emptied or put back after the last
+    `init` is without it until the next `init`. A user's own `.grad` read in their own code still warns. Nothing changes
+    inside a hook and nothing compiles differently."""
+    for action, message, category, module, line in warnings.filters:
+        if (action == "ignore" and getattr(message, "pattern", None) == _GRAD_WARNING and category is UserWarning
+                and getattr(module, "pattern", None) == _COMPILER_MODULES and line == 0):
+            return
+    warnings.filterwarnings("ignore", message=_GRAD_WARNING, category=UserWarning, module=_COMPILER_MODULES)
+
+
 class Session:
     """One model's capture. Create it with `tensorquill.init`."""
 
@@ -1419,6 +1446,7 @@ class Session:
         The forward hooks are a closed session's on this model when they are the very hooks this one would
         put on (`_Hooks`, taken over as the session was made): then none is added or removed, which is what
         keeps a compiled model from compiling again, and undoing gives them back as they were kept."""
+        _ignore_compiler_grad_warning()
         kept = self._hooks
         if kept is not None:
             self._handles = kept.handles
