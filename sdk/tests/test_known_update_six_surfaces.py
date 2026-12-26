@@ -587,15 +587,22 @@ def _want_facts_of(case: str) -> dict:
 
 @served
 def test_every_expected_fact_names_the_line_that_plants_it():
-    """Each fact of expected.json is under a key of `plants`, and each line `plants` cites holds the text it quotes."""
+    """Each fact of expected.json is under a key of `plants`, and each citation `<file> <text>` of `plants` names one
+    line by its text: the text stands on exactly one line of that file. Where a whole line stands on more than one line
+    of its file, the citation quotes that line, a newline and the whole next line, and the pair stands on two
+    consecutive lines at exactly one place. A line added or taken out elsewhere in the file fails nothing; a line put
+    between the two lines of a pair fails, as does a cited text changed or no longer unique."""
     plants = EXPECTED["plants"]
     for key, cites in plants.items():
         assert cites, key
         for cite in cites:
-            where, text = cite.split(" ", 1)
-            name, line = where.rsplit(":", 1)
+            name, text = cite.split(" ", 1)
             path = FIX / name if (FIX / name).exists() else SDK / name
-            assert text in path.read_text(encoding="utf-8").splitlines()[int(line) - 1], cite
+            lines, pieces = path.read_text(encoding="utf-8").splitlines(), text.split("\n")
+            places = sum(all(piece in lines[at + i] for i, piece in enumerate(pieces))
+                         for at in range(len(lines) - len(pieces) + 1))
+            stood = "on no line" if places == 0 else f"on {places} lines"
+            assert places == 1, f"{key}: {cite!r}: the text stands {stood} of {name}, not on exactly one"
 
     def leaves(value, path):
         if isinstance(value, dict):
