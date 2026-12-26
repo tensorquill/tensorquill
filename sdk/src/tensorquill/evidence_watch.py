@@ -538,6 +538,8 @@ def watch_all_ranks(
     other_sources = {
         name: build_options.get(name) for name in ("traincheck", "flight_recorder", "flight_recorder_prefix")
     }
+    from . import evidence_report_store as _ev_store
+
     memory: dict[int, _ev_all_ranks._RankMemory] = {}
     status_clock = _ev_status._StatusAgeTracker()
     emitted: Any = None
@@ -564,6 +566,7 @@ def watch_all_ranks(
             seen = (keys, stamp)
             if seen == emitted:
                 continue
+            looks = _ev_store._store_rules(folders, looks)["adjusted"]
             evidence = _ev_all_ranks._all_ranks_whole(source, folders, looks, status, status_age, other_sources)
             path = Path(output) if output else Path(f"{evidence['run_id']}.all-ranks.evidence.json")
             emitted = seen

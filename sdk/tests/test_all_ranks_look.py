@@ -156,7 +156,10 @@ def test_the_watcher_and_the_look_share_one_body(tmp_path):
     # Not two copies: a change to what a look reads has to reach both.
     import inspect
 
-    for function in (ev.watch_all_ranks, ev.all_ranks_evidence):
+    from tensorquill import evidence_report_store as store_report
+
+    assert "_store_look(" in inspect.getsource(ev.all_ranks_evidence)
+    for function in (ev.watch_all_ranks, store_report._store_look):
         source = inspect.getsource(function)
-        assert "_look_at_ranks(" in source and "_all_ranks_whole(" in source
+        assert "_look_at_ranks(" in source and "_all_ranks_whole(" in source and "_store_rules(" in source
         assert "_all_ranks_evidence(" not in source and "_rank_look(" not in source

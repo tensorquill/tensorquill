@@ -209,16 +209,12 @@ def _stored_text(folder: Path, revision: Any) -> dict[str, Any] | None:
     return {"report": report, "written_at_utc": _utc(mtime)} if isinstance(report, dict) else None
 
 
-def _store_look(run: Path, rank: int | None = None) -> dict[str, Any]:
-    """One look at a run folder of a store with the report's two rules applied: the run's status, each rank's folder
-    and look (`looks`, as read; `adjusted`, with the rules), the ranks whose `attempts.json` is there but cannot be
-    read (`unreadable`), whether the current ranks' reports were judged under different thresholds (`disagree`), and
-    the all-ranks view built from the adjusted looks. With `rank` (one rank's folder) the view is built from that
-    rank's folder alone; the status is still read whole and the rule of thresholds still compares every current rank of
-    the run. No part and no stored text is read, and nothing is judged: this is the reading of the report's default
-    path and of the MCP server's tools alike (`mcp_source.all_ranks_look`)."""
-    status = _ev_status.read_status_once(_ev_all_ranks._all_ranks_status_file(run, None))
-    folders, looks, _ = _ev_all_ranks._look_at_ranks(run, status, {}, {}, _ev_status.REPORT_GRACE_SECONDS)
+def _store_rules(folders: Mapping[int, Path], looks: Mapping[int, Mapping[str, Any]]) -> dict[str, Any]:
+    """The report's two rules on one look at every rank of a store's run folder: when the current ranks' reports were
+    judged under different thresholds, every current rank is `other_thresholds`, with the thresholds of each group;
+    otherwise a current rank whose `attempts.json` is there but cannot be read is `earlier_attempt`, with why. Gives
+    the looks with the rules applied (`adjusted`), those ranks (`unreadable`) and whether the thresholds disagree
+    (`disagree`). Every reader of a store's ranks takes its looks through here."""
     unreadable = {n for n, look in looks.items() if n in folders and look.get("stored_order") is None
                   and os.path.lexists(folders[n] / _ev_records.ATTEMPT_ORDER_FILE)}
     current = {n: look for n, look in looks.items() if look["state"] == "current"}
@@ -235,13 +231,33 @@ def _store_look(run: Path, rank: int | None = None) -> dict[str, Any]:
         elif look["state"] == "current" and n in unreadable:
             look = {**look, "state": _ev_status.EARLIER_ATTEMPT, "reason": _ORDER_UNREADABLE}
         adjusted[n] = look
+    return {"adjusted": adjusted, "unreadable": unreadable, "disagree": disagree}
+
+
+def _store_look(run: Path, rank: int | None = None, *, watchdog: str | Path | None = None,
+                thresholds: Mapping[str, Any] | None = None,
+                other: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """One look at a run folder of a store with the report's two rules applied (`_store_rules`): the run's status,
+    each rank's folder and look (`looks`, as read; `adjusted`, with the rules), the ranks whose `attempts.json` is
+    there but cannot be read (`unreadable`), whether the current ranks' reports were judged under different
+    thresholds (`disagree`), and the all-ranks view built from the adjusted looks. With `rank` (one rank's folder) the
+    view is built from that rank's folder alone; the status is still read whole and the rule of thresholds still
+    compares every current rank of the run. `watchdog` names another status file, `thresholds` are a reader's own
+    (`all_ranks_evidence`), and `other` holds the TrainCheck and flight-recorder sources of the view. No part and no
+    stored text is read, and nothing is judged: this is the reading of the report's default path, of
+    `all_ranks_evidence` and of the MCP server's tools alike (`mcp_source.all_ranks_look`)."""
+    status = _ev_status.read_status_once(_ev_all_ranks._all_ranks_status_file(run, watchdog))
+    folders, looks, _ = _ev_all_ranks._look_at_ranks(run, status, {}, dict(thresholds or {}),
+                                                     _ev_status.REPORT_GRACE_SECONDS)
+    ruled = _store_rules(folders, looks)
+    adjusted = ruled["adjusted"]
     if rank is not None:
         folders = {n: folder for n, folder in folders.items() if n == rank}
         adjusted = {n: look for n, look in adjusted.items() if n == rank}
-    other = {"traincheck": None, "flight_recorder": None, "flight_recorder_prefix": None}
+    other = dict(other) if other else {"traincheck": None, "flight_recorder": None, "flight_recorder_prefix": None}
     view = _ev_all_ranks._all_ranks_whole(run, folders, adjusted, status, _ev_status._status_age(status), other)
-    return {"view": view, "status": status, "looks": looks, "adjusted": adjusted, "unreadable": unreadable,
-            "disagree": disagree, "folders": folders}
+    return {"view": view, "status": status, "looks": looks, "adjusted": adjusted, "unreadable": ruled["unreadable"],
+            "disagree": ruled["disagree"], "folders": folders}
 
 
 def _one_reading(run: Path, recompute: bool, rank: int | None = None) -> dict[str, Any]:

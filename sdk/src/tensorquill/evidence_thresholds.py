@@ -124,7 +124,8 @@ def _judged_thresholds(evidence: Mapping[str, Any]) -> dict[str, Any]:
 
 def _thresholds_by_rank(sets: Mapping[int, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Each set of thresholds the ranks were judged with, with its ranks, in the order of the
-    first rank judged with it: the all-ranks view's `thresholds_by_rank` entries."""
+    first rank judged with it: `combine_rank_evidence`'s `thresholds_by_rank` entries, and the groups a store's
+    rule of thresholds names (`evidence_report_store._store_rules`)."""
     judged_by: dict[str, dict[str, Any]] = {}
     for number, values in sets.items():
         judged_by.setdefault(json.dumps(values, sort_keys=True), {"ranks": [], "thresholds": dict(values)})["ranks"].append(number)
@@ -170,13 +171,13 @@ def thresholds_line(evidence: Mapping[str, Any]) -> str | None:
     so a run judged by other values than the defaults must say so wherever it is summarised.
     It reads what the evidence lists as applied: `detection.thresholds` for one rank of a
     server's store, whether the server judged or this process did, and `thresholds` in the
-    all-ranks view, or every set of `thresholds_by_rank` with its ranks when the judged ranks
-    differ. Evidence with no `detection` (a local `.jsonl` file, or a store's parts read without
+    all-ranks view, whose current ranks were all judged under one set (ranks judged under
+    different thresholds are none of them current in a store's view). Evidence with no `detection` (a local `.jsonl` file, or a store's parts read without
     `--watch`) is `build_evidence`'s: it lists the six as `thresholds` only when one is not the
     default, so at the defaults it lists none and gives None, as evidence from before the key does.
     The ranks put together by `combine_rank_evidence` (`compare`'s, which has `judged_ranks` and no
-    `view`) are read as the all-ranks view is, set by set: some may be judged by their server's
-    report and some here (lane AD1).
+    `view`) are read set by set, every set of `thresholds_by_rank` with its ranks when they
+    differ: some may be judged by their server's report and some here (lane AD1).
     """
     if evidence.get("view") == _ev_common.ALL_RANKS_VIEW or ("judged_ranks" in evidence and "detection" not in evidence):
         who = "the server applied" if evidence.get("view") == _ev_common.ALL_RANKS_VIEW else "the ranks were judged with"

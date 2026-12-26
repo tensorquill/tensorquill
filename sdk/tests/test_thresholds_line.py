@@ -15,6 +15,7 @@ without them; their reports are the judge's, written beside a server started thr
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import math
 import signal
 import subprocess
@@ -120,15 +121,21 @@ def test_ranks_judged_by_different_thresholds_are_each_named_with_their_ranks():
         {"ranks": [2], "rank_ranges": "2", "thresholds": dict(THRESHOLD_DEFAULTS)},
         {"ranks": [3], "rank_ranges": "3", "thresholds": {**THRESHOLD_DEFAULTS, "overload_threshold": 0.5}},
     ]
-    evidence = all_ranks(by_rank[0]["thresholds"], by_rank)
+    # The ranks put together by `combine_rank_evidence` (compare's: `judged_ranks` and no `view`), some judged by
+    # their server's report and some here. A store's all-ranks view no longer holds two sets: ranks judged under
+    # different thresholds are none of them current there.
+    def combined(thresholds, sets):
+        return {"judged_ranks": [0, 1, 2, 3], "thresholds": thresholds, "thresholds_by_rank": sets}
+
+    evidence = combined(by_rank[0]["thresholds"], by_rank)
     # The ranks judged by the defaults are not named: nothing differs for them.
     assert thresholds_line(evidence) == (
-        PREFIX + "the server applied on ranks 0-1: starve_window 20 (default: 50); on rank 3: overload_threshold 0.5"
-        " (default: 0.35)."
+        PREFIX + "the ranks were judged with on ranks 0-1: starve_window 20 (default: 50); on rank 3:"
+        " overload_threshold 0.5 (default: 0.35)."
     )
     # The first set at the defaults and another not: still said, though `thresholds` alone is the defaults.
-    swapped = all_ranks(dict(THRESHOLD_DEFAULTS), [by_rank[1], by_rank[0]])
-    assert thresholds_line(swapped) == PREFIX + "the server applied on ranks 0-1: starve_window 20 (default: 50)."
+    swapped = combined(dict(THRESHOLD_DEFAULTS), [by_rank[1], by_rank[0]])
+    assert thresholds_line(swapped) == PREFIX + "the ranks were judged with on ranks 0-1: starve_window 20 (default: 50)."
 
 
 # --- a real server started with `--thresholds`, and one at the defaults ---------------------------
@@ -184,7 +191,8 @@ def test_the_all_ranks_view_says_so_and_at_the_defaults_does_not(tmp_path, store
     assert summary.splitlines()[-1] == SERVER_LINE == thresholds_line(evidence)
 
     # The server comes back at its defaults and only rank 2 sends again: ranks 0 and 1 are still
-    # judged by the other values, and the line names them and not rank 2. A judge that starts judges
+    # judged by the other values. As `tensorquill report` reads such a store, no rank is current and the
+    # reason of each names both sets, so no line of thresholds applied is given. A judge that starts judges
     # again every rank whose report lists other thresholds, so ranks 0 and 1's reports from the first
     # judge are put back, as a judge stopped before it reached them leaves them (their stored rows did
     # not change, so those reports are current).
@@ -195,8 +203,15 @@ def test_the_all_ranks_view_says_so_and_at_the_defaults_does_not(tmp_path, store
     for rank, report in first.items():
         run.report_file(rank).write_bytes(report)
     evidence, summary = store.all_ranks(run, tmp_path / "mixed.json")
-    assert len(evidence["thresholds_by_rank"]) == 2
-    assert summary.splitlines()[-1] == SERVER_LINE.replace("the server applied ", "the server applied on ranks 0-1: ")
+    from tensorquill import evidence_report_store as store_report
+
+    said = store_report._store_document(Path(run.folder), generated_at_utc="2026-12-25T00:00:00Z")[0]
+    assert evidence["ranks_by_state"] == {"other_thresholds": [0, 1, 2]} and "thresholds_by_rank" not in evidence
+    assert [e["detection"]["reason"] for e in evidence["ranks"]] == [r["report_reason"] for r in said["progress"]["ranks"]]
+    reason = evidence["ranks"][0]["detection"]["reason"]
+    assert "ranks 0-1: overload_threshold 0.5, drift_tolerance 0.001, starve_window 20" in reason
+    assert "ranks 2: overload_threshold 0.35, drift_tolerance 1e-06, starve_window 50" in reason
+    assert thresholds_line(evidence) is None and "applied on ranks" not in summary
 
     quiet = store.Run(tmp_path / "defaults", *store.FAST)
     for rank in range(2):

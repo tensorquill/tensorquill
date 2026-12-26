@@ -534,7 +534,12 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows
     if picked is None:
         raise _runs_find.RunLookupError(f"run {run['run_id']} has no rank {rank}: its store holds ranks "
                                    f"{', '.join(map(str, sorted(folders)))}")
+    from . import evidence_report_store as _ev_store
+
     look = read_server_report(folders[picked])
+    ruled = _ev_store._store_look(folder)["adjusted"].get(picked) if look["state"] == "current" else None
+    if ruled is not None and ruled["state"] != "current":
+        look = {**look, "state": ruled["state"], "reason": ruled["reason"]}
     earlier = _earlier_attempt_reason(folder, folders, picked) if look["state"] == "current" else None
     if earlier is not None:
         return _unread_store_rank(run, folder, folders, picked, earlier)
@@ -649,12 +654,14 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
     (`combine_rank_evidence`); a rank whose parts cannot be read (no `pyarrow`, a torn part)
     stays unknown, with why."""
     from .evidence_status import _report_evidence, read_server_report, read_status_once
-    from .evidence_all_ranks import all_ranks_evidence, combine_rank_evidence
+    from . import evidence_report_store as _ev_store
+    from .evidence_all_ranks import combine_rank_evidence
     from .evidence_thresholds import applied_thresholds
     from .evidence_rank import build_evidence
     from .evidence_records import load_records
 
-    view = all_ranks_evidence(folder)
+    looked = _ev_store._store_look(folder)
+    view = looked["view"]
     reasons = {entry["rank"]: f"{entry['detection'].get('state')}: {entry['detection'].get('reason')}"
                for entry in view.get("ranks") or () if entry.get("rank") in view.get("unknown_ranks", ())}
     stale = [n for n in view.get("unknown_ranks") or () if n in folders]
@@ -674,6 +681,9 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
         orders: dict[int, Any] = {}
         for number in sorted(folders):
             look = read_server_report(folders[number])
+            ruled = looked["adjusted"].get(number) if look["state"] == "current" else None
+            if ruled is not None and ruled["state"] != "current":
+                look = {**look, "state": ruled["state"], "reason": ruled["reason"]}
             orders[number] = look.get("stored_order")
             if look["state"] == "current":
                 report = look["report"]

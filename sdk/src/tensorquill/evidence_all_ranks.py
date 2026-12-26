@@ -1440,7 +1440,6 @@ def _all_ranks_evidence(
         "ranks_by_state": states,
         "last_step": {"min": min(steps), "max": max(steps)} if steps else None,
         "thresholds": by_thresholds[0]["thresholds"] if by_thresholds else None,
-        **({"thresholds_by_rank": by_thresholds} if len(by_thresholds) > 1 else {}),
         "incident_groups": groups,
         "run_incidents": run_incidents,
         **({"stopped_stacks": stacks} if (stacks := _ev_liveness.group_stopped_stacks(status)) else {}),
@@ -1832,7 +1831,10 @@ def all_ranks_evidence(
     part is opened but for one case shared with the watcher: when `flight_recorder` finds a
     stuck collective in complete dumps, the newest stored part is read to date the dump (that
     needs `pyarrow`). A rank counts for or against incidents only while its report is current;
-    with nothing stored and no status the evidence has `rank_count` 0.
+    with nothing stored and no status the evidence has `rank_count` 0. A store is read by
+    `evidence_report_store._store_look`, with the report's two rules: when the current ranks'
+    reports were judged under different thresholds each is `other_thresholds`, and a rank whose
+    `attempts.json` cannot be read is `earlier_attempt`.
 
     The five thresholds are the reader's (`read_server_report`): left at None, each rank's
     report is taken with what its server applied, which the evidence lists under `thresholds`.
@@ -1853,10 +1855,9 @@ def all_ranks_evidence(
                           "flight_recorder_prefix": flight_recorder_prefix})
         if (view := _records_view(Path(source))) is not None:
             return view
-    source = _all_ranks_source(source)
-    status = _ev_status.read_status_once(_all_ranks_status_file(source, watchdog))
-    thresholds = _ev_thresholds._given_thresholds(given)
-    folders, looks, _ = _look_at_ranks(source, status, {}, thresholds, _ev_status.REPORT_GRACE_SECONDS)
+    from . import evidence_report_store as _ev_store
+
     other_sources = {"traincheck": traincheck, "flight_recorder": flight_recorder,
                      "flight_recorder_prefix": flight_recorder_prefix}
-    return _all_ranks_whole(source, folders, looks, status, _ev_status._status_age(status), other_sources)
+    return _ev_store._store_look(_all_ranks_source(source), watchdog=watchdog,
+                                 thresholds=_ev_thresholds._given_thresholds(given), other=other_sources)["view"]

@@ -4910,7 +4910,6 @@
       "tests/test_lane_ad1_readers.py::test_item2_the_combined_view_carries_the_watchdog_block_with_the_counts",
       "tests/test_lane_ad1_readers.py::test_item2_the_store_path_of_compare_through_the_combined_view",
       "tests/test_lane_ad1_readers.py::test_item3_a_report_reader_gives_one_value_for_each_threshold_and_says_which_it_assumed",
-      "tests/test_lane_ad1_readers.py::test_item3_the_all_ranks_view_says_which_thresholds_a_rank_s_report_did_not_list",
       "tests/test_lane_ad1_readers.py::test_item3_the_combined_view_says_which_ranks_were_judged_with_which_thresholds",
       "tests/test_lane_ad1_readers.py::test_item5_a_server_started_again_with_other_thresholds_carries_no_earlier_result_over",
       "tests/test_lane_ad1_readers.py::test_item5_both_watchers_show_the_last_result_with_the_steps_it_does_not_cover",
@@ -18257,7 +18256,22 @@
       "tests/test_attempts_across_files_every_reader.py::test_every_reader_names_the_attempts_one_two_three_with_three_active[rollback-sorts_last]",
       "tests/test_attempts_across_files_every_reader.py::test_every_reader_says_the_same_whichever_file_holds_which_attempt",
       "tests/test_attempts_across_files_every_reader.py::test_the_rank_s_end_is_the_end_of_the_file_that_holds_its_newest_record[newest_further]",
-      "tests/test_attempts_across_files_every_reader.py::test_the_rank_s_end_is_the_end_of_the_file_that_holds_its_newest_record[newest_in_rank_file]"
+      "tests/test_attempts_across_files_every_reader.py::test_the_rank_s_end_is_the_end_of_the_file_that_holds_its_newest_record[newest_in_rank_file]",
+      "tests/test_lane_ad1_readers.py::test_item3_a_rank_whose_report_lists_fewer_thresholds_is_read_as_the_report_reads_it",
+      "tests/test_store_every_reader_one_reading.py::test_compare_never_says_a_rank_not_current_checked_a_kind_and_found_none[thresholds_changed]",
+      "tests/test_store_every_reader_one_reading.py::test_compare_never_says_a_rank_not_current_checked_a_kind_and_found_none[unreadable_order]",
+      "tests/test_store_every_reader_one_reading.py::test_compare_of_one_rank_of_ranks_that_disagree_never_says_it_checked_a_kind[MCP compare_runs]",
+      "tests/test_store_every_reader_one_reading.py::test_compare_of_one_rank_of_ranks_that_disagree_never_says_it_checked_a_kind[compare]",
+      "tests/test_store_every_reader_one_reading.py::test_compare_of_one_rank_of_ranks_that_disagree_never_says_it_checked_a_kind[compare_runs]",
+      "tests/test_store_every_reader_one_reading.py::test_the_all_ranks_view_the_command_and_the_watch_say_what_the_report_says[current]",
+      "tests/test_store_every_reader_one_reading.py::test_the_all_ranks_view_the_command_and_the_watch_say_what_the_report_says[thresholds_changed]",
+      "tests/test_store_every_reader_one_reading.py::test_the_all_ranks_view_the_command_and_the_watch_say_what_the_report_says[unreadable_order]",
+      "tests/test_store_every_reader_one_reading.py::test_the_mcp_tools_say_what_the_report_says[current]",
+      "tests/test_store_every_reader_one_reading.py::test_the_mcp_tools_say_what_the_report_says[thresholds_changed]",
+      "tests/test_store_every_reader_one_reading.py::test_the_mcp_tools_say_what_the_report_says[unreadable_order]",
+      "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[current]",
+      "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[thresholds_changed]",
+      "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[unreadable_order]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -18496,7 +18510,6 @@
       "tests/test_reader_thresholds.py::test_a_reader_that_gives_the_applied_thresholds_is_current[update_window]",
       "tests/test_reader_thresholds.py::test_a_server_at_the_defaults_is_refused_for_a_threshold_given_and_taken_without",
       "tests/test_reader_thresholds.py::test_a_watcher_that_adopted_keeps_the_servers_thresholds_when_it_has_to_judge_here",
-      "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_both_taken_and_the_evidence_says_which",
       "tests/test_reader_thresholds.py::test_the_all_ranks_view_adopts_matches_and_lists_a_refused_rank_as_unknown",
       "tests/test_reader_thresholds.py::test_the_command_line_gives_only_the_thresholds_typed",
       "tests/test_reader_thresholds.py::test_the_command_lines_watcher_of_one_rank[adopt]",
@@ -19121,7 +19134,8 @@
       "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[folder]",
       "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[lookup]",
       "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[rank]",
-      "tests/test_mcp_incident_followup.py::test_the_calls_reach_their_rows_on_a_store_the_real_server_wrote"
+      "tests/test_mcp_incident_followup.py::test_the_calls_reach_their_rows_on_a_store_the_real_server_wrote",
+      "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_none_current_and_each_group_is_named"
     ]
   },
   "exceptions": [
@@ -20813,7 +20827,6 @@
         "tests/test_reader_thresholds.py::test_a_reader_that_gives_the_applied_thresholds_is_current[update_window]",
         "tests/test_reader_thresholds.py::test_a_server_at_the_defaults_is_refused_for_a_threshold_given_and_taken_without",
         "tests/test_reader_thresholds.py::test_a_watcher_that_adopted_keeps_the_servers_thresholds_when_it_has_to_judge_here",
-        "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_both_taken_and_the_evidence_says_which",
         "tests/test_reader_thresholds.py::test_the_all_ranks_view_adopts_matches_and_lists_a_refused_rank_as_unknown",
         "tests/test_reader_thresholds.py::test_the_command_line_gives_only_the_thresholds_typed",
         "tests/test_reader_thresholds.py::test_the_command_lines_watcher_of_one_rank[adopt]",
@@ -21293,7 +21306,8 @@
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
-        "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]"
+        "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]",
+        "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_none_current_and_each_group_is_named"
       ]
     },
     {
@@ -22862,7 +22876,6 @@
         "tests/test_reader_thresholds.py::test_a_reader_that_gives_the_applied_thresholds_is_current[update_window]",
         "tests/test_reader_thresholds.py::test_a_server_at_the_defaults_is_refused_for_a_threshold_given_and_taken_without",
         "tests/test_reader_thresholds.py::test_a_watcher_that_adopted_keeps_the_servers_thresholds_when_it_has_to_judge_here",
-        "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_both_taken_and_the_evidence_says_which",
         "tests/test_reader_thresholds.py::test_the_all_ranks_view_adopts_matches_and_lists_a_refused_rank_as_unknown",
         "tests/test_reader_thresholds.py::test_the_command_line_gives_only_the_thresholds_typed",
         "tests/test_reader_thresholds.py::test_the_command_lines_watcher_of_one_rank[adopt]",
@@ -23342,7 +23355,8 @@
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
-        "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]"
+        "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]",
+        "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_none_current_and_each_group_is_named"
       ]
     },
     {
@@ -24349,7 +24363,6 @@
         "tests/test_reader_thresholds.py::test_a_reader_that_gives_the_applied_thresholds_is_current[update_window]",
         "tests/test_reader_thresholds.py::test_a_server_at_the_defaults_is_refused_for_a_threshold_given_and_taken_without",
         "tests/test_reader_thresholds.py::test_a_watcher_that_adopted_keeps_the_servers_thresholds_when_it_has_to_judge_here",
-        "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_both_taken_and_the_evidence_says_which",
         "tests/test_reader_thresholds.py::test_the_all_ranks_view_adopts_matches_and_lists_a_refused_rank_as_unknown",
         "tests/test_reader_thresholds.py::test_the_command_line_gives_only_the_thresholds_typed",
         "tests/test_reader_thresholds.py::test_the_command_lines_watcher_of_one_rank[adopt]",
@@ -24829,7 +24842,8 @@
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
-        "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]"
+        "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]",
+        "tests/test_reader_thresholds.py::test_ranks_judged_by_different_thresholds_are_none_current_and_each_group_is_named"
       ]
     },
     {

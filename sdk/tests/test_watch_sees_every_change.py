@@ -209,7 +209,7 @@ def test_inside_the_wait_for_a_lagging_report_only_what_a_reader_must_see_at_onc
 
 
 ALL_RANKS_CHANGES = {
-    "report_thresholds": (wider_window, lambda e: e.get("thresholds_by_rank")),
+    "report_thresholds": (wider_window, lambda e: [(r["rank"], r["detection"]["state"]) for r in e["ranks"]]),
     "incident_at_the_same_last_step": (spike_at_last_step,
                                        lambda e: [(g["kind"], g["ranks"]) for g in e["incident_groups"]]),
     "dropped_rows": (lambda f: ranks_entry(f, 0, dropped_rows=3), lambda e: e["watchdog"].get("dropped_rows")),

@@ -258,7 +258,9 @@ def test_the_all_ranks_view_adopts_matches_and_lists_a_refused_rank_as_unknown(t
 
 
 @needs_server
-def test_ranks_judged_by_different_thresholds_are_both_taken_and_the_evidence_says_which(tmp_path):
+def test_ranks_judged_by_different_thresholds_are_none_current_and_each_group_is_named(tmp_path):
+    from tensorquill import evidence_report_store as store_report
+
     run = Run(tmp_path, *FAST, "--thresholds", json.dumps(APPLIED))
     records = everything()
     for rank in range(3):
@@ -274,19 +276,19 @@ def test_ranks_judged_by_different_thresholds_are_both_taken_and_the_evidence_sa
     for rank, report in first.items():
         run.report_file(rank).write_bytes(report)
 
+    # As `tensorquill report` reads the store: no rank is current, and the reason of each names both groups.
+    said = store_report._store_document(Path(run.folder), generated_at_utc="2026-12-25T00:00:00Z")[0]
+    rows = {r["rank"]: (r["report_state"], r["current"], r["why"], r["report_reason"]) for r in said["progress"]["ranks"]}
     evidence, summary = all_ranks(run, tmp_path / "all.json")
-    assert evidence["judged_ranks"] == [0, 1, 2]
-    assert evidence["thresholds"] == APPLIED  # the first judged rank's
-    assert evidence["thresholds_by_rank"] == [
-        {"ranks": [0, 1], "rank_ranges": "0-1", "thresholds": APPLIED},
-        {"ranks": [2], "rank_ranges": "2", "thresholds": THRESHOLD_DEFAULTS},
-    ]
-    lines = summary.splitlines()
-    at = next(i for i, line in enumerate(lines) if line.startswith("The judged ranks were not all judged by the same thresholds"))
-    assert lines[at + 1] == ("  - ranks 0-1: overload_threshold 0.5, drift_tolerance 0.001, starve_window 20,"
-                             " starve_ratio 0.5, update_window 30, below_precision 'incident'")
-    assert lines[at + 2] == ("  - rank 2: overload_threshold 0.35, drift_tolerance 1e-06, starve_window 50,"
-                             " starve_ratio 0.1, update_window 100, below_precision 'shown'")
+    assert evidence["judged_ranks"] == [] and evidence["ranks_by_state"] == {"other_thresholds": [0, 1, 2]}
+    assert {e["rank"]: (e["detection"]["state"], False, "thresholds_changed", e["detection"]["reason"])
+            for e in evidence["ranks"]} == rows
+    reason = rows[0][3]
+    assert ("ranks 0-1: overload_threshold 0.5, drift_tolerance 0.001, starve_window 20, starve_ratio 0.5,"
+            " update_window 30, below_precision 'incident'") in reason
+    assert ("ranks 2: overload_threshold 0.35, drift_tolerance 1e-06, starve_window 50, starve_ratio 0.1,"
+            " update_window 100, below_precision 'shown'") in reason
+    assert "thresholds_by_rank" not in evidence and "not all judged by the same thresholds" not in summary
     # A reader that gives the first server's values is refused for the rank the second one judged.
     given, _ = all_ranks(run, tmp_path / "given.json", **APPLIED)
     assert given["ranks_by_state"] == {"current": [0, 1], "other_thresholds": [2]} and "thresholds_by_rank" not in given

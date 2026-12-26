@@ -1561,15 +1561,6 @@ def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = 
             lines.append(line)
         if words["judge_one"]:
             lines.append(words["judge_one"])
-    differing = evidence.get("thresholds_by_rank") or ()
-    if len(differing) > 1:
-        usual = differing[0]["thresholds"]
-        lines.append("The judged ranks were not all judged by the same thresholds (a judge restarted with others"
-                     " judges a rank again only when the rank sends again):")
-        for found in differing:
-            changed = ", ".join(f"{name} {value!r}" for name, value in found["thresholds"].items()
-                                if found is differing[0] or not _ev_thresholds._same_threshold(value, usual.get(name)))
-            lines.append(f"  - rank{'s' if len(found['ranks']) != 1 else ''} {_ev_common._rank_ranges(found['ranks'], 8)}: {changed}")
     for incident in evidence.get("run_incidents", ()):
         lines.append(incident_line(incident))
         lines += _proven_lines(incident, "  ")

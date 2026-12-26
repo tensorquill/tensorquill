@@ -284,18 +284,31 @@ def test_item3_a_report_reader_gives_one_value_for_each_threshold_and_says_which
     assert ev.thresholds_assumed(look["report"]) == []
 
 
-def test_item3_the_all_ranks_view_says_which_thresholds_a_rank_s_report_did_not_list(tmp_path):
+def test_item3_a_rank_whose_report_lists_fewer_thresholds_is_read_as_the_report_reads_it(tmp_path):
+    from tensorquill import evidence_report_store as store_report
+
     run = _run(tmp_path)
     for rank, thresholds in ((0, LISTED), (1, {"overload_threshold": 0.5})):
         _part(run, rank, 1, 0, 9)
         _write_report(run, _report(rank, 1, 9) | {"thresholds": {**thresholds, "spike_sustain": ev.SPIKE_SUSTAIN}})
     evidence = ev.all_ranks_evidence(run)
+    said = store_report._store_document(run, generated_at_utc="2026-12-25T00:00:00Z")[0]
     entries = {e["rank"]: e["detection"] for e in evidence["ranks"]}
-    assert "thresholds_assumed" not in entries[0]
-    # fail-before: KeyError
-    # `below_precision` too, which a report from before the option does not list (read as "incident").
-    assert entries[1]["thresholds_assumed"] == ["drift_tolerance", "starve_window", "starve_ratio",
-                                                "update_window", "below_precision"]
+    # The thresholds read from rank 1's report (the five it does not list at their defaults, `below_precision`
+    # as "incident", which a report from before the option does not list) are not rank 0's: as the report reads
+    # the store, neither rank is current, and the reason names each rank's set.
+    assert {n: (d["state"], d["reason"]) for n, d in entries.items()} == {
+        r["rank"]: (r["report_state"], r["report_reason"]) for r in said["progress"]["ranks"]}
+    assert entries[0]["state"] == entries[1]["state"] == "other_thresholds"
+    assert ("ranks 1: overload_threshold 0.5, drift_tolerance 1e-06, starve_window 50, starve_ratio 0.1,"
+            " update_window 100, below_precision 'incident'") in entries[1]["reason"]
+    # Ranks whose reports list the same few thresholds agree: each is current and says which it did not list.
+    for rank in (0, 1):
+        _write_report(run, _report(rank, 1, 9) | {"thresholds": {"overload_threshold": 0.5,
+                                                                  "spike_sustain": ev.SPIKE_SUSTAIN}})
+    entries = {e["rank"]: e["detection"] for e in ev.all_ranks_evidence(run)["ranks"]}
+    assert all(entries[n]["state"] == "current" and entries[n]["thresholds_assumed"] == [
+        "drift_tolerance", "starve_window", "starve_ratio", "update_window", "below_precision"] for n in (0, 1))
 
 
 def test_item3_the_combined_view_says_which_ranks_were_judged_with_which_thresholds():

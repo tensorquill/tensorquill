@@ -4518,7 +4518,22 @@
     "tests/test_attempts_across_files_every_reader.py::test_every_reader_names_the_attempts_one_two_three_with_three_active[rollback-sorts_last]",
     "tests/test_attempts_across_files_every_reader.py::test_every_reader_says_the_same_whichever_file_holds_which_attempt",
     "tests/test_attempts_across_files_every_reader.py::test_the_rank_s_end_is_the_end_of_the_file_that_holds_its_newest_record[newest_further]",
-    "tests/test_attempts_across_files_every_reader.py::test_the_rank_s_end_is_the_end_of_the_file_that_holds_its_newest_record[newest_in_rank_file]"
+    "tests/test_attempts_across_files_every_reader.py::test_the_rank_s_end_is_the_end_of_the_file_that_holds_its_newest_record[newest_in_rank_file]",
+    "tests/test_lane_ad1_readers.py::test_item3_a_rank_whose_report_lists_fewer_thresholds_is_read_as_the_report_reads_it",
+    "tests/test_store_every_reader_one_reading.py::test_compare_never_says_a_rank_not_current_checked_a_kind_and_found_none[thresholds_changed]",
+    "tests/test_store_every_reader_one_reading.py::test_compare_never_says_a_rank_not_current_checked_a_kind_and_found_none[unreadable_order]",
+    "tests/test_store_every_reader_one_reading.py::test_compare_of_one_rank_of_ranks_that_disagree_never_says_it_checked_a_kind[MCP compare_runs]",
+    "tests/test_store_every_reader_one_reading.py::test_compare_of_one_rank_of_ranks_that_disagree_never_says_it_checked_a_kind[compare]",
+    "tests/test_store_every_reader_one_reading.py::test_compare_of_one_rank_of_ranks_that_disagree_never_says_it_checked_a_kind[compare_runs]",
+    "tests/test_store_every_reader_one_reading.py::test_the_all_ranks_view_the_command_and_the_watch_say_what_the_report_says[current]",
+    "tests/test_store_every_reader_one_reading.py::test_the_all_ranks_view_the_command_and_the_watch_say_what_the_report_says[thresholds_changed]",
+    "tests/test_store_every_reader_one_reading.py::test_the_all_ranks_view_the_command_and_the_watch_say_what_the_report_says[unreadable_order]",
+    "tests/test_store_every_reader_one_reading.py::test_the_mcp_tools_say_what_the_report_says[current]",
+    "tests/test_store_every_reader_one_reading.py::test_the_mcp_tools_say_what_the_report_says[thresholds_changed]",
+    "tests/test_store_every_reader_one_reading.py::test_the_mcp_tools_say_what_the_report_says[unreadable_order]",
+    "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[current]",
+    "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[thresholds_changed]",
+    "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[unreadable_order]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
