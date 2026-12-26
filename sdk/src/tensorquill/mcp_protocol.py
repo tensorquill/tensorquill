@@ -357,11 +357,13 @@ def call_tool(source: Source, request_id: Any, params: Mapping[str, Any], margin
     `MAX_ANSWER_BYTES` less `margin`, the bytes the transport adds to this envelope (the SDK's on the
     2026-07-28 revision), and so is an error. What a run recorded as a signed URL, a credential or a private path is
     not shown (`_safe`). `list_incidents` is handed the fitter itself, so that the page it returns and the `pagination`
-    beside it are those of the answer as cut (`fit`'s `turn`); `get_expert_load` is handed the measure of an answer
-    as it is sent, cleaned, so that it cuts its page between routers only, and `get_run_summary` the measure and the
-    cleaning, so that it cuts in its own order what it measures as sent. An error's words are cleaned before they are cut: a
-    failure inside a tool shows 1,000 characters of them, read from the first `_ERROR_READ` without the word that
-    limit may have split. While it answers, this thread can only read (`_refuse_changes`)."""
+    beside it are those of the answer as cut (`fit`'s `turn`); `get_series` and `get_expert_load` are handed the
+    measure of an answer as it is sent, cleaned, so that a series thins its points and the expert load cuts its page
+    between routers only, and `get_run_summary` the measure and the cleaning, so that it cuts in its own order what it
+    measures as sent. An error's words are cleaned before they are cut: a failure inside a tool shows 1,000 characters
+    of them, read from the first `_ERROR_READ` without the word that limit may have split, and writes on standard
+    error its frames and then its type with those same words, never the words as raised nor those of an error chained
+    to it. While it answers, this thread can only read (`_refuse_changes`)."""
     if not _GUARD:
         sys.addaudithook(_refuse_changes)
         _GUARD.append(True)
@@ -426,18 +428,20 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
         if handler is get_run_summary:
             return _tool_reply(request_id, _text(fitted(handler(
                 source, arguments, fits, lambda answer: _private(_strict(answer), _own_paths(source), names)))), False)
-        answer = (handler(source, arguments, fits, lambda text: _safe(text, _own_paths(source), names))
+        answer = (handler(source, arguments, lambda answer: fits(_private(_strict(answer), _own_paths(source), names)),
+                          lambda text: _safe(text, _own_paths(source), names))
                   if handler is get_series else handler(source, arguments))
         return _tool_reply(request_id, _text(fitted(answer)), False)
     except ToolError as error:
         return _tool_error(request_id, _private_words(name, str(error), _own_paths(source), names), margin)
     except (Exception, SystemExit) as error:
-        traceback.print_exc(file=sys.stderr)
+        traceback.print_tb(error.__traceback__, file=sys.stderr)
         words = str(error)
         if len(words) > _ERROR_READ:
             whole = words[:_ERROR_READ].rsplit(None, 1)
             words = whole[0] if len(whole) == 2 else ""
         words = _safe(words, _own_paths(source), names)[:1000]
+        print(f"{type(error).__name__}: {words}", file=sys.stderr)
         text = f"{name} failed inside the server ({type(error).__name__}: {words}). The server is still running."
         return _tool_error(request_id, text, margin)
 
