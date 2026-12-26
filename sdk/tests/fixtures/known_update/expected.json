@@ -758,6 +758,76 @@
    "src/tensorquill/mcp_context.py location[\"superseded_from_step\"] = located[\"superseded_from_step\"]",
    "src/tensorquill/mcp_context.py return {\"nearest_prior_save\": best[1]}",
    "src/tensorquill/mcp_context.py return {\"nearest_prior_save\": {**in_force, \"via_load\": True}}"
+  ],
+  "status_restart_rows": [
+   "known_update_fixture.py FIRST_STEP = 12470",
+   "known_update_fixture.py LAST_STEP = 12482",
+   "known_update_fixture.py start = FIRST_STEP if session == 1",
+   "known_update_fixture.py for step in range(start, LAST_STEP + 1):",
+   "known_update_fixture.py heartbeat_seconds=None",
+   "make_fixture.py for session in (1, 2):",
+   "make_fixture.py _, err = process.communicate(timeout=300)",
+   "make_fixture.py for number, (source, end) in enumerate(((lambda r: f\"again-{r}.jsonl\"",
+   "../server/src/ingest/accept.rs if let Err(status) = self.place_batch(key, sender, &attempts, sent).await {",
+   "../server/src/ingest/accept.rs let owner = self.watchdog.owner(key).or_else(|| self.watchdog.order(key).newest());",
+   "../server/src/ingest/accept.rs taken.superseded += rows as u64;",
+   "../server/src/storage/attempts.rs /// Insert the first occurrences of a file's sessions in file order.",
+   "../server/src/storage/attempts.rs (None, _, Some(newest)) if newest.by == PlacedBy::Claim || attempt < newest.attempt => {",
+   "../server/src/watchdog.rs counted as `superseded_rows`, and never progress.",
+   "../server/src/watchdog/progress.rs \"superseded_rows\": self.superseded_rows,",
+   "../server/src/folder/follow.rs (None, Small::Absent) => Some(\"no beat file beside the records file\".to_string()),",
+   "src/tensorquill/flight.py if heartbeat_seconds:",
+   "../server/src/watchdog/progress.rs self.stepped = false;",
+   "../server/src/watchdog/progress.rs pub(super) fn heartbeat(",
+   "../server/src/watchdog/progress.rs self.step_seconds.push_back(elapsed / rise as f64);",
+   "../server/src/watchdog/progress.rs self.stepped = true;",
+   "../server/src/watchdog/progress.rs pauses_of(&mut self.pauses, &self.phase).add(&Pauses {",
+   "../server/src/watchdog/progress.rs let before = |at: Instant| round3(now.saturating_duration_since(at).as_secs_f64());",
+   "../server/src/watchdog/progress.rs \"gaps_seconds\": self.gaps.iter().copied().map(round3).collect::<Vec<_>>(),",
+   "../server/src/watchdog/status.rs if p.superseded_rows > 0 {",
+   "../server/src/watchdog/status.rs entry[\"superseded_rows\"] = json!(p.superseded_rows);",
+   "../server/src/watchdog/progress.rs self.work = work;",
+   "../server/src/watchdog/progress.rs self.heartbeat_interval = interval_seconds.clamp(0.0, 3600.0);",
+   "../server/src/watchdog/progress.rs progress.stepped = true;",
+   "../server/src/watchdog/progress.rs let stepped = carry[\"stepped\"].as_bool().unwrap_or(false);",
+   "../server/src/watchdog/progress.rs pauses_of(&mut pauses, phase).add(&Pauses {",
+   "../server/src/watchdog/progress.rs for gap in carry[\"gaps_seconds\"].as_array()? {",
+   "../server/src/watchdog/progress.rs heartbeat_interval: seconds(&carry[\"heartbeat_interval_seconds\"])?.clamp(0.0, 3600.0),",
+   "../server/src/watchdog/progress.rs work: carry[\"work\"].as_i64(),",
+   "../server/src/watchdog/progress.rs step_seconds: carry[\"step_seconds\"]",
+   "../server/src/watchdog.rs /// Takes up ranks of `run_id` no status names from what is stored of them",
+   "../server/src/watchdog.rs /// window of a restart from `now`. A rank that has already connected is left alone.",
+   "../server/src/watchdog.rs let mut p = Progress::stored(rank, since, &self.config);",
+   "../server/src/watchdog.rs p.gaps.push_back(gap);",
+   "../server/src/ingest/statuses.rs Ok(None) => unseen.push(run_id),",
+   "../server/src/ingest/flush.rs is each run's status written to say the server stopped",
+   "../server/src/ingest/flush.rs self.write_watchdog_stopped().await;",
+   "../server/src/watchdog/progress.rs heartbeat_interval: 0.0,",
+   "../server/src/watchdog/progress.rs work: None,",
+   "../server/src/watchdog/progress.rs stepped: false,",
+   "../server/src/watchdog/progress.rs step_seconds: VecDeque::new(),",
+   "../server/src/watchdog/progress.rs pauses: BTreeMap::new(),",
+   "../server/src/watchdog/progress.rs attempt_since: None,",
+   "../server/src/watchdog/progress.rs dropped_rows: BTreeMap::new(),",
+   "../server/src/watchdog/progress.rs refused_batches: BTreeMap::new(),",
+   "../server/src/watchdog/progress.rs self.attempt_since = Some(now);",
+   "../server/src/watchdog/progress.rs self.step_seconds.clear();",
+   "../server/src/watchdog/progress.rs self.work = None;",
+   "../server/src/watchdog/progress.rs self.attempt_since = None;",
+   "../server/src/watchdog/progress.rs attempt_since: without_steps.then_some(now),",
+   "../server/src/watchdog/progress.rs dropped_rows: counts(&carry[\"dropped_rows\"]),",
+   "../server/src/watchdog/progress.rs refused_batches: counts(&carry[\"refused_batches\"]),",
+   "../server/src/watchdog.rs p.attempt_since = None;\np.stored_only = true;",
+   "../server/src/watchdog.rs p.stepped = true;",
+   "../server/src/watchdog.rs let held = p.dropped_rows.entry(column.to_string()).or_default();",
+   "../server/src/watchdog.rs let held = p.refused_batches.entry(column.to_string()).or_default();",
+   "../server/src/watchdog.rs p.heartbeat(&phase, beat.interval_seconds, beat.work, None, now);",
+   "../server/src/watchdog.rs pub fn heartbeat(",
+   "../server/src/watchdog.rs p.attempt_since = None;\nlet gap = now.saturating_duration_since(from).as_secs_f64();",
+   "../server/src/ingest/statuses.rs self.watchdog.restore_end(key, parts.map(|parts| parts.newest), now);",
+   "../server/src/watchdog/progress.rs superseded_rows: 0,",
+   "../server/src/watchdog/progress.rs superseded_rows: carry[\"superseded_rows\"].as_u64().unwrap_or(0),",
+   "../server/src/watchdog.rs self.with(key, now, |p| p.superseded_rows = p.superseded_rows.saturating_add(rows));"
   ]
  },
  "routes": {
@@ -1159,5 +1229,50 @@
    "logged_at_step": 12475
   },
   "second_attempt_saw_it_through_its_load": true
+ },
+ "status_restart_rows": {
+  "what_it_counts": "superseded_rows is the watchdog's count of rows kept of an attempt that did not own the rank when the server took them (not the report's rows rolled back): 0 where each session's rows were streamed while it ran, the first session ending before the second started; the first session's 13 training rows (12470 through 12482) of each rank where its rows reach the server with or after the second session's, so that the second already owns the rank: a folder read after both sessions ended, whose one batch places the file's sessions in file order before any row is taken, and the second pass of the two, which brings the first session's rows after the second's; the count starts at 0 (progress.rs:321), grows as above (watchdog.rs:1121), and is carried from an earlier status's restart row into a server that starts on it (progress.rs:1102), which is how the two-pass case's later servers keep 13",
+  "superseded_rows": {
+   "sender": 0,
+   "folder": 13,
+   "folder_two_passes": 13
+  },
+  "what_is_compared": "each restart row's keys exactly (rank, superseded_rows, the keys fixed_by_the_plant and on_a_folder_route, the clocks, and no other); rank, superseded_rows and every value fixed_by_the_plant or on_a_folder_route exactly; each clock by its type alone (seconds: a number, not negative; list_of_seconds: a list of such numbers), since its value is a time on the machine that ran it; and each rank entry's superseded_rows: the count where it is above 0, the key absent where it is 0",
+  "fixed_by_the_plant": {
+   "attempt_without_steps": false,
+   "dropped_rows": {},
+   "refused_batches": {},
+   "heartbeat_interval_seconds": 0.0,
+   "work": null,
+   "stepped": false,
+   "step_seconds": [],
+   "pauses": {}
+  },
+  "why_fixed": {
+   "attempt_without_steps": "true from when an attempt takes over a rank that held an earlier one, or reopens a rank whose stream had finished, until that attempt stores a step: set then (progress.rs:409) or carried from an earlier status's restart row (progress.rs:1099); cleared by the owner's batch that moves its step (watchdog.rs:1457) and when a stored end or later step is restored (progress.rs:977, watchdog.rs:1092). Here the status is read once each rank's newest attempt's rows are stored, and an earlier status here carries false",
+   "dropped_rows": "written by the default (empty), counted when rows of a batch are dropped for a null key (watchdog.rs:1132) and carried from an earlier status's restart row (progress.rs:1103); no row of the plant has a null key, and an earlier status here carries none",
+   "refused_batches": "written by the default (empty), counted when a batch is refused (watchdog.rs:1186) and carried from an earlier status's restart row (progress.rs:1104); no batch of the plant is refused, and an earlier status here carries none",
+   "heartbeat_interval_seconds": "written by the default (0), by a beat (progress.rs:775) and carried from an earlier status's restart row (progress.rs:1064); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries 0",
+   "work": "written by the default (none), cleared at a new owner (progress.rs:417), set by a beat (progress.rs:772) and carried from an earlier status's restart row (progress.rs:1065); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries none",
+   "stepped": "set true in four ways, none of which happens here: by a beat whose work count rises (progress.rs:766), and no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler; for a rank a starting server takes up from the store because no status of its run names it (progress.rs:932), and for a rank whose store holds a later step of its attempt than the status it was restored from (watchdog.rs:1094), and each server here starts on an empty store or on the status the folder pass before it wrote after its last flush, which names both ranks at the steps stored; and carried from an earlier status's restart row (progress.rs:1013), which here reads false. It is set false by the default and at a new owner (progress.rs:415)",
+   "step_seconds": "written by the default (empty), cleared at a new owner (progress.rs:416), added to when a beat's work count rises (progress.rs:761) and carried from an earlier status's restart row (progress.rs:1068); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries none",
+   "pauses": "written by the default (empty), added to from a beat's phase (progress.rs:779) and carried from an earlier status's restart row (progress.rs:1034); no beat is sent on the stream (heartbeat_seconds=None) or written as a beat file beside the records, so neither the heartbeat action nor a folder's beat file reaches the rank's beat handler, and an earlier status here carries none"
+  },
+  "on_a_folder_route": {
+   "liveness_not_checked": "no beat file beside the records file"
+  },
+  "clocks": {
+   "age_seconds": "seconds",
+   "since_change_seconds": "seconds",
+   "work_still_seconds": "seconds",
+   "gaps_seconds": "list_of_seconds"
+  },
+  "why_a_clock": "age_seconds, since_change_seconds and work_still_seconds are each the time from an instant the server saw to the status's own instant, on the machine that ran it (saturating, so never negative); gaps_seconds the times from the rank's previous progress (or its creation, or its attempt's start) to each batch that moved its step, saturating, kept or carried from an earlier status's restart row, whose number depends on how the rows were sent",
+  "rank_entries_superseded_rows": {
+   "sender": null,
+   "folder": 13,
+   "folder_two_passes": 13
+  },
+  "why_rank_entries": "the rank's entry in ranks carries the same count only when it is above 0: null here says the key is absent"
  }
 }

@@ -807,6 +807,39 @@ def test_the_report_markdown(cases, case):
     assert _next_check_holds(next_check, case), next_check
 
 
+def _seconds(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+
+
+def _check_restart_rows(status: dict, case: str) -> None:
+    """The run status's `restart` rows, one per recorded rank, against `status_restart_rows`: each row's keys exactly
+    those the block names for the case's route; `rank`, `superseded_rows` and every value the plant fixes (no beat is
+    sent, so no work count, step time or pause) compared exactly; each clock (a time on the machine that ran it) by its
+    type alone, a number not negative or a list of such. `superseded_rows` counts the rows of an attempt that did not
+    own the rank when the server took them: 0 where the sessions streamed, 13 (the first session's training rows) where
+    they reached the server from a folder after or with the second session's. Each recorded rank's entry in `ranks`
+    gives the same count where it is above 0 and no such key where it is 0."""
+    want = EXPECTED["status_restart_rows"]
+    route = EXPECTED["routes"][case]
+    recorded = EXPECTED["cases"][case]["ranks_recorded"]
+    fixed = {"superseded_rows": want["superseded_rows"][route], **want["fixed_by_the_plant"],
+             **({} if route == "sender" else want["on_a_folder_route"])}
+    rows = status["restart"]
+    assert [row["rank"] for row in rows] == recorded, rows
+    for row in rows:
+        assert sorted(row) == sorted(["rank", *fixed, *want["clocks"]]), row
+        assert {key: row[key] for key in fixed} == fixed, row
+        for key, kind in want["clocks"].items():
+            assert (_seconds(row[key]) if kind == "seconds" else
+                    isinstance(row[key], list) and all(_seconds(v) for v in row[key])), (key, row)
+    count = want["rank_entries_superseded_rows"][route]
+    entries = {entry["rank"]: entry for entry in status["ranks"]}
+    assert sorted(entries) == recorded, sorted(entries)
+    for rank in recorded:
+        assert entries[rank].get("superseded_rows", None) == count and (
+            count is not None or "superseded_rows" not in entries[rank]), entries[rank]
+
+
 @pytest.mark.parametrize("case", CASES)
 @served
 def test_the_server_over_http(cases, case):
@@ -837,6 +870,7 @@ def test_the_server_over_http(cases, case):
             assert incident["guidance"]["location"]["rank"] == int(rank), incident["guidance"]["location"]
     assert sorted((i["kind"], i.get("class")) for i in got["http_status"]["incidents"]) == sorted(
         (i["kind"], EXPECTED["kinds"][i["kind"]]["class"]) for i in _run_wide(case))
+    _check_restart_rows(got["http_status"], case)
     if case not in FAILING:
         return
     [incident] = [i for i in got["http"][0]["incidents"] if i["kind"] == "non_finite"]
