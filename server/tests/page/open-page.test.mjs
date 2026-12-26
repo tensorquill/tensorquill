@@ -2290,4 +2290,120 @@ export const tests = {
       check(shell.shown().live, view + " view: the run is not read again");
     }
   }),
+
+  "while the opening's details load the runs line names no period, since no timer reads the list again until they are in": onOpenPage(async (page) => {
+    let rows = [];
+    let release = null;
+    const held = new Promise((resolve) => { release = resolve; });
+    let asked = false;
+    page.serve((path) => (path.startsWith("./v1/runs?") ? { runs: rows, next_page_token: null } : runAnswers(path.split("/")[3], { state: "finished" })(path)));
+    const serve = globalThis.fetch;
+    globalThis.fetch = (path) => {
+      if (!String(path).startsWith("./v1/runs/")) return serve(path);
+      asked = true;
+      return held.then(() => serve(path));
+    };
+    const timers = page.hold();
+    const { shell } = await page.open({ view: "runs" });
+    rows = [slowRow("loading-0", "finished", 1)];
+    const opening = shell.show({ view: "runs" });
+    await page.until(() => asked, () => "no detail was asked");
+    const line = () => shell.shown().target.querySelector(".freshness").textContent;
+    check(!/again every/.test(line()), "while the details load, with timers [" + timers.waits() + "]: " + line());
+    release();
+    await opening;
+    check(/listed again every 30 s/.test(line()), "once they are in: " + line());
+    equal(timers.waits(), "30000", "once they are in");
+  }),
+
+  "a refused press's words leave the button once a listing showed the store's end, and a later page reads \"Show 100 more\"": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 101 }, (_, n) => slowRow("ended-" + n, "finished", 1000 - n));
+    let refuse = false;
+    page.serve((path) => {
+      if (!path.startsWith("./v1/runs?")) return runAnswers(path.split("/")[3], { state: "finished" })(path);
+      return refuse && path.includes("page_token=") ? BUSY : listingOf(() => runs, path);
+    });
+    const serve = globalThis.fetch;
+    let hold = false;
+    let release = null;
+    globalThis.fetch = (path) => {
+      if (!hold || !String(path).includes("page_token=")) return serve(path);
+      hold = false;
+      return new Promise((resolve) => { release = () => resolve(serve(path)); });
+    };
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const press = () => main.querySelector(".more").listeners.click[0]();
+    hold = true;
+    const older = press();
+    // The list is drawn anew under the older press, and a press on its button is refused.
+    runs[0] = { ...runs[0], status_written_ms: 1001 };
+    await shell.refresh();
+    refuse = true;
+    await press();
+    check(/^Reading more runs failed/.test(text(".more")), "the newer press: " + text(".more"));
+    refuse = false;
+    release();
+    await older;
+    equal(main.querySelectorAll(".run-cell").length + " rows, [" + text(".more") + "]", "101 rows, []", "the older press's last page and the relist that showed the store's end");
+    for (let n = 0; n < 150; n++) runs.unshift(slowRow("ended-new-" + n, "finished", 2000 + n));
+    await shell.refresh();
+    equal(main.querySelectorAll(".run-cell").length + " rows, [" + text(".more") + "]", "200 rows, [Show 100 more]", "more runs started");
+  }),
+
+  "the retry of a pressed relist that the server refused reads again the details older than a minute, as the press would have": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 150 }, (_, n) => slowRow("retried-" + n, "finished", 1000 - n));
+    let refuse = false;
+    const asked = page.serve((path) => {
+      if (!path.startsWith("./v1/runs?")) return runAnswers(path.split("/")[3], { state: "finished" })(path);
+      return refuse && path.endsWith("limit=200") ? BUSY : listingOf(() => runs, path);
+    });
+    const timers = page.hold();
+    const { main, text } = await atFixedClock(NOW, () => page.open({ view: "runs" }));
+    equal(main.querySelectorAll(".run-cell").length + " rows, " + timers.waits(), "100 rows, 30000", "opened, no run live");
+    refuse = true;
+    await atFixedClock(NOW + 61000, () => main.querySelector(".more").listeners.click[0]());
+    check(text(".read-trouble").includes("limit=200 answered 503"), "the relist is refused: " + text(".read-trouble"));
+    refuse = false;
+    asked.length = 0;
+    await atFixedClock(NOW + 62000, () => timers.fire());
+    const details = new Set(asked.filter((path) => !path.startsWith("./v1/runs?")).map((path) => path.split("/")[3].split("?")[0]));
+    equal(main.querySelectorAll(".run-cell").length + " rows, details of " + details.size + " runs", "150 rows, details of 150 runs", "the retry");
+  }),
+
+  "a poll that a press abandons leaves a timer when the press's drawing throws": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 150 }, (_, n) => slowRow("thrown-" + n, "finished", 1000 - n));
+    page.serve((path) => (path.startsWith("./v1/runs?") ? listingOf(() => runs, path) : runAnswers(path.split("/")[3], { state: "finished" })(path)));
+    const serve = globalThis.fetch;
+    let hold = false;
+    let release = null;
+    globalThis.fetch = (path) => {
+      if (!hold || String(path) !== "./v1/runs?limit=100") return serve(path);
+      hold = false;
+      return new Promise((resolve) => { release = () => resolve(serve(path)); });
+    };
+    const timers = page.hold();
+    const { main, text } = await page.open({ view: "runs" });
+    equal(timers.waits(), "30000", "opened");
+    hold = true;
+    const poll = timers.fire();
+    await page.until(() => release, () => "the poll did not list");
+    const create = globalThis.document.createElement;
+    let armed = true;
+    globalThis.document.createElement = (tag) => {
+      if (armed && tag === "table") {
+        armed = false;
+        throw new Error("the drawing failed");
+      }
+      return create(tag);
+    };
+    try {
+      await main.querySelector(".more").listeners.click[0]();
+    } finally {
+      globalThis.document.createElement = create;
+    }
+    release();
+    await poll;
+    check(timers.waits() !== "", "no timer is left; the button says [" + text(".more") + "], the trouble line [" + text(".read-trouble") + "]");
+    check(!/^Reading more runs failed/.test(text(".more")), "a drawing that threw is told as a refused read: " + text(".more"));
+  }),
 };

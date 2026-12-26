@@ -189,7 +189,7 @@ function displayableBatch(b) {
   const { references, incomplete, microbatches, train_batches, batch_hash, step_skipped } = b;
   if (![microbatches, train_batches].every((n) => n === null || (Number.isInteger(n) && n >= 0)) ||
       (step_skipped !== null && typeof step_skipped !== "boolean") ||
-      (batch_hash !== null && !(typeof batch_hash === "string" && /^(?:v[23]:)?[0-9a-f]{16}$/i.test(batch_hash))) ||
+      (batch_hash !== null && !(typeof batch_hash === "string" && /^(?:v[23]:)?[0-9a-fA-F]{16}$/.test(batch_hash))) ||
       !Array.isArray(incomplete) || !incomplete.every((reason) => COVERAGE.includes(reason)) ||
       !Array.isArray(references) || references.length > 16) return false;
   if ((batch_hash || references.length) && (!train_batches || (microbatches !== null && train_batches > microbatches) ||
@@ -411,6 +411,12 @@ function sameEpisode(incident, key) {
   return key.slice(lead.length).split(",").every((pair) => now.has(pair));
 }
 
+function episodesNamed(incidents, key) {
+  const named = [];
+  incidents.forEach((incident, at) => sameEpisode(incident, key) && named.push(at));
+  return named;
+}
+
 export function incidentKeys(incidents) {
   return incidents.map(incidentKey);
 }
@@ -432,18 +438,24 @@ function legacyMatches(incidents, key) {
 export function findIncident(incidents, key) {
   const exact = incidents.findIndex((incident) => !impreciseBatchKey(incident) && incidentKey(incident) === key);
   if (exact >= 0 || /~\d+$/.test(key)) return exact;
-  const episodes = incidents.findIndex((incident) => sameEpisode(incident, key));
-  if (episodes >= 0) return episodes;
+  const episodes = episodesNamed(incidents, key);
+  if (episodes.length) return episodes.length === 1 ? episodes[0] : -1;
   const named = legacyMatches(incidents, key);
   return named.length === 1 ? named[0] : -1;
 }
 
 // Why an address opens no incident (`findIncident` gave -1), in a sentence: `replaced` when the finding it named was of an attempt
-// that a later one replaced at the same step, `ambiguous` when it names a place in an earlier list or several incidents, else `gone`.
-export function unopenedAddress(incidents, key) {
+// that a later one replaced at the same step, or on its rank as `ranks` (the ranks read) give it, `ambiguous` when it names a place in an
+// earlier list or several incidents, else `gone`.
+export function unopenedAddress(incidents, key, ranks) {
   const none = " This page shows no other incident in its place.";
   if (/~\d+$/.test(key)) {
     return { reason: "ambiguous", sentence: "The address ends in a place in an earlier list of incidents, not in an incident's identity, so it names none of them." + none };
+  }
+  const episodes = episodesNamed(incidents, key);
+  if (episodes.length > 1) {
+    return { reason: "ambiguous", sentence: "The ranks it named, each in its attempt, are in " + formatStep(episodes.length) + " " +
+      (incidents[episodes[0]].kind === "job_stalled" ? "stalls" : "silences") + " of its kind now, so it names none of them." + none };
   }
   const named = legacyMatches(incidents, key);
   if (named.length > 1) {
@@ -452,18 +464,27 @@ export function unopenedAddress(incidents, key) {
   }
   for (const [, given] of key.matchAll(/attempt=(\d+)/g)) {
     const was = Number(given);
-    const now = incidents.find((incident) => ownAttempt(incident) !== null && ownAttempt(incident) !== was && !impreciseBatchKey(incident) &&
+    const now = incidents.find((incident) => ownAttempt(incident) !== null && ownAttempt(incident) > was && !impreciseBatchKey(incident) &&
       incidentKey(withAttempt(incident, was)) === key);
     if (now) {
       return { reason: "replaced", sentence: "It named a finding of attempt " + was + ", which was replaced: step " + formatStep(now.step) +
-        " of rank " + now.rank + " now belongs to attempt " + ownAttempt(now) + "." + none };
+        (typeof now.rank === "number" ? " of rank " + now.rank : "") + " now belongs to attempt " + ownAttempt(now) + "." + none };
+    }
+    const rank = /^rank(\d+):/.exec(key);
+    const then = rank && (ranks || []).find((entry) => entry && entry.rank === Number(rank[1]) && Number.isSafeInteger(entry.attempt) && entry.attempt > was);
+    if (then) {
+      // Of the later attempt only its number is known here: the list holds a rank's first finding of each kind, and the attempt
+      // may not have reached the step.
+      return { reason: "replaced", sentence: "It named a finding of attempt " + was + ", which was replaced: rank " + then.rank + " is now in attempt " +
+        then.attempt + "." + none };
     }
   }
   for (const incident of incidents) {
     const lead = addressKey(incident) + "~ranks=";
     if (!LIVENESS_KINDS.includes(incident.kind) || !key.startsWith(lead)) continue;
     const now = new Map(episode(incident).map((pair) => pair.split("@")));
-    const moved = key.slice(lead.length).split(",").map((pair) => pair.split("@")).find(([rank, was]) => now.has(rank) && now.get(rank) !== was);
+    const moved = key.slice(lead.length).split(",").filter((pair) => /^\d+@\d+$/.test(pair)).map((pair) => pair.split("@"))
+      .find(([rank, was]) => now.has(rank) && now.get(rank) !== was);
     if (moved) {
       return { reason: "replaced", sentence: "It named the " + (incident.kind === "job_stalled" ? "stall" : "silence") + " of rank " + moved[0] + " in attempt " + moved[1] +
         ". That episode has ended: rank " + moved[0] + " is now in attempt " + now.get(moved[0]) + "." + none };

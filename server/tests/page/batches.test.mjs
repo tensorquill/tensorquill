@@ -73,6 +73,15 @@ export const tests = {
     }
   },
 
+  "a hash whose prefix is not written in lower case is not shown as recorded, as the SDK and the grouping refuse it"() {
+    for (const prefix of ["V2:", "v3:".toUpperCase()]) {
+      const item = { ...incident, batch: { ...batch, batch_hash: prefix + "f68fa927b529f60f" } };
+      assert.match(L.batchDisplay(item, data().ranks).text, /Batch attribution unavailable in this report/, prefix);
+    }
+    const upper = { ...incident, batch: { ...batch, batch_hash: "v2:F68FA927B529F60F" } };
+    assert.match(L.batchDisplay(upper, data().ranks).text, /Hash v2:F68FA927B529F60F/, "hex digits in either case, as the SDK takes them");
+  },
+
   "a stop after rollback cannot make the previous attempt’s batch look current"() {
     const capture_stopped = { reason: "sink_error", step: 7 };
     const current = data({ attempt: 77, last_step: 7, capture_stopped });

@@ -114,6 +114,68 @@ export const tests = {
     assert.equal(typeof hostile.sentence, "string");
   },
 
+  "an address that opens nothing says replaced only of an attempt older than the one now in its place"() {
+    const later = L.unopenedAddress([judged(1)], L.incidentKey(judged(2)));
+    assert.equal(later.reason, "gone", "attempt 2 is not older than attempt 1: " + later.sentence);
+    assert.doesNotMatch(later.sentence, /replaced/);
+    const older = L.unopenedAddress([judged(2)], L.incidentKey(judged(1)));
+    assert.equal(older.reason, "replaced");
+  },
+
+  "the sentence of a replaced finding names a rank only where the finding has one"() {
+    const { rank, ...rankless } = { ...judged(2), kind: "batch_plan_mismatch", class: L.KIND_CLASS.batch_plan_mismatch, category: "c" };
+    const said = L.unopenedAddress([rankless], L.incidentKey({ ...rankless, attempt: 1 }));
+    assert.equal(said.reason, "replaced");
+    assert.doesNotMatch(said.sentence, /undefined/);
+    assert.match(said.sentence, /step 12,480 now belongs to attempt 2\./);
+  },
+
+  "a stall address whose ranks name no attempt reads gone, never an attempt undefined"() {
+    const said = L.unopenedAddress([stall(silent(0, 1))], "run:job_stalled:suspected_hang~ranks=0");
+    assert.equal(said.reason, "gone");
+    assert.doesNotMatch(said.sentence, /undefined/);
+  },
+
+  "after a rollback with nothing in its place the old address says its attempt was replaced and the rank's attempt now"() {
+    const ranks = [{ rank: 0, attempt: 2 }];
+    const said = L.unopenedAddress([], L.incidentKey(spike("grad_spike", 1)), ranks);
+    assert.equal(said.reason, "replaced");
+    assert.equal(said.sentence, "It named a finding of attempt 1, which was replaced: rank 0 is now in attempt 2. This page shows no other incident in its place.");
+    assert.equal(L.unopenedAddress([], L.incidentKey(spike("grad_spike", 3)), ranks).reason, "gone", "a newer attempt than the rank's");
+    assert.equal(L.unopenedAddress([], L.incidentKey(spike("grad_spike", 2)), ranks).reason, "gone", "the rank's own attempt");
+    assert.equal(L.unopenedAddress([], L.incidentKey(spike("grad_spike", 1))).reason, "gone", "no ranks read");
+  },
+
+  "a stall address whose ranks are in two stalls of its kind opens neither and says so"() {
+    const two = [stall(silent(0, 1), silent(1, 1)), stall(silent(0, 1), silent(2, 1))];
+    const key = L.incidentKey(stall(silent(0, 1)));
+    assert.equal(L.findIncident(two, key), -1);
+    const said = L.unopenedAddress(two, key);
+    assert.equal(said.reason, "ambiguous");
+    assert.match(said.sentence, /are in 2 stalls of its kind now, so it names none of them\./);
+    assert.equal(L.findIncident(two, L.incidentKey(two[1])), 1, "each stall's own address still opens it");
+    assert.equal(L.findIncident([two[1]], key), 0, "one stall that holds the ranks still opens");
+  },
+
+  "an address of a replaced attempt says nothing of what the later attempt found, also where its first finding of the kind is earlier"() {
+    // The list holds a rank's first finding of each kind, and the later attempt may not have reached the step, or found it again there.
+    const [first, later] = [1766620000000, 1766620900000];
+    const earlier = spike("grad_spike", later, 100);
+    const said = L.unopenedAddress([earlier], L.incidentKey(spike("grad_spike", first)), [{ rank: 0, attempt: later }]);
+    assert.equal(said.sentence, "It named a finding of attempt " + first + ", which was replaced: rank 0 is now in attempt " + later +
+      ". This page shows no other incident in its place.");
+    const others = [
+      L.unopenedAddress([earlier], L.incidentKey(spike("grad_spike", first))),
+      L.unopenedAddress([spike("grad_spike", later)], L.incidentKey(spike("grad_spike", first))),
+      L.unopenedAddress([stall(silent(0, later))], L.incidentKey(stall(silent(0, first)))),
+      L.unopenedAddress([stall(silent(0, 1), silent(1, 1)), stall(silent(0, 1), silent(2, 1))], L.incidentKey(stall(silent(0, 1)))),
+      L.unopenedAddress([], "run:replica_drift:5:w~2"),
+    ];
+    for (const { sentence } of [said, ...others]) {
+      assert.doesNotMatch(sentence, /no such|has none|did not find|found no|not found|has not|did not repeat|clear|healthy/i, sentence);
+    }
+  },
+
   "every link of the list, lead and member, opens its own finding after a late insertion and a refreshed collapse"() {
     const target = element("div");
     const members = [spike("non_finite", 1), spike("activation_spike", 1), spike("update_spike", 1), spike("grad_spike", 1)];
@@ -165,5 +227,9 @@ export const tests = {
     incidents = [second, first];
     await shell.show(route);
     assert.match(text(".raw-json"), /"attempt": 1/);
+    incidents = [];
+    await shell.show(route);
+    assert.match(text(".prose"), /It named a finding of attempt 1, which was replaced: rank 0 is now in attempt 2\. This page shows no other incident in its place\./,
+      "nothing in its place, the rank in a later attempt");
   }),
 };

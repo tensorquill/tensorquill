@@ -61,14 +61,17 @@ export async function render(target, route, ctx, again, pressed = false) {
     if (!ctx.current() || pages !== requested) return;
     failedListings += 1;
     if (pages.asked) pages.more = pages.asked;
+    // Its retry reads as the press would have, not as the slow listing.
+    if (pressed) pages.pressed = true;
     if (!again) failed(target, "The runs could not be read.", error);
     ctx.failedRead(error);
     return;
   }
   if (!ctx.current() || pages !== requested || overtaken()) return;
-  pages = { ...listing, more: requested.more, moreFailed: requested.moreFailed };
+  // A refused press's words go with the token they were said of: a listing that showed the store's end drops them.
+  pages = { ...listing, more: requested.more, moreFailed: listing.token ? requested.moreFailed : undefined };
   // A listing made while no run was read on is the slow one: it reads a run's details only where its row changed.
-  await fill(target, ctx, again && !pressed, pages.runs, !again, again && !pressed && requested.readsOn === false);
+  await fill(target, ctx, again && !pressed, pages.runs, !again, again && !pressed && requested.readsOn === false && !requested.pressed);
 }
 
 async function fill(target, ctx, again, listed, opening = false, slow = false) {
@@ -78,7 +81,8 @@ async function fill(target, ctx, again, listed, opening = false, slow = false) {
   const runs = pages.runs;
   if (!again) {
     lookAt(listed);
-    pages.readsOn = goesOn(runs, again);
+    // At the opening no timer reads the list again until the details are in, so the line names no period until then.
+    pages.readsOn = opening ? null : goesOn(runs, again);
     draw(target, ctx, runs, null);
     // The listing is already usable while its details load. A failed expansion
     // must retry from this listing, even if it was pressed during that first fill.
@@ -268,9 +272,20 @@ export function draw(target, ctx, runs, stale, reads, token) {
       const overtaken = failureSince();
       pages.asked = asked;
       delete pages.moreFailed;
+      let next;
       try {
-        const next = await read(runsPath(PAGE, pages.token));
+        next = await read(runsPath(PAGE, pages.token));
+      } catch (error) {
         if (!ctx.current() || overtaken()) return;
+        delete pages.asked;
+        more.textContent = moreFailedText("runs", error);
+        more.disabled = false;
+        // Kept only where it was seen: the button of an earlier drawing is no longer shown.
+        if (target.contains(more)) pages.moreFailed = more.textContent;
+        return;
+      }
+      if (!ctx.current() || overtaken()) return;
+      try {
         // A press on the button drawn before this one can have added them.
         const shown = new Set(pages.runs.map((run) => run.run_id));
         const added = (Array.isArray(next.runs) ? next.runs : []).filter((run) => !shown.has(run.run_id));
@@ -285,12 +300,9 @@ export function draw(target, ctx, runs, stale, reads, token) {
           await fill(target, ctx, false, added);
         }
       } catch (error) {
-        if (!ctx.current() || overtaken()) return;
-        delete pages.asked;
-        more.textContent = moreFailedText("runs", error);
-        more.disabled = false;
-        // Kept only where it was seen: the button of an earlier drawing is no longer shown.
-        if (target.contains(more)) pages.moreFailed = more.textContent;
+        // Its reads fail inside `render` and `fill`: what comes here is a drawing that threw, which also leaves no poll timed
+        // where the press abandoned one, so the shell reads and draws the view again.
+        ctx.failedDraw(error);
       }
     });
     view.push(more);
