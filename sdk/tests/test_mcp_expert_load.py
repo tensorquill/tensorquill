@@ -634,6 +634,45 @@ def test_the_series_call_is_named_only_where_get_series_answers_it(tmp_path, kin
     _series_row(_kind(tmp_path, kind), arguments, named, rank)
 
 
+def test_compact_evidence_alone_that_kept_the_router_s_samples_around_an_incident_names_the_call_it_answers(tmp_path):
+    """Compact evidence keeps the samples of the steps around an incident. Alone, with a `moe_imbalance` on the router
+    of 5,000 experts at step 30 (expert 4 takes 5,000 times the others' load from there, experts 5 to 2000 none), it
+    keeps steps 25 to 35: the tool names the call, `get_series` answers it for those steps alone and says so, and the
+    older tools answer the same before and after the tool asked it."""
+    loads = []
+    for step in range(60):
+        counts = [BIG + e for e in range(5000)]
+        if step >= 30:
+            counts[3], counts[4:2000] = BIG * 5000, [0] * 1996
+        loads.append(counts)
+    document = compact.compact_evidence(ev.build_evidence([_row(step, {"moe.router": loads[step]})
+                                                            for step in range(60)]))
+    assert [(incident["kind"], incident["step"]) for incident in document["incidents"]] == [("moe_imbalance", 30)]
+    path = tmp_path / f"{RUN}.rank0.evidence.compact.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    source = mcp_server.Source(path)
+    would = {"name": "moe.router", "kind": "router", "expert": 5000, "rank": 0}
+    older = [("list_incidents", {}), ("get_series", would)]
+
+    def asked() -> list[bytes]:
+        return [mcp_protocol._line(mcp_protocol.call_tool(source, 1, {"name": name, "arguments": arguments}))
+                for name, arguments in older]
+
+    before = asked()
+    answer, _ = _answer(source)
+    entry = answer["expert_load"]["routers"]["moe.router"]
+    assert entry["counts_omitted"] is True and entry["experts"] == 5000 and "series_note" not in entry
+    assert entry["series_call"] == {"tool": "get_series", "arguments": {**would, "expert": 1}}
+    assert asked() == before
+    reply = mcp_protocol.call_tool(source, 8, {"name": "get_series", "arguments": would})
+    found = json.loads(reply["result"]["content"][0]["text"])
+    assert reply["result"]["isError"] is False and (found["name"], found["kind"]) == ("moe.router", "router")
+    assert found["steps"] == list(range(25, 36))
+    assert "it keeps the per-step samples of steps 25-35" in found["compact"]
+    assert found["values"]["expert_share"] == pytest.approx([loads[step][4999] / sum(loads[step]) for step in range(25, 36)],
+                                                            rel=1e-5)
+
+
 def _real_store(tmp_path: Path, rows: dict[int, list[dict]]) -> Path:
     """`rows` of each rank sent to the real server with its judge beside it, every rank's report current."""
     pytest.importorskip("pyarrow.flight")

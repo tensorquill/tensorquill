@@ -10,8 +10,10 @@ in one is not reported by another.
   read is unchanged;
 - nothing the shared sanitizer recognizes as a signed URL, a key or a private path is shown.
 
-Hypothesis runs them derandomized, with no example database: the cases drawn are the same at every run in one
-environment and not from one environment to another, so a case that failed in one is held as an explicit example.
+Hypothesis runs them derandomized, with no example database. That does not make every run draw the same cases:
+Hypothesis takes constants from the modules the process has loaded, so a run of this file alone and a run that
+collected the whole suite draw different ones, and so do two environments. A case that failed in one is held as an
+explicit example.
 """
 from __future__ import annotations
 

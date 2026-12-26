@@ -242,6 +242,47 @@ def test_findings_of_other_steps_attempts_or_without_a_step_get_no_reference():
     assert [reference(found) for found in guide._read_guidance(evidence, sanitize=str)] == [[], [], [], []]
 
 
+@pytest.mark.parametrize("all_ranks", [False, True])
+def test_identical_batches_are_not_compared_at_a_step_the_rank_wrote_more_than_once_or_may_have(all_ranks):
+    """A step that `repeated_steps` lists, or one it may have left unlisted (it counts more repeated steps than it
+    lists), may hold two updates, so two verified batches there are not called identical. The repeated steps are
+    planted at step 20, away from the update of step 27, so that incident is no member of the reference."""
+    def compared(steps, repeated):
+        evidence = cases.COMPLETE["non_finite"]()
+        evidence["incidents"] += [spike(copy.deepcopy(batch_of(evidence))),
+                                  {"kind": "repeated_steps", "class": "invariant", "step": 20, "attempt": 2,
+                                   "repeated": repeated, "steps": steps}]
+        if all_ranks:
+            evidence = combine_rank_evidence({0: evidence})
+        found = guide._read_guidance(evidence, sanitize=manifest.sanitize_text)
+        assert [reference(guidance) for guidance in found if guidance["kind"] == "repeated_steps"] == [[]]
+        return [entry["value"]["batch_comparison"] for guidance in found for entry in reference(guidance)]
+
+    assert compared([20], 1) == ["verified_identical"] * 2
+    assert compared([20, 27], 2) == ["unavailable_on_one_or_more_members"] * 2
+    assert compared([20], 3) == ["unavailable_on_one_or_more_members"] * 2
+
+
+def test_a_finding_that_names_no_attempt_goes_with_every_attempt_of_its_update_both_ways():
+    """Of three findings of rank 0 at step 27, one of attempt 2, one of attempt 1 and one that names no attempt: each
+    named one refers to the unnamed one, and the unnamed one to both, with no attempt shared and no batches compared."""
+    evidence = cases.COMPLETE["non_finite"]()
+    batch = batch_of(evidence)
+    evidence["incidents"] += [spike({**batch, "attempt": 1}),
+                              {"kind": "grad_spike", "class": "observation", "step": 27, "trigger": "total",
+                               "total_norm": 60.0}]
+    found = guide._read_guidance(evidence, sanitize=manifest.sanitize_text)
+    assert [guidance["location"]["attempt"] for guidance in found] == [2, 1, None]
+    assert [[(entry["value"]["attempt"], entry["value"]["batch_comparison"],
+              [member["kind"] for member in entry["value"]["members"]]) for entry in reference(guidance)]
+            for guidance in found] == [
+        [(None, "unavailable_on_one_or_more_members", ["grad_spike"])],
+        [(None, "unavailable_on_one_or_more_members", ["grad_spike"])],
+        [(None, "unavailable_on_one_or_more_members", ["non_finite", "grad_spike"])]]
+    assert [member["microbatch_status"] for member in reference(found[2])[0]["value"]["members"]] == [
+        "verified", "verified"]
+
+
 SIGNED = "https://bucket.example.com/data/shard-0.jsonl?X-Amz-Signature=PLANTEDSIG9f2c&X-Amz-Credential=PLANTEDCRED"
 TOKEN = "password=PLANTED-not-a-provider-key-0123"
 BARE_QUERY = "store/blob?sv=2020&sig=PLANTEDSIG9f2c"
@@ -457,6 +498,32 @@ def test_incident_summary_keeps_its_one_argument_and_every_line_it_gave():
         assert "Next check" not in incident_summary(evidence)
 
 
+def test_the_cue_stands_under_each_group_only_on_some_ranks_and_under_each_incident_of_the_run_as_a_whole():
+    """In the all-ranks summary, the cue of a group that only some ranks show is the last line of that group's entry,
+    and the cue of an incident of the run as a whole follows that incident's lines."""
+    def told(evidence):
+        evidence = {**evidence, "view": "all_ranks"}
+        lines = printed(evidence)[0].split("\n")
+        assert [line for line in lines if not line.lstrip().startswith("Next check: ")] == incident_summary(evidence).split("\n")
+        actions = {found["kind"]: found["next_check"]["action"] for found in guide._read_guidance(evidence, sanitize=str)}
+        return lines, actions
+
+    lines, actions = told(combine_rank_evidence({0: cases.COMPLETE["non_finite"](), 1: cases.COMPLETE["grad_spike"]()}))
+    entries = [at for at, line in enumerate(lines) if line.startswith("  - rank ")]
+    assert lines[entries[0] - 1] == "Only on some ranks:" and len(entries) == 2
+    assert lines[entries[0]].startswith("  - rank 1 only: Gradient spike at step 30")
+    assert lines[entries[1]].startswith("  - rank 0 only: NaN or Inf at step 27")
+    assert lines[entries[1] - 1] == "    Next check: " + actions["grad_spike"]
+    assert lines[entries[1] + 3] == "    Next check: " + actions["non_finite"] and not lines[entries[1] + 4].startswith(" ")
+    assert len(cue_lines("\n".join(lines))) == 2
+
+    lines, actions = told(cases.cross_rank_weighting()[1])
+    at = next(at for at, line in enumerate(lines) if line.startswith("train/loss at step 0 used 1.25"))
+    assert lines[at + 1:at + 3] == ["  Rule proven: caught a planted failure on CPU only.",
+                                    "  Next check: " + actions["loss_weighting_mismatch"]]
+    assert len(cue_lines("\n".join(lines))) == 1
+
+
 def test_the_full_guidance_prints_the_tier_of_an_untested_kind_and_each_reason_a_check_was_not_made():
     from test_guidance_catalog import COMPLETE as every_complete
 
@@ -528,10 +595,20 @@ def test_watching_with_guidance_leaves_the_evidence_the_records_and_what_a_trigg
             for part in (cases.rollback_records()[:38], cases.rollback_records()[38:])]
     records, out = tmp_path / "run.rank0.jsonl", tmp_path / "evidence.json"
     watch = evidence_watch.watch
+    made = []
+
+    def before_the_command_read_it(report):
+        """The command's own `on_update`, after keeping the document as the watcher made it: the run without the flag
+        reads guidance too, for its cues, so only this tells a change that reading makes to the document."""
+        def kept(evidence, written):
+            made.append(json.dumps(evidence, sort_keys=True, default=str))
+            report(evidence, written)
+        return kept
 
     def run(*flags):
         records.write_text(rows[0])
         out.unlink(missing_ok=True)
+        made.clear()
         written, handed = [], Handed()
 
         class Clock:
@@ -545,12 +622,13 @@ def test_watching_with_guidance_leaves_the_evidence_the_records_and_what_a_trigg
                         file.write(rows[1])
 
         monkeypatch.setattr(evidence_watch, "time", Clock())
-        monkeypatch.setattr(evidence_watch, "watch",
-                            lambda *given, **options: watch(*given, **{**options, "polls": 3, "trigger": handed}))
+        monkeypatch.setattr(evidence_watch, "watch", lambda *given, **options: watch(*given, **{
+            **options, "polls": 3, "trigger": handed, "on_update": before_the_command_read_it(options["on_update"])}))
         monkeypatch.setattr(sys, "argv", ["tensorquill", str(records), "-o", str(out), "--watch", "--interval", "0",
                                           *flags])
         command.main()
         written.append(out.read_bytes())
+        assert handed.documents == made
         return written, handed.documents, records.read_bytes(), capsys.readouterr().out.split("\n")
 
     plain, plain_handed, plain_records, plain_out = run()

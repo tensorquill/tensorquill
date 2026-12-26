@@ -10,8 +10,10 @@ repeat and steps that are missing, long hostile names), limits, orders, class fi
 - a text that is not a cursor the server gave is refused.
 
 The sequence expected is worked out here from the document written, by this file's own numbering and ordering.
-Hypothesis runs them derandomized, with no example database, so every run draws the same cases; the first property
-also counts what its cases reached, so that a change of the strategies cannot leave it holding nothing.
+Hypothesis runs them derandomized, with no example database. That does not make every run draw the same cases:
+Hypothesis takes constants from the modules the process has loaded, so a run of this file alone and a run that
+collected the whole suite draw different ones. So the first two properties go through named cases first, which reach
+each path they count but an empty selection, and ask exactly what those reach; of the drawn cases they ask only a floor.
 """
 from __future__ import annotations
 
@@ -32,6 +34,8 @@ PIECES = st.sampled_from(["w" * 300, '"', "\\", "\x00", "\U0001F680" * 40, "\U00
 TEXT = st.lists(PIECES, min_size=2, max_size=4).map(" ".join)
 SAME = settings(max_examples=60, deadline=None, derandomize=True, database=None, suppress_health_check=list(HealthCheck))
 NOT_A_CURSOR = "`cursor` is not a cursor list_incidents gave"
+NAMED_REACHED = {"walks of more than one page": 4, "pages the fitter cut": 7, "the order chosen": 1, "walks from an offset": 2,
+                 "runs of several ranks": 2}
 
 
 @st.composite
@@ -48,15 +52,22 @@ def incidents(draw):
     return found
 
 
+def one_rank_file(listed: list) -> tuple[dict, list]:
+    return {"schema_version": 1, "run_id": "r", "incidents": listed, "samples": []}, [None] * len(listed)
+
+
 @st.composite
 def stored(draw):
     """One rank's evidence file, or an all-ranks view of four ranks whose groups are each on some of them, with
     incidents of the run as a whole after them. With it, who shows each incident: a list of ranks, or None."""
     listed = draw(incidents())
     if draw(st.booleans()):
-        return {"schema_version": 1, "run_id": "r", "incidents": listed, "samples": []}, [None] * len(listed)
+        return one_rank_file(listed)
     who = [draw(st.one_of(st.none(), st.lists(st.integers(0, 3), min_size=1, max_size=4, unique=True))) for _ in listed]
-    who = sorted(who, key=lambda ranks: ranks is None)
+    return all_ranks_view(listed, sorted(who, key=lambda ranks: ranks is None))
+
+
+def all_ranks_view(listed: list, who: list) -> tuple[dict, list]:
     groups = [{"incident": i, "kind": i["kind"], "step": i["step"], "ranks": sorted(r), "incident_rank": min(r),
                "on_all_judged_ranks": False, "numbers_differ": False} for i, r in zip(listed, who) if r is not None]
     return {"view": "all_ranks", "run_id": "r", "written_at_ms": 1, "incident_groups": groups,
@@ -101,11 +112,13 @@ SELECTION = st.builds(
 
 
 def walked(document, who, arguments, rank, margin) -> Counter:
-    """The first property on one case, and what the case reached."""
+    """The first property on one case, and what the case reached. A walk may begin at an `offset`: it returns the
+    selection from there on, in the evidence's order."""
     if rank is not None and not one_rank(document):
         arguments = {**arguments, "rank": rank}
     else:
         rank = None
+    start = arguments.get("offset", 0)
     reached = Counter()
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "g.evidence.json"
@@ -121,11 +134,11 @@ def walked(document, who, arguments, rank, margin) -> Counter:
                 order = block["order"]
                 assert order == arguments.get("order", order)
                 if "order" not in arguments:
-                    assert order == ("priority" if block["returned"] < asked else "default")
+                    assert order == ("priority" if block["returned"] < asked and not start else "default")
                     reached["the order chosen"] += order == "priority"
-            assert block["order"] == order and block["offset"] == len(ids)
+            assert block["order"] == order and block["offset"] == start + len(ids)
             assert block["returned"] == len(answer["incidents"]) <= asked
-            assert block["remaining"] == block["total"] - len(ids) - block["returned"]
+            assert block["remaining"] == block["total"] - start - len(ids) - block["returned"]
             assert block["has_more"] is (block["remaining"] > 0) is (block["next_call"] is not None)
             assert block["returned"] >= 1 or not block["has_more"]
             reached["pages the fitter cut"] += block["returned"] < asked
@@ -136,22 +149,43 @@ def walked(document, who, arguments, rank, margin) -> Counter:
             if block["has_more"]:
                 cursor = block["next_cursor"]
                 assert isinstance(cursor, str) and cursor.isascii() and cursor.isalnum() and mcp_server._safe(cursor, ()) == cursor
-                assert block["next_offset"] == len(ids) and block["next_call"]["tool"] == "list_incidents"
+                assert block["next_offset"] == start + len(ids) and block["next_call"]["tool"] == "list_incidents"
                 call = block["next_call"]["arguments"]
                 assert call == {"cursor": cursor, "limit": block["limit_requested"]}
             else:
                 assert block["next_offset"] is None and block["next_cursor"] is None
-    assert ids == [name for name, _ in sequence(document, who, rank, arguments.get("incident_class"), order)]
+    assert ids == [name for name, _ in sequence(document, who, rank, arguments.get("incident_class"), order)][start:]
     assert len(set(ids)) == len(ids)
+    reached["walks from an offset"] += start > 0
     reached["walks of more than one page"] += calls > 1
     reached["selections of nothing"] += not ids
     reached["runs of several ranks"] += not one_rank(document)
     return reached
 
 
+def named_incidents(count: int, name: str = "\U0001F680" * 40 + " " + "w" * 300) -> list:
+    """`count` incidents of the four known kinds in turn, at steps 0 to 6 and none, each naming four long layers: 50
+    of them do not fit one reply line."""
+    kinds = [*CLASSES]
+    return [{"kind": kinds[n % 4], "step": None if n % 8 == 7 else n % 7, "layers": [f"{name}{k}" for k in range(4)],
+             "parameters": [], "scalars": {}, "modules": [], "gradients": [name]} for n in range(count)]
+
+
+SPREAD = [[0], [1, 2], None, [0, 1, 2, 3], [2]]
+NAMED_WALKS = (
+    (one_rank_file(named_incidents(120)), {}, None, 0),
+    (all_ranks_view(named_incidents(120), sorted([SPREAD[n % 5] for n in range(120)], key=lambda r: r is None)),
+     {"order": "default", "limit": 7}, 2, 256),
+    (one_rank_file(named_incidents(3, "p")), {"offset": 1, "limit": 1}, None, 0),
+    (all_ranks_view(named_incidents(47), sorted([SPREAD[n % 5] for n in range(47)], key=lambda r: r is None)),
+     {"offset": 2, "limit": 200}, None, 512),
+)
+
+
 def test_following_next_call_to_the_end_returns_every_incident_of_the_selection_once():
-    """The property, and what its 60 cases reached: enough walks of several pages, pages the fitter had to cut and
-    first pages for which the order was chosen that the property holds those paths."""
+    """The property, and what its cases reached. The named walks reach each path counted but an empty selection,
+    and what they reach is asked exactly; of the 60 drawn cases, enough walks of several pages, pages the fitter had
+    to cut and first pages for which the order was chosen that the property holds those paths."""
     reached = Counter()
 
     @SAME
@@ -159,15 +193,44 @@ def test_following_next_call_to_the_end_returns_every_incident_of_the_selection_
     def every_case(written, arguments, rank, margin):
         reached.update(walked(*written, arguments, rank, margin))
 
+    for written, arguments, rank, margin in NAMED_WALKS:
+        every_case.hypothesis.inner_test(written=written, arguments=arguments, rank=rank, margin=margin)
+    named = Counter(reached)
+    assert +named == Counter(NAMED_REACHED), dict(named)
     every_case()
+    reached.subtract(named)
     assert reached["walks of more than one page"] >= 15 and reached["pages the fitter cut"] >= 6, dict(reached)
     assert reached["the order chosen"] >= 3 and reached["runs of several ranks"] >= 15, dict(reached)
 
 
-@SAME
-@given(written=stored(), change=st.sampled_from(["nothing", "one more", "one fewer", "another in its place", "the same again"]),
-       arguments=SELECTION, where=st.integers(0, 10_000))
-def test_a_change_between_two_calls_is_reported_exactly_when_the_sequence_changed(written, change, arguments, where):
+CHANGES = ["nothing", "one more", "one fewer", "another in its place", "the same again"]
+
+
+def test_a_change_between_two_calls_is_reported_exactly_when_the_sequence_changed():
+    """The property, and what its cases reached. The named cases, of one rank and of four, reach a second call with
+    each change and a first page that is the last, and what they reach is asked exactly; of the 60 drawn cases, enough
+    reach a second call that the property holds that path."""
+    reached = Counter()
+
+    @SAME
+    @given(written=stored(), change=st.sampled_from(CHANGES), arguments=SELECTION, where=st.integers(0, 10_000))
+    def every_case(written, change, arguments, where):
+        reached[changed_between_two_calls(written, change, arguments, where)] += 1
+
+    for written in (one_rank_file(named_incidents(3, "p")),
+                    all_ranks_view(named_incidents(5, "p"), [[0], [1, 2], [3], None, None])):
+        for change in CHANGES:
+            every_case.hypothesis.inner_test(written=written, change=change, arguments={}, where=1)
+    every_case.hypothesis.inner_test(written=one_rank_file(named_incidents(1, "p")), change="one more", arguments={}, where=0)
+    named = Counter(reached)
+    assert named == Counter({"reported changed": 6, "reported unchanged": 4, "first page the last": 1}), dict(named)
+    every_case()
+    reached.subtract(named)
+    assert reached["reported changed"] + reached["reported unchanged"] >= 15, dict(reached)
+
+
+def changed_between_two_calls(written, change, arguments, where) -> str:
+    """The second property on one case: what the second call reported, or that the first page was the last."""
     document, who = written
     arguments = {"order": "default", **arguments, "limit": 1}
     key = "incidents" if one_rank(document) else "incident_groups"
@@ -193,7 +256,7 @@ def test_a_change_between_two_calls_is_reported_exactly_when_the_sequence_change
         source = mcp_server.Source(path)
         first = ask(source, arguments)
         if first["pagination"]["next_call"] is None:
-            return
+            return "first page the last"
         stamp = path.stat().st_mtime_ns + 10**9
         path.write_text(json.dumps(after_document), encoding="utf-8")
         os.utime(path, ns=(stamp, stamp))
@@ -201,8 +264,9 @@ def test_a_change_between_two_calls_is_reported_exactly_when_the_sequence_change
     assert second["total"] == len(after)
     if after == before:
         assert second["snapshot_changed_since_cursor"] is False and "previous_total" not in second
-    else:
-        assert second["snapshot_changed_since_cursor"] is True and second["previous_total"] == len(before)
+        return "reported unchanged"
+    assert second["snapshot_changed_since_cursor"] is True and second["previous_total"] == len(before)
+    return "reported changed"
 
 
 @SAME

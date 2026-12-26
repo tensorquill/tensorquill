@@ -5839,7 +5839,13 @@
     "tests/test_status_types_cases.py::test_the_python_reader_keeps_and_names_what_the_case_says[written_at_ms=null]",
     "tests/test_status_types_cases.py::test_the_python_reader_keeps_and_names_what_the_case_says[written_at_ms=number]",
     "tests/test_status_types_cases.py::test_the_python_reader_keeps_and_names_what_the_case_says[written_at_ms=object]",
-    "tests/test_status_types_cases.py::test_the_python_reader_keeps_and_names_what_the_case_says[written_at_ms=text]"
+    "tests/test_status_types_cases.py::test_the_python_reader_keeps_and_names_what_the_case_says[written_at_ms=text]",
+    "tests/test_guidance_cli.py::test_a_finding_that_names_no_attempt_goes_with_every_attempt_of_its_update_both_ways",
+    "tests/test_guidance_cli.py::test_identical_batches_are_not_compared_at_a_step_the_rank_wrote_more_than_once_or_may_have[False]",
+    "tests/test_guidance_cli.py::test_identical_batches_are_not_compared_at_a_step_the_rank_wrote_more_than_once_or_may_have[True]",
+    "tests/test_guidance_cli.py::test_the_cue_stands_under_each_group_only_on_some_ranks_and_under_each_incident_of_the_run_as_a_whole",
+    "tests/test_mcp_bounded_replies.py::test_the_sentences_the_sdk_itself_composes_of_such_modules_come_back_whole",
+    "tests/test_mcp_expert_load.py::test_compact_evidence_alone_that_kept_the_router_s_samples_around_an_incident_names_the_call_it_answers"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

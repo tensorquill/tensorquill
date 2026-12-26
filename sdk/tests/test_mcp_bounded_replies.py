@@ -583,6 +583,31 @@ def test_a_sentence_that_names_a_module_a_router_or_a_scalar_before_a_colon_come
         assert answer["incidents"][0]["where"]["layers"] == list(NAMED[:3])
 
 
+def test_the_sentences_the_sdk_itself_composes_of_such_modules_come_back_whole(tmp_path):
+    """The test above with the summary the SDK composes, not one put in its place: the detectors judge records in
+    which BERT's and CLIP's token embeddings spike and a token mixer goes dead, and the summary `list_incidents` gives
+    is the one `incident_summary` composes of the file, which names BERT's embedding and the token mixer before a
+    colon."""
+    import _guidance_model_cases as model
+    from tensorquill import build_evidence
+    from tensorquill.evidence_summary import incident_summary
+
+    spiking = {model.FIRST: NAMED[0], model.LATER: NAMED[1]}
+    rows = model.activation_spike_records(batch=False)
+    dead = model.dead_activation_records()
+    for one in rows:
+        one["layers"] = {spiking[name]: value for name, value in one["layers"].items()}
+    for one in dead:
+        one["layers"] = {NAMED[2] if name == model.FIRST else name: value for name, value in one["layers"].items()}
+    for name, records in (("spike", rows), ("dead", dead)):
+        path = tmp_path / f"{name}.evidence.json"
+        path.write_text(json.dumps(build_evidence(records)), encoding="utf-8")
+        composed = incident_summary(json.loads(path.read_text(encoding="utf-8")))
+        _, answer = ask(mcp_server.Source(path), "list_incidents", {})
+        assert answer["summary"] == composed
+        assert f" in {NAMED[0] if name == 'spike' else NAMED[2]}: " in composed
+
+
 def test_a_credential_in_a_sentence_is_withheld_also_where_the_run_names_such_modules(tmp_path, monkeypatch):
     source = mcp_server.Source(named_evidence(tmp_path))
     _, answer = ask(source, "list_incidents", {})
