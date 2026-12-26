@@ -102,8 +102,8 @@ def test_a_rank_of_several_files_that_closes_after_its_records_were_read_is_stil
               None if rank == closing else closed(whole[rank]))
     real = compare._read_local
 
-    def read(path):
-        found = real(path)
+    def read(path, **how):
+        found = real(path, **how)
         if path == paths[closing]:
             write(path, whole[closing], closed(whole[closing]))
         return found
