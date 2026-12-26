@@ -4534,7 +4534,8 @@
     "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[current]",
     "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[thresholds_changed]",
     "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[unreadable_order]",
-    "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_the_command_says_each_file_once_and_counts_those_the_status_does_not_name"
+    "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_the_command_says_each_file_once_and_counts_those_the_status_does_not_name",
+    "tests/test_page_first_run_commands.py::test_the_page_names_two_commands_and_the_first_is_run_from_the_sdk_folder"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

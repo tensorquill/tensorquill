@@ -48,11 +48,12 @@ needs at least `HEALTHY_MIN_STEPS` (200) steps, the last weight check `stalled_w
 default is as many as the longer seeded case. `--case all` runs it and then the two seeded cases.
 It is the other half of a pair for `python -m tensorquill compare`: each case is a run of the project
 `seeded-failures`, named after its case, with what was planted in its `config`. Every case writes
-`<case>.jsonl` and its evidence (`<case>.evidence.json`) into the `--out` folder itself, so one
-listing shows them all:
+its records under the name a rank's records take, `seeded-<case>.rank0.jsonl` (its run ID is
+`seeded-<case>`), and its evidence (`seeded-<case>.rank0.evidence.json`) into the `--out` folder
+itself, so one listing shows them all and `python -m tensorquill serve --records` reads them:
 
     python -m tensorquill runs runs/seeded
-    python -m tensorquill compare runs/seeded/healthy.jsonl runs/seeded/grad_spike.jsonl
+    python -m tensorquill compare runs/seeded/seeded-healthy.rank0.jsonl runs/seeded/seeded-grad_spike.rank0.jsonl
 
 With bfloat16 weights the toy's RMSNorm weights never move at this learning rate (see below): a stall of a weight held
 as a 16-bit float is shown under `kind_checks.stalled_weights.below_precision` and is not an incident, so the healthy
@@ -62,7 +63,7 @@ run is clean in bfloat16 too, and `compare` shows that apart for the pair.
 in float32 (the real one is loaded in float32, so neither arm starts from BF16-rounded weights), and
 each arm trains a copy of it cast to its dtype, on the same batches, with full capture and nothing
 planted. The script keeps its own loss and its own float64 total gradient norm for every step, and
-writes `paired-float32.jsonl`, `paired-bfloat16.jsonl`, their evidence, and `paired_dtype.json`: the
+writes `paired-float32.rank0.jsonl`, `paired-bfloat16.rank0.jsonl`, their evidence, and `paired_dtype.json`: the
 checksum of the initial float32 weights and of the batches, what TensorQuill recorded for each arm
 (steps, incidents by kind and step, kind checks, stalled weights, gradient norms, loss) and where the
 two differ (the first step the losses part by 1% and 5%, the gradient-norm ratio, the incidents and
@@ -105,7 +106,7 @@ from tensorquill.capture import WEIGHT_EVERY
 from tensorquill.evidence import default_evidence_path, write_evidence
 from tensorquill.evidence import ENTROPY_MIN_HISTORY, ENTROPY_SUSTAIN
 from tensorquill.evidence import SPIKE_FACTOR, SPIKE_MIN_HISTORY, SPIKE_SUSTAIN, SPIKE_WINDOW, STALL_STEPS, UPDATE_WINDOW
-from tensorquill.sink import read_end_marker
+from tensorquill.sink import read_end_marker, records_file_name
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dense_outlier_check import FLUSH_EVERY, MODEL, build_models, load_batches, train_step  # noqa: E402
@@ -384,7 +385,7 @@ def run_routing_collapse(args, device, out: Path) -> Verdict:
     model = RoutedToy().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
     tokens = torch.randint(0, 128, (steps, 8, 32), generator=torch.Generator().manual_seed(0)).to(device)
-    jsonl = out / f"{ROUTING}.jsonl"
+    jsonl = out / records_file_name(f"seeded-{ROUTING}", 0)
     out.mkdir(parents=True, exist_ok=True)
     planted = {"case": ROUTING, "router": "gate", "seed_step": args.seed_step, "factor": factor, "steps": steps}
     print(f"Seeding the toy router's gate: weights x{factor:g} at step {args.seed_step}, {steps} steps", flush=True)
@@ -589,7 +590,7 @@ def run_paired_arm(base: torch.nn.Module, dtype_name: str, args, device, batches
     dtype = DTYPES[dtype_name]
     model = copy.deepcopy(base).to(dtype).train()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, fused=device.type == "cuda")
-    jsonl = out / f"paired-{dtype_name}.jsonl"
+    jsonl = out / records_file_name(f"paired-{dtype_name}", 0)
     losses, norms = [], []
     print(f"Paired arm {dtype_name}: {steps} steps, nothing planted", flush=True)
     with tensorquill.init(
@@ -736,7 +737,7 @@ def make_batches(args, device, total: int) -> torch.Tensor:
 
 def run_case(case: str, args, device, batches: torch.Tensor, out: Path) -> Verdict:
     """Train with full capture, plant the failure, and judge what `build_evidence` reports.
-    Writes `<case>.jsonl` and its evidence file into the folder `out`, beside the other cases."""
+    Writes `seeded-<case>.rank0.jsonl` and its evidence file into the folder `out`, beside the other cases."""
     steps = args.steps or steps_for(case, args)
     models, optimizers = build_models(args, device)  # two identical models and their optimizers; one is enough
     model = models[0]
@@ -756,7 +757,7 @@ def run_case(case: str, args, device, batches: torch.Tensor, out: Path) -> Verdi
     if case == UPDATE and factor is None:
         factor = UPDATE_FACTOR
     scale = GradientScale(seeded, factor) if case in ("grad_spike", UPDATE) else None
-    jsonl = out / f"{case}.jsonl"
+    jsonl = out / records_file_name(f"seeded-{case}", 0)
     out.mkdir(parents=True, exist_ok=True)
     planted: dict[str, Any] = {"case": case, "parameter": name, "dtype": str(dtype), "lr": args.lr, "steps": steps}
     if case in ("grad_spike", UPDATE):

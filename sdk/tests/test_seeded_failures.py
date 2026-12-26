@@ -246,7 +246,7 @@ def run_main(out, *argv):
 
 
 def evidence_of(out, case):
-    records = tensorquill.load_records(Path(out) / f"{case}.jsonl")  # every case in --out itself (CLI-19)
+    records = tensorquill.load_records(Path(out) / f"seeded-{case}.rank0.jsonl")  # every case in --out itself (CLI-19)
     # The stall case is judged as the script judges it: every stall an incident, a 16-bit weight's too.
     return records, tensorquill.build_evidence(records, **({"below_precision": "incident"} if case == "stalled_weights" else {}))
 
@@ -448,7 +448,7 @@ def update_case(tmp_path_factory):
     pytest.importorskip("transformers")
     out = tmp_path_factory.mktemp("update") / "out"
     code, text = run_main(out, "--case", "update_spike")
-    records = tensorquill.load_records(out / "update_spike.jsonl")
+    records = tensorquill.load_records(out / "seeded-update_spike.rank0.jsonl")
     return {"code": code, "text": text, "records": records}
 
 

@@ -60,7 +60,7 @@ def test_the_toy_pair_runs_on_cpu_and_says_what_each_recorded_and_where_they_dif
     assert len(result["checks"]) == 7
     assert result["initial_float32_weights_sha256_16"] and result["batches_sha256_16"]
     for name in ("float32", "bfloat16"):
-        assert (out / f"paired-{name}.jsonl").exists() and result["recorded"][name]["steps"] == 200
+        assert (out / f"paired-{name}.rank0.jsonl").exists() and result["recorded"][name]["steps"] == 200
     diff = result["differences"]
     # The toy's BF16 RMSNorm weights never move at lr 1e-5 (the script's docstring): a difference, reported. Held as
     # 16-bit floats, they are shown apart and are not incidents, so no incident kind is in one arm alone.

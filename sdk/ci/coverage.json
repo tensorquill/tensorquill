@@ -18281,7 +18281,8 @@
       "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[current]",
       "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[thresholds_changed]",
       "tests/test_store_every_reader_one_reading.py::test_the_rows_of_runs_and_of_list_runs_say_what_the_report_says[unreadable_order]",
-      "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_the_command_says_each_file_once_and_counts_those_the_status_does_not_name"
+      "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_the_command_says_each_file_once_and_counts_those_the_status_does_not_name",
+      "tests/test_page_first_run_commands.py::test_the_page_names_two_commands_and_the_first_is_run_from_the_sdk_folder"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -19207,7 +19208,8 @@
       "tests/test_known_update_six_surfaces.py::test_the_store_takes_the_attempt_that_loaded_the_save_as_the_later_one_when_its_rows_arrive_first",
       "tests/test_known_update_six_surfaces.py::test_the_withheld_rank_and_its_reason_on_each_surface",
       "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_refused_run_id_and_names_that_hold_markup_or_a_newline_are_listed_and_said_as_text",
-      "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_second_session_s_own_file_is_listed_with_why_and_said_once"
+      "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_second_session_s_own_file_is_listed_with_why_and_said_once",
+      "tests/test_page_first_run_commands.py::test_the_page_s_two_commands_give_a_served_store_that_lists_both_runs_judged"
     ]
   },
   "exceptions": [
@@ -21443,7 +21445,8 @@
         "tests/test_known_update_six_surfaces.py::test_the_store_takes_the_attempt_that_loaded_the_save_as_the_later_one_when_its_rows_arrive_first",
         "tests/test_known_update_six_surfaces.py::test_the_withheld_rank_and_its_reason_on_each_surface",
         "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_refused_run_id_and_names_that_hold_markup_or_a_newline_are_listed_and_said_as_text",
-        "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_second_session_s_own_file_is_listed_with_why_and_said_once"
+        "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_second_session_s_own_file_is_listed_with_why_and_said_once",
+        "tests/test_page_first_run_commands.py::test_the_page_s_two_commands_give_a_served_store_that_lists_both_runs_judged"
       ]
     },
     {
@@ -23556,7 +23559,8 @@
         "tests/test_known_update_six_surfaces.py::test_the_store_takes_the_attempt_that_loaded_the_save_as_the_later_one_when_its_rows_arrive_first",
         "tests/test_known_update_six_surfaces.py::test_the_withheld_rank_and_its_reason_on_each_surface",
         "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_refused_run_id_and_names_that_hold_markup_or_a_newline_are_listed_and_said_as_text",
-        "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_second_session_s_own_file_is_listed_with_why_and_said_once"
+        "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_second_session_s_own_file_is_listed_with_why_and_said_once",
+        "tests/test_page_first_run_commands.py::test_the_page_s_two_commands_give_a_served_store_that_lists_both_runs_judged"
       ]
     },
     {
@@ -25105,7 +25109,8 @@
         "tests/test_known_update_six_surfaces.py::test_the_store_takes_the_attempt_that_loaded_the_save_as_the_later_one_when_its_rows_arrive_first",
         "tests/test_known_update_six_surfaces.py::test_the_withheld_rank_and_its_reason_on_each_surface",
         "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_refused_run_id_and_names_that_hold_markup_or_a_newline_are_listed_and_said_as_text",
-        "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_second_session_s_own_file_is_listed_with_why_and_said_once"
+        "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_second_session_s_own_file_is_listed_with_why_and_said_once",
+        "tests/test_page_first_run_commands.py::test_the_page_s_two_commands_give_a_served_store_that_lists_both_runs_judged"
       ]
     },
     {

@@ -185,7 +185,7 @@ def test_xc1_a_healthy_toy_run_whose_sink_fails_is_a_fail_not_a_pass(tmp_path, m
     code, printed = run_main(["--toy", "--case", "healthy", "--out", str(tmp_path / "out")])
     assert code == 1, printed
     assert "FAIL: " in printed and "injected sink write failure" in printed and "PASS: " not in printed
-    assert (tmp_path / "out" / "healthy.jsonl").read_text() == ""
+    assert (tmp_path / "out" / "seeded-healthy.rank0.jsonl").read_text() == ""
 
 
 def test_xc1_a_healthy_toy_run_whose_sink_fails_part_way_is_a_fail_that_says_where_it_stopped(tmp_path, monkeypatch):
@@ -202,7 +202,7 @@ def test_xc1_a_healthy_toy_run_whose_sink_fails_part_way_is_a_fail_that_says_whe
 
     monkeypatch.setattr(tensorquill.JsonlSink, "write", write)
     code, printed = run_main(["--toy", "--case", "healthy", "--out", str(tmp_path / "out")])
-    written = tensorquill.load_records(tmp_path / "out" / "healthy.jsonl")
+    written = tensorquill.load_records(tmp_path / "out" / "seeded-healthy.rank0.jsonl")
     assert 0 < len(written) < 350, len(written)
     assert code == 1, printed
     assert f"expected steps are missing, from step {len(written)}" in printed, printed
