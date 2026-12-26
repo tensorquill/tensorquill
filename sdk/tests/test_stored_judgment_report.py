@@ -1218,14 +1218,16 @@ def readings(folder, out):
 def test_a_stored_incident_whose_kind_is_not_a_string_is_read_as_one_with_no_kind_by_every_reader(tmp_path, kind):
     """No judge writes such a kind: only a damaged or hand-altered report holds one. Until Dec 26, 2026 the all-ranks
     view raised `TypeError: unhashable type`, so `--rank all` and `tensorquill report` ended in a traceback and the MCP
-    tools answered "failed inside the server"."""
+    tools answered "failed inside the server". Both are listed as not checked (`incidents_not_read`), alike but for the
+    words that say which shape was found."""
     roots = {name: tmp_path / name for name in ("damaged", "without")}
     for root in roots.values():
         (root / "out").mkdir(parents=True)
     damaged = readings(stored_with(roots["damaged"], lambda incident: incident.update(kind=kind)), roots["damaged"] / "out")
     without = readings(stored_with(roots["without"], lambda incident: incident.pop("kind")), roots["without"] / "out")
     assert "Traceback" not in damaged and "inside the server" not in damaged, damaged[:2000]
-    assert damaged == without
+    assert "incidents_not_read" in without and "could not be read (no kind)" in without
+    assert damaged.replace("(a kind that is not a text)", "(no kind)") == without
 
 
 NAMED = {

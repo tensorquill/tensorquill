@@ -170,6 +170,39 @@ def _later_kind(incident: Any) -> bool:
     return isinstance(kind, str) and kind not in _ev_kinds.INCIDENT_CLASSES
 
 
+_INCIDENTS_NOT_READ_CHECK = "incidents_not_read"
+_NOT_READ_SHAPES = {"no kind": "with no kind", "a kind that is not a text": "with a kind that is not a text",
+                    "an empty kind": "with an empty kind", "not an object": "not an object"}
+
+
+def _not_read_shape(incident: Any) -> str | None:
+    """How an incident of a stored report cannot be read, in the words of `_NOT_READ_SHAPES`, or None when it can: it
+    is not an object, or its `kind` is missing, null, not a text or the empty text. No judge writes such an incident;
+    only a damaged or hand-altered report holds one."""
+    if not isinstance(incident, dict):
+        return "not an object"
+    kind = incident.get("kind")
+    if kind is None:
+        return "no kind"
+    if not isinstance(kind, str):
+        return "a kind that is not a text"
+    return None if kind else "an empty kind"
+
+
+def _incidents_not_read(shapes: list[str], rank: int | None, attempt: int | None) -> dict[str, Any]:
+    """The `not_checked` entry for the incidents of one rank's stored report that could not be read: how many and of
+    which shape (`_not_read_shape`), never a value of theirs, which is foreign data of unknown shape."""
+    where = f"rank {rank}'s stored report (attempt {attempt})"
+    if len(shapes) == 1:
+        reason = (f"an incident of {where} could not be read ({shapes[0]}), so it is not listed and what it reports is"
+                  " not checked")
+    else:
+        said = ", ".join(f"{shapes.count(shape)} {words}" for shape, words in _NOT_READ_SHAPES.items() if shape in shapes)
+        reason = (f"{len(shapes)} incidents of {where} could not be read ({said}), so they are not listed and what they"
+                  " report is not checked")
+    return {"check": _INCIDENTS_NOT_READ_CHECK, "rank": rank, "attempt": attempt, "reason": reason}
+
+
 def read_server_report(
     folder: str | Path,
     *,
@@ -191,8 +224,10 @@ def read_server_report(
     `folder` is `runs/<run_id>/rank=<rank>`. The report has no clock in it; what makes it
     current is that it covers exactly what is stored: its `attempt` and `last_step` are
     those of the newest stored part, which are in the part's path, so no part is opened.
-    An empty `incidents` list means "no incidents" only in a report that is current. An incident whose `kind` is a list
-    or an object, which no judge writes (a damaged or hand-altered report), is read as an incident with no `kind`.
+    An empty `incidents` list means "no incidents" only in a report that is current. An incident that cannot be read
+    (`_not_read_shape`: not an object, or its `kind` missing, null, not a text or empty), which no judge writes (a
+    damaged or hand-altered report), is taken out of the report's `incidents`, and the report's `not_checked` gets one
+    `incidents_not_read` entry that counts such incidents, so every reader lists them as not checked and none counts one.
 
     Returns `{"state", "reason", "stored", "report", "stored_order", "revision", "found_by"}`: `found_by` is
     `[kind, step, attempt]` of each incident of the report that has a whole step and attempt, read before the
@@ -261,12 +296,16 @@ def read_server_report(
         or not isinstance(report.get("checked") or [], list) or not isinstance(report.get("thresholds") or {}, dict)
     ):
         return result("unusable", "incidents.json is not a report this version can read")
+    not_read = [shape for i in report["incidents"] if (shape := _not_read_shape(i)) is not None]
     report["incidents"] = [
         _ev_common._checked_batch_incident({k: v for k, v in i.items() if k not in ("proven", "guidance")
-                                            and (k != "sentence" or _later_kind(i))
-                                            and not (k == "kind" and isinstance(v, (list, dict)))}, report.get("rank"))
-        if isinstance(i, dict) else i for i in report["incidents"]
+                                            and (k != "sentence" or _later_kind(i))}, report.get("rank"))
+        for i in report["incidents"] if _not_read_shape(i) is None
     ]
+    if not_read:
+        listed = report.get("not_checked")
+        report["not_checked"] = [*(listed if isinstance(listed, list) else ()), _incidents_not_read(
+            not_read, _ev_records.rank_number(folder.resolve().name), _ev_records._whole_attempt(report["attempt"]))]
     found = [[i["kind"], i["step"], i["attempt"]] for i in report["incidents"] if isinstance(i, dict)
              and isinstance(i.get("kind"), str) and type(i.get("step")) is int and type(i.get("attempt")) is int]
     report["incidents"] = [i if _later_kind(i) else _ev_common._without_added_attempt(i) for i in report["incidents"]]

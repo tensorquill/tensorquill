@@ -131,6 +131,7 @@ from . import evidence_common as _ev_common
 from . import evidence_guidance as _guide
 from . import evidence_guidance_text as _guide_text
 from . import evidence_provenance as _ev_provenance
+from . import evidence_status as _ev_status
 from . import jsontext as _jsontext
 from . import manifest as _manifest
 
@@ -232,11 +233,18 @@ def _check_buckets(evidence: Mapping[str, Any]) -> dict[str, list[dict[str, Any]
     optional measurements not configured. Nothing is put in a bucket the evidence does not name. A check that could
     not be made is one entry: a `not_checked` entry, once for each check it names, and a kind that is unavailable
     only where no `not_checked` entry names its check (the writer marks a kind unavailable because one does). A reason
-    of the run state is no check: the stop of a capture and the run state are said in the progress block."""
+    of the run state is no check: the stop of a capture and the run state are said in the progress block. The
+    `incidents_not_read` entry of each rank of the all-ranks view (`read_server_report`), under `ranks` or
+    `not_checked_by_rank`, is listed after them, once a rank, as a rank's own entries are not otherwise."""
     named = {entry.get("check"): {"check": entry.get("check"), "source": "not_checked", "reason": entry.get("reason"),
                                   "detail": entry.get("detail")}
              for entry in reversed(evidence.get("not_checked") or ()) if isinstance(entry, Mapping)}
     degraded: list[dict[str, Any]] = list(reversed(named.values()))
+    rows = [entry for key in ("ranks", "not_checked_by_rank") if isinstance(evidence.get(key), list)
+            for entry in evidence[key] if isinstance(entry, Mapping) and isinstance(entry.get("not_checked"), list)]
+    degraded += [{"check": item["check"], "source": "not_checked", "reason": item.get("reason"), "detail": None}
+                 for entry in rows for item in entry["not_checked"]
+                 if isinstance(item, Mapping) and item.get("check") == _ev_status._INCIDENTS_NOT_READ_CHECK]
     pending: list[dict[str, Any]] = []
     optional: list[dict[str, Any]] = []
     checks = evidence.get("kind_checks")
