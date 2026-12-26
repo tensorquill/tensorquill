@@ -306,7 +306,10 @@ def _group_incidents(
     listed with that rank alone. A group holds one incident, the first rank's, and says whether
     the other ranks' incidents differ from it in their numbers (`_numbers_differ`: not counting
     `scalars`, the rank and the attempts: the incident's logged context and its addresses are the
-    first rank's).
+    first rank's). An incident whose named fields are not of the shape a judge writes (only a damaged or hand-altered
+    report holds one) is the same as another only when the two are equal but for what each rank names of itself
+    (`_without_scalars`: `scalars`, `rank`, `attempt`, and the batch of a batch kind), so the same such incident on
+    two ranks is one group.
     """
     groups: dict[str, dict[str, Any]] = {}
     for number in judged:
@@ -316,7 +319,11 @@ def _group_incidents(
             if not isinstance(incident, dict) or "kind" not in incident:
                 continue
             incident = _ev_common._checked_batch_incident(incident, number)
-            identity = _incident_identity(incident)
+            try:
+                identity = _incident_identity(incident)
+            except (TypeError, AttributeError):
+                identity = json.dumps([incident["kind"], incident.get("step"),
+                                       _without_scalars(incident)], sort_keys=True, default=str)
             if identity in counted:
                 continue
             counted.add(identity)

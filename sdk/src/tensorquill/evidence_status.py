@@ -191,7 +191,8 @@ def read_server_report(
     `folder` is `runs/<run_id>/rank=<rank>`. The report has no clock in it; what makes it
     current is that it covers exactly what is stored: its `attempt` and `last_step` are
     those of the newest stored part, which are in the part's path, so no part is opened.
-    An empty `incidents` list means "no incidents" only in a report that is current.
+    An empty `incidents` list means "no incidents" only in a report that is current. An incident whose `kind` is a list
+    or an object, which no judge writes (a damaged or hand-altered report), is read as an incident with no `kind`.
 
     Returns `{"state", "reason", "stored", "report", "stored_order", "revision", "found_by"}`: `found_by` is
     `[kind, step, attempt]` of each incident of the report that has a whole step and attempt, read before the
@@ -262,7 +263,8 @@ def read_server_report(
         return result("unusable", "incidents.json is not a report this version can read")
     report["incidents"] = [
         _ev_common._checked_batch_incident({k: v for k, v in i.items() if k not in ("proven", "guidance")
-                                            and (k != "sentence" or _later_kind(i))}, report.get("rank"))
+                                            and (k != "sentence" or _later_kind(i))
+                                            and not (k == "kind" and isinstance(v, (list, dict)))}, report.get("rank"))
         if isinstance(i, dict) else i for i in report["incidents"]
     ]
     found = [[i["kind"], i["step"], i["attempt"]] for i in report["incidents"] if isinstance(i, dict)

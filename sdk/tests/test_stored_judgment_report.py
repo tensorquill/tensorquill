@@ -14,6 +14,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -1177,3 +1178,105 @@ def test_the_report_of_a_store_whose_ranks_are_behind_by_different_widths_counts
     evidence = json.loads(watch(folder, tmp_path / "all.json", interval=0.0, polls=1, rank="all").read_text())
     fresh = rep._summary(evidence, generated_at_utc=NOW)["progress"]["freshness"]
     assert (fresh["judged_to_step"], fresh["records_to_step"], fresh["unjudged_steps"]) == (12440, 12490, 40)
+
+
+# ---- a stored incident whose kind, or what it names, is not of the shape a judge writes --------------------------------
+
+
+def stored_with(root, change):
+    """A store whose rank 0 holds a report with one non_finite incident at step 12400, changed by `change`."""
+    folder = run_folder(root, "r", [finished(0, A2, 12480)])
+    report = stored_report(rows("r", 0, A2, 12000, 12480, nan_at=12400), attempt=A2, last_step=12480)
+    assert report["incidents"][0]["kind"] == "non_finite"
+    change(report["incidents"][0])
+    rank_folder(folder, 0, [(A2, 12000, 12480)], report, order=(A2,))
+    return folder
+
+
+def readings(folder, out):
+    """What every reader of a store's run folder that reads its stored reports gives, with the root and the clock out."""
+    from tensorquill import mcp_server
+    from tensorquill.evidence import all_ranks_evidence
+
+    root = str(folder.parents[2])
+    found = {"all_ranks_evidence": {k: v for k, v in all_ranks_evidence(folder).items() if k != "written_at_ms"}}
+    for tool, arguments in (("list_incidents", {}), ("get_all_ranks_status", {}), ("get_incident", {"id": "non_finite@12400"})):
+        reply = mcp_server.call_tool(mcp_server.Source(folder), 1, {"name": tool, "arguments": arguments})["result"]
+        found[tool] = (reply["isError"], reply["content"][0]["text"])
+    done = subprocess.run([sys.executable, "-m", "tensorquill", str(folder), "--rank", "all", "-o", str(out / "all.json")],
+                          capture_output=True, text=True, timeout=120, cwd=out)
+    found["command --rank all"] = (done.returncode, done.stderr)
+    found["saved"] = {k: v for k, v in json.loads((out / "all.json").read_text()).items() if k != "written_at_ms"}
+    done = command([folder, "-o", out / "rep"], out)
+    found["report"] = (done.returncode, done.stderr)
+    found["report incidents"] = json.loads((out / "rep.report.json").read_text())["incidents"]
+    text = json.dumps(found, sort_keys=True, default=str).replace(root, "<root>")
+    return re.sub(r'"(age_seconds|written_at_utc|seconds_since[a-z_]*)": [0-9.]+', r'"\1": 0', text)
+
+
+@pytest.mark.parametrize("kind", [["non_finite"], {"a": 1}], ids=["a list", "an object"])
+def test_a_stored_incident_whose_kind_is_not_a_string_is_read_as_one_with_no_kind_by_every_reader(tmp_path, kind):
+    """No judge writes such a kind: only a damaged or hand-altered report holds one. Until Dec 26, 2026 the all-ranks
+    view raised `TypeError: unhashable type`, so `--rank all` and `tensorquill report` ended in a traceback and the MCP
+    tools answered "failed inside the server"."""
+    roots = {name: tmp_path / name for name in ("damaged", "without")}
+    for root in roots.values():
+        (root / "out").mkdir(parents=True)
+    damaged = readings(stored_with(roots["damaged"], lambda incident: incident.update(kind=kind)), roots["damaged"] / "out")
+    without = readings(stored_with(roots["without"], lambda incident: incident.pop("kind")), roots["without"] / "out")
+    assert "Traceback" not in damaged and "inside the server" not in damaged, damaged[:2000]
+    assert damaged == without
+
+
+NAMED = {
+    "moe_imbalance, overloaded holding a text and a number": ("moe_imbalance", "overloaded", ["x", 1]),
+    "starved_experts, experts as an object": ("starved_experts", "experts", {"a": 1}),
+    "grad_spike, parameters as an object": ("grad_spike", "parameters", {"a": 1}),
+    "update_spike, parameters as a list of texts": ("update_spike", "parameters", ["x", "y"]),
+    "activation_spike, modules as a list of texts": ("activation_spike", "modules", ["x"]),
+    "routing_entropy_collapse, routers as an object": ("routing_entropy_collapse", "routers", {"a": 1}),
+    "replica_drift, parameters as a list of objects": ("replica_drift", "parameters", [{"a": 1}, {"b": 2}]),
+    "frozen_weights_changed, parameters holding a text and a number": ("frozen_weights_changed", "parameters", ["x", 1]),
+}
+
+
+@pytest.mark.parametrize("case", NAMED)
+def test_a_stored_incident_naming_what_no_judge_writes_is_grouped_by_the_whole_incident(tmp_path, case):
+    """The all-ranks view groups the current ranks' incidents by what each kind names; one whose named field is not of
+    the shape a judge writes is the same as another only when the two are equal, as an incident of a kind not known
+    here is. Until Dec 26, 2026 the grouping raised (`TypeError` or `AttributeError`) for every reader of the view."""
+    from tensorquill.evidence import all_ranks_evidence
+
+    kind, field, value = NAMED[case]
+    folder = stored_with(tmp_path, lambda incident: incident.update({"kind": kind, field: value}))
+    (group,) = all_ranks_evidence(folder)["incident_groups"]
+    assert (group["kind"], group["step"], group["ranks"], group["incident"][field]) == (kind, 12400, [0], value)
+
+
+def test_two_ranks_holding_one_incident_naming_what_no_judge_writes_are_one_group(tmp_path):
+    """Each rank's copy names its own rank and attempt in its batch; the fallback must not count one incident once per rank."""
+    from tensorquill.evidence import all_ranks_evidence
+
+    folder = run_folder(tmp_path, "r", [finished(0, A2, 12480), finished(1, A2, 12480)], world_size=2)
+    for rank in (0, 1):
+        report = stored_report(rows("r", rank, A2, 12000, 12480, nan_at=12400), attempt=A2, last_step=12480)
+        report["incidents"][0]["layers"] = 5
+        rank_folder(folder, rank, [(A2, 12000, 12480)], report, order=(A2,))
+    evidence = all_ranks_evidence(folder)
+    assert [(g["kind"], g["step"], g["ranks"]) for g in evidence["incident_groups"]] == [("non_finite", 12400, [0, 1])]
+    assert "1 incident listed" in json.dumps(evidence["run_state"])
+
+
+def test_two_ranks_holding_different_incidents_naming_what_no_judge_writes_are_two_groups(tmp_path):
+    """The fallback leaves out only what each rank names of itself: copies that differ in what they name stay apart."""
+    from tensorquill.evidence import all_ranks_evidence
+
+    folder = run_folder(tmp_path, "r", [finished(0, A2, 12480), finished(1, A2, 12480)], world_size=2)
+    for rank in (0, 1):
+        report = stored_report(rows("r", rank, A2, 12000, 12480, nan_at=12400), attempt=A2, last_step=12480)
+        report["incidents"][0]["layers"] = 5 + rank
+        rank_folder(folder, rank, [(A2, 12000, 12480)], report, order=(A2,))
+    evidence = all_ranks_evidence(folder)
+    assert [(g["kind"], g["step"], g["ranks"]) for g in evidence["incident_groups"]] == [
+        ("non_finite", 12400, [0]), ("non_finite", 12400, [1])]
+    assert "2 incidents listed" in json.dumps(evidence["run_state"])

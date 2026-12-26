@@ -18677,7 +18677,19 @@
       "tests/test_part_column_of_another_type.py::test_the_command_line_refuses_a_part_that_is_not_readable_parquet_in_one_line[a text file under a part's name-a store's run folder]",
       "tests/test_part_column_of_another_type.py::test_the_command_line_refuses_a_part_that_is_not_readable_parquet_in_one_line[a text file under a part's name-the part itself]",
       "tests/test_part_column_of_another_type.py::test_the_mcp_tools_that_read_parts_answer_such_a_part_with_the_refusal[get_series-arguments0]",
-      "tests/test_part_column_of_another_type.py::test_the_mcp_tools_that_read_parts_answer_such_a_part_with_the_refusal[get_step_context-arguments1]"
+      "tests/test_part_column_of_another_type.py::test_the_mcp_tools_that_read_parts_answer_such_a_part_with_the_refusal[get_step_context-arguments1]",
+      "tests/test_stored_judgment_report.py::test_a_stored_incident_naming_what_no_judge_writes_is_grouped_by_the_whole_incident[activation_spike, modules as a list of texts]",
+      "tests/test_stored_judgment_report.py::test_a_stored_incident_naming_what_no_judge_writes_is_grouped_by_the_whole_incident[frozen_weights_changed, parameters holding a text and a number]",
+      "tests/test_stored_judgment_report.py::test_a_stored_incident_naming_what_no_judge_writes_is_grouped_by_the_whole_incident[grad_spike, parameters as an object]",
+      "tests/test_stored_judgment_report.py::test_a_stored_incident_naming_what_no_judge_writes_is_grouped_by_the_whole_incident[moe_imbalance, overloaded holding a text and a number]",
+      "tests/test_stored_judgment_report.py::test_a_stored_incident_naming_what_no_judge_writes_is_grouped_by_the_whole_incident[replica_drift, parameters as a list of objects]",
+      "tests/test_stored_judgment_report.py::test_a_stored_incident_naming_what_no_judge_writes_is_grouped_by_the_whole_incident[routing_entropy_collapse, routers as an object]",
+      "tests/test_stored_judgment_report.py::test_a_stored_incident_naming_what_no_judge_writes_is_grouped_by_the_whole_incident[starved_experts, experts as an object]",
+      "tests/test_stored_judgment_report.py::test_a_stored_incident_naming_what_no_judge_writes_is_grouped_by_the_whole_incident[update_spike, parameters as a list of texts]",
+      "tests/test_stored_judgment_report.py::test_a_stored_incident_whose_kind_is_not_a_string_is_read_as_one_with_no_kind_by_every_reader[a list]",
+      "tests/test_stored_judgment_report.py::test_a_stored_incident_whose_kind_is_not_a_string_is_read_as_one_with_no_kind_by_every_reader[an object]",
+      "tests/test_stored_judgment_report.py::test_two_ranks_holding_different_incidents_naming_what_no_judge_writes_are_two_groups",
+      "tests/test_stored_judgment_report.py::test_two_ranks_holding_one_incident_naming_what_no_judge_writes_are_one_group"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
