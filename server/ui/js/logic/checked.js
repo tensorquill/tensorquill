@@ -1,8 +1,11 @@
-import { formatStep, plural, rankList, utcText } from "./words.js";
+import { capital, formatStep, plural, rankList, utcText } from "./words.js";
 import { visibleText } from "./guidance.js";
 import { lastKnown } from "./freshness.js";
 import { CLASSES, classOf, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
-import { currentPlan, currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, READS_PENDING, unreportedRanks, withEarlier } from "./reports.js";
+import {
+  currentPlan, currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, OTHER_THRESHOLDS, otherThresholds, READS_PENDING, reportMatches, unreportedRanks,
+  upToDate, withEarlier,
+} from "./reports.js";
 
 export function checkedShapes(fired) {
   return { fired: CLASSES.find((cls) => fired.some((entry) => entry.cls === cls)) || "unknown", clear: "clear", off: "not_checked" };
@@ -18,6 +21,10 @@ export function clearStanding(options) {
   const unreported = unreportedRanks(ranks);
   const judged = judgedThrough(ranks, last, first);
   const failed = reading && Array.isArray(reading.failed) ? reading.failed : [];
+  const count = typeof options.count === "number" ? options.count : 0;
+  if (otherThresholds(ranks)) {
+    return { whole: false, fill: "fill-none", mark: "unknown", legend: count + " not judged whole: " + OTHER_THRESHOLDS, heading: "Not judged whole: " + OTHER_THRESHOLDS };
+  }
   let qualifier = "";
   if (!reported) qualifier = ", but no rank has a current report";
   else if (unreported.length) {
@@ -30,7 +37,6 @@ export function clearStanding(options) {
   } else if (judged === null) qualifier = " over no known step";
   else if (judged < last) qualifier = " through step " + formatStep(judged) + "; steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet";
   const whole = qualifier === "" && !options.stale && !options.pending;
-  const count = typeof options.count === "number" ? options.count : 0;
   return {
     whole,
     fill: whole ? "fill-clear" : "fill-none",
@@ -332,6 +338,38 @@ function boundedNames(names, say) {
   return names.length > THRESHOLD_NAMES_SAID ? shown + " and " + plural(names.length - THRESHOLD_NAMES_SAID, "more", "more") : shown;
 }
 
+function rankedReports(reports) {
+  return (Array.isArray(reports) ? reports : []).filter((report) => report && typeof report.rank === "number").sort((a, b) => a.rank - b.rank);
+}
+
+// The reports in groups judged under the same thresholds: those that list none, and those that list the same names with
+// the same values (`thresholdLines`).
+function thresholdGroups(read) {
+  const groups = [];
+  for (const report of read) {
+    const listed = thresholdsOf(report);
+    const group = groups.find((other) => (other.listed === null) === (listed === null) && (listed === null ||
+      [...new Set([...Object.keys(listed), ...Object.keys(other.listed)])].every((name) => valueText(listed, name) === valueText(other.listed, name) &&
+        sameValue(listed[name], other.listed[name]))));
+    if (group) group.ranks.push(report.rank);
+    else groups.push({ listed, ranks: [report.rank] });
+  }
+  return groups;
+}
+
+// The ranks as the run view judges them, from the reports it read (`reports`). When the reports of the ranks whose report
+// reaches their last stored step (`upToDate`), each the report the run's summary names, were not all judged under the
+// same thresholds (`thresholdGroups`), no rank's report is current, as the SDK's store readers hold (`other_thresholds`):
+// each rank with a report current by attempt and step is marked `otherThresholds`, a group that agrees with itself too.
+// Otherwise the ranks given, the same array. A report behind its rank's stored step, of a capture that stopped or of
+// an earlier attempt is not compared, as the SDK compares only reports that cover every stored step.
+export function judgedRanks(ranks, reports) {
+  const fresh = new Map((ranks || []).filter((rank) => rank && upToDate(rank)).map((rank) => [rank.rank, rank]));
+  const compared = rankedReports(reports).filter((report) => fresh.has(report.rank) && reportMatches(report, fresh.get(report.rank).report, report.rank));
+  if (thresholdGroups(compared).length < 2) return ranks;
+  return ranks.map((rank) => (rank && hasCurrentReport(rank) ? Object.assign({}, rank, { otherThresholds: true }) : rank));
+}
+
 // What the run view says of the thresholds the ranks' reports were judged under (each report's `thresholds`; the status
 // and the summary carry none): one line when the reports read now do not all list the same ones, by group of ranks with
 // each name that differs and its value, a name one lists and another does not as "not listed", a report that lists none
@@ -342,23 +380,15 @@ function boundedNames(names, say) {
 export function thresholdLines(options) {
   const { reports, first, stale, now } = options;
   const known = lastKnown(stale, typeof now === "number" ? now : Date.now());
-  const read = (Array.isArray(reports) ? reports : []).filter((report) => report && typeof report.rank === "number").sort((a, b) => a.rank - b.rank);
+  const read = rankedReports(reports);
   const lines = [];
-  const groups = [];
-  for (const report of read) {
-    const listed = thresholdsOf(report);
-    const group = groups.find((other) => (other.listed === null) === (listed === null) && (listed === null ||
-      [...new Set([...Object.keys(listed), ...Object.keys(other.listed)])].every((name) => valueText(listed, name) === valueText(other.listed, name) &&
-        sameValue(listed[name], other.listed[name]))));
-    if (group) group.ranks.push(report.rank);
-    else groups.push({ listed, ranks: [report.rank] });
-  }
+  const groups = thresholdGroups(read);
   if (groups.length > 1) {
     // A group that lists no thresholds lists none of the names: every name another lists differs from it.
     const names = [...new Set(groups.flatMap((group) => (group.listed ? Object.keys(group.listed) : [])))].sort()
       .filter((name) => groups.some((group) => groups.some((other) => valueText(group.listed || {}, name) !== valueText(other.listed || {}, name) ||
         !sameValue((group.listed || {})[name], (other.listed || {})[name]))));
-    lines.push("The ranks' reports were not judged under the same thresholds: " + groups.map((group) =>
+    lines.push(capital(OTHER_THRESHOLDS) + ": " + groups.map((group) =>
       rankList(group.ranks) + (group.listed ? (group.ranks.length === 1 ? " lists " : " list ") + boundedNames(names, (name) => name + " " + valueText(group.listed, name))
         : (group.ranks.length === 1 ? " lists" : " list") + " no thresholds")).join("; ") + ".");
   }

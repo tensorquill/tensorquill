@@ -293,6 +293,21 @@ def test_ranks_judged_by_different_thresholds_are_none_current_and_each_group_is
     given, _ = all_ranks(run, tmp_path / "given.json", **APPLIED)
     assert given["ranks_by_state"] == {"current": [0, 1], "other_thresholds": [2]} and "thresholds_by_rank" not in given
 
+    # The page's run view of the same store, served by a viewer, gives no rank a current report either.
+    from _store_server import Server as Viewer
+    from test_ui_page import ROOT, _page_files
+
+    with Viewer(run.store, tmp_path / "viewer-state", "--ui", viewer=True) as viewer:
+        modules = tmp_path / "js"
+        for path, body in _page_files(viewer.http).items():
+            if path.startswith("/ui/js/") and path.endswith(".js"):
+                (modules / path.removeprefix("/ui/js/")).parent.mkdir(parents=True, exist_ok=True)
+                (modules / path.removeprefix("/ui/js/")).write_bytes(body)
+        page = json.loads(subprocess.check_output(["node", str(ROOT / "server/tests/page/served-run.mjs"),
+                                                   f"http://{viewer.http}/", str(modules), RUN], text=True, timeout=45))
+    assert page["lead"] == ("No rank has a current report from the judge (the ranks' reports were not judged under the"
+                            " same thresholds), so nothing here says whether the run is healthy."), page["lead"]
+
 
 # --- the command line ----------------------------------------------------------------------
 

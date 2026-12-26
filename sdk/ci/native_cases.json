@@ -2052,6 +2052,10 @@
     "one start, three starts and no creation time are each dated by what the manifest gives and nothing more",
     "the run view draws the setup as text, also run text that holds markup, and says it as last known after a failed read",
     "the run view says thresholds that differ between ranks and a report judged under other thresholds than the first read",
+    "reports judged under thresholds that differ are not current on the run view, which says the threshold line is why the run is not judged whole",
+    "of three ranks two of which were judged under the same thresholds, none has a current report on the run view, as the SDK's readers hold",
+    "a run whose reports agree, list no thresholds or are not all written yet reads on the run view as before",
+    "the run view compares the thresholds of the reports that reach their rank's stored step, and marks every rank then, as the SDK's readers do",
     "settings read at a first start, changed at a second and back at a third are said as first read at the first start",
     "a value of the run's manifest or of a report's thresholds is shown with its control and direction characters made visible"
   ]

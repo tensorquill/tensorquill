@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 
 import { atFixedClock } from "./fake-dom.mjs";
-import { BUSY, onOpenPage, runAnswers } from "./open-page.mjs";
+import { BUSY, NONE, onOpenPage, runAnswers } from "./open-page.mjs";
 import * as L from "../../ui/js/logic.js";
 
 function equal(actual, expected, what) {
@@ -15,6 +15,36 @@ function equal(actual, expected, what) {
 
 function check(ok, what) {
   if (!ok) throw new Error(what);
+}
+
+const OTHER_LEAD = "No rank has a current report from the judge (the ranks' reports were not judged under the same thresholds), so nothing here says whether the run is healthy.";
+
+// A finished run stored and judged through step 12 on each of `ranks`, whose reports lay `report(rank)` over the stand-in's.
+function thresholdRun(run, report, ranks = [0, 1]) {
+  return runAnswers(run, { state: "finished", ranks, last: 12, judged: 12, report });
+}
+
+// What the run view says of how far the run is judged, part by part.
+function runViewSays(main) {
+  const all = (selector) => Array.from(main.querySelectorAll(selector), (node) => node.textContent);
+  const facts = all(".facts dt");
+  return {
+    verdict: all("h1").join(" | "),
+    caption: all(".ribbon-caption").join(" | "),
+    dashed: main.querySelector(".ribbon").getAttribute("aria-label").includes("dashed outline over steps 0 to 12"),
+    incidents: main.querySelectorAll("section.part")[0].querySelector("p").textContent,
+    thresholds: all(".thresholds").join(" | "),
+    legend: all(".checked-legend span").filter((text) => text).join(" | "),
+    bar: main.querySelector(".checked-bar").getAttribute("aria-label"),
+    headings: all(".checked-lists h3"),
+    kinds: all(".checked-lists li.code"),
+    judged: all(".facts dd")[facts.indexOf("Judged through")],
+  };
+}
+
+function saysNoneOf(main) {
+  const said = [main.textContent, ...Array.from(main.querySelectorAll("[aria-label]"), (node) => node.getAttribute("aria-label"))].join("\n").toLowerCase();
+  for (const words of ["up to date", "every stored step judged", "checked and clear", "nothing fired"]) check(!said.includes(words), "the run view says " + words + ": " + said);
 }
 
 // What the server served as the manifest of a plain loop of two layers on the CPU, started twice under one run ID by the
@@ -121,6 +151,107 @@ export const tests = {
     await page.until(() => text(".thresholds").includes("other thresholds than its first report"), () => "no line for the change: " + text(".thresholds"));
     check(text(".thresholds").includes("grad_spike 6 then 9. Findings made under the two are not the same judgment."), text(".thresholds"));
   }),
+
+  "reports judged under thresholds that differ are not current on the run view, which says the threshold line is why the run is not judged whole": onOpenPage(async (page) => {
+    // Two ranks, both reports of the status's attempt through the stored step, as the SDK's readers find none of them current.
+    page.serve(thresholdRun("differ-two", (rank) => ({ thresholds: { grad_spike: rank === 1 ? 8 : 6, loss_spike: 4 } })));
+    const { main, text } = await page.open({ view: "run", run: "differ-two" });
+    await page.until(() => text("h1").startsWith("No rank"), () => "the run view after the reports were read: " + text("h1"));
+    equal(runViewSays(main), {
+      verdict: OTHER_LEAD,
+      caption: "No step is judged for every rank: the ranks' reports were not judged under the same thresholds (the dashed outline).",
+      dashed: true,
+      incidents: "No current judge report is available.",
+      thresholds: "The ranks' reports were not judged under the same thresholds: rank 0 lists grad_spike 6; rank 1 lists grad_spike 8.",
+      legend: "0 fired | 2 not judged whole: the ranks' reports were not judged under the same thresholds | 0 not checked",
+      bar: "0 fired, 2 not judged whole: the ranks' reports were not judged under the same thresholds, 0 not checked",
+      headings: ["Fired", "Not judged whole: the ranks' reports were not judged under the same thresholds", "Not checked"],
+      kinds: ["grad_spike", "non_finite"],
+      judged: "not judged: no rank has a current report",
+    });
+    saysNoneOf(main);
+  }),
+
+  "of three ranks two of which were judged under the same thresholds, none has a current report on the run view, as the SDK's readers hold": onOpenPage(async (page) => {
+    page.serve(thresholdRun("differ-three", (rank) => ({ thresholds: { grad_spike: rank === 2 ? 8 : 6, loss_spike: 4 } }), [0, 1, 2]));
+    const { main, text } = await page.open({ view: "run", run: "differ-three" });
+    await page.until(() => text("h1").startsWith("No rank"), () => "the run view after the reports were read: " + text("h1"));
+    const said = runViewSays(main);
+    equal([said.verdict, said.thresholds, said.judged], [OTHER_LEAD,
+      "The ranks' reports were not judged under the same thresholds: ranks 0, 1 list grad_spike 6; rank 2 lists grad_spike 8.",
+      "not judged: no rank has a current report"]);
+    saysNoneOf(main);
+  }),
+
+  "a run whose reports agree, list no thresholds or are not all written yet reads on the run view as before": onOpenPage(async (page) => {
+    const whole = {
+      verdict: "Nothing fired in 2 kinds checked over steps 0 to 12.", caption: "Every stored step judged.", dashed: false, incidents: "None in the steps judged.", thresholds: "",
+      legend: "0 fired | 2 checked and clear | 0 not checked", bar: "0 fired, 2 checked and clear, 0 not checked",
+      headings: ["Fired", "Checked and clear", "Not checked"], kinds: ["grad_spike", "non_finite"], judged: "step 12, up to date",
+    };
+    for (const [run, report, wanted] of [
+      ["thresholds-agree", () => ({ thresholds: { grad_spike: 6, loss_spike: 4 } }), whole],
+      ["thresholds-agree-in-another-order", (rank) => ({ thresholds: rank ? { loss_spike: 4, grad_spike: 6.0 } : { grad_spike: 6, loss_spike: 4 } }), whole],
+      ["no-thresholds-listed", (rank) => (rank ? { thresholds: {} } : {}), whole],
+    ]) {
+      page.serve(thresholdRun(run, report));
+      const { main, text } = await page.open({ view: "run", run });
+      await page.until(() => text(".checked-legend") && !main.querySelector(".reports-read"), () => run + ": the reports were not read: " + text("main"));
+      equal(runViewSays(main), wanted, run);
+    }
+    // Rank 1 has no report yet: rank 0's is the only one read, and nothing is compared.
+    const answers = thresholdRun("one-unwritten", (rank) => ({ thresholds: { grad_spike: rank === 1 ? 8 : 6 } }));
+    page.serve((path) => {
+      if (path.endsWith("/ranks/1/report")) return NONE;
+      const body = answers(path);
+      return Array.isArray(body.ranks) && !path.endsWith("/status") ? { ...body, ranks: body.ranks.map((rank) => (rank.rank === 1 ? { ...rank, report: null } : rank)) } : body;
+    });
+    const { main, text } = await page.open({ view: "run", run: "one-unwritten" });
+    await page.until(() => text(".checked-legend") && !main.querySelector(".reports-read"), () => "one unwritten: the reports were not read: " + text("main"));
+    equal(runViewSays(main), {
+      verdict: "1 of 2 ranks has no current report from the judge (rank 1), so nothing here says whether the run is healthy.",
+      caption: "No step is judged for every rank: rank 1 has no current report (the dashed outline).", dashed: true, incidents: "None in the steps judged.", thresholds: "",
+      legend: "0 fired | 2 checked and clear on 1 of 2 ranks' reports; rank 1 has no current report | 0 not checked",
+      bar: "0 fired, 2 checked and clear on 1 of 2 ranks' reports; rank 1 has no current report, 0 not checked",
+      headings: ["Fired", "Checked and clear on 1 of 2 ranks' reports; rank 1 has no current report", "Not checked"], kinds: ["grad_spike", "non_finite"],
+      judged: "no step for every rank: rank 1 has no current report",
+    }, "one unwritten");
+  }),
+
+  "the run view compares the thresholds of the reports that reach their rank's stored step, and marks every rank then, as the SDK's readers do"() {
+    const listing = (grad) => ({ grad_spike: grad, loss_spike: 4 });
+    // Ranks as the run view joins them, each stored through step 12 of attempt 1; `judged` gives each rank's report's last step, or null for none.
+    const ranksOf = (judged, entry = () => ({})) => L.joinRanks(judged.map((last, rank) => ({ rank, attempt: 1, state: "finished", last_step: 12,
+      report: last === null ? null : { attempt: 1, last_step: last } })), { ranks: judged.map((_, rank) => ({ rank, attempt: 1, state: "finished", last_step: 12, ...entry(rank) })) });
+    const read = (grads, lasts = []) => grads.map((grad, rank) => (grad === undefined ? null : { rank, attempt: 1, last_step: lasts[rank] ?? 12, thresholds: grad === null ? undefined : listing(grad) }))
+      .filter(Boolean);
+    const current = (ranks) => ranks.filter(L.hasCurrentReport).map((rank) => rank.rank);
+    // Two that differ, and three of which two agree: no rank is current, a group that agrees with itself as well.
+    for (const grads of [[6, 8], [6, 6, 8], [8, 6, 6]]) {
+      const ranks = ranksOf(grads.map(() => 12));
+      const judged = L.judgedRanks(ranks, read(grads));
+      equal(current(judged), [], "differ " + grads);
+      equal(current(ranks), grads.map((_, rank) => rank), "the ranks given are left as they were " + grads);
+      equal(L.judgedThrough(judged, 12, 0), null, "judged through, " + grads);
+    }
+    // A rank with no report beside two that differ stays a rank with no report; the others lose theirs.
+    const unwritten = L.judgedRanks(ranksOf([12, 12, null]), read([6, 8]));
+    equal([current(unwritten), L.unreportedRanks(unwritten), L.earlierReports(unwritten)], [[], [0, 1, 2], [0, 1]], "one unwritten beside two that differ");
+    // Reports the SDK does not compare either, and reports that agree: the very ranks given, so the view reads as before.
+    const same = [
+      ["agree", ranksOf([12, 12]), read([6, 6])],
+      ["no thresholds listed", ranksOf([12, 12]), read([null, null])],
+      ["one report", ranksOf([12, null]), read([6])],
+      ["rank 1's report is behind the stored step", ranksOf([12, 10]), read([6, 8], [12, 10])],
+      ["rank 1's report read is an earlier one than the summary names", ranksOf([12, 12]), read([6, 8], [12, 10])],
+      ["rank 1's capture stopped", ranksOf([12, 12], (rank) => (rank === 1 ? { capture_stopped: { step: 12 } } : {})), read([6, 8])],
+      ["rank 1's report is of an earlier attempt", ranksOf([12, 12], (rank) => (rank === 1 ? { attempt: 2 } : {})), read([6, 8])],
+      ["no report read", ranksOf([12, 12]), []],
+    ];
+    for (const [what, ranks, reports] of same) check(L.judgedRanks(ranks, reports) === ranks, what + ": the ranks were changed");
+    // A report that lists none beside one that lists some differ, as the threshold line says.
+    equal(current(L.judgedRanks(ranksOf([12, 12]), read([null, 6]))), [], "none listed beside some");
+  },
 
   "settings read at a first start, changed at a second and back at a third are said as first read at the first start"() {
     // The third start's block, as the SDK merges it: A read at its own start, and the earlier starts it keeps, A at the first and B at the second.

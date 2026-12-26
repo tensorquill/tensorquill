@@ -27,7 +27,7 @@ export {
   incidentsNote, joinRanks, JUDGE_WAIT_MS, judgedFact, judgeOwes, judgeProgress, NOT_YET_TAKEN, runStanding, serverLines, serverStateSentence, stepsChanged, storedFact, verdictLines,
   verdictSentence, waitsForJudge,
 } from "./logic/verdict.js";
-export { checkedParts, checkedShapes, clearStanding, groupNotChecked, KNOWN_VALUES, notCheckedSections, partialReason, thresholdLines } from "./logic/checked.js";
+export { checkedParts, checkedShapes, clearStanding, groupNotChecked, judgedRanks, KNOWN_VALUES, notCheckedSections, partialReason, thresholdLines } from "./logic/checked.js";
 export {
   captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, LISTING_MS, moreFailedText, partRetryDelay,
   needsRunState, retimeLastKnown, retryDelay, stateNow, statusLook, troubleText,

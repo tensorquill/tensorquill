@@ -1,7 +1,8 @@
 import { apiPath, limited, read } from "./api.js";
 import { reporter } from "./dom.js";
 import {
-  comparisonChanged, failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedThrough, mergeIncidents, omittedRanks, reportMatches, stateNow, statusLook, stepsChanged,
+  comparisonChanged, failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedRanks, judgedThrough, mergeIncidents, omittedRanks, reportMatches, stateNow,
+  statusLook, stepsChanged,
 } from "./logic.js";
 
 export const PAGE_RANKS = 16;
@@ -99,7 +100,7 @@ export function withReads(data, given) {
     incidents: evidence.incidents,
     pending: data.stepsChanged || evidence.pending || comparisonChanged(data.summary, data.status, data.ranks),
     first,
-    judged: judgedThrough(data.ranks, data.last, first),
+    judged: judgedThrough(judgedRanks(data.ranks, reports.reports), data.last, first),
     reports: reports.reports,
     reading: Object.assign({ omitted }, reports.reading),
     attempts: attempts.attempts,

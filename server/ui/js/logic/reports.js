@@ -10,8 +10,17 @@ export function omittedRanks(summary, status) {
   return Math.min(omitted, size - next + (status.ranks || []).filter((entry) => entry.rank >= size).length);
 }
 
+// A rank's report is current when it is of the rank's attempt and its capture did not stop; on the run view not while the
+// current reports were judged under thresholds that differ (`otherThresholds`, marked by `judgedRanks` of checked.js).
 export function hasCurrentReport(rank) {
-  return reportMatchesAttempt(rank) && rank.entry?.capture_stopped == null;
+  return reportMatchesAttempt(rank) && rank.entry?.capture_stopped == null && rank.otherThresholds !== true;
+}
+
+export const OTHER_THRESHOLDS = "the ranks' reports were not judged under the same thresholds";
+
+// Whether the ranks' reports, current by attempt and step, are not current for their thresholds (`judgedRanks`).
+export function otherThresholds(ranks) {
+  return (ranks || []).some((rank) => rank && rank.otherThresholds === true);
 }
 
 // A stop limits coverage even if the report belongs to the current attempt.

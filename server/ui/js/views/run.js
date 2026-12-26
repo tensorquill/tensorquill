@@ -2,7 +2,7 @@ import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
   batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
-  setupView, stepText, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
+  setupView, stepText, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
@@ -90,7 +90,7 @@ export function signature(data) {
 function build(data, route, live, known, expanded) {
   const parts = checkedParts(data.reports, data.incidents, data.status, data.pending);
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
-  const verdict = verdictLines({ incidents: data.incidents, parts, first: data.first, last: data.last, ranks: data.ranks,
+  const verdict = verdictLines({ incidents: data.incidents, parts, first: data.first, last: data.last, ranks: judgedRanks(data.ranks, data.reports),
     status: data.status, omitted: data.summary.ranks_omitted, reading: data.reading, old: data.old, pending: data.pending });
   out.push(h("h1", { class: "verdict" }, known.lead(verdict.lead)));
   if (verdict.second) out.push(h("p", { class: "verdict-next" }, verdict.second));
@@ -115,7 +115,7 @@ export function ribbonCaption(target, data, known) {
   const caption = target.querySelector(".ribbon-caption");
   if (!caption) return null;
   const resumes = data.attemptsReading ? { notches: resumeNotches(data.attempts), reading: data.attemptsReading } : null;
-  const text = ribbonCaptionText({ ranks: data.ranks, stepsChanged: data.stepsChanged, judged: data.judged, last: data.last, incidents: data.incidents, omitted: data.summary.ranks_omitted, resumes });
+  const text = ribbonCaptionText({ ranks: judgedRanks(data.ranks, data.reports), stepsChanged: data.stepsChanged, judged: data.judged, last: data.last, incidents: data.incidents, omitted: data.summary.ranks_omitted, resumes });
   const words = captionLastKnown(text, known || lastKnown(null, 0));
   caption.textContent = words.caption;
   caption.setAttribute("data-rest", caption.textContent);
@@ -129,7 +129,7 @@ export function ribbonCaption(target, data, known) {
 function incidentsPart(data, route, known, expanded) {
   const section = h("section", { class: "part", "aria-labelledby": "incidents-head" },
     h("h2", { id: "incidents-head" }, "Incidents", h("span", { class: "count" }, formatStep(data.incidents.length))));
-  const note = known.fact(incidentsNote({ ranks: data.ranks, count: data.incidents.length, omitted: data.summary.ranks_omitted, pending: data.pending }));
+  const note = known.fact(incidentsNote({ ranks: judgedRanks(data.ranks, data.reports), count: data.incidents.length, omitted: data.summary.ranks_omitted, pending: data.pending }));
   if (note) section.append(h("p", { class: data.incidents.length ? "soft small prose" : "soft prose" }, note));
   if (!data.incidents.length) return section;
   const list = h("ol", { class: "rows" });
@@ -198,7 +198,7 @@ function checkedPart(parts, data, known) {
   }
   const readNote = known.fact(reportsReadNote(data.reading));
   if (readNote) section.append(h("p", { class: "soft small prose reports-read" }, readNote));
-  const standing = clearStanding({ ranks: data.ranks, first: data.first, last: data.last, omitted: data.summary.ranks_omitted,
+  const standing = clearStanding({ ranks: judgedRanks(data.ranks, data.reports), first: data.first, last: data.last, omitted: data.summary.ranks_omitted,
     reading: data.reading, pending: data.pending, stale: known.stale, count: clear });
   const bar = s("svg", { class: "checked-bar", role: "img", "aria-label": fired + " fired, " + standing.legend + ", " + off + " not checked",
     preserveAspectRatio: "none", viewBox: "0 0 1000 14" });
@@ -255,7 +255,7 @@ function factsPart(data, route, known, parts) {
     ["World size", typeof summary.world_size === "number" ? formatStep(summary.world_size) : "not recorded"],
     ["Latest attempt", started && started > 1e11 ? "started " + utcText(started) + (attempts.length > 1 ? ", its first rank's" : "") : "unknown"],
     ["Steps stored", storedFact({ first: data.first, last: data.last, lastStep: summary.last_step, storedRank: data.storedRank })],
-    ["Judged through", known.fact(judgedFact({ parts, pending: data.pending, ranks: data.ranks, judged: data.judged, last: data.last, omitted: data.summary.ranks_omitted }))],
+    ["Judged through", known.fact(judgedFact({ parts, pending: data.pending, ranks: judgedRanks(data.ranks, data.reports), judged: data.judged, last: data.last, omitted: data.summary.ranks_omitted }))],
   ];
   if (summary.project) facts.push(["Project", h("span", { class: "code" }, String(summary.project))]);
   if (summary.name) facts.push(["Name", h("span", { class: "code" }, String(summary.name))]);

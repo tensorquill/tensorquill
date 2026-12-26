@@ -3,7 +3,8 @@ import { CLASSES, classWords, countsByClass } from "./kinds.js";
 import { leftOut, livenessLead, unwatchedLine } from "./ranks.js";
 import { LIVENESS_KINDS } from "./incidents.js";
 import {
-  coversReport, earlierReports, hasCurrentReport, judgedThrough, omittedWords, READS_PENDING, readingSentence, readingWhy, reportMatchesAttempt, unreportedRanks, upToDate,
+  coversReport, earlierReports, hasCurrentReport, judgedThrough, omittedWords, OTHER_THRESHOLDS, otherThresholds, READS_PENDING, readingSentence, readingWhy,
+  reportMatchesAttempt, unreportedRanks, upToDate,
 } from "./reports.js";
 
 export const NOT_YET_TAKEN = "The server has not yet taken the report into its state.";
@@ -125,12 +126,14 @@ export function verdictLines(options) {
   const clause = standing.behind ? "; steps " + formatStep(standing.judged + 1) + " to " + formatStep(last) + " not judged yet." : null;
   const withClause = (sentence) => (clause ? sentence.replace(/[.]$/, "") + clause : sentence);
   const stored = earlierReports(options.ranks);
-  const noJudge = stored.length
+  const other = otherThresholds(options.ranks);
+  const noJudge = other ? "No rank has a current report from the judge (" + OTHER_THRESHOLDS + "), so nothing here says whether the run is healthy."
+    : stored.length
     ? "No rank has a current report from the judge (" + rankList(stored) + " " + (stored.length === 1 ? "has a report" : "have reports") +
       " of an earlier attempt), so nothing here says whether the run is healthy."
     : "No judge has reported on this run, so nothing here says whether it is healthy.";
   let detector;
-  if (!standing.reported && (options.ranks || []).some(reportMatchesAttempt)) {
+  if (!standing.reported && !other && (options.ranks || []).some(reportMatchesAttempt)) {
     const stopped = options.ranks.filter(reportMatchesAttempt).map((rank) => rank.rank);
     const earlier = [];
     const missing = [];
@@ -216,7 +219,7 @@ export function judgedFact(options) {
   const { ranks, judged, last } = options;
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
   if (!(ranks || []).some(hasCurrentReport)) {
-    if ((ranks || []).some(reportMatchesAttempt)) return "unknown after capture stopped";
+    if (!otherThresholds(ranks) && (ranks || []).some(reportMatchesAttempt)) return "unknown after capture stopped";
     return earlierReports(ranks).length ? "not judged: no rank has a current report" : "not judged: no judge has reported";
   }
   const unreported = unreportedRanks(ranks);
@@ -235,6 +238,7 @@ export function incidentsNote(options) {
   if (options.pending) return READS_PENDING;
   const judged = (options.ranks || []).some(hasCurrentReport);
   if (!judged && earlierReports(options.ranks).length) {
+    if (otherThresholds(options.ranks)) return "No current judge report is available.";
     if ((options.ranks || []).some(reportMatchesAttempt)) return "Capture stopped. Later updates are unknown.";
     return options.count ? "No current judge report is available." : "None reported for the ranks' latest attempts.";
   }
