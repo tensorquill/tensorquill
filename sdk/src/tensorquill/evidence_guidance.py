@@ -106,11 +106,16 @@ def _unknown_kind(look: _guide._Look, microbatch: Mapping[str, Any]) -> dict[str
     notes = [f"Unknown incident kind '{kind}': this version has no built-in guidance for it."]
     if len(own) > _FIELD_LIMIT:
         notes.append(f"{len(own) - _FIELD_LIMIT} more fields of the record are not listed here.")
+    facts = [{"label": look.text(key), "value": look.value(incident[key]), "source_field": look.text(key)}
+             for key in own[:_FIELD_LIMIT]]
+    for key, fact in zip(own, facts):
+        words = _guide._marks(look, incident[key], fact["value"], fact["source_field"])
+        if words:
+            notes.append(words.strip())
     return {
         "summary": look.text(sentence) if isinstance(sentence, str) and sentence else
         look.say("Incident of unrecognized kind '{kind}' recorded at step {step}.", kind=incident.get("kind"), step=step),
-        "facts": [{"label": look.text(key), "value": look.value(incident[key]), "source_field": look.text(key)}
-                  for key in own[:_FIELD_LIMIT]],
+        "facts": facts,
         "measured": look.scalars(),
         "entities": _guide._entities(look),
         "timing": _guide._timing(
@@ -171,7 +176,8 @@ def _incident_guidance(incident: Mapping[str, Any], evidence: Mapping[str, Any],
     coverage = _guide._coverage(look, known, form["scope_limit"], form["cadence"], entries)
     notes = [*form["notes"], *_guide._shared_notes(look, known, microbatch, coverage, entries)]
     if len(bearing) > len(entries):
-        notes.append(f"{len(bearing) - len(entries)} more not_checked entries that bear on this kind are not listed here.")
+        notes.append(look.say("Only {shown} of {count} are listed under ", shown=len(entries), count=len(bearing))
+                     + "coverage_limits.not_checked_reasons.")
     recorded = incident.get("class")
     if not isinstance(recorded, str) or not recorded:
         recorded = "unknown"

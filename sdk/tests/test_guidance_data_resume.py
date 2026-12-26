@@ -13,6 +13,7 @@ from _guidance_cases import contract_problems, marked, wording_problems
 from tensorquill import build_evidence, data_checks, evidence_batch
 from tensorquill import evidence_guidance as guide
 from tensorquill import evidence_guidance_data, evidence_guidance_resume
+from tensorquill.evidence_all_ranks import combine_rank_evidence
 
 PLAN = evidence_batch.KIND
 DATA_KINDS = ("data_stalled", "epoch_order_repeated", "loss_mask_empty", "duplicate_batches",
@@ -282,7 +283,8 @@ def test_an_empty_loss_mask_keeps_to_the_scope_the_detector_gave_it():
     every, incident = one(cases.VARIANTS["loss_mask_empty of an update on every rank"](), "loss_mask_empty")
     assert incident["scope"] == "update" and incident["ranks_covered"] == 2
     assert every["observed"]["summary"] == (
-        f"At step {step} every microbatch of the update held no loss target on each of the 2 ranks expected." + tail)
+        f"At step {step} every microbatch of the update held no loss target on each of the 2 ranks expected."
+        f" 1 step(s) through step {step} had every microbatch of the update empty on every expected rank.")
     assert every["location"]["ranks"] == [0, 1]
     assert "The token counts and microbatches shown are one rank's." in every["coverage_limits"]["scope_limit"]
 
@@ -1123,3 +1125,128 @@ def test_the_attempt_that_drew_a_looked_up_batch_is_not_said_to_have_drawn_its_o
     assert inside["observed"]["summary"].endswith(
         "the earlier records hold no batch hash at step 4, at which the load resumes (finding repeated, basis lookup);"
         " attempt 1 drew the batch on that record at step 2, 3 step(s) away.")
+
+
+MARK = r"Only (\d+) of (\d+) are listed under (\S+?)\.(?= |$)"
+
+
+def _marks_in(text):
+    import re
+
+    return [(int(shown), int(count), path) for shown, count, path in re.findall(MARK, text)]
+
+
+def _at_path(value, path):
+    for key in path.split("."):
+        value = value[int(key)] if isinstance(value, list) else value[key]
+    return value
+
+
+def _plan_across(rows_each):
+    evidence = cases.job_evidence(cases.job_records(rows_each))
+    found = [g for g in guide._read_guidance(evidence, sanitize=str) if g is not None and g["kind"] == PLAN]
+    assert [g["category"] for g in found] == ["units"]
+    return evidence, found[0]
+
+
+def test_launches_the_detector_left_out_across_ranks_are_marked_with_the_whole_count():
+    for omitted, said in ((None, []), (0, []), (3, [(1, 4, "evidence.batch_plan.launches")])):
+        evidence, _ = _plan_across(12)
+        if omitted is not None:
+            evidence["batch_plan"]["launches_omitted"] = omitted
+        found = next(g for g in guide._read_guidance(evidence, sanitize=str) if g is not None and g["kind"] == PLAN)
+        launches = next(m for m in found["supporting_measurements"] if m["name"] == "evidence.batch_plan.launches")
+        assert len(launches["value"]) == 1
+        assert _marks_in(launches["note"]) == said, omitted
+    for count, said in ((10, []), (11, [(10, 11, "evidence.batch_plan.launches.0.ranks")])):
+        evidence, _ = _plan_across(12)
+        evidence["batch_plan"]["launches"][0]["ranks"] = list(range(count))
+        found = next(g for g in guide._read_guidance(evidence, sanitize=str) if g is not None and g["kind"] == PLAN)
+        launches = next(m for m in found["supporting_measurements"] if m["name"] == "evidence.batch_plan.launches")
+        assert _marks_in(launches["note"]) == said, count
+        for shown, _, path in said:
+            assert len(_at_path({"evidence": {"batch_plan": {"launches": launches["value"]}}}, path)) == shown
+
+
+def test_a_sum_below_the_plan_across_ranks_says_where_it_was_judged_from_a_later_record_none_is_named():
+    later = (" Where it was judged from a later record, the incident does not name that record, and detected_at_step"
+             " is the update's own step.")
+    _, short = _plan_across(6)
+    assert short["observed"]["facts"] and short["timing"]["interval_note"].endswith(later)
+    _, over = _plan_across(12)
+    assert later not in over["timing"]["interval_note"]
+    one = next(g for g in guide._read_guidance(cases.COMPLETE["batch_plan_mismatch units"](), sanitize=str)
+               if g is not None and g["kind"] == PLAN)
+    assert later not in one["timing"]["interval_note"]
+    for found in (short, over):
+        assert contract_problems(found) == [] and wording_problems(found) == []
+
+
+def test_the_all_ranks_update_form_says_whose_range_and_whose_total_its_counts_are():
+    every = next(g for g in guide._read_guidance(cases.VARIANTS["loss_mask_empty of an update on every rank"](),
+                                                 sanitize=str) if g is not None and g["kind"] == "loss_mask_empty")
+    labels = {fact["source_field"]: fact["label"] for fact in every["observed"]["facts"]}
+    assert labels["through_step"] == "last step with every expected rank's update empty"
+    assert labels["steps_affected"] == "steps with every expected rank's update empty"
+    assert labels["total_empty_microbatches"] == ("microbatches without a target over all steps, on the incident's"
+                                                  " rank alone")
+    assert every["observed"]["summary"].endswith(
+        f" 1 step(s) through step {cases.EMPTY_STEP} had every microbatch of the update empty on every expected rank.")
+    assert every["timing"]["interval_note"].endswith(
+        " Across ranks through_step and steps_affected are those of the steps at which every expected rank's update was"
+        " empty, and total_empty_microbatches is the incident's rank's alone.")
+    for name in ("loss_mask_empty of a whole update on one rank", "loss_mask_empty of one rank's step"):
+        alone = next(g for g in guide._read_guidance(cases.VARIANTS[name](), sanitize=str)
+                     if g is not None and g["kind"] == "loss_mask_empty")
+        labels = {fact["source_field"]: fact["label"] for fact in alone["observed"]["facts"]}
+        assert labels["through_step"] == "last step with an empty microbatch", name
+        assert labels["total_empty_microbatches"] == "microbatches without a target over all steps", name
+        assert "Across ranks" not in alone["timing"]["interval_note"], name
+        assert alone["observed"]["summary"].endswith(" had such a microbatch."), name
+    assert contract_problems(every) == [] and wording_problems(every) == []
+
+
+def test_a_list_cut_inside_a_data_fact_or_the_duplicate_check_is_marked_and_one_of_ten_is_not():
+    for count in (10, 11):
+        evidence, _ = _plan_across(12)
+        incident = next(hit for hit in evidence["run_incidents"] if hit["kind"] == PLAN)
+        incident["plans"] = [{"rank": 0, "keys": [f"k{n}" for n in range(count)]}]
+        found = next(g for g in guide._read_guidance(evidence, sanitize=str) if g is not None and g["kind"] == PLAN)
+        said = [mark for note in found["incomplete_evidence_notes"] for mark in _marks_in(note)]
+        assert said == ([] if count == 10 else [(10, 11, "plans.0.keys")]), count
+        facts = {fact["source_field"]: fact["value"] for fact in found["observed"]["facts"]}
+        for shown, _, path in said:
+            assert len(_at_path(facts, path)) == shown
+        duplicate = cases.duplicate_evidence()
+        duplicate["kind_checks"]["duplicate_batches"]["not_compared_ranks"] = list(range(2, 2 + count))
+        found = next(g for g in guide._read_guidance(duplicate, sanitize=str)
+                     if g is not None and g["kind"] == "duplicate_batches")
+        check = next(m for m in found["supporting_measurements"] if m["name"] == "kind_checks.duplicate_batches")
+        said = _marks_in(check["note"])
+        assert said == ([] if count == 10 else [(10, 11, "kind_checks.duplicate_batches.not_compared_ranks")]), count
+        for shown, _, path in said:
+            assert len(_at_path({"kind_checks": {"duplicate_batches": check["value"]}}, path)) == shown
+
+
+def _first_empty_at(rank, first):
+    rows = []
+    for s in range(8):
+        mbs = [cases.mask_microbatch(0, loss=0 if s == 4 else 12),
+               cases.mask_microbatch(1, loss=0 if s in (first, 4) else 12)]
+        rows.append(cases.drew(s, rank=rank, batches=2, batches_counted=2, world_size=2,
+                               label_convention="labels_ignore_-100", input_tokens=64, pad_tokens=16,
+                               non_pad_tokens=48, loss_tokens=sum(m["loss_tokens"] for m in mbs),
+                               zero_loss_batches=sum(m["loss_tokens"] == 0 for m in mbs), microbatches=mbs))
+    return rows
+
+
+def test_an_update_empty_on_every_rank_with_no_group_at_its_step_names_no_total_it_does_not_hold():
+    evidence = combine_rank_evidence({0: build_evidence(_first_empty_at(0, 2)),
+                                      1: build_evidence(_first_empty_at(1, 3))})
+    every = [g for g in guide._read_guidance(evidence, sanitize=str)
+             if g and g["kind"] == "loss_mask_empty" and g["location"]["ranks"] == [0, 1]]
+    assert len(every) == 1
+    assert "total_empty_microbatches is the incident's rank's alone" not in every[0]["timing"]["interval_note"]
+    assert every[0]["timing"]["interval_note"].endswith(
+        "Across ranks through_step and steps_affected are those of the steps at which every expected rank's update"
+        " was empty.")

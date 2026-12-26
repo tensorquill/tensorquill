@@ -223,6 +223,53 @@ class _Look:
 
 
 
+def _text_cut(look: _Look, value: Any) -> bool:
+    """Whether `_Look.text` cuts `value`, a string, at `_TEXT_LIMIT` characters."""
+    return isinstance(value, str) and len(_ev_common.one_line(str(look.sanitize(value)))) > _TEXT_LIMIT
+
+
+
+def _marks(look: _Look, raw: Any, shown: Any, name: str, top: bool = True) -> str:
+    """The cut marks of one shown value: `shown`, what `_Look.value` made of `raw`, is walked beside `raw`, and at each
+    place `shown` has, a list or object shown with fewer entries than `raw` holds there is said to be cut, with both
+    lengths, under its path from `name`; nothing is said of a place `shown` does not have, nor of `raw`'s own place
+    where `top` is false or `name` is empty."""
+    if isinstance(shown, Mapping) and isinstance(raw, Mapping):
+        held: dict[str, Any] = {}
+        for key, item in list(raw.items())[:_LIST_LIMIT]:
+            held[look.text(key)] = item
+        inner = [(key, held[key], item) for key, item in shown.items() if key in held]
+    elif isinstance(shown, list) and isinstance(raw, (list, tuple)):
+        inner = [(str(index), raw[index], item) for index, item in enumerate(shown)]
+    else:
+        return ""
+    words = (look.say(" Only {shown} of {count} are listed under ", shown=len(shown), count=len(raw)) + name + "."
+             if top and name and len(shown) < len(raw) else "")
+    return words + "".join(_marks(look, item, below, ".".join(part for part in (name, key) if part))
+                           for key, item, below in inner)
+
+
+
+def _cut(look: _Look, raw: Any, name: str = "") -> str:
+    """The cut marks of `raw` as a measurement shows it (`_marks` of `raw` beside `_Look.value(raw)`), `raw`'s own
+    place named `name`."""
+    return _marks(look, raw, look.value(raw), name)
+
+
+
+def _facts(look: _Look, notes: list[str], *named: tuple[str, str]) -> list[dict[str, Any]]:
+    """`look.facts`, with a note of the cut marks inside each fact's shown value (`_marks`); the fact's own label
+    says where its value itself is cut."""
+    found = look.facts(*named)
+    for fact in found:
+        words = _marks(look, _at(look.incident, fact["source_field"])[1], fact["value"], fact["source_field"],
+                       top=False)
+        if words:
+            notes.append(words.strip())
+    return found
+
+
+
 def _microbatch(look: _Look) -> dict[str, Any]:
     """The whole-update batch of the incident in three tiers: `verified` with no gap, `partial` when the hash covers
     the whole update and only references are missing or cut, `unavailable` otherwise, also for a batch kind whose
@@ -352,20 +399,28 @@ def _shared_notes(look: _Look, known: bool, microbatch: Mapping[str, Any], cover
                      + ("the run's kind_checks" if look.all_ranks else "kind_checks")
                      + (look.say(" ({why})", why=why) if why else "")
                      + "; steps that were not checked are not covered by this incident.")
-    for (entry, ranks), reason in zip(entries, coverage["not_checked_reasons"]):
+    for index, ((entry, ranks), reason) in enumerate(zip(entries, coverage["not_checked_reasons"])):
         counted = (", no count of records given" if reason["records"] is None else
                    look.say(", {records} record(s)", records=reason["records"]) + (" on each" if len(ranks) > 1 else ""))
         since = (", no first step given" if reason["first_step"] is None else
                  ("," if reason["records"] is None else "") + look.say(" from step {first}", first=reason["first_step"]))
         notes.append((look.say("Not checked on rank(s) {ranks} (", ranks=ranks) if ranks else "Not checked (")
                      + look.say("{check})", check=entry.get("check")) + counted + since
-                     + look.say(": {reason}", reason=entry.get("reason")))
+                     + look.say(": {reason}", reason=entry.get("reason"))
+                     + (" (cut here; the not_checked entry it comes from holds the whole text)"
+                        if _text_cut(look, entry.get("reason")) else ""))
+        names = entry.get("parameters")
+        if isinstance(names, list) and len(reason["parameters"]) < len(names):
+            notes.append(look.say("Only {shown} of {count} are listed under ", shown=len(reason["parameters"]),
+                                  count=len(names)) + f"coverage_limits.not_checked_reasons.{index}.parameters.")
     if len(look.ranks) > 1 and look.scope in ("external", "run_liveness"):
         notes.append(look.say("The evidence of ranks {ranks} each carries this ", ranks=look.ranks)
                      + ("report." if look.scope == "external" else "reading of the server's status."))
     elif len(look.ranks) > 1:
         notes.append(look.say("Ranks {ranks} show this incident; the values and the batch shown are rank {rank}'s",
                               ranks=look.ranks, rank=rank)
+                     + (", and so are the not_checked entries that name a rank" if any(ranks for _, ranks in entries)
+                        else "")
                      + (", and the other ranks' numbers differ." if look.numbers_differ else "."))
     if coverage["missing_ranks"]:
         notes.append(look.say("Rank(s) {ranks} have no evidence in this document; this guidance covers the judged ranks"

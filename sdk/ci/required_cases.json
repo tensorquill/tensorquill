@@ -4761,7 +4761,17 @@
     "tests/test_run_names_cleaned_at_capture.py::test_the_folder_the_capture_records_for_a_save_or_a_load_reads_as_before[save]",
     "tests/test_run_names_cleaned_at_capture.py::test_the_one_warning_counts_the_names_of_both_tables[a checkpoint key and a scalar]",
     "tests/test_run_names_cleaned_at_capture.py::test_the_one_warning_counts_the_names_of_both_tables[two checkpoint keys]",
-    "tests/test_run_names_cleaned_at_capture.py::test_two_private_keys_of_one_checkpoint_stay_two"
+    "tests/test_run_names_cleaned_at_capture.py::test_two_private_keys_of_one_checkpoint_stay_two",
+    "tests/test_guidance_data_resume.py::test_a_list_cut_inside_a_data_fact_or_the_duplicate_check_is_marked_and_one_of_ten_is_not",
+    "tests/test_guidance_data_resume.py::test_a_sum_below_the_plan_across_ranks_says_where_it_was_judged_from_a_later_record_none_is_named",
+    "tests/test_guidance_data_resume.py::test_an_update_empty_on_every_rank_with_no_group_at_its_step_names_no_total_it_does_not_hold",
+    "tests/test_guidance_data_resume.py::test_launches_the_detector_left_out_across_ranks_are_marked_with_the_whole_count",
+    "tests/test_guidance_data_resume.py::test_the_all_ranks_update_form_says_whose_range_and_whose_total_its_counts_are",
+    "tests/test_guidance_values_and_limits.py::test_a_group_on_several_ranks_says_the_not_checked_entries_that_name_a_rank_are_the_shown_rank_s",
+    "tests/test_guidance_values_and_limits.py::test_a_list_of_an_unknown_record_cut_at_the_top_or_inside_a_list_of_objects_is_marked_and_one_of_ten_is_not",
+    "tests/test_guidance_values_and_limits.py::test_a_not_checked_reason_cut_at_the_text_limit_says_where_the_whole_text_is",
+    "tests/test_guidance_values_and_limits.py::test_a_reason_the_sanitizer_replaces_whole_is_not_said_to_be_cut",
+    "tests/test_guidance_values_and_limits.py::test_the_parameters_of_a_not_checked_entry_cut_at_ten_are_marked_under_their_entry"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

@@ -17,6 +17,7 @@ from tensorquill import evidence as ev
 from tensorquill import evidence_guidance as guide
 from tensorquill import evidence_guidance_common as guide_common
 from tensorquill import judge
+from tensorquill import manifest
 from tensorquill.evidence_all_ranks import combine_rank_evidence
 
 
@@ -212,3 +213,89 @@ def test_a_starved_expert_s_router_of_any_depth_width_or_type_is_shown_cut_and_r
         found = of_kind(evidence, "starved_experts", sanitize=sanitize)
         assert found["location"]["entities"]["routers"] == [shown], shown
         assert max(handed) < 1_000, (shown, max(handed))
+
+
+def _marks_in(text):
+    import re
+
+    return [(int(shown), int(count), path)
+            for shown, count, path in re.findall(r"Only (\d+) of (\d+) are listed under (\S+?)\.(?= |$)", text)]
+
+
+def _at_path(value, path):
+    for key in path.split("."):
+        value = value[int(key)] if isinstance(value, list) else value[key]
+    return value
+
+
+def test_a_list_of_an_unknown_record_cut_at_the_top_or_inside_a_list_of_objects_is_marked_and_one_of_ten_is_not():
+    for count in (10, 11):
+        evidence = build_evidence(cases.twice_records())
+        evidence["incidents"].append({"kind": cases.FUTURE_KIND, "class": "anomaly", "step": 3, "rank": 0,
+                                      "names": [f"n{n}" for n in range(count)],
+                                      "rows": [{"steps": list(range(count))}, {"steps": [1]}]})
+        found = of_kind(evidence, cases.FUTURE_KIND)
+        said = [mark for note in found["incomplete_evidence_notes"] for mark in _marks_in(note)]
+        assert said == ([] if count == 10 else [(10, 11, "names"), (10, 11, "rows.0.steps")]), count
+        facts = {fact["source_field"]: fact["value"] for fact in found["observed"]["facts"]}
+        for shown, _, path in said:
+            assert len(_at_path(facts, path)) == shown
+        assert contract_problems(found) == [] and wording_problems(found) == []
+
+
+def test_the_parameters_of_a_not_checked_entry_cut_at_ten_are_marked_under_their_entry():
+    for count in (10, 11):
+        evidence = cases.COMPLETE["grad_spike"]()
+        evidence["not_checked"] = [
+            {"check": "first", "kinds": ["grad_spike"], "reason": "not read", "records": 1, "step": 2},
+            {"check": "second", "kinds": ["grad_spike"], "reason": "not read", "records": 1, "step": 2,
+             "parameters": [f"layer.{n}.weight" for n in range(count)]}]
+        found = of_kind(evidence, "grad_spike")
+        said = [mark for note in found["incomplete_evidence_notes"] for mark in _marks_in(note)]
+        assert said == ([] if count == 10 else [(10, 11, "coverage_limits.not_checked_reasons.1.parameters")]), count
+        for shown, _, path in said:
+            assert len(_at_path(found, path)) == shown
+        assert contract_problems(found) == [] and wording_problems(found) == []
+
+
+def test_a_not_checked_reason_cut_at_the_text_limit_says_where_the_whole_text_is():
+    whole = " (cut here; the not_checked entry it comes from holds the whole text)"
+    for length in (guide_common._TEXT_LIMIT, guide_common._TEXT_LIMIT + 1, 330):
+        evidence = cases.COMPLETE["grad_spike"]()
+        reason = ("r" * 9 + " ") * (length // 10) + "r" * (length % 10)
+        evidence["not_checked"] = [{"check": "refused", "kinds": ["grad_spike"], "reason": reason, "records": 1,
+                                    "step": 2}]
+        found = of_kind(evidence, "grad_spike")
+        shown = found["coverage_limits"]["not_checked_reasons"][0]["reason"]
+        note = next(note for note in found["incomplete_evidence_notes"] if note.startswith("Not checked (refused)"))
+        if length <= guide_common._TEXT_LIMIT:
+            assert shown == reason and whole not in note
+        else:
+            assert len(shown) == guide_common._TEXT_LIMIT and shown.endswith("…") and note.endswith(whole), length
+        assert contract_problems(found) == [] and wording_problems(found) == []
+
+
+def test_a_group_on_several_ranks_says_the_not_checked_entries_that_name_a_rank_are_the_shown_rank_s():
+    import _guidance_data_cases as data_cases
+
+    said = "Ranks 0, 1 show this incident; the values and the batch shown are rank 0's"
+    for listed in ((), (0, 1)):
+        evidence = data_cases.VARIANTS["loss_mask_empty of an update on every rank"]()
+        evidence["not_checked_by_rank"] = [
+            {"rank": rank, "not_checked": [{"check": f"gap_of_rank_{rank}", "kinds": ["loss_mask_empty"],
+                                            "reason": "not read", "records": 1, "step": 2}]} for rank in listed]
+        found = of_kind(evidence, "loss_mask_empty")
+        notes = found["incomplete_evidence_notes"]
+        assert [n for n in notes if n.startswith("Not checked")] == (
+            ["Not checked on rank(s) 0 (gap_of_rank_0), 1 record(s) from step 2: not read"] if listed else [])
+        assert (said + (", and so are the not_checked entries that name a rank." if listed else ".")) in notes, listed
+        assert contract_problems(found) == [] and wording_problems(found) == []
+
+
+def test_a_reason_the_sanitizer_replaces_whole_is_not_said_to_be_cut():
+    evidence = cases.COMPLETE["grad_spike"]()
+    evidence["not_checked"] = [{"check": "refused", "kinds": ["grad_spike"], "records": 1, "step": 2,
+                                "reason": "reading it raised OSError at /home/alice/run/" + "r" * 300}]
+    found = of_kind(evidence, "grad_spike", sanitize=manifest.sanitize_text)
+    assert found["coverage_limits"]["not_checked_reasons"][0]["reason"] == "<redacted:private_path>"
+    assert not any("(cut here;" in note for note in found["incomplete_evidence_notes"])

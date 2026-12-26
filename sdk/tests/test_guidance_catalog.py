@@ -835,10 +835,14 @@ def test_a_list_past_the_limit_says_how_many_it_leaves_out():
                                for n in range(13)]
     found, _ = one(evidence, "grad_spike")
     assert [reason["check"] for reason in found["coverage_limits"]["not_checked_reasons"]] == [f"gap_{n}" for n in range(10)]
-    assert found["incomplete_evidence_notes"][-1] == "3 more not_checked entries that bear on this kind are not listed here."
+    assert found["incomplete_evidence_notes"][-1] == "Only 10 of 13 are listed under coverage_limits.not_checked_reasons."
     assert contract_problems(found) == [] and wording_problems(found) == []
+    del evidence["not_checked"][11:]
+    assert one(evidence, "grad_spike")[0]["incomplete_evidence_notes"][-1] == (
+        "Only 10 of 11 are listed under coverage_limits.not_checked_reasons.")
     del evidence["not_checked"][10:]
-    assert not any("more not_checked" in note for note in one(evidence, "grad_spike")[0]["incomplete_evidence_notes"])
+    assert not any("coverage_limits.not_checked_reasons." in note
+                   for note in one(evidence, "grad_spike")[0]["incomplete_evidence_notes"])
 
 
 def test_a_parameter_spike_that_lists_ten_parameters_gives_their_number_as_a_lower_bound():

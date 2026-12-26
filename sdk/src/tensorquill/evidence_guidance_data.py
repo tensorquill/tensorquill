@@ -71,7 +71,8 @@ def _data_stalled(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[s
         dated = "The incident's reason is not one this version describes."
     return {
         "summary": summary,
-        "facts": look.facts(("rule that was met", "reason"), ("record that completed the run", "through_step"),
+        "facts": _guide._facts(look, notes, ("rule that was met", "reason"),
+                               ("record that completed the run", "through_step"),
                             ("hash of the batch drawn again", "batch_hash"),
                             ("records of the run that drew no batch and that drew a batch again", "by_reason")),
         "measured": [look.measured("batch counts and hashes of the steps around the run", status="unavailable",
@@ -125,7 +126,7 @@ def _epoch_order_repeated(look: "_guide._Look", microbatch: Mapping[str, Any]) -
         "summary": look.say("Pass {epoch}, which begins at step {step}, drew its first {compared} batches in the order"
                             " in which pass {previous} drew them.", epoch=epoch, step=step, compared=compared,
                             previous=previous),
-        "facts": look.facts(("pass that repeats", "epoch"), ("pass it repeats", "previous_epoch"),
+        "facts": _guide._facts(look, notes, ("pass that repeats", "epoch"), ("pass it repeats", "previous_epoch"),
                             ("positions compared and equal", "batches_compared"), ("shuffle as recorded", "shuffle"),
                             ("sampler epoch of the pass", "sampler_epoch"),
                             ("sampler epoch of the pass before", "previous_sampler_epoch"),
@@ -172,6 +173,7 @@ def _loss_mask_empty(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dic
     step, incident = look.step, look.incident
     scope, covered = incident.get("scope"), incident.get("ranks_covered")
     listed = incident.get("microbatches") if isinstance(incident.get("microbatches"), list) else []
+    common = scope == "update" and covered is not None
     notes = []
     if scope == "update" and covered is not None:
         summary = look.say("At step {step} every microbatch of the update held no loss target on each of the {covered}"
@@ -202,14 +204,19 @@ def _loss_mask_empty(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dic
                               " none.", counted=incident.get("batches_counted"), batches=incident.get("batches"),
                               step=step))
     return {
-        "summary": summary + look.say(" {affected} step(s) through step {through} had such a microbatch.",
-                                      affected=incident.get("steps_affected"), through=incident.get("through_step")),
-        "facts": look.facts(
-            ("how far the finding reaches", "scope"), ("last step with an empty microbatch", "through_step"),
-            ("steps with an empty microbatch", "steps_affected"), ("microbatches of the first step", "batches"),
+        "summary": summary + look.say(" {affected} step(s) through step {through} had " + (
+            "every microbatch of the update empty on every expected rank." if common else "such a microbatch."),
+            affected=incident.get("steps_affected"), through=incident.get("through_step")),
+        "facts": _guide._facts(look, notes,
+            ("how far the finding reaches", "scope"),
+            ("last step with every expected rank's update empty" if common else "last step with an empty microbatch",
+             "through_step"),
+            ("steps with every expected rank's update empty" if common else "steps with an empty microbatch",
+             "steps_affected"), ("microbatches of the first step", "batches"),
             ("microbatches whose targets were counted", "batches_counted"),
             ("microbatches without a target at the first step", "zero_loss_batches"),
-            ("microbatches without a target over all steps", "total_empty_microbatches"),
+            ("microbatches without a target over all steps, on the incident's rank alone" if common else
+             "microbatches without a target over all steps", "total_empty_microbatches"),
             ("every microbatch of the first step counted", "coverage_complete"),
             ("every microbatch of the first step empty", "all_microbatches_empty"),
             ("whole update empty at the first step", "entire_update_empty"), ("rank", "rank"),
@@ -236,7 +243,11 @@ def _loss_mask_empty(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dic
             " microbatches empty with every one counted.",
             look.say("The first affected step and the detection step are the same record. The token counts and the"
                      " microbatches listed are those of step {step}; through_step, steps_affected and"
-                     " total_empty_microbatches count the later steps too.", step=step)), incident),
+                     " total_empty_microbatches count the later steps too.", step=step)
+            + (" Across ranks through_step and steps_affected are those of the steps at which every expected rank's"
+               " update was empty" + (", and total_empty_microbatches is the incident's rank's alone"
+                                      if "total_empty_microbatches" in incident else "") + "." if common else "")),
+            incident),
         "scope_limit": limit + " Counts of tokens and targets as the loop gave them: no token and no text is read. A"
                        " step whose microbatches were not all counted is listed as not checked for the rest. "
                        + _guide._NO_ATTEMPT,
@@ -269,6 +280,7 @@ def _duplicate_batches(look: "_guide._Look", microbatch: Mapping[str, Any]) -> d
     found, check = _guide._at(look.evidence, "kind_checks.duplicate_batches")
     check = check if found and isinstance(check, Mapping) else {}
     outside = [n for n in _guide._wholes(look.evidence.get("unknown_ranks")) if n not in compared]
+    held = {key: check[key] for key in ("value", "note", "not_compared_ranks") if key in check}
     notes = []
     if outside:
         notes.append(look.say("Rank(s) {outside} are not among ranks_compared: their batches were not compared, and"
@@ -282,12 +294,12 @@ def _duplicate_batches(look: "_guide._Look", microbatch: Mapping[str, Any]) -> d
                             " batch. {steps} step(s) were duplicated among the ranks compared ({compared}).", step=step,
                             ranks=incident.get("ranks"), steps=incident.get("duplicated_steps"),
                             compared=incident.get("ranks_compared")),
-        "facts": look.facts(("ranks that drew a batch another rank drew at the first duplicated step", "ranks"),
+        "facts": _guide._facts(look, notes,
+                               ("ranks that drew a batch another rank drew at the first duplicated step", "ranks"),
                             ("steps duplicated", "duplicated_steps"), ("ranks that were compared", "ranks_compared")),
-        "measured": [look.measured("kind_checks.duplicate_batches",
-                                   {key: check[key] for key in ("value", "note", "not_compared_ranks") if key in check},
-                                   status="present" if check else "missing",
-                                   note="The run's reading of what was compared across ranks.")],
+        "measured": [look.measured("kind_checks.duplicate_batches", held, status="present" if check else "missing",
+                                   note="The run's reading of what was compared across ranks."
+                                        + _guide._cut(look, held, "kind_checks.duplicate_batches"))],
         "entities": _guide._entities(look),
         "timing": _guide._timing(
             step, step, "cross_rank_join",
@@ -351,6 +363,7 @@ _PACKED = {
 def _packed(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str, Any]:
     step, incident = look.step, look.incident
     action, separates, limit = _PACKED.get(look.kind, _PACKED["packed_position_mismatch"])
+    notes: list[str] = []
     return {
         "summary": look.say("At step {step}, in training microbatch {train_mb} (microbatch {mb} of the step),"
                             " {violations} of the {checked} places compared broke the rule: {reason}."
@@ -359,7 +372,8 @@ def _packed(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str, An
                             violations=incident.get("violations"), checked=incident.get("checked"),
                             reason=incident.get("reason"), affected=incident.get("affected_microbatches"),
                             total=incident.get("total_violations")),
-        "facts": look.facts(("rank", "rank"), ("attempt", "attempt"), ("update skipped", "step_skipped"),
+        "facts": _guide._facts(look, notes, ("rank", "rank"), ("attempt", "attempt"),
+                               ("update skipped", "step_skipped"),
                             ("microbatch of the step", "mb"), ("training microbatch", "train_mb"),
                             ("declared position policy", "position_policy"), ("declared alignment", "alignment"),
                             ("places compared in the first microbatch", "checked"),
@@ -395,7 +409,7 @@ def _packed(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str, An
             "The incident does not say which places broke the rule, nor which later microbatches are affected.",
             "A microbatch listed as not checked is not shown to be clean.",
         ],
-        "notes": [],
+        "notes": notes,
     }
 
 
@@ -418,7 +432,7 @@ def _reply_terminator_masked(look: "_guide._Look", microbatch: Mapping[str, Any]
                             policy=incident.get("policy"), affected=incident.get("steps_affected"),
                             through=incident.get("through_step"), total=incident.get("total_masked"),
                             of=incident.get("total_eligible")),
-        "facts": look.facts(("last step with a masked terminator", "through_step"),
+        "facts": _guide._facts(look, notes, ("last step with a masked terminator", "through_step"),
                             ("steps with a masked terminator", "steps_affected"), ("rank", "rank"),
                             ("attempt", "attempt"), ("replies with a masked terminator at the first step", "masked"),
                             ("replies that could be judged at the first step", "eligible"),
@@ -488,14 +502,21 @@ def _plan_measured(look: "_guide._Look", category: Any, notes: list[str]) -> lis
                          note="The state of each category. They are judged apart, so one that could not be judged"
                               " hides no other.")]
     if look.across is not None:
-        out.append(look.measured("evidence.batch_plan.launches", block.get("launches"),
-                                 status="present" if isinstance(block.get("launches"), list) else "missing",
+        launches, name = block.get("launches"), "evidence.batch_plan.launches"
+        shown = look.value(launches)
+        count = len(launches) + (_guide._whole(block.get("launches_omitted")) or 0) if isinstance(launches, list) else 0
+        out.append(look.measured(name, launches, status="present" if isinstance(launches, list) else "missing",
                                  note="The launches compared, each with its ranks, its world size and what its"
-                                      " updates add up to."))
+                                      " updates add up to."
+                                      + (look.say(" Only {shown} of {count} are listed under ", shown=len(shown),
+                                                  count=count) + name + "."
+                                         if isinstance(shown, list) and len(shown) < count else "")
+                                      + _guide._marks(look, launches, shown, name, top=False)))
         return out
     out.insert(0, look.measured("evidence.batch_plan.plan", block.get("plan"),
                                 status="present" if isinstance(block.get("plan"), Mapping) else "missing",
-                                note="The declared plan as the records hold it."))
+                                note="The declared plan as the records hold it."
+                                     + _guide._cut(look, block.get("plan"), "evidence.batch_plan.plan")))
     updates = block.get("updates") if isinstance(block.get("updates"), Mapping) else None
     total = states.get("total_updates") if isinstance(states.get("total_updates"), Mapping) else {}
     state = total.get("state")
@@ -512,20 +533,22 @@ def _plan_measured(look: "_guide._Look", category: Any, notes: list[str]) -> lis
             notes.append(look.say("The plan's total of updates reads {state} in the batch_plan block: it was not"
                                   " judged, and no shortfall is reported.", state=state))
     out.append(look.measured("evidence.batch_plan.updates", updates, status="present" if updates is not None else
-                             "missing", note=said))
+                             "missing", note=said + _guide._cut(look, updates, "evidence.batch_plan.updates")))
     observed = block.get("observed") if isinstance(block.get("observed"), Mapping) else None
-    out.append(look.measured("evidence.batch_plan.observed",
-                             {key: value for key, value in observed.items() if key != "tokens"} if observed else None,
+    units = {key: value for key, value in observed.items() if key != "tokens"} if observed else None
+    out.append(look.measured("evidence.batch_plan.observed", units,
                              status="present" if observed is not None else "missing",
                              note="What the recorded updates add up to in each unit; null where some update's count"
-                                  " is not known."))
+                                  " is not known." + _guide._cut(look, units, "evidence.batch_plan.observed")))
     tokens = observed.get("tokens") if observed is not None else None
     out.append(look.measured("evidence.batch_plan.observed.tokens", tokens,
-                             status="present" if isinstance(tokens, Mapping) else "missing", note=_TOKENS_NOTE))
+                             status="present" if isinstance(tokens, Mapping) else "missing",
+                             note=_TOKENS_NOTE + _guide._cut(look, tokens, "evidence.batch_plan.observed.tokens")))
     out.append(look.measured("evidence.batch_plan.tails", block.get("tails"),
                              status="present" if isinstance(block.get("tails"), Mapping) else "missing",
                              note="Short updates whose pass is known to have ended there (legitimate) and those that"
-                                  " nothing settles (unresolved). Neither is a mismatch."))
+                                  " nothing settles (unresolved). Neither is a mismatch."
+                                  + _guide._cut(look, block.get("tails"), "evidence.batch_plan.tails")))
     return out
 
 
@@ -635,7 +658,10 @@ def _batch_plan(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str
                                     " added up once every rank of the launch's world size gave that update. Ranks are"
                                     " joined by launch and step, never by attempt.",
                                     look.say("Step {step} is the first update whose sum differs from the plan.",
-                                             step=step))
+                                             step=step)
+                                    + ("" if more or planned is None or observed is None else
+                                       " Where it was judged from a later record, the incident does not name that"
+                                       " record, and detected_at_step is the update's own step."))
             limit = ("The sum over the ranks of one launch. An update that lacks a rank is not summed, and ranks that"
                      " read the same samples, or whose samples no hash names, are not added up: each is listed as not"
                      " checked. The incident names no attempt.")
@@ -758,7 +784,8 @@ def _batch_plan(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str
                   "The other categories are judged apart and are not settled by this one."]
     return {
         "summary": summary,
-        "facts": look.facts(("category", "category"), ("rank", "rank"), ("attempt", "attempt"), ("ranks", "ranks"),
+        "facts": _guide._facts(look, notes, ("category", "category"), ("rank", "rank"), ("attempt", "attempt"),
+                               ("ranks", "ranks"),
                             ("launch", "launch"), ("the detector's reason", "reason"), ("planned", "planned"),
                             ("observed", "observed"), ("unit of planned and observed", "unit"),
                             ("tail policy", "tail"), ("observed on each rank", "by_rank"),
