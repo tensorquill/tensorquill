@@ -29,13 +29,14 @@ What each mode must show (nothing below has been measured on a GPU):
   six records.
 - `--compare off on` (and `off repeat-off`): losses, every update's adapter gradients, the final adapters and the
   synchronizations seen on the training thread are equal; the peak allocated memory of the two differs by less than
-  one dequantized base weight. The peak shows a copy only while it is live at the peak: a copy made and freed while
-  training's own dequantized weight is not live leaves the peak as it was, so such a copy is seen by the operation
-  counter of the eager runs, not by the peak. Compiled (`graph_problems`): capture adds no graph break (the breaks,
-  counted by reason, are equal) and the graphs compiled from the model's own frames are equal. Where the model
-  compiles whole without capture, it compiles whole with it; where it breaks by itself, the graphs compiled beyond it
-  are capture's own hook code, each frame once, and `capture_graphs` in `on`'s result names them, so their number
-  shows.
+  one dequantized base weight. That peak covers building the model and the training: `main` resets it before the
+  model is built, and `run_mode` reads it after the last step, before `close()`. The peak shows a copy only while
+  it is live at the peak: a copy made and freed while training's own dequantized weight is not live leaves the peak
+  as it was, so such a copy is seen by the operation counter of the eager runs, not by the peak. Compiled
+  (`graph_problems`): capture adds no graph break (the breaks, counted by reason, are equal) and the graphs
+  compiled from the model's own frames are equal. Where the model compiles whole without capture, it compiles whole
+  with it; where it breaks by itself, the graphs compiled beyond it are capture's own hook code, each frame once,
+  and `capture_graphs` in `on`'s result names them, so their number shows.
 - `break`: an ordinary frozen BF16 weight with the same values in place of each NF4 weight. The representation check
   must refuse it; `--compare-break on break` requires six finite losses of each, each of the break's within
   `BREAK_RTOL_BF16` of `on`'s.
@@ -255,7 +256,8 @@ def run_mode(mode: str, out: Path, *, nf4: tuple, width: int = WIDTH, device: st
              memory: Callable[[], int] | None = None, before: Callable[[int, nn.Module], None] | None = None,
              lr: float = LR) -> dict[str, Any]:
     """One mode in this process, with `nf4` = (type, pack, linear, the name of its dequantizing method, a plain copy
-    of a packed weight); `syncs` makes the counter of synchronizations, `memory()` reads the peak allocated memory.
+    of a packed weight); `syncs` makes the counter of synchronizations, `memory()` reads, after the last step, the
+    peak allocated memory since it was last reset (`main` resets it before calling this, which builds the model).
     Writes `out/result.json` (and, for `on`, `out/records.jsonl`) and returns the result. A failed representation
     check after an update raises AssertionError naming the weight."""
     import tensorquill

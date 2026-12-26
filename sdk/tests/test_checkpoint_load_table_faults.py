@@ -350,7 +350,22 @@ def test_the_pinned_paths_gather_and_settle_carry_every_optimizers_step_counter(
 
 class _OnADevice(torch.Tensor):
     """A CPU tensor that says it is on a CUDA device: it stands for a checkpoint's counter on a device where there is
-    none (CI). Its value is still read on the host, without a device to wait for."""
+    none (CI). Its value is still read on the host, without a device to wait for, and its copy to the host dispatches
+    nothing (a CPU tensor's `.cpu()` is itself), so `_HostReads` cannot see that copy. While `seen` is a list, each call
+    on it that would read it on the host or copy it there from a device (`.cpu()`, `.to()` the CPU, `.item()`,
+    `.tolist()`, `.numpy()`, `float()`, `int()`, `bool()`) adds its name there."""
+
+    seen: list[str] | None = None
+
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        name = getattr(func, "__name__", "")
+        to_host = name == "to" and any(isinstance(a, (str, torch.device)) and torch.device(a).type == "cpu"
+                                       for a in (*args[1:], *(kwargs or {}).values()))
+        if cls.seen is not None and (to_host or name in (
+                "cpu", "item", "tolist", "numpy", "__float__", "__int__", "__bool__", "__index__")):
+            cls.seen.append(name)
+        return super().__torch_function__(func, types, args, kwargs)
 
     @property
     def device(self):
@@ -392,7 +407,8 @@ def test_a_checkpoints_counters_on_a_device_are_kept_at_the_call_and_read_at_the
     ones on a device: `checkpoint()` reads none of them on the host (no `.item()`, which on a GPU waits for the device,
     also under `-W error`), and the record holds each as a number, read where the flush reads the step's other device
     values, so the critic's optimizer never loaded is named. Until Dec 25, 2026 a counter that was not on the CPU was
-    left out of the record, and the load read `not_checked`."""
+    left out of the record, and the load read `not_checked`. A copy to the host at the call (`.cpu()`), which on the
+    CPU dispatches nothing, is seen by the stand-in itself (`_OnADevice.seen`)."""
     torch.manual_seed(0)
     generator, critic = nn.Linear(4, 4), nn.Linear(4, 1)
     model, sink = nn.ModuleDict({"g": generator, "d": critic}), MemorySink()
@@ -410,8 +426,13 @@ def test_a_checkpoints_counters_on_a_device_are_kept_at_the_call_and_read_at_the
                     for entry in state[name]["state"].values():
                         entry["step"] = entry["step"].as_subclass(_OnADevice)
                 state["global_step"] = torch.tensor(10).as_subclass(_OnADevice)
-                with reads:
-                    session.checkpoint(state, event="load", model_state=state["model"])
+                _OnADevice.seen = copied = []
+                try:
+                    with reads:
+                        session.checkpoint(state, event="load", model_state=state["model"])
+                finally:
+                    _OnADevice.seen = None
+                assert copied == []  # nothing copied to the host or read there at the call
                 kept = session._pending_checkpoint["load"]["counters"]["global_step"]  # as it stays on a device
                 assert type(kept) is _OnADevice and kept is not state["global_step"]
                 model.load_state_dict(state["model"])

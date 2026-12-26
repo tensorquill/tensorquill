@@ -3,8 +3,9 @@
 The CPU checks of the token entropy, each a test here:
 
 - the recorded mean equals a float64 reference within 1e-6, eager and compiled (`aot_eager`, Inductor on the CPU);
-- with it on, no graph break, no more graphs and no more recompiles than with it off, a short batch included,
-  and no hook added;
+- with it on, no graph break, no recompile and no graph of the model's more than with it off, a short batch
+  included, and no hook added; where the model breaks the graph by itself, capture's own hook may be compiled as
+  a graph of its own, once, and nothing else may differ (`_graph_problems`);
 - the next step is bitwise the same with it on as off;
 - reentrant and non-reentrant checkpointing still run backward, and the recomputed forward is not counted;
 - evaluation forwards are not counted;
@@ -30,6 +31,7 @@ import torch.nn.functional as F
 from torch import nn
 
 import tensorquill
+from _nf4_lora_run import Graphs, compiled_again, graph_problems
 from tensorquill import capture
 from tensorquill import evidence as ev
 from tensorquill.readers.huggingface import _AutoLogits
@@ -260,31 +262,87 @@ def test_rows_that_read_as_probabilities_are_counted_and_logits_are_not():
 # --- the compiled graph ---------------------------------------------------------------------------------
 
 
-def _compiled_counts(tmp_path, backend: str, on: bool) -> tuple[dict, dict, int, list]:
+def _graph_problems(off: dict, on: dict) -> list[str]:
+    """What is wrong between a compiled run with capture (or the token entropy) off and one with it on, by the rule of
+    the NF4 driver (`_nf4_lora_run.graph_problems` and `compiled_again`, on the frames `Graphs` notes): the graph breaks
+    counted by reason and the graphs compiled from the model's own frames are equal; where the model compiles whole,
+    capture's code is compiled inside its graph and never apart; where the model breaks the graph by itself, capture's
+    hook may be compiled as a graph of its own with no break added, and each of capture's frames is compiled once. A
+    graph break or a recompile that capture adds is never allowed. Empty when the two agree."""
+    return graph_problems(off, on) + compiled_again(off) + compiled_again(on)
+
+
+def _compiled_counts(tmp_path, backend: str, on: bool) -> tuple[dict, list]:
     from torch._dynamo.utils import counters
 
     torch._dynamo.reset()
     counters.clear()
     hooks = {}
+    graphs = Graphs(backend)
 
     def count_hooks(model, step):
         hooks.setdefault("gate", len(model.gate._forward_hooks))
 
-    records, _, _, _ = _train(tmp_path, backend=backend, batches=[32, 32, 32, 20, 32, 20, 32], steps=7,
+    records, _, _, _ = _train(tmp_path, backend=graphs, batches=[32, 32, 32, 20, 32, 20, 32], steps=7,
                               token_entropy=on, between=count_hooks, name=f"e2-{backend}-{on}")
-    return (dict(counters["graph_break"]), {key: counters["stats"][key] for key in ("unique_graphs", "calls_captured")},
-            counters["frames"]["ok"], [len(hooks), hooks["gate"], [r.get("token_entropy") is not None for r in records]])
+    return ({"mode": "on" if on else "off", **graphs.facts(counters)},
+            [len(hooks), hooks["gate"], [r.get("token_entropy") is not None for r in records]])
 
 
 @pytest.mark.parametrize("backend", ["eager", "aot_eager"])
 def test_no_graph_break_no_more_graphs_or_recompiles_and_no_hook_added_with_it_on(tmp_path, backend):
-    breaks_off, stats_off, frames_off, (_, hooks_off, written_off) = _compiled_counts(tmp_path, backend, False)
-    breaks_on, stats_on, frames_on, (_, hooks_on, written_on) = _compiled_counts(tmp_path, backend, True)
-    assert breaks_on == breaks_off == {}
-    assert frames_on == frames_off >= 1  # the model was traced, as often each way
-    assert stats_on["unique_graphs"] == stats_off["unique_graphs"], (stats_on, stats_off)
+    off, (_, hooks_off, written_off) = _compiled_counts(tmp_path, backend, False)
+    on, (_, hooks_on, written_on) = _compiled_counts(tmp_path, backend, True)
+    assert on["graph_breaks"] == off["graph_breaks"] == {}
+    assert off["model_graphs"] and _graph_problems(off, on) == [], (off, on)  # traced, and as often each way
+    assert on["capture_graphs"] == off["capture_graphs"] == []  # it compiles whole: the hook is inside its graph
     assert hooks_on == hooks_off == 1  # the router's one hook, with it on or off
     assert written_on == [True] * 7 and written_off == [False] * 7
+
+
+class _GateThatBreaks(nn.Linear):
+    """A gate that breaks the graph by itself inside its own call, as the NF4 stand-in's dequantization does: the
+    router's hook then runs after the break and can be compiled as a frame of its own."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        torch._dynamo.graph_break()
+        return super().forward(x)
+
+
+def _breaks_the_graph(module, args, output) -> None:
+    """A stand-in for a hook of capture's that breaks the graph."""
+    torch._dynamo.graph_break()
+
+
+@pytest.mark.parametrize("breaks_by_itself,added", [(True, False), (False, True), (True, True)],
+                         ids=["model-breaks-by-itself", "whole-model-hook-adds-a-break", "model-breaks-hook-adds-one"])
+def test_the_graph_rule_allows_capture_s_own_hook_graph_and_never_a_break_capture_adds(tmp_path, breaks_by_itself,
+                                                                                       added):
+    """Capture off, then on with the token entropy, compiled under `aot_eager`. A model whose gate breaks the graph by
+    itself has capture's router hook compiled as a graph of its own with it on and no break added (this model over six
+    steps, PyTorch 2.15.0 on the CPU, Dec 26, 2026: 5 unique graphs off, 6 on, the sixth `capture_routers.py:hook`),
+    which `_graph_problems` allows. A stand-in hook that breaks the graph, put on the gate with capture on, is refused
+    by it on a model that compiles whole and on one that breaks by itself."""
+    from torch._dynamo.utils import counters
+
+    def compiled(on: bool) -> dict:
+        torch._dynamo.reset()
+        counters.clear()
+        model = Moe()
+        if breaks_by_itself:
+            model.gate = _GateThatBreaks(DIM, E)
+        if on and added:
+            model.gate.register_forward_hook(_breaks_the_graph)
+        graphs = Graphs("aot_eager")
+        records, _, _, _ = _train(tmp_path, backend=graphs, model=model, steps=3, name=f"rule-{on}", enabled=on,
+                                  token_entropy=on)
+        assert len(records) == (3 if on else 0)
+        return {"mode": "on" if on else "off", **graphs.facts(counters)}
+
+    off, on = compiled(False), compiled(True)
+    assert bool(off["graph_breaks"]) is breaks_by_itself
+    problems = _graph_problems(off, on)
+    assert ("graph_breaks differs" in problems) if added else problems == [], (problems, off, on)
 
 
 def test_the_hook_is_traced_without_a_recompile_across_steps_of_one_shape(tmp_path):
