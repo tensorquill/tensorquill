@@ -515,7 +515,8 @@ def test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_
     """The command's one look at a store the server wrote judges the parts itself: on the run folder, with
     `--rank N` and on the rank's own folder it gives an incident whose kind names no attempt the attempt the rank's
     stored report found it in, also when a later attempt is the store's newest, and its guidance is the guidance
-    the judge stored, key for key."""
+    the judge stored, key for key. Both attempts end at the same step, so the test waits for the report of the later
+    one: while the first attempt's rows alone are stored, a report of that attempt is current through that step too."""
     import _guidance_cases as cases
     from _judge_harness import Served, judged
     from test_judge_worker import _last, _write
@@ -528,7 +529,9 @@ def test_the_commands_one_look_at_a_store_names_the_attempt_the_judge_found_the_
     _write(records, "g", 0, own)
     served = Served(tmp_path, records, tmp_path / "store")
     try:
-        served.wait_for(lambda: judged(served.store, "g", {0: _last(own)}), "the rank judged through its last step")
+        served.wait_for(lambda: judged(served.store, "g", {0: _last(own)})
+                        and ev.read_server_report(_rank_folder(served))["report"].get("attempt") == newest + 1,
+                        "the rank judged through the last step of its later attempt")
         report = json.loads((_rank_folder(served) / "incidents.json").read_text(encoding="utf-8"))
     finally:
         assert served.stop() == 0, served.said()
