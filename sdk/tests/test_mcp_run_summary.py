@@ -207,7 +207,7 @@ def test_the_configuration_is_counted_unless_asked_and_never_shows_a_secret(tmp_
     source = mcp_server.Source(hostile_capture(tmp_path))
     document = mcp_summary._sealed(source, None)
     fact = document["provenance"]["config"]
-    lean = sent(source, 512)
+    lean = sent(source, 512, include_provenance=True)
     config = lean["provenance"]["config"]
     assert config["included"] is False and "value" not in config
     assert config["key_count"] == len(fact["value"])
@@ -385,6 +385,10 @@ def test_a_stale_stored_judgment_without_pyarrow_is_carried_as_the_report_gives_
     assert reply["progress"] == mcp_protocol._private(mcp_protocol._strict(document["progress"]), ())
     assert [(r["rank"], r["current"]) for r in reply["progress"]["ranks"]] == [(0, False), (1, True)]
     assert reply["progress"]["freshness"]["current"] is False
+    full = sent(source, include_provenance=True)
+    assert reply["progress"] == full["progress"] and reply["coverage"] == full["coverage"]
+    assert reply["provenance"]["checkpoints"] == full["provenance"]["checkpoints"]
+    assert reply["provenance"]["checkpoints"]["reason_code"] == "read_error"
     assert reply["scope"]["ranks_stale_or_unjudged"] == [0]
     assert [s["rank"] for s in reply["progress"]["capture_stopped"]] == [1]
 
@@ -830,7 +834,7 @@ def test_the_configuration_s_counts_are_the_keys_the_report_holds_and_its_own_om
               "3 redacted keys": {"data_url": SIGNED, "note": f"password={SECRET_WORD}", "weights": PRIVATE},
               "10,005 keys": {"lr": 0.1, **{f"k{i}": i for i in range(10_004)}}}[case]
     source = mcp_server.Source(capture_with_config(tmp_path, config))
-    shown = sent(source)["provenance"]["config"]
+    shown = sent(source, include_provenance=True)["provenance"]["config"]
     kept, omitted = {"3 plain keys": (3, None), "3 redacted keys": (3, None), "10,005 keys": (256, 10_005 - 256)}[case]
     assert shown["key_count"] == kept and shown.get("omitted") == omitted
     assert "omission_count" not in shown
@@ -842,7 +846,14 @@ def test_a_small_configuration_asked_for_is_the_report_s_own_value(tmp_path, mon
     path = capture_with_config(tmp_path, config)
     written = cli_json(monkeypatch, tmp_path, path)["provenance"]["config"]["value"]
     assert written["<b>markup</b>"] == "x\u0000y" and set(written) == set(config)
-    shown = sent(mcp_server.Source(path), include_config=True)["provenance"]["config"]
+    source = mcp_server.Source(path)
+    config_only = sent(source, include_config=True)
+    shown = config_only["provenance"]["config"]
+    assert set(config_only["provenance"]) == {"config"}
+    assert config_only == sent(source, include_config=True, include_provenance=False)
+    both = sent(source, include_config=True, include_provenance=True)
+    assert "identity" in both["provenance"] and both["provenance"]["config"] == shown
+    assert "value" not in sent(source, include_provenance=True)["provenance"]["config"]
     assert shown["value"] == mcp_protocol._private(mcp_protocol._strict(written), ())
     assert SECRET_WORD not in json.dumps(shown)
 
@@ -885,7 +896,7 @@ def test_every_part_the_reply_carries_is_the_json_the_command_writes(tmp_path, m
         run = status_store(tmp_path / "s")
         given = run / "rank=1" if kind == "rank_folder" else run
         arguments = {"rank": 1} if kind == "store_rank" else {}
-    reply = sent(mcp_server.Source(given), **arguments)
+    reply = sent(mcp_server.Source(given), include_provenance=True, **arguments)
     carried_as_written(reply, cli_json(monkeypatch, tmp_path, given / "rank=1" if arguments else given))
 
 
@@ -913,3 +924,58 @@ def test_the_whole_run_in_a_fallback_lists_the_run_s_incident_with_its_id(tmp_pa
         walked += [e["id"] for e in page["incidents"]]
     whole = listed(source, order="priority", limit=200)
     assert walked == [e["id"] for e in whole["incidents"]] and len(walked) == whole["incident_count"] > 1
+
+
+def test_only_routine_provenance_leaves_the_default_summary(tmp_path):
+    source = mcp_server.Source(records_file(tmp_path / "r", spike=(70, "blocks.2.weight", 60.0)))
+
+    def read(**arguments):
+        result = mcp_server.call_tool(source, 1, {"name": "get_run_summary", "arguments": arguments})["result"]
+        assert not result["isError"], result
+        return json.loads(result["content"][0]["text"])
+
+    for invalid in ("yes", 1, None):
+        result = mcp_server.call_tool(source, 1, {"name": "get_run_summary",
+                                                  "arguments": {"include_provenance": invalid}})["result"]
+        assert result["isError"]
+    default = read()
+    assert "provenance" not in default
+    assert read(include_provenance=False) == default
+    full = read(include_provenance=True)
+    assert read(include_config=True)["provenance"] == {"config": full["provenance"]["config"]}
+    assert "identity" in full["provenance"] and "value" not in full["provenance"]["config"]
+    assert default["incidents"] and default["coverage"] and default["progress"]
+    assert {k: v for k, v in full.items() if k not in ("provenance", "projection")} == {
+        k: v for k, v in default.items() if k != "projection"}
+    assert read() == default
+
+
+def test_a_check_refused_at_one_step_keeps_its_reason_in_both_summaries(tmp_path):
+    rows = dense(3)
+    reason = "loss weighting precision is missing or unsupported"
+    rows[1]["loss_weighting"] = {"state": "not_checked", "reason": reason}
+    path = tmp_path / "dense.rank0.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    source = mcp_server.Source(path)
+    for arguments in ({"include_provenance": True}, {}, {"include_config": True}):
+        result = mcp_server.call_tool(source, 1, {"name": "get_run_summary", "arguments": arguments})["result"]
+        assert not result["isError"], result
+        summary = json.loads(result["content"][0]["text"])
+        [entry] = summary["provenance"]["capture"]["loss_weighting"]["value"]
+        assert (entry["step"], entry["recorded_state"], entry["detail"]) == (1, "not_checked", reason)
+        assert ("identity" in summary["provenance"]) == arguments.get("include_provenance", False)
+
+
+def test_extra_provenance_does_not_displace_incidents_or_coverage(tmp_path):
+    source = mcp_server.Source(records_file(tmp_path / "r", spike=(70, "blocks.2.weight", 60.0)))
+    request_id = "x" * 33_000
+    summaries = []
+    for arguments in ({}, {"include_provenance": True}):
+        reply = mcp_server.call_tool(source, request_id, {"name": "get_run_summary", "arguments": arguments}, 512)
+        assert len(mcp_server._line(reply)) + 513 <= mcp_server.MAX_ANSWER_BYTES
+        assert not reply["result"]["isError"]
+        summaries.append(json.loads(reply["result"]["content"][0]["text"]))
+    default, full = summaries
+    assert default["incidents"] and not default["incidents_omitted"]
+    for key in ("incidents", "progress", "coverage", "incidents_note", "snapshot"):
+        assert full[key] == default[key]

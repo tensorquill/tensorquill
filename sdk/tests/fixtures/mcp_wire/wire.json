@@ -701,7 +701,7 @@
        "readOnlyHint": true,
        "title": "Get the run summary"
       },
-      "description": "The run's report as `tensorquill report` writes it, shortened: scope, progress, coverage, next checks, and the incidents briefly in priority order (`incidents_continuation.next_call` goes on). An empty list is not a clean run. An observation claims no failure.",
+      "description": "The run's report as `tensorquill report` writes it, shortened: scope, progress, coverage, next checks, and the incidents briefly in priority order (`incidents_continuation.next_call` goes on). An empty list is not a clean run. An observation claims no failure. Provenance is optional.",
       "inputSchema": {
        "properties": {
         "rank": {
@@ -709,9 +709,14 @@
          "minimum": 0,
          "description": "One rank (a file of several ranks needs it)."
         },
+        "include_provenance": {
+         "type": "boolean",
+         "default": false,
+         "description": "Include the full provenance block. Unchecked or stale evidence stays visible either way."
+        },
         "include_config": {
          "type": "boolean",
-         "description": "The configuration's values."
+         "description": "Include configuration values independently of `include_provenance`."
         }
        },
        "type": "object",
@@ -1059,7 +1064,7 @@
    "result": {
     "content": [
      {
-      "text": "get_run_summary takes no argument named 'layer'. It takes: rank, include_config.",
+      "text": "get_run_summary takes no argument named 'layer'. It takes: rank, include_provenance, include_config.",
       "type": "text"
      }
     ],

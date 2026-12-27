@@ -29,13 +29,15 @@ still has the list's id and its lookup there: apart for one rank, among the inci
 
 `incident_count` and `by_class` count the report's incidents (with one rank, the run's incidents it holds too, which
 the rank's list does not count) and `provenance.config.key_count` the keys the report's value holds; every other value
-is the report's own. The configuration's value is left out unless asked, and so are the sections' expert-load blocks
-and the incidents' guidance and records, each named under `projection.left_out`.
+is the report's own. The default keeps notes and limits on checks from provenance. `include_config` adds the
+configuration with its values independently of `include_provenance`, which adds the remaining facts. The sections'
+expert-load blocks and the incidents' guidance and records are left out, each named under `projection.left_out`.
 
 A reply too long for one message is cut on its own deep copy, as it is sent (through the `fits` and the cleaning the
-protocol gives), in stages, each keeping the longest start that fits (`mcp_context._least_cut`): the steps with other
-incidents, the configuration's values, the blocks of sections 5 to 8, the next checks, the attempts, the ranks'
-states, the incidents listed, the ranks' places, then whole parts of the report. Never cut by these stages:
+protocol gives). Routine provenance goes first. Each later stage keeps the longest start that fits
+(`mcp_context._least_cut`) of the steps with other incidents, the configuration's values, the blocks of sections 5
+to 8, the next checks, the attempts, the ranks' states, the incidents listed, the ranks' places, then whole parts
+of the report. Never cut by these stages:
 `projection`, the identity and `snapshot`, the counts, `scope.single_rank_disclaimer`, `source_limitations`,
 `incidents_continuation`, `run_incidents_apart` and each listed incident's id, kind, class, step and lookup. Where even
 the last stage does not fit (a request id of tens of kilobytes at a large margin), the cut every reply has shortens
@@ -228,6 +230,41 @@ def _config(fact: Mapping[str, Any], include: bool) -> dict[str, Any]:
     return out
 
 
+def _provenance_limits(value: Any) -> Any:
+    """Keep the affected fact with its source, rank, step and reason. Missing setup metadata alone is routine."""
+    if isinstance(value, list):
+        return [row for row in value if _provenance_limits(row)]
+    if not isinstance(value, dict):
+        return None
+    if (value.get("current") is False or value.get("not_checked") or value.get("not_current")
+            or value.get("state") in ("not_checked", "not_current", "stale")
+            or value.get("recorded_state") == "not_checked"
+            or value.get("reason_code") in ("read_error", "not_checked", "not_current", "streamed_rank_settings_unavailable")
+            or value.get("rank_settings_coverage") in ("partial", "rank_0_only")
+            or value.get("history_incomplete") or value.get("not_comparable")
+            or any(key == "note" or key.endswith("_note") for key in value)):
+        return value
+    kept = {}
+    for key, item in value.items():
+        if key == "records_unreadable" or (key in ("contents", "tensors") and isinstance(item, dict)
+                                           and item.get("state") == "unavailable"):
+            kept[key] = item
+        elif part := _provenance_limits(item):
+            kept[key] = part
+    return value if kept and "observed_at" in value else kept
+
+
+def _omit_provenance(reply: dict[str, Any], include_config: bool, reason: str) -> None:
+    provenance = reply.pop("provenance", {})
+    config = provenance.pop("config", None) if include_config else None
+    limits = _provenance_limits(provenance)
+    if config is not None:
+        limits["config"] = config
+    if limits:
+        reply["provenance"] = limits
+    reply["projection"]["left_out"].append({"path": "provenance", "reason": reason})
+
+
 def _expert_load_call(source: Source, rank: int | None, all_ranks: Any) -> dict[str, Any]:
     """Where the report's expert-load block is read instead: get_expert_load for the same rank, or the routers pooled
     over every rank when the report is of every rank. That call is made here: when it refuses or gives no router, its
@@ -410,12 +447,10 @@ def _last_stage(reply: dict[str, Any]) -> tuple[int, Callable[[int], None]]:
     return len(present) + 2, apply
 
 
-def _cut(reply: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
+def _cut(reply: dict[str, Any], state: Mapping[str, Any], fits: Callable[[dict[str, Any]], bool],
          sent: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
     """`reply` cut, stage by stage, until `fits` holds for it as `sent` makes it, each stage keeping the longest
     start that fits."""
-    state = reply.pop("_state")
-
     def sent_fits() -> bool:
         return fits(sent(reply))
 
@@ -443,12 +478,22 @@ def get_run_summary(source: Source, arguments: Mapping[str, Any],
     """The run's report as a projection (see the module's docstring). `fits` says whether a reply fits one message as
     it is sent, and `sent` gives the reply as it is sent (the protocol's cleaning); without `fits` nothing is cut."""
     rank = _integer(arguments, "rank", minimum=0)
+    provenance = arguments.get("include_provenance", False)
+    if not isinstance(provenance, bool):
+        raise ToolError("`include_provenance` must be true or false.")
     include = arguments.get("include_config")
     if include is not None and not isinstance(include, bool):
         raise ToolError("`include_config` must be true or false.")
     rank = _readings(source, rank)[0]
     reply = _projected(source, _sealed(source, rank), rank, bool(include))
+    state = reply.pop("_state")
+    clean = sent or (lambda payload: payload)
+    if not provenance:
+        _omit_provenance(reply, bool(include), "Pass include_provenance=true for the remaining provenance.")
+    elif fits is not None:
+        if fits(clean(reply)):
+            return reply
+        _omit_provenance(reply, bool(include), "Full provenance is too long for one reply.")
     if fits is None:
-        reply.pop("_state")
         return reply
-    return _cut(reply, fits, sent or (lambda payload: payload))
+    return _cut(reply, state, fits, clean)

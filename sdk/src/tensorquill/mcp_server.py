@@ -15,7 +15,7 @@ over stdio and offers ten tools:
     compare_runs           two or more of those runs: setup, what was checked, incidents
     get_step_context       one rank's records at one step of one attempt, against the step before it
     get_expert_load        each MoE router's expert load over the recorded steps, a page of whole routers
-    get_run_summary        the run's report as `tensorquill report` writes it, its incidents as the list lists them
+    get_run_summary        the run's report with incidents in brief and optional provenance
     get_guide              the guide to reading these answers, by topic, for the exception; it reads no run
 
 The first four and the three after the comparison answer about the run at `PATH`; get_guide gives the same text on

@@ -1,5 +1,8 @@
 {
   "cpu": [
+    "tests/test_mcp_run_summary.py::test_extra_provenance_does_not_displace_incidents_or_coverage",
+    "tests/test_mcp_run_summary.py::test_a_check_refused_at_one_step_keeps_its_reason_in_both_summaries",
+    "tests/test_mcp_run_summary.py::test_only_routine_provenance_leaves_the_default_summary",
     "tests/test_trl_sft_lora.py::test_tensorquill_import_without_sft_packages",
     "tests/test_capture_interrupted_step.py::test_a_call_from_another_thread_inside_the_step_ends_exception_handler_waits_for_the_take_back[close]",
     "tests/test_capture_interrupted_step.py::test_a_call_from_another_thread_inside_the_step_ends_exception_handler_waits_for_the_take_back[flush]",

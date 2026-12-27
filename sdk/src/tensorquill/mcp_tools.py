@@ -244,14 +244,16 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "description": (
             "The run's report as `tensorquill report` writes it, shortened: scope, progress, coverage, next checks,"
             " and the incidents briefly in priority order (`incidents_continuation.next_call` goes on). An empty"
-            " list is not a clean run. An observation claims no failure."
+            " list is not a clean run. An observation claims no failure. Provenance is optional."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "rank": {"type": "integer", "minimum": 0,
                          "description": "One rank (a file of several ranks needs it)."},
-                "include_config": {"type": "boolean", "description": "The configuration's values."},
+                "include_provenance": {"type": "boolean", "default": False,
+                                       "description": "Include the full provenance block. Unchecked or stale evidence stays visible either way."},
+                "include_config": {"type": "boolean", "description": "Include configuration values independently of `include_provenance`."},
             },
             "additionalProperties": False,
         },
