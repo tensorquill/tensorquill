@@ -468,12 +468,15 @@ def test_every_reader_says_the_same_of_a_load_inside_an_attempt(tmp_path, monkey
              on_update=lambda evidence, path: lines.append(ev.incident_summary(evidence)))
     assert lines and line in lines[-1], lines
 
-    # The MCP answers.
+    # The MCP answers, which add a note of their own inside the block.
+    def block(reply):
+        return {key: value for key, value in reply["checkpoint_tensors"].items() if key != "note"}
+
     answer = call(capture, "list_incidents")
     [listed] = [i for i in answer["incidents"] if i["kind"] == KIND]
-    assert listed["step"] == 20 and answer["checkpoint_tensors"] == want["checkpoint_tensors"]
+    assert listed["step"] == 20 and block(answer) == want["checkpoint_tensors"]
     one = call(capture, "get_incident", {"id": listed["id"]})
-    assert one["checkpoint_tensors"] == want["checkpoint_tensors"]
+    assert block(one) == want["checkpoint_tensors"]
 
     # `compare`, the run with the load as A and the same run without it as B.
     said = _command(monkeypatch, capsys, "compare", str(capture), str(healthy), "-o", str(tmp_path / "compare.json"))
