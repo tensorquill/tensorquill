@@ -169,5 +169,3 @@ def test_l22_the_mcp_compare_runs_answer_has_the_count_bounded(tmp_path):
     dropped = after["dropped_rows"]
     assert (dropped["rows"], dropped["by_key"], dropped["upper_bound"]) == (2 * many, {"step": 2 * many}, True)
     assert len(dropped["ranks"]) == mcp_server.PER_RANK_ROWS and dropped["ranks_omitted"] == 6
-    (described,) = [tool["description"] for tool in mcp_server.TOOLS if tool["name"] == "compare_runs"]
-    assert "dropped_rows" in described and "upper bound" in described

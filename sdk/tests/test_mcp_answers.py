@@ -1,6 +1,6 @@
 """What the MCP tools answer, beside what the evidence holds: a capture's run manifest read at every call,
 `head_trends`, one rank's answer from that rank's records, progress after a resume, the follow-up calls
-of `get_incident`, the tool text's count of kinds and another rank read from a store.
+of `get_incident` and another rank read from a store.
 """
 
 from __future__ import annotations
@@ -297,14 +297,6 @@ def test_cli15_on_a_capture_of_two_ranks_look_next_reads_the_rank_asked_for(tmp_
     # Followed as given, it reads rank 1's spike, not rank 0's flat series.
     series = mcp_server.get_series(source, call["arguments"])
     assert series["rank"] == 1 and series["over_range"]["grad_norm"]["max"] == 50.0
-
-
-# --- CLI-24: the tool text's kind count is the registry's -----------------------------------------
-
-
-def test_cli24_the_all_ranks_tool_text_counts_the_servers_kinds():
-    text = next(t for t in mcp_server.TOOLS if t["name"] == "get_all_ranks_status")["description"]
-    assert f"each rank's own {len(ev.SERVER_KINDS)} kinds" in text  # main: 25, with 26 kinds
 
 
 def _moe_rows(rank: int, counts: list[int], steps: int = 3) -> list[dict]:

@@ -1,5 +1,5 @@
 {
-  "about": "What recovery_fixture.py, make_recovery.py and long_fixture.py plant, and what the documents say a reader shows of it, written from the plant and from the documents' forms, each cited. Findings are [kind, rank, attempt, step], the attempt named by the order the sessions ran (1 the session that starts first, 2 the session that loads its save, and in `again` 3 the third session, which loads the same save once more), whose numbers each session writes to planted.rank<R>.session<N>.json. `plants` names, for every fact below, the lines that plant it ('<file> <text>', the text standing on exactly one line of the file; a fixture file by its name, any other file by its path from sdk/).",
+  "about": "What recovery_fixture.py, make_recovery.py and long_fixture.py plant, and what a reader shows of it, written from the plant and from the code's forms, each cited. Findings are [kind, rank, attempt, step], the attempt named by the order the sessions ran (1 the session that starts first, 2 the session that loads its save, and in `again` 3 the third session, which loads the same save once more), whose numbers each session writes to planted.rank<R>.session<N>.json. `plants` names, for every fact below, the lines that plant it ('<file> <text>', the text standing on exactly one line of the file; a fixture file by its name, any other file by its path from sdk/).",
   "run_id": "known-update",
   "last_step": 12482,
   "findings": {
@@ -187,7 +187,7 @@
     "stopped": [
       "recovery_fixture.py extra = {\"sink\": FailingSink(os.path.join(os.environ[\"TENSORQUILL_DIR\"], f\"{RUN}.rank{rank}.jsonl\"))}",
       "recovery_fixture.py raise OSError(\"the records disk is gone\")",
-      "../server/README.md a capture stopped reads `capture_stopped` with its reason and step.",
+      "../server/src/ingest.rs capture_stopped_step: Option<serde_json::Value>,",
       "src/tensorquill/evidence_liveness.py return f\"after committing step {step}\""
     ],
     "late": [
@@ -264,14 +264,14 @@
       "src/tensorquill/manifest.py if before and before != _attempt_facts(document):"
     ],
     "drift.newest_session": [
-      "README.md - The comparison uses the latest recorded setup. Earlier hardware and version snapshots show changes"
+      "src/tensorquill/evidence_provenance.py latest = {rank: next(reversed(order)) for rank, order in attempts.items()}"
     ],
     "drift.dataset": [
       "recovery_fixture.py DATASET_FROM = 12480",
       "recovery_fixture.py LATE_DATASET = {\"dataset_name\": \"plant-corpus\", \"dataset_revision\": \"rev-late-0002\"}",
       "recovery_fixture.py late = LATE_DATASET if case == \"drift\" and session == 2 and step >= DATASET_FROM else {}",
-      "README.md - Dataset observations retain their rank, attempt and first and last recorded steps.",
-      "README.md   - The dataset's `origin` is `declared` for a value you supply and `observed` for one the loader or"
+      "src/tensorquill/evidence_provenance.py \"\"\"Retain the first observations and the newest one, counting omitted events",
+      "src/tensorquill/evidence_provenance.py state=\"declared\" if given else \"observed\")"
     ],
     "drift.page_earlier_start": [
       "../server/ui/js/logic/setup.js return \"An earlier start\" + which + \" had \" + (said.length ? said.join(\", \") : \"the same setup facts\") + \".\";",
@@ -279,9 +279,8 @@
     ],
     "drift.not_given": [
       "../server/ui/js/logic/setup.js // What the run view says of how the run was set up: the setup facts of the run's manifest (GET /v1/runs/{id}'s `manifest`) and",
-      "README.md Discovering a dataset later leaves the initial manifest alone.",
       "src/tensorquill/evidence_report.py \"provenance\": (_ev_provenance.provenance_summary(manifest, evidence=dict(evidence), **store[\"provenance\"])",
-      "README.md `read_parts=False` leaves stored parts closed. MCP uses this setting and may omit the detailed setup to fit a reply.",
+      "src/tensorquill/compare.py `read_parts=False` leaves the store's step records closed for setup and judgment.",
       "src/tensorquill/evidence_provenance.py summary[name][\"detail\"] = \"records unreadable\" if unread else \"stored parts not opened\""
     ],
     "retention": [
@@ -292,9 +291,8 @@
       "src/tensorquill/evidence_provenance.py # The setup ledger counts dropped names without identifying their families.",
       "src/tensorquill/evidence_report.py budget = budget if budget is not None else [40]",
       "src/tensorquill/evidence_report.py lines.append(\"  \" * depth + f\"- {len(items) - shown} more entries are in the JSON\")",
-      "../server/README.md | `/v1/runs/{run_id}/ranks/{rank}/series` | one series (",
-      "../server/README.md buckets' lowest, highest and first non-finite values, with the first and last), `of` counting every",
-      "../server/README.md point in range. A page of rows is cut at `page_size` rows or 16 MiB and continues with",
+      "../server/src/http/routes.rs [\"ranks\", rank, what @ (\"series\" | \"rows\")] => {",
+      "../server/src/read/series.rs it keeps each bucket's lowest, highest and first non-finite point",
       "../server/src/read.rs pub const PAGE_BYTES: usize = 16 * 1024 * 1024;",
       "long_fixture.py STEPS = 50_000"
     ],
@@ -306,7 +304,7 @@
       "src/tensorquill/tracker.py take(\"project\", lambda: run.project)",
       "src/tensorquill/tracker.py take(\"name\", lambda: run.name)",
       "src/tensorquill/tracker.py take(\"group\", lambda: run.group)",
-      "README.md - Put only public labels in metadata. TensorQuill strips recognized URL credentials and marks private paths as"
+      "src/tensorquill/manifest.py \"\"\"Keep a remote URL's scheme, host, port and path, without credentials or options.\"\"\""
     ],
     "interrupted_live": [
       "tests/test_recovery_six_surfaces.py live = subprocess.Popen([sys.executable, \"-B\", str(FIX / \"live_fixture.py\"), want[\"run_id\"], str(want[\"steps\"])],",
@@ -346,8 +344,8 @@
       "known_update_fixture.py SAVED_AFTER = 12475",
       "known_update_fixture.py LAST_STEP = 12482",
       "known_update_fixture.py BAD_STEP = 12480",
-      "README.md an attempt a later one rolled back reads `superseded_from_step`, the step from which it was replaced",
-      "README.md and `source_limitations` says so (`not_in_stored_reports`)",
+      "src/tensorquill/evidence_records.py \"superseded_from_step\": None if cut == math.inf else int(cut), \"superseded_rows\": 0}",
+      "src/tensorquill/evidence_report.py _NOT_STORED = \"not_in_stored_reports\"",
       "src/tensorquill/evidence_report_store.py \"attempts.superseded_rows\": \"The attempts are laid out from their parts' names; the rows an attempt wrote\""
     ],
     "findings.again": [
@@ -357,7 +355,6 @@
       "known_update_fixture.py BAD_STEP = 12480",
       "known_update_fixture.py SAVED_AFTER = 12475",
       "src/tensorquill/data_checks.py history as it stood before that attempt (every earlier attempt with each rollback applied) is the reference",
-      "README.md a checkpoint load in a stretch a later attempt rolled back keeps the attempt that recorded it",
       "src/tensorquill/judge.py after a rollback the later attempt holds every"
     ]
   },

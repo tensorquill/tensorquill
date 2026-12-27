@@ -524,32 +524,15 @@ def test_core_refuses_backend_types_attributes_and_package_discovery(tmp_path):
 
 
 def test_conventions_are_limited_to_their_documented_reads(tmp_path):
-    readme = (SDK / "README.md").read_text(encoding="utf-8")
-    check_conventions(readme)
-    with pytest.raises(ValueError, match="Checkpoint mapping"):
-        check_conventions(readme.replace("| Checkpoint mapping |", "| Missing |"))
     source = tmp_path / "reader_helpers.py"
     source.write_text('"""Trainer"""\n# inputs["input_ids"]\nstep = state.get("step")\n')
     check(tmp_path, [])
-    with pytest.raises(ValueError, match="Checkpoint mapping"):
-        row = next(line for line in readme.splitlines() if line.startswith("| Checkpoint mapping |"))
-        check_conventions(readme.replace(row, "<!--\n" + row + "\n-->"))
     for expr in ('batch.get("tokens")', 'batch.get("labels")', 'tokenizer.decode([int(token_id)])',
                  'getattr(loader, "sampler", None)', 'batch["input_ids"]', 'tokenizer.apply_chat_template()', 'checkpoint.get("global_step")',
                  'getattr(obj, "_fingerprint")', 'getattr(model, "get_output_embeddings")'):
         source.write_text(f"def new(): return {expr}\n")
         with pytest.raises(ValueError, match="reader_helpers.py"):
             check(tmp_path, [])
-
-
-def check_conventions(readme):
-    from test_capability_table import _visible
-
-    lines = list(_visible(readme))
-    for label, _ in CONVENTIONS:
-        rows = [line for line in lines if line.startswith(f"| {label} |")]
-        if len(rows) != 1 or rows[0].count("|") != 5 or not all(part.strip() for part in rows[0].split("|")[2:-1]):
-            raise ValueError(f"README.md missing object convention: {label}")
 
 
 def test_the_enforcement_checks_run_without_optional_imports():

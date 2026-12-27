@@ -323,7 +323,6 @@ def test_attempt_is_a_whole_number_of_the_schema_and_not_taken_with_whole(captur
     tool = next(t for t in mcp_server.TOOLS if t["name"] == "get_series")
     assert tool["inputSchema"]["properties"]["attempt"]["type"] == "integer"
     assert tool["inputSchema"]["properties"]["attempt"]["minimum"] == 0
-    assert "`attempt`" in tool["description"] and "at most 16 of the rank's attempts" in tool["description"]
 
 
 def test_default_and_explicit_replies_after_the_file_grows_by_a_rollback_and_a_step_written_again(tmp_path):

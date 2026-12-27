@@ -1,5 +1,5 @@
 {
- "about": "What known_update_fixture.py and make_fixture.py plant, written from their lines and the documented table of kinds (README.md) before any reader read the records; no value here was read from a reader. Attempts are named by the order the sessions ran: 1 is the session that starts at 12470, 2 the session that loads its save and steps from 12476 again; their numbers are each session's own `attempt`, which the fixture writes to planted.rank<R>.session<N>.json. `plants` names, for every fact below, the lines that plant it, each by its text ('<file> <text>': the text stands on exactly one line of that file; where a whole line stands on more than one line of its file, the citation quotes that line, a newline and the whole next line, and the pair stands on two consecutive lines at exactly one place; a fixture file by its name, README.md and VERIFICATION.md under sdk/): a key covers every fact under it.",
+ "about": "What known_update_fixture.py and make_fixture.py plant, written from their lines and the table of kinds in src/tensorquill/evidence_kinds.py before any reader read the records; no value here was read from a reader. Attempts are named by the order the sessions ran: 1 is the session that starts at 12470, 2 the session that loads its save and steps from 12476 again; their numbers are each session's own `attempt`, which the fixture writes to planted.rank<R>.session<N>.json. `plants` names, for every fact below, the lines that plant it, each by its text ('<file> <text>': the text stands on exactly one line of that file; where a whole line stands on more than one line of its file, the citation quotes that line, a newline and the whole next line, and the pair stands on two consecutive lines at exactly one place; a fixture file by its name, any other file by its path from sdk/): a key covers every fact under it.",
  "run_id": "known-update",
  "world_size": 2,
  "first_step": 12470,
@@ -413,31 +413,31 @@
   ],
   "checked": [
    "known_update_fixture.py s.record_training_loss(term.detach() * float(\"nan\"), loss_name=LOSS_NAME)",
-   "README.md | `non_finite` | invariant |",
+   "src/tensorquill/evidence_kinds.py \"non_finite\": \"invariant\",",
    "known_update_fixture.py s.data(indices(case, rank, session, step, mb), batch_ref=not unreferenced)",
-   "README.md | `resume_data_mismatch` | observation |",
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"observation\",",
    "known_update_fixture.py s.checkpoint(saved, event=\"load\", model_state=saved[\"model\"])",
    "known_update_fixture.py s.checkpoint(state, event=\"save\")",
-   "README.md | `resume_incomplete` | observation |"
+   "src/tensorquill/evidence_kinds.py \"resume_incomplete\": \"observation\","
   ],
   "not_checked": [
    "known_update_fixture.py s = tensorquill.init(model, run_id=RUN, every=1, start_step=start",
-   "README.md | `attention_collapse` |",
-   "README.md | `attention_uniform` |",
-   "README.md | `attention_logit_growth` |",
-   "README.md | `memory_growth` |",
-   "README.md | `memory_pressure` |",
-   "README.md | `allocator_retries` |",
-   "README.md | `replica_drift` |",
-   "README.md | `batch_plan_mismatch` |",
-   "README.md | `loss_weighting_mismatch` |",
-   "README.md | `loss_mask_empty` |",
-   "README.md | `frozen_weights_changed` |"
+   "src/tensorquill/evidence_kinds.py \"attention_collapse\": \"attention\"",
+   "src/tensorquill/evidence_kinds.py \"attention_uniform\": \"attention\"",
+   "src/tensorquill/evidence_kinds.py \"attention_logit_growth\": \"attention\"",
+   "src/tensorquill/evidence_kinds.py \"memory_growth\": \"cuda\"",
+   "src/tensorquill/evidence_kinds.py \"memory_pressure\": \"cuda\"",
+   "src/tensorquill/evidence_kinds.py \"allocator_retries\": \"cuda\"",
+   "src/tensorquill/evidence_kinds.py \"replica_drift\": \"replica_spread\"",
+   "src/tensorquill/evidence_kinds.py \"batch_plan_mismatch\": \"batch_plan\"",
+   "src/tensorquill/evidence_kinds.py \"loss_weighting_mismatch\": \"loss_weighting\"",
+   "src/tensorquill/evidence_kinds.py \"loss_mask_empty\": \"data_loss_mask\"",
+   "src/tensorquill/evidence_kinds.py \"frozen_weights_changed\": \"frozen_check\""
   ],
   "watchdog_when_every_rank_wrote": [
    "make_fixture.py else (0, 1)",
    "make_fixture.py process.communicate(timeout=300)",
-   "README.md | `rank_silent` | observation |"
+   "src/tensorquill/evidence_kinds.py \"rank_silent\": \"observation\","
   ],
   "cases.clean": [
    "known_update_fixture.py ROLLED_BACK = (\"rollback\", \"no_refs\", \"order\")",
@@ -447,7 +447,7 @@
    "known_update_fixture.py \"rng\": torch.get_rng_state()",
    "known_update_fixture.py \"data_position\": {\"samples_seen\"",
    "known_update_fixture.py s.checkpoint(saved, event=\"load\"",
-   "README.md | `resume_incomplete` |"
+   "src/tensorquill/evidence_kinds.py \"resume_incomplete\": \"checkpoint\""
   ],
   "cases.rollback": [
    "known_update_fixture.py ROLLED_BACK = (\"rollback\", \"no_refs\", \"order\")",
@@ -464,18 +464,18 @@
    "known_update_fixture.py other = 500 if case in ROLLED_BACK and session == 2 else 0",
    "known_update_fixture.py base = (step - FIRST_STEP) * 16 + mb * 4 + rank * 1000 + other",
    "known_update_fixture.py batch_ref=not unreferenced",
-   "README.md | `non_finite` | invariant |",
-   "VERIFICATION.md The identified training loss branch of `non_finite` was tested on CPU only"
+   "src/tensorquill/evidence_kinds.py \"non_finite\": \"invariant\",",
+   "src/tensorquill/kind_support.py \"The identified training loss branch is proven on CPU only. \""
   ],
   "cases.rollback.incidents.1": [
    "known_update_fixture.py other = 500 if case in ROLLED_BACK and session == 2 else 0",
    "known_update_fixture.py else SAVED_AFTER + 1",
-   "README.md | `resume_data_mismatch` | observation |"
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"observation\","
   ],
   "cases.rollback.incidents.2": [
    "known_update_fixture.py other = 500 if case in ROLLED_BACK and session == 2 else 0",
    "known_update_fixture.py else SAVED_AFTER + 1",
-   "README.md | `resume_data_mismatch` | observation |"
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"observation\","
   ],
   "cases.rollback.attempt_1_at_12480_rank_0": [
    "known_update_fixture.py base = (step - FIRST_STEP) * 16 + mb * 4 + rank * 1000 + other",
@@ -491,7 +491,8 @@
   "cases.no_rank1.watchdog": [
    "make_fixture.py ranks = (0,) if case == \"no_rank1\"",
    "make_fixture.py \"WORLD_SIZE\": \"2\"",
-   "README.md | `rank_silent` | observation | the server's progress status (watchdog.json) |"
+   "src/tensorquill/evidence_kinds.py \"rank_silent\": \"observation\",",
+   "src/tensorquill/evidence_checks.py _STATUS_NEEDS = \"the server's progress status (watchdog.json)\""
   ],
   "cases.no_layer": [
    "known_update_fixture.py if not (case == \"no_layer\" and i == 23)",
@@ -511,18 +512,18 @@
    "known_update_fixture.py term = term * 0.0",
    "known_update_fixture.py s.log({\"loss\": LOGGED_LOSS})",
    "known_update_fixture.py other = 500 if case in ROLLED_BACK and session == 2 else 0",
-   "README.md | `non_finite` | invariant |",
-   "VERIFICATION.md The identified training loss branch of `non_finite` was tested on CPU only"
+   "src/tensorquill/evidence_kinds.py \"non_finite\": \"invariant\",",
+   "src/tensorquill/kind_support.py \"The identified training loss branch is proven on CPU only. \""
   ],
   "cases.no_refs.incidents.1": [
    "known_update_fixture.py other = 500 if case in ROLLED_BACK and session == 2 else 0",
    "known_update_fixture.py else SAVED_AFTER + 1",
-   "README.md | `resume_data_mismatch` | observation |"
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"observation\","
   ],
   "cases.no_refs.incidents.2": [
    "known_update_fixture.py other = 500 if case in ROLLED_BACK and session == 2 else 0",
    "known_update_fixture.py else SAVED_AFTER + 1",
-   "README.md | `resume_data_mismatch` | observation |"
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"observation\","
   ],
   "cases.order": [
    "known_update_fixture.py ROLLED_BACK = (\"rollback\", \"no_refs\", \"order\")",
@@ -541,7 +542,7 @@
    "known_update_fixture.py s.checkpoint(saved, event=\"load\""
   ],
   "lightning_differences": [
-   "README.md `data_wait=True` records `data_wait` and `step_time` per step",
+   "src/tensorquill/evidence_kinds.py \"data_wait\": \"data_wait with step_time (data_wait=True)\"",
    "src/tensorquill/integrations/lightning.py - **Data wait.**",
    "src/tensorquill/integrations/lightning.py kwargs.setdefault(\"data_wait\", True)",
    "tests/test_integration_twins.py # attempt is the session start in Unix milliseconds. ts is the wall time of this record."
@@ -553,30 +554,35 @@
    "known_update_fixture.py s.log({\"loss\": LOGGED_LOSS})",
    "known_update_fixture.py other = 500 if case in ROLLED_BACK and session == 2 else 0",
    "known_update_fixture.py batch_ref=not unreferenced",
-   "README.md | `non_finite` | invariant |",
-   "VERIFICATION.md The identified training loss branch of `non_finite` was tested on CPU only"
+   "src/tensorquill/evidence_kinds.py \"non_finite\": \"invariant\",",
+   "src/tensorquill/kind_support.py \"The identified training loss branch is proven on CPU only. \""
   ],
   "cases.order.incidents.1": [
    "known_update_fixture.py other = 500 if case in ROLLED_BACK and session == 2 else 0",
    "known_update_fixture.py else SAVED_AFTER + 1",
-   "README.md | `resume_data_mismatch` | observation |"
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"observation\","
   ],
   "cases.order.incidents.2": [
    "known_update_fixture.py other = 500 if case in ROLLED_BACK and session == 2 else 0",
    "known_update_fixture.py else SAVED_AFTER + 1",
-   "README.md | `resume_data_mismatch` | observation |"
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"observation\","
   ],
   "routes": [
-   "README.md session = tensorquill.init(model, endpoint=\"grpc://127.0.0.1:50051\")  # or TENSORQUILL_ENDPOINT",
+   "src/tensorquill/flight.py ENDPOINT_ENV = \"TENSORQUILL_ENDPOINT\"",
    "make_fixture.py if not key.startswith(\"TENSORQUILL\") or key == \"TENSORQUILL_ENDPOINT\"",
-   "README.md **Reading a folder instead of streaming.**",
+   "../server/src/folder.rs --records <DIR>` reads a folder of the SDK's rank files itself",
    "make_fixture.py served(records, out / \"served\", ranks)"
   ],
   "kinds": [
-   "README.md Every evidence file gives each of the 44 kinds one of three values, under `kind_checks`",
-   "README.md | Kind | Class | Judged from | Records needed |",
-   "README.md | `moe_imbalance` | anomaly | moe: a router's expert counts |",
-   "README.md | `replica_activation_mismatch` | invariant | replica_probe (replica_probe=True, with probe= and replica_group=) on every judged rank, and at least two ranks |"
+   "src/tensorquill/evidence_kinds.py INCIDENT_CLASSES: dict[str, str] = {",
+   "src/tensorquill/evidence_kinds.py KIND_CHECK_VALUES = (\"checked\", \"not_configured\", \"unavailable\")",
+   "src/tensorquill/evidence_kinds.py KIND_INPUTS: dict[str, str] = {",
+   "src/tensorquill/evidence_kinds.py RECORDS_NEEDED: dict[str, int] = {",
+   "src/tensorquill/evidence_kinds.py \"moe_imbalance\": \"anomaly\",",
+   "src/tensorquill/evidence_kinds.py \"moe_imbalance\": \"moe\"",
+   "src/tensorquill/evidence_kinds.py \"moe\": \"moe: a router's expert counts\"",
+   "src/tensorquill/evidence_kinds.py \"replica_activation_mismatch\": \"invariant\",",
+   "src/tensorquill/activation_compare.py NEEDS = (\"replica_probe (replica_probe=True, with probe= and replica_group=)"
   ],
   "kind_states.records": [
    "known_update_fixture.py FIRST_STEP = 12470",
@@ -584,74 +590,104 @@
    "known_update_fixture.py start = FIRST_STEP if session == 1 else SAVED_AFTER + 1"
   ],
   "kind_states.checked_by_records": [
-   "README.md | `checked` | Records carried what the kind is judged from, and its rule ran over them.",
-   "README.md - **`grad_norms`** and **`grad_norm`**",
-   "README.md - **`layers`**",
-   "README.md - **`lr`**",
+   "src/tensorquill/evidence_checks.py value = \"checked\" if records > 0 else \"not_configured\"",
+   "src/tensorquill/evidence_kinds.py \"numbers\": \"layers, grad_norm, clip_grad_norm or grad_norms\"",
+   "src/tensorquill/evidence_kinds.py \"grad_total\": \"grad_norm or clip_grad_norm\"",
+   "src/tensorquill/evidence_kinds.py \"layers\": \"layers (full capture)\"",
+   "src/tensorquill/evidence_kinds.py \"lr\": \"lr\"",
    "known_update_fixture.py s = tensorquill.init(model, run_id=RUN, every=1, start_step=start",
    "known_update_fixture.py s.data(indices(case, rank, session, step, mb), batch_ref=not unreferenced)",
    "known_update_fixture.py s.checkpoint(state, event=\"save\")",
    "known_update_fixture.py s.checkpoint(saved, event=\"load\", model_state=saved[\"model\"])",
    "known_update_fixture.py s.record_training_loss(term, loss_name=LOSS_NAME)",
-   "README.md | `grad_spike` | observation | grad_norm or clip_grad_norm |",
-   "README.md | `repeated_steps` | invariant | step records |",
-   "README.md | `resume_lr_change` | observation | lr |",
-   "README.md | `resume_data_mismatch` | observation | data with a batch hash (session.watch_loader; ids= for an IterableDataset) |",
-   "README.md | `resume_incomplete` | observation | checkpoint, or grad_scale (scaler=) |",
-   "README.md | `data_stalled` | invariant | data (session.watch_loader) |",
-   "README.md | `epoch_order_repeated` | invariant | data with a batch hash (session.watch_loader; ids= for an IterableDataset) |",
-   "README.md | `activation_spike` | anomaly | layers (full capture) |",
-   "README.md | `activation_drift` | anomaly | layers (full capture) |",
-   "README.md | `dead_activations` | anomaly | layers (full capture) |",
-   "README.md | `non_finite` | invariant | layers, grad_norm, clip_grad_norm, grad_norms or an identified training_loss |"
+   "src/tensorquill/evidence_kinds.py \"grad_spike\": \"observation\",",
+   "src/tensorquill/evidence_kinds.py \"grad_spike\": \"grad_total\"",
+   "src/tensorquill/evidence_kinds.py \"repeated_steps\": \"invariant\",",
+   "src/tensorquill/evidence_kinds.py \"repeated_steps\": \"steps\"",
+   "src/tensorquill/evidence_kinds.py \"steps\": \"step records\"",
+   "src/tensorquill/evidence_kinds.py \"resume_lr_change\": \"observation\",",
+   "src/tensorquill/evidence_kinds.py \"resume_lr_change\": \"lr\"",
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"observation\",",
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"data_hash\"",
+   "src/tensorquill/evidence_kinds.py \"data_hash\": \"data with a batch hash (session.watch_loader; ids= for an IterableDataset)\"",
+   "src/tensorquill/evidence_kinds.py \"resume_incomplete\": \"observation\",",
+   "src/tensorquill/evidence_kinds.py \"resume_incomplete\": \"checkpoint\"",
+   "src/tensorquill/evidence_kinds.py \"checkpoint\": \"checkpoint, or grad_scale (scaler=)\"",
+   "src/tensorquill/evidence_kinds.py \"data_stalled\": \"invariant\",",
+   "src/tensorquill/evidence_kinds.py \"data_stalled\": \"data\"",
+   "src/tensorquill/evidence_kinds.py \"data\": \"data (session.watch_loader)\"",
+   "src/tensorquill/evidence_kinds.py \"epoch_order_repeated\": \"invariant\",",
+   "src/tensorquill/evidence_kinds.py \"epoch_order_repeated\": \"data_hash\"",
+   "src/tensorquill/evidence_kinds.py \"activation_spike\": \"anomaly\",",
+   "src/tensorquill/evidence_kinds.py \"activation_spike\": \"layers\"",
+   "src/tensorquill/evidence_kinds.py \"activation_drift\": \"anomaly\",",
+   "src/tensorquill/evidence_kinds.py \"activation_drift\": \"layers\"",
+   "src/tensorquill/evidence_kinds.py \"dead_activations\": \"anomaly\",",
+   "src/tensorquill/evidence_kinds.py \"dead_activations\": \"layers\"",
+   "src/tensorquill/evidence_kinds.py \"non_finite\": \"invariant\",",
+   "src/tensorquill/evidence_kinds.py \"non_finite\": \"numbers\""
   ],
   "kind_states.not_enough_history": [
-   "README.md Each kind also says whether its rule has had enough history",
-   "README.md | `activation_drift` | anomaly | layers (full capture) |",
-   "README.md | `dead_activations` | anomaly | layers (full capture) |",
+   "src/tensorquill/evidence_checks.py history = {\"records\": records, \"records_needed\": needed[kind], \"enough_history\": records >= needed[kind]",
+   "src/tensorquill/evidence_kinds.py \"activation_drift\": \"anomaly\",",
+   "src/tensorquill/evidence_kinds.py \"activation_drift\": \"layers\"",
+   "src/tensorquill/evidence_kinds.py \"layers\": \"layers (full capture)\"",
+   "src/tensorquill/evidence_kinds.py \"dead_activations\": \"anomaly\",",
+   "src/tensorquill/evidence_kinds.py \"dead_activations\": \"layers\"",
    "known_update_fixture.py FIRST_STEP = 12470",
    "known_update_fixture.py LAST_STEP = 12482"
   ],
   "kind_states.run_level": [
-   "README.md | `duplicate_batches` | invariant | data (session.watch_loader) on every judged rank, at least two ranks, and the server's progress status (watchdog.json) |",
-   "README.md | `job_stalled` | observation | the server's progress status (watchdog.json) |",
-   "README.md | `rank_silent` | observation | the server's progress status (watchdog.json) |",
-   "README.md | `memory_imbalance` | observation | system.cuda (system=True) on every judged rank, and at least two ranks |"
+   "src/tensorquill/evidence_kinds.py \"duplicate_batches\": \"invariant\",",
+   "src/tensorquill/evidence_all_ranks.py \"duplicate_batches\": \"data (session.watch_loader) on every judged rank",
+   "src/tensorquill/evidence_kinds.py \"job_stalled\": \"observation\",",
+   "src/tensorquill/evidence_checks.py _STATUS_NEEDS = \"the server's progress status (watchdog.json)\"",
+   "src/tensorquill/evidence_kinds.py \"rank_silent\": \"observation\",",
+   "src/tensorquill/evidence_kinds.py \"memory_imbalance\": \"observation\",",
+   "src/tensorquill/evidence_all_ranks.py \"memory_imbalance\": \"system.cuda (system=True) on every judged rank"
   ],
   "kind_states.checked_from_the_status_with_two_ranks": [
-   "README.md For a kind read from a file (the server's status, Flight Recorder dumps,",
-   "README.md | `duplicate_batches` | invariant | data (session.watch_loader) on every judged rank, at least two ranks, and the server's progress status (watchdog.json) |",
-   "README.md | `job_stalled` | observation | the server's progress status (watchdog.json) |",
-   "README.md | `rank_silent` | observation | the server's progress status (watchdog.json) |",
+   "src/tensorquill/evidence_checks.py checks[kind] = {\"value\": \"checked\", \"needs\": _STATUS_NEEDS}",
+   "src/tensorquill/evidence_kinds.py \"duplicate_batches\": \"invariant\",",
+   "src/tensorquill/evidence_all_ranks.py \"duplicate_batches\": \"data (session.watch_loader) on every judged rank",
+   "src/tensorquill/evidence_kinds.py \"job_stalled\": \"observation\",",
+   "src/tensorquill/evidence_checks.py _STATUS_NEEDS = \"the server's progress status (watchdog.json)\"",
+   "src/tensorquill/evidence_kinds.py \"rank_silent\": \"observation\",",
    "make_fixture.py ranks = (0,) if case == \"no_rank1\" else (0, 1)"
   ],
   "kind_states.checked_from_the_status": [
-   "README.md For a kind read from a file (the server's status, Flight Recorder dumps,",
-   "README.md | `job_stalled` | observation | the server's progress status (watchdog.json) |",
-   "README.md | `rank_silent` | observation | the server's progress status (watchdog.json) |"
+   "src/tensorquill/evidence_checks.py checks[kind] = {\"value\": \"checked\", \"needs\": _STATUS_NEEDS}",
+   "src/tensorquill/evidence_kinds.py \"job_stalled\": \"observation\",",
+   "src/tensorquill/evidence_checks.py _STATUS_NEEDS = \"the server's progress status (watchdog.json)\"",
+   "src/tensorquill/evidence_kinds.py \"rank_silent\": \"observation\","
   ],
   "kind_states.not_derivable": [
-   "README.md | `not_configured` | The capture was never set up to provide it",
-   "README.md | `unavailable` | It was asked for and could not be judged",
-   "README.md | `duplicate_batches` | invariant | data (session.watch_loader) on every judged rank, at least two ranks, and the server's progress status (watchdog.json) |",
+   "src/tensorquill/evidence_kinds.py KIND_CHECK_VALUES = (\"checked\", \"not_configured\", \"unavailable\")",
+   "src/tensorquill/evidence_kinds.py \"duplicate_batches\": \"invariant\",",
+   "src/tensorquill/evidence_all_ranks.py \"duplicate_batches\": \"data (session.watch_loader) on every judged rank",
    "make_fixture.py ranks = (0,) if case == \"no_rank1\" else (0, 1)"
   ],
   "kind_states.twin_checked": [
-   "README.md | `input_starvation` | observation | data_wait with step_time (data_wait=True) |",
+   "src/tensorquill/evidence_kinds.py \"input_starvation\": \"observation\",",
+   "src/tensorquill/evidence_kinds.py \"input_starvation\": \"data_wait\"",
+   "src/tensorquill/evidence_kinds.py \"data_wait\": \"data_wait with step_time (data_wait=True)\"",
    "src/tensorquill/integrations/lightning.py kwargs.setdefault(\"data_wait\", True)"
   ],
   "kind_states.a_rank_report_does_not_state": [
-   "README.md | `duplicate_batches` | invariant | data (session.watch_loader) on every judged rank, at least two ranks, and the server's progress status (watchdog.json) |",
-   "README.md | `job_stalled` | observation | the server's progress status (watchdog.json) |"
+   "src/tensorquill/evidence_kinds.py \"duplicate_batches\": \"invariant\",",
+   "src/tensorquill/evidence_all_ranks.py \"duplicate_batches\": \"data (session.watch_loader) on every judged rank",
+   "src/tensorquill/evidence_kinds.py \"job_stalled\": \"observation\",",
+   "src/tensorquill/evidence_checks.py _STATUS_NEEDS = \"the server's progress status (watchdog.json)\""
   ],
   "kind_states.http_status_does_not_state": [
-   "README.md Every evidence file gives each of the 44 kinds one of three values, under `kind_checks`"
+   "src/tensorquill/evidence_kinds.py INCIDENT_CLASSES: dict[str, str] = {",
+   "src/tensorquill/evidence_kinds.py KIND_CHECK_VALUES = (\"checked\", \"not_configured\", \"unavailable\")"
   ],
   "attempt_rows": [
    "known_update_fixture.py FIRST_STEP = 12470",
    "known_update_fixture.py LAST_STEP = 12482",
    "known_update_fixture.py start = FIRST_STEP if session == 1 else SAVED_AFTER + 1",
-   "README.md **A run resumed from an earlier step under the same run ID** is a new attempt"
+   "../server/src/storage/attempts.rs //! The order of a rank's attempts (contract 1): [`AttemptOrder`]"
   ],
   "kind_states.needs_said": [
    "src/tensorquill/evidence_kinds.py \"numbers\": \"layers, grad_norm, clip_grad_norm or grad_norms\",",
@@ -665,11 +701,13 @@
   ],
   "kind_states.the_page_does_not_state": [
    "../server/ui/js/logic/checked.js const checks = report.kind_checks && typeof report.kind_checks === \"object\" ? report.kind_checks : {};",
-   "README.md | `duplicate_batches` | invariant | data (session.watch_loader) on every judged rank, at least two ranks, and the server's progress status (watchdog.json) |",
-   "README.md | `job_stalled` | observation | the server's progress status (watchdog.json) |"
+   "src/tensorquill/evidence_kinds.py \"duplicate_batches\": \"invariant\",",
+   "src/tensorquill/evidence_all_ranks.py \"duplicate_batches\": \"data (session.watch_loader) on every judged rank",
+   "src/tensorquill/evidence_kinds.py \"job_stalled\": \"observation\",",
+   "src/tensorquill/evidence_checks.py _STATUS_NEEDS = \"the server's progress status (watchdog.json)\""
   ],
   "lightning_differences.records_of": [
-   "README.md `data_wait=True` records `data_wait` and `step_time` per step",
+   "src/tensorquill/evidence_kinds.py \"data_wait\": \"data_wait with step_time (data_wait=True)\"",
    "known_update_lightning.py start = plain.FIRST_STEP if session == 1 else plain.SAVED_AFTER + 1",
    "known_update_fixture.py LAST_STEP = 12482"
   ],
@@ -683,12 +721,10 @@
    "known_update_fixture.py start = FIRST_STEP if session == 1 else SAVED_AFTER + 1",
    "known_update_fixture.py if saved is not None:\ns.checkpoint(saved, event=\"load\", model_state=saved[\"model\"])",
    "known_update_fixture.py s.checkpoint(saved, event=\"load\", model_state=saved[\"model\"])",
-   "README.md Call `session.checkpoint(state)` with the dict you pass to `torch.save`, and `session.checkpoint(state, event=\"load\")` with the one you resume from, before the first step.",
-   "README.md A save uses the step at the start of the call",
-   "README.md A checkpoint's `saved_after_step` can precede the step that logged it."
+   "src/tensorquill/capture.py def checkpoint(self, state: Mapping[str, Any], *, event: str = \"save\", model_state",
+   "src/tensorquill/capture.py A save names the last step taken at the start of the call"
   ],
   "attempt_rows.resume_keys": [
-   "README.md `resume_source` and `resumed_from_saved_after_step` say what an attempt's own records hold of its resume",
    "src/tensorquill/evidence_report.py attempt has neither key. `resume_source` and `resumed_from_saved_after_step` say only what an attempt's",
    "src/tensorquill/evidence_report.py an attempt that is not the first to appear and recorded no resume reads `resume_source` \"not_recorded\"",
    "src/tensorquill/evidence_report.py (it resumed, from where is not recorded); the first to appear with neither has no such key.",
@@ -699,8 +735,11 @@
    "known_update_fixture.py \"attempt\": s.attempt"
   ],
   "incident_guidance": [
-   "README.md | `resume_data_mismatch` | observation | data with a batch hash (session.watch_loader; ids= for an IterableDataset) | 1 |",
-   "README.md - `resume_data_mismatch`: a resume repeated or skipped data.",
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"observation\",",
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": \"data_hash\"",
+   "src/tensorquill/evidence_kinds.py \"data_hash\": \"data with a batch hash (session.watch_loader; ids= for an IterableDataset)\"",
+   "src/tensorquill/evidence_kinds.py \"resume_data_mismatch\": 1,",
+   "src/tensorquill/data_checks.py was drawn before: repeated or skipped)",
    "known_update_fixture.py start = FIRST_STEP if session == 1 else SAVED_AFTER + 1",
    "src/tensorquill/evidence_guidance_resume.py \"action\": \"Compare the sampler's position, pass number and seed in the checkpoint with those the loader\"",
    "src/tensorquill/evidence_guidance_resume.py \" had at the resumed attempt's first step, for each resume listed, before changing the loader or\"",

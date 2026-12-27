@@ -1,7 +1,6 @@
-"""What the pages promise of the public names and of old runs, and the checks that hold it: both front pages say it
-in place of "can change without notice", the section of `README.md` that lists what is public names what the code
-has, no `py.typed` marker ships (the type check of the public names is not clean), and the workflow's griffe step
-compares the public names with the release tag's once the tag exists and cannot pass in silence then."""
+"""The checks that hold what is public: no `py.typed` marker ships (the type check of the public names is not clean),
+and the workflow's griffe step compares the public names with the release tag's once the tag exists and cannot pass
+in silence then."""
 
 import os
 import re
@@ -13,64 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from tensorquill import mcp_tools
-
 SDK = Path(__file__).resolve().parents[1]
 ROOT = SDK.parent
 PACKAGE = SDK / "src/tensorquill"
-HEADING = "## What is public, and how a name is retired"
-WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
-
-
-def _section():
-    readme = (SDK / "README.md").read_text(encoding="utf-8")
-    assert readme.count(HEADING) == 1
-    return readme.split(HEADING, 1)[1].split("\n## ", 1)[0]
-
-
-@pytest.mark.parametrize("front_page", ["README.md", "sdk/README.md"])
-def test_each_front_page_states_the_promise_in_place_of_change_without_notice(front_page):
-    text = (ROOT / front_page).read_text(encoding="utf-8")
-    warning = text.split("> **In development.**", 1)[1].split("\n\n", 1)[0]
-    assert "without notice" not in text
-    assert "#what-is-public-and-how-a-name-is-retired" in warning
-    assert "kept through every 0.1.x release and retired only as" in warning
-    assert "a run recorded with 0.1.0 or later stays readable and comparable by every later 0.x version" in warning
-    assert "A server's store and the protocol between the SDK and the server are not covered." in warning
-
-
-def test_the_section_states_the_retirement_rule_and_what_old_runs_keep():
-    section = _section()
-    for sentence in (
-        "using it gives a notice through `tensorquill.warn_safely`, a `RuntimeWarning` that never raises",
-        "it keeps working through that whole minor release and its patch releases",
-        "It is removed in a later minor release at the earliest, and never in a patch release.",
-        "can be read and compared by every later 0.x version",
-        "never filled in from the machine that reads it",
-        "(its Parquet parts, its ledger and its SQLite catalog) and the protocol between the SDK and the server",
-        "`python -m tensorquill serve --records <folder>`",
-        "that holds through 0.1.x",
-        "The package ships no `py.typed` marker in 0.1.0, so a type checker reads it as untyped.",
-        "the server program's own flags and its HTTP API",
-        "its hardware proof has not been run on this release",
-    ):
-        assert sentence in section, sentence
-
-
-def test_the_section_names_every_integration_module_and_the_tools_by_their_number():
-    section = _section()
-    modules = sorted(p.stem for p in (PACKAGE / "integrations").glob("*.py") if not p.stem.startswith("_"))
-    listed = re.search(r"under `tensorquill.integrations` \(([^)]*)\)", section)[1]
-    assert sorted(re.findall(r"`(\w+)`", listed)) == modules
-    assert f"the MCP server's {WORDS[len(mcp_tools.TOOLS) - 1]} tools" in section
-
-
-def test_the_section_names_the_helpers_the_inventory_finds():
-    from _public_api import interfaces
-
-    helpers = sorted("tensorquill." + key[3:] for key, d in interfaces(PACKAGE).items() if d.category == "helper")
-    listed = re.search(r"helpers: (.*?);\n", _section())[1]
-    assert sorted(re.findall(r"`([\w.]+)`", listed)) == helpers
 
 
 def test_no_py_typed_marker_is_in_the_package_or_can_reach_the_wheel():

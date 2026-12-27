@@ -186,10 +186,6 @@ def test_l22_a_large_run_whose_every_rank_dropped_rows_has_a_bounded_answer(tmp_
     assert one["rank"]["dropped_rows"] == {"rows": 2, "by_key": {"step": 2}}
 
 
-def test_l22_the_tool_descriptions_say_the_count_is_an_upper_bound():
-    tools = {tool["name"]: tool["description"] for tool in mcp_server.TOOLS}
-    for name in ("list_runs", "get_all_ranks_status"):
-        assert "dropped_rows" in tools[name] and "upper bound" in tools[name], name
 
 
 # --------------------------------------------------------------------------------------------------

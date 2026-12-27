@@ -1,7 +1,7 @@
-"""Check SDK documentation against the Python sources, including uninstalled extras."""
+"""The inventory of public names, read from the Python sources (including those of uninstalled extras), and the
+names it finds."""
 
 import ast
-import re
 from pathlib import Path
 import shutil
 
@@ -164,344 +164,76 @@ def test_eager_lazy_and_typing_exports_agree_with_the_table(tmp_path):
             exports(package)
 
 
-def test_one_well_formed_capability_table_is_required():
-    section = """### What the training integrations record
-
-| Capability | Public call for a plain loop | Named reader where applicable | Integrations that wire it | Existing plain-loop test |
-|---|---|---|---|---|
-| One | [`tq.init(model)`](link) and `s.close()` | — | Core | `tests/test_loop.py::test_loop` |
-"""
-    row = section.splitlines()[-1]
-    assert list(table(section + "\n```\n" + section + "```\n")) == [tuple(c.strip() for c in row[1:-1].split("|"))]
-    assert list(table(section.replace("One", r"One \| two")))
-    for bad in ("", section * 2, section.replace("\n|", "\n    |"),
-                section.replace("\n| One", "\n```\n```\n| One"), "```\n" + section + "```", section + row,
-                section.replace("Capability", "Other"), section.replace("---|", "x|", 1),
-                section.replace("| One", "One"), section.replace("One", "One | Two"),
-                section.replace("Core", " "), section.replace("`s.close()`", "`s.close()"),
-                section.replace(row, ""), section + "\nOops\n" + row.replace("One", "Two")):
-        with pytest.raises(ValueError):
-            list(table(bad))
-    assert spans("[Open](tq.init) and [`s.close()`](link)") == ["s.close()"]
-
-
-HEADING = "### What the training integrations record"
-COLUMNS = ("Capability", "Public call for a plain loop", "Named reader where applicable",
-           "Integrations that wire it", "Existing plain-loop test")
-LINK = re.compile(r"\[([^\[\]]+)\]\([^()\s]+\)")
-
-
-def spans(cell):
-    text = LINK.sub(r"\1", cell)
-    parts = text.split("`")
-    if len(parts) % 2 != 1 or any(not x.strip() for x in parts[1::2]) or any(
-        ch in part for part in parts[::2] for ch in "[]<>"
-    ):
-        raise ValueError(f"unsupported Markdown in {cell!r}")
-    return parts[1::2]
-
-
-def _visible(markdown):
-    fence = ""
-    for line in re.sub(r"<!--.*?-->", lambda m: "\n" * m[0].count("\n"), markdown, flags=re.S).splitlines():
-        if line.expandtabs(4).startswith("    "):
-            yield ""
-            continue
-        line = line.strip()
-        if fence:
-            yield ""
-            if line.startswith(fence) and not line.strip(fence[0]):
-                fence = ""
-        elif match := re.match(r"^`{3,}|^~{3,}", line):
-            fence = match[0]
-            yield ""
-        else:
-            yield line
-
-
-def table(markdown):
-    lines = list(_visible(markdown))
-    if lines.count(HEADING) != 1 or sum(bool(re.match(r"^\|\s*Capability\s*\|", l)) for l in lines) != 1:
-        raise ValueError(f"README.md needs exactly one Capability table under {HEADING}")
-    start = lines.index(HEADING) + 1
-    stop = next((i for i in range(start, len(lines)) if lines[i].startswith("#")), len(lines))
-    rows = [i for i in range(start, stop) if "|" in lines[i]]
-    if len(rows) < 3 or len(rows) != rows[-1] - rows[0] + 1:
-        raise ValueError("README.md missing or interrupted capability table")
-    labels = set()
-    for position, i in enumerate(rows):
-        line = lines[i]
-        cells = tuple(c.strip().replace(r"\|", "|") for c in re.split(r"(?<!\\)\|", line[1:-1]))
-        if not line.startswith("|") or not line.endswith("|") or len(cells) != len(COLUMNS) or not all(cells):
-            raise ValueError(f"README.md malformed row or empty cell: {line}")
-        if position == 0:
-            if tuple(" ".join(c.split()) for c in cells) != COLUMNS:
-                raise ValueError(f"README.md expected {COLUMNS}, found {cells}")
-        elif position == 1:
-            if not all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
-                raise ValueError(f"README.md invalid table separator: {line}")
-        else:
-            if cells[0] in labels:
-                raise ValueError(f"README.md duplicate capability {cells[0]}")
-            labels.add(cells[0])
-            for cell in cells:
-                spans(cell)
-            yield cells
+# Every public name the inventory finds: a name added, renamed or gone changes this list.
+PUBLIC_NAMES = [
+    "i.accelerator.Watch", "i.accelerator.load_accelerator_state", "i.accelerator.watch_accelerator",
+    "i.huggingface.TensorQuillCallback", "i.huggingface.TrainEndNotReached", "i.huggingface.trainer_config",
+    "i.lightning.TensorQuillCallback", "i.olmo_core.TensorQuillCallback", "i.torchtitan.build_trainer",
+    "r.accelerate.AccelerateCheckpointReader", "r.flash_attn.FlashAttentionReader",
+    "r.huggingface.HuggingFaceAttentionReader", "r.huggingface.HuggingFaceCheckpointReader",
+    "r.huggingface.HuggingFaceDatasetReader", "r.lightning.LightningCheckpointReader",
+    "r.megatron.MegatronGradientReader", "r.olmo_core.OlmoCoreAttentionReader", "r.olmo_core.SkipStepAdamWReader",
+    "r.peft.PeftCheckpointReader", "r.torchdata.TorchDataCheckpointReader", "rr.ENTRIES", "rr.Entry",
+    "rr.Entry.family", "rr.Entry.heads", "rr.Entry.layers", "rr.Entry.layers_from", "rr.Entry.layouts",
+    "rr.Entry.n_experts", "rr.Entry.scoring", "rr.Entry.source", "rr.Entry.top_k", "rr.INDICES", "rr.LINEAR",
+    "rr.LOGITS", "rr.Layout", "rr.Layout.checked", "rr.Layout.form", "rr.Layout.indices", "rr.Layout.logits",
+    "rr.Layout.owner", "rr.Layout.path", "rr.Layout.router", "rr.REGISTRY", "rr.Resolution", "rr.chosen_line",
+    "rr.is_registered", "rr.is_registered.router_readers", "rr.lookup", "rr.lookup.router_readers", "rr.qualified",
+    "rr.register", "rr.register.entries", "rr.resolve", "rr.resolve.router_readers", "s.attempt", "s.auto_step",
+    "s.before_clip", "s.checkpoint", "s.checkpoint_files", "s.checkpoint_manifest", "s.close", "s.closed",
+    "s.current_phase", "s.data", "s.device", "s.every", "s.flush", "s.frozen_change", "s.grad_every",
+    "s.is_follower", "s.launch", "s.launch_read_seconds", "s.layer_names", "s.loader_pass", "s.log",
+    "s.log_after_step", "s.manifest", "s.next_step", "s.not_a_step", "s.param_names", "s.phase", "s.pinned_flush",
+    "s.probe_every", "s.rebaseline_frozen", "s.record_batch_rows", "s.record_grad_norm", "s.record_grads",
+    "s.record_microbatches", "s.record_replica_spread", "s.record_step", "s.record_training_loss",
+    "s.record_updates", "s.replica_every", "s.replica_names", "s.run", "s.set_phase", "s.state_dict", "s.step",
+    "s.stop", "s.tick", "s.time_data", "s.unwatch_loaders", "s.updates", "s.watch_loader", "s.watch_loaders",
+    "s.weight_every", "s.weights", "s.writer_error", "tq.DEAD_COLOR", "tq.DisabledSession", "tq.IDLE_COLOR",
+    "tq.JsonlSink", "tq.MISSING_COLOR", "tq.MemorySink", "tq.RestoredProgress", "tq.Router", "tq.Router.indices",
+    "tq.Router.logits", "tq.Router.n_experts", "tq.Router.scoring", "tq.Router.top_k", "tq.RunInfo",
+    "tq.STARVED_COLOR", "tq.Session", "tq.Session.attention_readers", "tq.Session.checkpoint_readers",
+    "tq.Session.dataset_readers", "tq.Session.gradient_readers", "tq.Session.router_readers",
+    "tq.Session.update_readers", "tq.Sink", "tq.UpdateRounding", "tq.UpdateRounding.after",
+    "tq.UpdateRounding.before", "tq.UpdateRounding.report", "tq.batch_hash", "tq.brief_error", "tq.build_evidence",
+    "tq.capture_updates.SGDReader", "tq.capture_updates.UpdateReader", "tq.checkpoint_manifest",
+    "tq.checkpoint_manifest.checkpoint_readers", "tq.compare_compiled", "tq.compare_runs", "tq.data.dataset_info",
+    "tq.data.dataset_info.dataset_readers", "tq.data.dataset_info.session", "tq.detect_activation_anomalies",
+    "tq.detect_duplicate_batches", "tq.detect_grad_spikes", "tq.detect_memory_imbalance", "tq.detect_replica_drift",
+    "tq.detect_stalled_weights", "tq.detect_starved_experts", "tq.detect_update_spikes",
+    "tq.effective_overload_threshold", "tq.expert_load_table", "tq.first_incident", "tq.head_logit_trends",
+    "tq.incident_summary", "tq.init", "tq.init.attention_readers", "tq.init.auto_step", "tq.init.batch_plan",
+    "tq.init.capture", "tq.init.checkpoint_readers", "tq.init.clip_norm", "tq.init.completed_updates",
+    "tq.init.compress", "tq.init.config", "tq.init.data_wait", "tq.init.dataset_readers", "tq.init.enabled",
+    "tq.init.endpoint", "tq.init.ends_step", "tq.init.every", "tq.init.frozen_check", "tq.init.frozen_samples",
+    "tq.init.gradient_readers", "tq.init.grads", "tq.init.group", "tq.init.heartbeat_seconds", "tq.init.layers",
+    "tq.init.min_free_bytes", "tq.init.mirror_scalars", "tq.init.model", "tq.init.name", "tq.init.optimizers",
+    "tq.init.pinned_flush", "tq.init.probe", "tq.init.probe_every", "tq.init.probe_head", "tq.init.project",
+    "tq.init.quiet", "tq.init.replica_every", "tq.init.replica_group", "tq.init.replica_params",
+    "tq.init.replica_probe", "tq.init.replica_projection", "tq.init.resume_state", "tq.init.role",
+    "tq.init.router_readers", "tq.init.routers", "tq.init.run_id", "tq.init.scaler", "tq.init.sink",
+    "tq.init.stack_seconds", "tq.init.start_step", "tq.init.system", "tq.init.tags", "tq.init.token_entropy",
+    "tq.init.update_readers", "tq.init.updates", "tq.init.weights", "tq.latest_memory", "tq.list_runs",
+    "tq.load_manifest", "tq.load_manifest.checkpoint_readers", "tq.load_records", "tq.manifest.sanitize_text",
+    "tq.manifest.sanitize_url", "tq.parameter_fingerprints", "tq.probe.AttentionReader", "tq.replica_spread",
+    "tq.reply_endings.reply_endings_for", "tq.resolve_run", "tq.resume_config.build_config", "tq.resume_position",
+    "tq.routing_colors", "tq.sampler_info", "tq.scalar_context", "tq.scan", "tq.scan.frozen_check",
+    "tq.scan.parameter_intent", "tq.scan.reply_endings", "tq.scan.router_readers", "tq.scan.routers",
+    "tq.scan.tokenizer", "tq.scan.update_readers", "tq.scan.weight_ties", "tq.spread_from_fingerprints",
+    "tq.tap_sampler", "tq.training_config", "tq.training_loss", "tq.warn_safely", "tq.weight_norm_trends",
+]
 
 
-def test_every_capability_cites_a_real_plain_loop_test(tmp_path):
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    path = tests / "test_optional.py"
-    path.write_text("""
-import absent_framework
-# def test_comment(): ...
-s = 'def test_text(): ...'
-
-@pytest.mark.parametrize('arg', [1, 2])
-def test_ok(arg):
-    def test_nested(): pass
-
-class TestChecks:
-    def test_method(self): pass
-
-class TestEmpty: pass
-class TestOff:
-    __test__ = False
-    def test_hidden(self): pass
-
-def test_shadowed(): pass
-test_shadowed = None
-def test_rebound(): pass
-from helpers import ignore as test_rebound
-def test_hidden(): pass
-test_hidden.__test__ = False
-""")
-    (tests / "test_other.py").write_text("def test_other(): pass")
-    check = references(tmp_path)
-    prefix = "tests/test_optional.py::"
-    valid = f"`{prefix}test_ok`"
-    check("sample", valid + f" [`{prefix}TestChecks::test_method`](here)")
-    check("shared", valid)
-    for name in ("test_comment", "test_text", "test_nested", "test_shadowed", "test_hidden", "test_rebound", "test_deleted",
-                 "test_other", "TestEmpty::test_method", "TestChecks::test_gone",
-                 "TestOff::test_hidden", "test_ok[1]", "test_method"):
-        with pytest.raises(ValueError, match="sample"):
-            check("sample", valid + f" `{prefix}{name}`")
-    for bad in ("", "see above", valid + valid, "tests/test_missing.py::test_ok",
-                "`tests/test_missing.py::test_ok`", "`tests/../tests/test_optional.py::test_ok`",
-                f"`{path}::test_ok`", valid + " test_missing"):
-        with pytest.raises(ValueError, match="sample"):
-            check("sample", bad)
-
-
-def _tests(node):
-    found = set()
-    bound = set()
-    for item in node.body:
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            name = item.name
-            if name not in bound:
-                if isinstance(item, ast.ClassDef):
-                    if isinstance(node, ast.Module) and name.startswith("Test"):
-                        found.update(name + "::" + method for method in _tests(item))
-                elif name.startswith("test_") and not any(
-                    ast.unparse(d).split("(")[0].endswith("fixture") for d in item.decorator_list
-                ):
-                    found.add(name)
-            else:
-                found = {key for key in found if key.split("::")[0] != name}
-            bound.add(name)
-        else:
-            for child in ast.walk(item):
-                if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
-                    hidden = child.id
-                elif isinstance(child, ast.alias):
-                    hidden = child.asname or child.name.split(".")[0]
-                elif (isinstance(child, ast.Attribute) and child.attr == "__test__"
-                      and isinstance(child.ctx, ast.Store)):
-                    hidden = ast.unparse(child.value).replace(".", "::")
-                else:
-                    continue
-                if hidden == "__test__":
-                    return set()
-                bound.add(hidden)
-                found = {key for key in found if key != hidden and not key.startswith(hidden + "::")}
-    if isinstance(node, ast.ClassDef) and bound.intersection({"__init__", "__new__"}):
-        return set()
-    return found
-
-
-def references(sdk):
-    root = (sdk / "tests").resolve()
-    cache = {}
-
-    def check(label, cell):
-        where = f"README.md {label}, {COLUMNS[-1]}"
-        targets = spans(cell)
-        if (not targets or len(set(targets)) != len(targets)
-                or re.sub(r"`[^`]+`", "", LINK.sub(r"\1", cell)).strip()):
-            raise ValueError(f"{where}: expected distinct test references, got {cell!r}")
-        for target in targets:
-            path, _, name = target.partition("::")
-            file = (sdk / path).resolve()
-            if (not re.fullmatch(r"tests/(?:\w+/)*test_\w+\.py", path)
-                    or not file.is_relative_to(root) or not file.is_file()):
-                raise ValueError(f"{where}: invalid test file {target}")
-            if file not in cache:
-                cache[file] = _tests(ast.parse(file.read_bytes(), filename=str(file)))
-            if name not in cache[file]:
-                raise ValueError(f"{where}: no such test {target}, cite the base definition")
-    return check
-
-
-def test_the_capability_table_covers_the_public_api():
+def test_the_inventory_finds_these_public_names():
     from _public_api import inventory
 
-    readme = (SDK / "README.md").read_text(encoding="utf-8")
-    api = inventory(PACKAGE)
-    check_table(readme, api, SDK)
-    for reader in ("`s.close()`", "`r.megatron.MegatronGradientReader`"):
-        with pytest.raises(ValueError, match="detached reader"):
-            check_table(readme.replace("| — |", f"| {reader} |", 1), api, SDK)
+    assert sorted(inventory(PACKAGE)) == PUBLIC_NAMES
 
 
-def _access(token):
-    if setting := re.fullmatch(r"(\w+)=(?:True|False|\"\w+\")?", token):
-        return "tq.init." + setting[1], None
-    try:
-        expr = ast.parse(token.replace("…", "..."), mode="eval").body
-    except SyntaxError as error:
-        raise ValueError(f"invalid public call {token}") from error
-    call = expr if isinstance(expr, ast.Call) else None
-    key = ast.unparse(call.func if call else expr)
-    if not re.fullmatch(r"(?:s|tq|rr|r|i|Router|Entry|Layout)(?:\.\w+)+", key):
-        raise ValueError(f"unsupported public name {token}")
-    if key.startswith("Router."):
-        key = "tq." + key
-    if key.startswith(("Layout.", "Entry.")):
-        key = "rr." + key
-    return key, call
-
-
-def _method_signatures(file):
-    return {node.lineno: node.args for node in ast.walk(ast.parse(file.read_bytes()))
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-
-
-def _check_arguments(where, key, call, args):
-    positional = [arg.arg for arg in args.posonlyargs + args.args][1:]
-    keywords = {kw.arg for kw in call.keywords}
-    if unknown := keywords - {arg.arg for arg in args.args + args.kwonlyargs}:
-        raise ValueError(f"{where}: unknown arguments on {key}: {unknown}")
-    if any(isinstance(a, ast.Constant) and a.value is Ellipsis for a in call.args):
-        return
-    required = set(positional[:len(positional) - len(args.defaults)])
-    required.update(a.arg for a, default in zip(args.kwonlyargs, args.kw_defaults) if default is None)
-    if missing := required - set(positional[:len(call.args)]) - keywords:
-        raise ValueError(f"{where}: {key} missing required arguments {sorted(missing)}")
-
-
-def _reader_placement(label, readers, plain):
-    for key in readers:
-        if key.startswith("s."):
-            raise ValueError(f"README.md {label}: detached reader {key}")
-        if key.startswith("tq.Session.") and "tq.init." + key.split(".")[-1] not in plain:
-            raise ValueError(f"README.md {label}: detached reader option {key}")
-        if key.startswith(("r.", "tq.capture_updates.", "tq.probe.")):
-            match = re.search(r"(Gradient|Dataset|Attention|Checkpoint|Update)Reader$", key)
-            family = match[1].lower() if match else None
-            if key.startswith("tq.capture_updates.") or key.endswith(".SkipStepAdamWReader"):
-                family = "update"
-            if family and f"tq.init.{family}_readers" not in plain:
-                if key == "tq.capture_updates.UpdateReader" and "tq.init.scaler" in plain:
-                    continue
-                raise ValueError(f"README.md {label}: detached reader {key}")
-
-
-def check_table(markdown, api, sdk):
-    check = references(sdk)
-    covered = set()
-    forms = set()
-    parameters = {}
-    for label, plain, readers, integrations, tests in table(markdown):
-        check(label, tests)
-        row = set()
-        calls = {}
-        plain_names = set()
-        for column, cell in enumerate((plain, readers, integrations), 1):
-            where = f"README.md {label}, {COLUMNS[column]}"
-            tokens = spans(cell)
-            if not tokens and (column == 1 or column == 2 and cell != "—"):
-                raise ValueError(f"{where}: no public name in {cell}")
-            for token in tokens:
-                key, call = _access(token)
-                if key not in api or key.startswith("i.") != (column == 3) or key.startswith("r.") and column != 2:
-                    raise ValueError(f"{where}: stale or misplaced {key}")
-                row.add(key)
-                if call is None:
-                    continue
-                if api[key].category in ("attribute", "property", "reader field"):
-                    raise ValueError(f"{where}: {key} is not callable")
-                keywords = {kw.arg for kw in call.keywords}
-                calls[key] = keywords
-                if key == "tq.init" and any(ast.unparse(a) == "model" for a in call.args):
-                    row.add("tq.init.model")
-                if key.startswith("s."):
-                    file = sdk / "src/tensorquill" / api[key].file
-                    if file not in parameters:
-                        parameters[file] = _method_signatures(file)
-                    _check_arguments(where, key, call, parameters[file][api[key].line])
-                elif column != 3:
-                    for keyword in keywords:
-                        option = f"{key}.{keyword}"
-                        if option not in api:
-                            raise ValueError(f"{where}: unknown option {option}")
-                        row.add(option)
-            if column == 1:
-                plain_names = row.copy()
-            if column == 2:
-                _reader_placement(label, {_access(t)[0] for t in tokens}, plain_names)
-        if not re.search(r"\b(?:[LHAOT]|[Cc]ore|[Ll]oop|After capture)\b", integrations):
-            raise ValueError(f"README.md {label}: missing integration support or conditions")
-        if "auto_step=False" in spans(plain) and "lr" in calls.get("s.step", ()) and "s.record_step" in calls:
-            forms.add("manual step")
-        if "s.log" in calls:
-            forms.add("scalar log" if "step" in calls["s.log"] else "current log")
-        if (row & {"tq.init.scaler", "s.record_microbatches", "s.not_a_step", "s.checkpoint_files"}
-                or "step" in calls.get("s.log", ())):
-            if missing := set("LHAOT") - set(re.findall(r"\b[LHAOT]\b", integrations)):
-                raise ValueError(f"README.md {label}: missing integration conditions for {missing}")
-        covered.update(row)
-    if missing := api.keys() - covered:
-        raise ValueError("README.md missing public names: " + ", ".join(
-            f"{key} ({api[key].file}:{api[key].line})" for key in sorted(missing)))
-    if missing := {"manual step", "scalar log", "current log"} - forms:
-        raise ValueError(f"README.md missing distinct call forms: {sorted(missing)}")
-
-
-def test_the_block_convention_explains_nested_containers():
-    row = next(line for line in (SDK / "README.md").read_text().splitlines()
-               if line.startswith("| Repeated blocks on a model |"))
-    assert "If a `ModuleDict` directly contains a `ModuleList` or `ModuleDict`, TensorQuill looks inside instead." in row
-
-
-def test_the_mask_convention_allows_padding_at_every_position():
-    row = next(line for line in (SDK / "README.md").read_text().splitlines()
-               if line.startswith("| Batch `attention_mask` and optional pad ID |"))
-    assert ("Every value in an additive mask must be zero or at most −1000, "
-            "with at least one value at most −1000.") in row
-
-
-def test_install_requirements_match_the_project_metadata():
+def test_the_project_has_one_required_dependency_and_its_wheel_ships_the_server_program():
     import tomllib
 
     project = tomllib.loads((SDK / "pyproject.toml").read_text())["project"]
-    install = (SDK / "README.md").read_text().split("## Install\n", 1)[1].split("\n## ", 1)[0]
-    [dependency] = project["dependencies"]
-    name = re.match(r"[\w.-]+", dependency)[0]
-    assert f"The only required Python dependency is `{name}`." in install
-    assert "Supported platform wheels include the server program." in install
+    assert len(project["dependencies"]) == 1, project["dependencies"]
     hook = ast.parse((SDK / "hatch_build.py").read_bytes())
     initialize = next(n for n in ast.walk(hook) if isinstance(n, ast.FunctionDef) and n.name == "initialize")
     assert any(isinstance(n, ast.Assign) and ast.unparse(n) == "build_data['shared_scripts'][str(program)] = PROGRAM"

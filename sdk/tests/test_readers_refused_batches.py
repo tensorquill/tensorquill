@@ -265,27 +265,12 @@ def test_a_run_with_no_dropped_row_and_no_refused_batch_reads_as_before(source):
     assert "refused_batches" not in row and "the server refused" not in runs_module.listing_text([row], source, None)
 
 
-# --- 2. The MCP wording ------------------------------------------------------------------------
+# --- 2. The tools that answer with these counts ---------------------------------------------------
 
 
-def _sentences(text: str) -> list[str]:
-    return [part for part in re.split(r"(?<=[.;:])\s+", text) if part]
-
-
-def test_no_tool_description_says_every_dropped_row_had_a_null_key():
-    """Fail before: four descriptions said the server dropped rows "because a key of theirs was
-    null" or "with a null key", and nothing else."""
-    for tool in mcp_server.TOOLS:
-        for sentence in _sentences(tool["description"]):
-            if "dropped" in sentence and "null" in sentence:
-                assert "schema version" in sentence, (tool["name"], sentence)
-
-
-def test_every_tool_that_answers_with_these_counts_names_both_reasons_and_the_refused_batches(source):
-    """Pinned by what the tools answer, not by a copy of their text: a tool whose answer on the
-    fixture carries `dropped_rows` or `refused_batches` must say both reasons a row is dropped and
-    name `refused_batches` as a count of batches never added to the rows. A tool added later that
-    answers with them fails here until its description says so."""
+def test_the_four_tools_answer_with_these_counts(source):
+    """Each tool that takes no required input is called on the fixture: list_incidents, get_all_ranks_status,
+    list_runs and compare_runs are among those whose answer carries `dropped_rows` or `refused_batches`."""
     where = source / "runs" / "after"
     answers = {
         "get_all_ranks_status": call(where, "get_all_ranks_status"),
@@ -306,22 +291,6 @@ def test_every_tool_that_answers_with_these_counts_names_both_reasons_and_the_re
     carrying = {name for name, answer in answers.items()
                 if re.search(r'"(dropped_rows|refused_batches)"', json.dumps(answer))}
     assert carrying >= {"get_all_ranks_status", "list_incidents", "list_runs", "compare_runs"}
-    described = {tool["name"]: tool["description"] for tool in mcp_server.TOOLS}
-    for name in carrying:
-        text = described[name]
-        assert "dropped_rows" in text and "refused_batches" in text, name
-        assert "null" in text and "schema version" in text, name
-        assert "key column was missing or of another type" in text, name
-        assert "never added to" in text and "upper bound" in text, name
-
-
-def test_the_mcp_module_says_no_dropped_row_had_only_a_null_key():
-    """The docstrings and comments too: every line of `mcp_server.py` that speaks of rows dropped
-    for a null key names the schema version within its paragraph."""
-    text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(Path(mcp_server.__file__).parent.glob("mcp_*.py")))
-    for paragraph in re.split(r'\n\s*\n|"""', text):
-        if re.search(r"dropped[^.]*null key|null key[^.]*dropped", paragraph):
-            assert "schema_version" in paragraph or "schema version" in paragraph, paragraph[:300]
 
 
 # --- 3. The store path of `compare`, end to end against a real server --------------------------

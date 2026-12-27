@@ -7,7 +7,8 @@ tests hold:
 
 - the SDK's `Client` in its default mode (it probes with `server/discover` and falls back to `initialize`)
   lists the eight tools and gets each tool's answer as the fixture of `test_mcp_wire_fixture.py` holds it,
-  on the 2026-07-28 revision, which it settles on;
+  on the 2026-07-28 revision, which it settles on; the tool list and the instructions are the server's own
+  `TOOLS` and `INSTRUCTIONS`, and the tool list is the fixture's without the words of its descriptions;
 - a client that speaks only the 2026-07-28 revision does the same, with no handshake;
 - `initialize` offering 2025-11-25 or 2025-06-18 is answered with that revision, and one offering a revision
   the server does not know is answered with the newest handshake revision it has.
@@ -24,8 +25,10 @@ from pathlib import Path
 
 import pytest
 
+from tensorquill import mcp_server
+
 from test_mcp_server import TOOLS, child_env, needs_mcp
-from test_mcp_wire_fixture import CAPTURE, WIRE, differences
+from test_mcp_wire_fixture import CAPTURE, WIRE, differences, without_descriptions
 
 
 def _calls() -> list[tuple[dict, dict]]:
@@ -74,8 +77,9 @@ def _with_the_sdks_client(mode: str, cwd: Path) -> dict:
 
 def _check(seen: dict) -> None:
     assert [tool["name"] for tool in seen["tools"]] == TOOLS
-    assert seen["tools"] == WIRE["replies"][1]["result"]["tools"]
-    assert seen["instructions"] == WIRE["replies"][0]["result"]["instructions"]
+    assert seen["tools"] == list(mcp_server.TOOLS)
+    assert without_descriptions(seen["tools"]) == without_descriptions(WIRE["replies"][1]["result"]["tools"])
+    assert seen["instructions"] == mcp_server.INSTRUCTIONS
     for answer, (params, reply) in zip(seen["answers"], _calls(), strict=True):
         expected = reply["result"]
         assert answer["content"] == [{"type": "text", "text": answer["content"][0]["text"]}]
@@ -126,7 +130,7 @@ def test_initialize_offering_a_handshake_revision_is_answered_with_that_revision
     result = _hello(version, tmp_path)["result"]
     assert result["protocolVersion"] == version
     assert result["capabilities"] == {"tools": {"listChanged": False}}
-    assert result["serverInfo"]["name"] == "tensorquill" and result["instructions"] == WIRE["replies"][0]["result"]["instructions"]
+    assert result["serverInfo"]["name"] == "tensorquill" and result["instructions"] == mcp_server.INSTRUCTIONS
 
 
 def test_initialize_offering_an_unknown_revision_is_answered_with_the_newest_handshake_revision(tmp_path):

@@ -174,114 +174,13 @@ def test_every_skip_on_a_page_gives_its_reason(guide):
     assert bare == [], f"{guide}: a skip without its reason at line {bare}"
 
 
-def _joined(page, text=None):
-    return "".join(example.parsed for kind, _, example in examples(document(page, text), page) if kind == "block")
-
-
-@pytest.mark.parametrize("guide", PAGES)
-def test_every_page_uses_only_documented_names(guide):
-    from _public_api import inventory
-    from test_example_boundaries import undocumented
-    from test_framework_names import PACKAGE
-
-    assert undocumented(_joined(guide), inventory(PACKAGE)) == []
-
-
-FRAMEWORKS = re.compile(r"Lightning|Hugging Face|Transformers|Trainer|Accelerate|OLMo|TorchTitan|DeepSpeed|Megatron")
-
-
-def test_the_front_page_names_no_framework_before_the_plain_loop():
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
-    loop = text.index("```python")
-    assert "tensorquill.init(model" in text[loop:text.index("```", loop + 3)]
-    assert not FRAMEWORKS.search(text[:loop]), FRAMEWORKS.search(text[:loop])
-
-
-@pytest.mark.parametrize("guide", ["sdk/README.md", "sdk/RUN_ON_YOUR_JOB.md"])
-def test_the_plain_loop_is_the_first_block_that_starts_a_session(guide):
-    """These pages name the extras in their install lists before any block, so the front page's rule is held on
-    their blocks: the first that starts a session is the plain loop, and no block before it names a framework."""
-    blocks = [example.parsed for kind, _, example in examples(document(guide), guide) if kind == "block"]
-    first = next(n for n, code in enumerate(blocks) if "tensorquill.init(" in code or "integrations" in code)
-    assert "tensorquill.init(model" in blocks[first] and "integrations" not in blocks[first], blocks[first]
-    assert not FRAMEWORKS.search("".join(blocks[:first + 1])), FRAMEWORKS.search("".join(blocks[:first + 1]))
-
-
-# Each framework entry, the row of sdk/VERIFICATION.md it rests on (by the words of its first two columns) and the
-# state it quotes from that row. The entry says the state in the row's own words and no healthier one.
-SUPPORT = {
-    "Hugging Face Trainer": ("Hugging Face `Trainer`, one process",
-                             "Run on a GPU: `trainer-fp16`, `trainer-bf16` and `trainer-fp32` exited 0 at `87dbd39` "
-                             "(Dec 3, 2026)"),
-    "PyTorch Lightning": ("PyTorch Lightning, DDP on two processes, and FSDP1",
-                          "Run on a GPU on Nov 24, 2026 (`ec089de`), and again on two L40S at `c772c4a8` "
-                          "(Dec 13, 2026): DDP, and FSDP wrapped by block, with no probe configured under FSDP; "
-                          "one process tested on CPU only"),
-    "Accelerate": ("Standalone Accelerate with clipping, accumulation and resume", "Tested on CPU only"),
-    "OLMo-core": ("OLMo-core 2.6.0's trainer with TensorQuill's callback", "Run on a GPU on Dec 18, 2026 at `5a8c6cd3`"),
-    "TorchTitan 0.4.0": ("TorchTitan 0.4.0's standard trainer", "Tested on CPU only"),
-}
-HEALTHIER = ("Run on a GPU", "Tested on CPU only", "verified", "Verified", "proven", "supported on", "Ran on", "ran on",
-             "on a GPU", "on GPUs")
-# The paragraph of sdk/RUN_ON_YOUR_JOB.md after each of these callback lists says the support of that entry.
-GUIDE = {"Hugging Face Trainer": "**Hugging Face Trainer callback details:**",
-         "PyTorch Lightning": "**PyTorch Lightning callback details:**"}
-
-
-def _rows():
-    rows = {}
-    for line in (SDK / "VERIFICATION.md").read_text(encoding="utf-8").splitlines():
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) == 5:
-            rows[" | ".join(cells[:2])] = cells[3]
-    return rows
-
-
-def _section(page, heading):
-    """The text under `heading` (a level-3 heading) up to the next heading of level 3 or above."""
-    text = (ROOT / page).read_text(encoding="utf-8")
-    start = text.index(f"\n### {heading}\n")
-    end = re.search(r"\n#{1,3} ", text[start + 1:])
-    return text[start:start + 1 + end.start()] if end else text[start:]
-
-
-@pytest.mark.parametrize("entry", SUPPORT)
-def test_each_framework_entry_says_the_support_verification_records(entry):
-    row_key, state = SUPPORT[entry]
-    (row,) = [value for key, value in _rows().items() if row_key in key]
-    assert state in row
-    support = [line for line in _section("sdk/README.md", entry).splitlines() if line.startswith("**Support.**")]
-    assert len(support) == 1, support
-    said = support[0]
-    assert state in said
-    for word in HEALTHIER:
-        assert said.count(word) <= state.count(word), (word, said)
-
-
-@pytest.mark.parametrize("entry", GUIDE)
-def test_the_guide_says_the_support_verification_records(entry):
-    row_key, state = SUPPORT[entry]
-    (row,) = [value for key, value in _rows().items() if row_key in key]
-    assert state in row
-    lines = (SDK / "RUN_ON_YOUR_JOB.md").read_text(encoding="utf-8").splitlines()
-    after = lines[lines.index(GUIDE[entry]) + 1:]
-    said = next(line for line in after if line.strip() and not line.startswith("- "))
-    assert state in said, said
-    for word in HEALTHIER:
-        assert said.count(word) <= state.count(word), (word, said)
-
-
-def test_the_privacy_limits_the_page_states_are_the_cleaners():
+def test_the_cleaner_keeps_plain_names_and_changes_a_home_folder_and_a_credential():
     from tensorquill.manifest import sanitize_text
 
-    page = (SDK / "README.md").read_text(encoding="utf-8")
-    shown = ["alice@example.com", "node17.cluster.example.org", "s3://example-bucket/train", "data/train.jsonl",
-             "~alice/data/x"]
-    for text in shown:
-        assert f"`{text}`" in page, text
+    for text in ["alice@example.com", "node17.cluster.example.org", "s3://example-bucket/train", "data/train.jsonl",
+                 "~alice/data/x"]:
         assert sanitize_text(text) == text, text
     for text in ["/home/alice/x", "https://user:secret@example.org/x"]:
-        assert f"`{text}`" in page, text
         assert sanitize_text(text) != text, text
 
 

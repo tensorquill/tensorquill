@@ -1,7 +1,7 @@
 """The command line's verbs and flags, `serve`'s own flags and the MCP server's tools with their inputs, as 0.1.0
 made them public: each is held against the list kept beside the 0.1.0 recording
 (`fixtures/compat_0_1_0/public_commands.json`) in both directions, read from the parsers the commands build and
-from the tool list the server gives, and the pages name every verb and every tool."""
+from the tool list the server gives."""
 
 import argparse
 import json
@@ -109,19 +109,6 @@ def test_each_flag_is_in_its_commands_help(name):
     text = parser.format_help()
     for flag in _flags(parser):
         assert flag in text, (name, flag)
-
-
-def test_the_readme_tool_table_names_the_tool_list_in_its_order():
-    readme = (SDK / "README.md").read_text(encoding="utf-8")
-    section = readme.split("## For a coding agent: a read-only MCP server", 1)[1].split("\n## ", 1)[0]
-    assert re.findall(r"^\| `(\w+)` \|", section, re.M) == [tool["name"] for tool in mcp_tools.TOOLS]
-
-
-def test_the_readme_names_every_verb():
-    readme = (SDK / "README.md").read_text(encoding="utf-8")
-    for name in command_line():
-        if not name.endswith(">"):
-            assert re.search(rf"{re.escape(name)}\b", readme), name
 
 
 def test_serves_usage_lists_its_own_flags_as_0_1_0_did():

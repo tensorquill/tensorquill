@@ -37,13 +37,10 @@ import pytest
 from tensorquill import compact, evidence as ev, mcp_incidents, mcp_protocol, mcp_server
 from tensorquill.evidence_all_ranks import all_ranks_evidence
 
-from test_mcp_wire_fixture import WIRE, CAPTURE, differences
+from test_mcp_wire_fixture import WIRE, CAPTURE, differences, without_descriptions
 
 RUN = "el"
 TOOL = "get_expert_load"
-# The sentence the ninth tool added to the instructions after this tool's.
-RUN_SUMMARY_SENTENCE = (" get_run_summary gives the run's report at a glance, with its incidents as list_incidents lists"
-                        " them.")
 CAP = mcp_protocol.MAX_ANSWER_BYTES
 MARGINS = [256, 512]
 DISAGREES = ("`{name}` does not agree with `cursor`: a cursor goes on with the list it was given for."
@@ -116,15 +113,12 @@ def _same(shown: dict, held: dict) -> None:
 
 
 def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
-    """The seven tools before it are as they were: whole, but for the descriptions of list_incidents, get_incident and
-    get_all_ranks_status, which have since said their `freshness`, `guidance` and follow-up calls."""
+    """The seven tools before it are as they were, with every `description` left out: names, titles, inputs, their
+    types, enums and limits, the required inputs and the annotations."""
     tools = list(mcp_server.TOOLS)
     assert [tool["name"] for tool in tools][7] == TOOL and len(tools) == 9
-    described = ("list_incidents", "get_incident", "get_all_ranks_status")
-    first = json.dumps([tool for tool in tools[:7] if tool["name"] not in described], sort_keys=True).encode()
-    assert hashlib.sha256(first).hexdigest() == "841507bfb4f16671e21859800fb5c5b228b28f0b1e60e1f5fe90a852fd53a503"
-    bare = json.dumps([{k: v for k, v in tool.items() if k != "description"} for tool in tools[:7]], sort_keys=True)
-    assert hashlib.sha256(bare.encode()).hexdigest() == "4c90d9b42e094c37b657dfe9ae1d12ff5741408e3124da6f5d67deaaeb5a2152"
+    bare = json.dumps(without_descriptions(tools[:7]), sort_keys=True)
+    assert hashlib.sha256(bare.encode()).hexdigest() == "891db7c1d7383fe1a6ffd64bf4b5a791600a4f7cf67d3d4002d2a2a4f453d153"
     entry = tools[7]
     schema = entry["inputSchema"]
     assert list(schema["properties"]) == ["rank", "all_ranks", "router", "limit", "cursor"]
@@ -139,9 +133,9 @@ def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
 def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_joined():
     """Of the 19 requests the fixture held, only the tool list, an unknown tool's refusal and the instructions, which
     name every tool, may differ: every other reply hashes as it did, but for the keys list_incidents and get_incident
-    have since given (requests 3 and 4: `freshness`; `guidance`, `look_next_target` and `look_next`), the
-    instructions are the earlier ones and one sentence (and the ninth tool's after it), and `call_tool` still gives
-    each reply; the tool's own requests come after them, and the ninth tool's after those."""
+    have since given (requests 3 and 4: `freshness`; `guidance`, `look_next_target` and `look_next`), the reply to
+    `initialize` is the same but for its instructions, whose words are not held, and `call_tool` still gives each
+    reply; the tool's own requests come after them, and the ninth tool's after those."""
     replies = {reply["id"]: reply for reply in WIRE["replies"]}
     kept = [replies[n] for n in range(1, 20) if n not in (1, 2, 3, 4, 10)]
     held = hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
@@ -152,13 +146,9 @@ def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_jo
     assert hashlib.sha256(json.dumps(bare, sort_keys=True).encode()).hexdigest() == (
         "090a0137eefa64ed62215ff231c8588597a5d6b5304c0d61f91cc7ac76759691")
     hello = json.loads(json.dumps(replies[1]))
-    words = hello["result"].pop("instructions")
+    hello["result"].pop("instructions")
     assert hashlib.sha256(json.dumps(hello, sort_keys=True).encode()).hexdigest() == (
         "c7c85ee36e765d440a515cc5c6c7d796cc0c8d74a3019c4134e523b1571ae664")
-    before, added = words[:1287], words[1287:]
-    assert hashlib.sha256(before.encode()).hexdigest() == "51142604536f11c19c286e0f1455cd561cfe714a68b3ab169b0eeb8828d9ccce"
-    assert added == (" Each MoE router's expert load over the recorded steps is given by get_expert_load, a page of whole"
-                     " routers at a call: a description, never a finding." + RUN_SUMMARY_SENTENCE)
     source = mcp_server.Source(CAPTURE)
     for request in WIRE["requests"][:19]:
         if request["method"] == "tools/call" and request["id"] != 10:

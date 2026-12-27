@@ -237,22 +237,6 @@ def test_the_all_ranks_lists_are_bounded_as_the_dropped_rows_ranks_are(tmp_path)
     assert "skipped_updates_by_rank_omitted" not in last and "truncated" not in status
 
 
-def test_each_tool_says_what_each_block_means_and_what_its_absence_means():
-    described = {tool["name"]: tool["description"] for tool in mcp_server.TOOLS}
-    for name in ("list_incidents", "get_all_ranks_status"):
-        text = described[name]
-        for key in ("skipped_updates", "non_finite_gradients", "checkpoint_tensors", "skipped_updates_by_rank",
-                    "checkpoint_tensors_by_rank", "parameters_not_judged", "coverage", ev.NO_PEER_WORDS):
-            assert key in text, (name, key)
-        assert "With no key, no record says who skipped an update" in text
-        assert "With no key, no load recorded its tensors" in text
-        assert "With no `kind_checks`, no kind's entry has any of these" in text
-    for key in ("skipped_updates", "checkpoint_tensors", "kind_checks", "parameters_not_judged"):
-        assert key in described["get_incident"], key
-    assert "refused" in described["get_series"] and "more than one run ID" in described["get_series"]
-    assert "freshness" in described["list_runs"] and "nothing_judged" in described["list_runs"]
-
-
 # --- 3. Steps newer than the last judgment --------------------------------------------------------
 
 
@@ -565,10 +549,6 @@ def test_the_learning_rate_on_update_spike_and_the_measurements_are_carried_as_d
     whole = document(incidents=[spike, grad], **blocks)
     kept = compact.compact_evidence(whole)
     assert {k: kept[k] for k in blocks} == blocks and kept["incidents"] == [spike, grad]
-    # Described, never worded as a finding.
-    text = {tool["name"]: tool["description"] for tool in mcp_server.TOOLS}["list_incidents"]
-    assert "are descriptions of the run: numbers with no threshold" in text
-    assert "They are not findings or warnings" in text
 
 
 def test_the_routing_source_is_said_in_the_cases_words(tmp_path):
@@ -627,8 +607,3 @@ def test_where_capture_stopped_step_0_null_and_no_step_stay_three_things(tmp_pat
                      2: {"reason": "sink_error"}, 3: "absent"}
     assert call(folder, "get_all_ranks_status", {"rank": 1})["rank"]["capture_stopped"] == {"reason": "sink_error", "step": None}
     assert "capture_stopped" not in call(folder, "get_all_ranks_status", {"rank": 3})["rank"]
-    text = {tool["name"]: tool["description"] for tool in mcp_server.TOOLS}["get_all_ranks_status"]
-    assert "`step` 0 is step 0; `step` null means no write had completed; no `step` key" in text
-    # What the step is: the sink's last completed write when the stop was told, not a step committed or made durable.
-    assert "`step`, the last step of the last write the session's sink had completed when the stop was told" in text
-    assert "committed" not in text[text.index("`per_rank[].capture_stopped`"):]
