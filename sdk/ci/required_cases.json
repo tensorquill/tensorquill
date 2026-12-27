@@ -4991,7 +4991,6 @@
     "tests/test_stored_incident_not_read.py::test_every_reader_lists_an_unreadable_stored_incident_as_not_checked[no kind-alone]",
     "tests/test_stored_incident_not_read.py::test_every_reader_lists_an_unreadable_stored_incident_as_not_checked[no kind-beside a NaN]",
     "tests/test_stored_incident_not_read.py::test_the_readable_incidents_beside_unreadable_ones_read_exactly_as_without_them",
-    "tests/test_stored_incident_not_read.py::test_the_sealed_report_adds_no_other_entry_a_rank_carries",
     "tests/test_stored_incident_not_read.py::test_the_shapes_are_counted_in_a_fixed_order_whatever_the_report_holds_first",
     "tests/test_an_error_raised_while_training_keeps_its_type_alone.py::test_a_meta_buffers_sentence_is_folded_and_cut_as_before[long]",
     "tests/test_an_error_raised_while_training_keeps_its_type_alone.py::test_a_meta_buffers_sentence_is_folded_and_cut_as_before[newline]",
@@ -6074,7 +6073,14 @@
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/guide/stalls.md-sdist]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/guide/stalls.md-wheel]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/guide/updates.md-sdist]",
-    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/guide/updates.md-wheel]"
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/guide/updates.md-wheel]",
+    "tests/test_report_coverage_lists_a_ranks_own_checks.py::test_a_check_the_top_level_and_a_rank_name_is_listed_once_with_the_top_level_reason",
+    "tests/test_report_coverage_lists_a_ranks_own_checks.py::test_a_check_two_ranks_name_is_listed_once_with_the_first_ranks_reason",
+    "tests/test_report_coverage_lists_a_ranks_own_checks.py::test_a_named_layer_one_rank_never_read_is_listed_and_counted",
+    "tests/test_report_coverage_lists_a_ranks_own_checks.py::test_a_rank_entry_whose_check_is_not_a_text_is_left_out_and_does_not_raise",
+    "tests/test_report_coverage_lists_a_ranks_own_checks.py::test_a_router_refused_on_one_rank_is_listed_once_as_its_check",
+    "tests/test_report_coverage_lists_a_ranks_own_checks.py::test_a_run_where_every_rank_is_clean_lists_nothing",
+    "tests/test_stored_incident_not_read.py::test_the_sealed_report_lists_a_ranks_other_entry_once_after_its_incidents_not_read_entry"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

@@ -233,18 +233,26 @@ def _check_buckets(evidence: Mapping[str, Any]) -> dict[str, list[dict[str, Any]
     optional measurements not configured. Nothing is put in a bucket the evidence does not name. A check that could
     not be made is one entry: a `not_checked` entry, once for each check it names, and a kind that is unavailable
     only where no `not_checked` entry names its check (the writer marks a kind unavailable because one does). A reason
-    of the run state is no check: the stop of a capture and the run state are said in the progress block. The
-    `incidents_not_read` entry of each rank of the all-ranks view (`read_server_report`), under `ranks` or
-    `not_checked_by_rank`, is listed after them, once a rank, as a rank's own entries are not otherwise."""
+    of the run state is no check: the stop of a capture and the run state are said in the progress block. In the
+    all-ranks view a rank's own entries stay on its row, under `ranks` or `not_checked_by_rank`, and the run state
+    counts them. The `incidents_not_read` entry of each rank (`read_server_report`) is listed after the top-level
+    entries, once a rank; then every other check those rows name that no top-level entry names, once for each check,
+    with the reason and detail of the first rank that names it in the order of the rows (rank order)."""
     named = {entry.get("check"): {"check": entry.get("check"), "source": "not_checked", "reason": entry.get("reason"),
                                   "detail": entry.get("detail")}
              for entry in reversed(evidence.get("not_checked") or ()) if isinstance(entry, Mapping)}
     degraded: list[dict[str, Any]] = list(reversed(named.values()))
     rows = [entry for key in ("ranks", "not_checked_by_rank") if isinstance(evidence.get(key), list)
             for entry in evidence[key] if isinstance(entry, Mapping) and isinstance(entry.get("not_checked"), list)]
+    own = [item for entry in rows for item in entry["not_checked"] if isinstance(item, Mapping)]
     degraded += [{"check": item["check"], "source": "not_checked", "reason": item.get("reason"), "detail": None}
-                 for entry in rows for item in entry["not_checked"]
-                 if isinstance(item, Mapping) and item.get("check") == _ev_status._INCIDENTS_NOT_READ_CHECK]
+                 for item in own if item.get("check") == _ev_status._INCIDENTS_NOT_READ_CHECK]
+    for item in own:
+        check = item.get("check")
+        if isinstance(check, str) and check != _ev_status._INCIDENTS_NOT_READ_CHECK and check not in named:
+            named[check] = {}
+            degraded.append({"check": check, "source": "not_checked", "reason": item.get("reason"),
+                             "detail": item.get("detail")})
     pending: list[dict[str, Any]] = []
     optional: list[dict[str, Any]] = []
     checks = evidence.get("kind_checks")

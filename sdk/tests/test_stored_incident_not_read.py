@@ -257,17 +257,25 @@ def test_an_incidents_list_that_is_no_list_is_still_refused_and_a_later_kind_is_
     assert CHECK not in json.dumps(view)
 
 
-def test_the_sealed_report_adds_no_other_entry_a_rank_carries(tmp_path):
+def test_the_sealed_report_lists_a_ranks_other_entry_once_after_its_incidents_not_read_entry(tmp_path):
     """Rank 1's report holds an unreadable incident and a `columns_not_read` entry of its own: the sealed report lists
-    the `incidents_not_read` entry alone among the checks that could not be made, as it listed no rank's own entry
-    before."""
+    the `incidents_not_read` entry where it listed it before, then the rank's other check once, which the run state
+    counts too."""
     run = _run(tmp_path / "store", "r", {1: [SHAPES["no kind"][0]]})
     path = run / "rank=1" / "incidents.json"
     report = json.loads(path.read_text())
     report["not_checked"] = [{"check": "columns_not_read", "kinds": ["grad_spike"], "reason": "a column could not be read"}]
     path.write_text(json.dumps(report))
     summary = evidence_report._summary(ev.all_ranks_evidence(run), generated_at_utc="2026-12-26T13:00:00Z")
-    assert [item["check"] for item in summary["coverage"]["degraded_required_checks"]] == [CHECK]
+    bucket = summary["coverage"]["degraded_required_checks"]
+    assert [(item["check"], item["source"]) for item in bucket] == [(CHECK, "not_checked"),
+                                                                    ("columns_not_read", "not_checked")]
+    assert bucket[1]["reason"] == "a column could not be read" and all(
+        set(item) == {"check", "source", "reason", "detail"} for item in bucket)
+    assert "columns_not_read" in {check for reason in summary["progress"]["run_state"]["reasons"]
+                                  for check in reason.get("checks") or ()}
+    answer = json.loads(_mcp(run, "get_run_summary", {})["content"][0]["text"])
+    assert answer["coverage"]["degraded_required_checks"] == bucket
 
 
 def test_the_shapes_are_counted_in_a_fixed_order_whatever_the_report_holds_first(tmp_path):
