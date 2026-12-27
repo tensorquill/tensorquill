@@ -76,7 +76,7 @@ def test_strict(): pass
 def test_reviewed_inventory_assigns_both_plain_pairs_and_the_dependency_specific_cases():
     inventory = json.loads((SDK / "ci/required_cases.json").read_text())
     assert {group: len(set(ids)) for group, ids in inventory.items()} == {
-        "cpu": 6104, "server": 73, "extras": 209, "frameworks": 81, "olmo-core": 260, "trackers": 21, "torchtitan": 72}
+        "cpu": 6106, "server": 73, "extras": 209, "frameworks": 81, "olmo-core": 263, "trackers": 21, "torchtitan": 72}
     assert all(len(ids) == len(set(ids)) for ids in inventory.values())
     assert ("tests/test_metadata_failures_never_stop_training.py::"
             "test_z6_an_end_marker_failure_is_still_a_runtime_warning_at_the_caller_of_close") in inventory["cpu"]
@@ -86,7 +86,7 @@ def test_reviewed_inventory_assigns_both_plain_pairs_and_the_dependency_specific
 
 
 FLOOR = "cpu-3.11-2.6"
-LATEST = "cpu-3.14-2.15"
+LATEST = "cpu-3.14-2.16"
 HF = "tests/test_scalar_store_seams.py::test_hugging_face_s_eval_on_start_baseline_reaches_the_store_as_a_scalar_only_record"
 
 
@@ -99,12 +99,12 @@ def gate(tmp_path):
 
     for group, python, torch, count in [
         ("cpu", "3.11", "2.6", 3),
-        ("cpu", "3.14", "2.15", 3),
-        ("extras", "3.12", "2.15", 4),
-        ("server", "3.12", "2.15", 4),
-        ("frameworks", "3.12", "2.15", 1),
-        ("olmo-core", "3.12", "2.11", 1),
-        ("trackers", "3.12", "2.15", 1),
+        ("cpu", "3.14", "2.16", 3),
+        ("extras", "3.12", "2.16", 4),
+        ("server", "3.12", "2.16", 4),
+        ("frameworks", "3.12", "2.16", 1),
+        ("olmo-core", "3.12", "2.13", 1),
+        ("trackers", "3.12", "2.16", 1),
         ("torchtitan", "3.12", "2.15", 1),
     ]:
         title = job(group).split("    name: ", 1)[1].splitlines()[0]

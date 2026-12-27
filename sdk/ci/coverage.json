@@ -1,6 +1,6 @@
 {
   "passes": {
-    "cpu-3.11-2.6 cpu-3.14-2.15 extras": [
+    "cpu-3.11-2.6 cpu-3.14-2.16 extras": [
       "tests/test_reader_evidence.py::test_attention_limits_in_cli_and_page[discovery]",
       "tests/test_reader_evidence.py::test_attention_limits_in_cli_and_page[none]",
       "tests/test_reader_evidence.py::test_attention_limits_in_cli_and_page[partial]",
@@ -14,7 +14,7 @@
       "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[tensors]",
       "tests/test_reader_evidence.py::test_unread_gradients_keep_both_reasons"
     ],
-    "cpu-3.11-2.6 cpu-3.14-2.15 extras server": [
+    "cpu-3.11-2.6 cpu-3.14-2.16 extras server": [
       "tests/test_a_save_made_while_a_load_waits_is_not_one_it_repeats.py::test_a_later_load_can_repeat_the_marked_save[0]",
       "tests/test_a_save_made_while_a_load_waits_is_not_one_it_repeats.py::test_a_later_load_can_repeat_the_marked_save[1]",
       "tests/test_a_save_made_while_a_load_waits_is_not_one_it_repeats.py::test_a_load_and_a_save_on_a_closed_or_stopped_session_raise_and_write_nothing[closed]",
@@ -1717,7 +1717,6 @@
       "tests/test_ci_coverage.py::test_only_reviewed_exceptions_and_collections_are_accepted",
       "tests/test_ci_coverage.py::test_the_gate_needs_every_coverage_job",
       "tests/test_ci_outcomes.py::test_a_pass_elsewhere_cannot_cover_a_skipped_module[cpu-3.11-2.6-1]",
-      "tests/test_ci_outcomes.py::test_a_pass_elsewhere_cannot_cover_a_skipped_module[cpu-3.14-2.15-1]",
       "tests/test_ci_outcomes.py::test_a_pass_elsewhere_cannot_cover_a_skipped_module[extras-1]",
       "tests/test_ci_outcomes.py::test_a_pass_elsewhere_cannot_cover_a_skipped_module[olmo-core]",
       "tests/test_ci_outcomes.py::test_baseline_needs_a_clean_pass_in_every_phase[call-failed-assertion failed]",
@@ -12950,7 +12949,6 @@
       "tests/test_ci_workflow.py::test_every_required_case_of_a_targeted_job_is_one_its_pytest_command_runs[olmo-core]",
       "tests/test_ci_workflow.py::test_every_required_case_of_a_targeted_job_is_one_its_pytest_command_runs[torchtitan]",
       "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[cpu-3.11-2.6]",
-      "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[cpu-3.14-2.15]",
       "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[extras]",
       "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[server]",
       "tests/test_docs_guide_blocks.py::test_a_checkpoint_is_recorded_only_where_the_loop_asks[session_checkpoint]",
@@ -13209,15 +13207,17 @@
       "tests/test_docs_guide_blocks.py::test_the_cleaner_keeps_plain_names_and_changes_a_home_folder_and_a_credential",
       "tests/test_docs_user_pages_and_scripts.py::test_one_record_alone_gives_update_pairs_under_not_checked",
       "tests/test_mcp_wire_fixture.py::test_the_tool_list_without_its_descriptions_and_the_server_info_are_the_fixtures",
-      "tests/test_readers_refused_batches.py::test_the_four_tools_answer_with_these_counts"
+      "tests/test_readers_refused_batches.py::test_the_four_tools_answer_with_these_counts",
+      "tests/test_ci_outcomes.py::test_a_pass_elsewhere_cannot_cover_a_skipped_module[cpu-3.14-2.16-1]",
+      "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[cpu-3.14-2.16]"
     ],
     "cpu-3.11-2.6 extras server": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x04\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"
     ],
-    "cpu-3.14-2.15": [
+    "cpu-3.14-2.16": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x05\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"
     ],
-    "cpu-3.14-2.15 extras server": [
+    "cpu-3.14-2.16 extras server": [
       "tests/test_capture_compiled_subclasses.py::test_a_subclass_that_raises_on_eq_is_refused_under_fullgraph",
       "tests/test_capture_leaves_the_run_unchanged.py::test_a_probe_on_a_model_sharded_on_one_rank_leaves_the_run_unchanged[auto]",
       "tests/test_capture_leaves_the_run_unchanged.py::test_a_probe_on_a_model_sharded_on_one_rank_leaves_the_run_unchanged[manual]",
@@ -13426,7 +13426,10 @@
       "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-cut]",
       "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-long]",
       "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-path]",
-      "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-short]"
+      "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-short]",
+      "tests/test_fsdp2_uneven_and_dim1_slices.py::test_fsdp2_shards_each_parameter_on_its_dimension_and_unevenly_on_dimension_1_from_2_16",
+      "tests/test_fsdp2_uneven_and_dim1_slices.py::test_the_combined_whole_norms_are_full_tensors_norms_and_each_ranks_is_its_own_chunks",
+      "tests/test_fsdp2_uneven_and_dim1_slices.py::test_the_slices_local_counts_add_up_to_the_whole_and_count_no_padding"
     ],
     "extras": [
       "tests/test_accelerator.py::test_a_disabled_session_is_watched_without_touching_accelerate",
@@ -20091,7 +20094,9 @@
       "tests/test_stored_check_not_a_text.py::test_the_runs_listing_reads_a_check_that_is_not_a_text_in_an_evidence_file_beside_records_as_none[a list]",
       "tests/test_stored_check_not_a_text.py::test_the_runs_listing_reads_a_check_that_is_not_a_text_in_an_evidence_file_beside_records_as_none[a number]",
       "tests/test_stored_check_not_a_text.py::test_the_runs_listing_reads_a_check_that_is_not_a_text_in_an_evidence_file_beside_records_as_none[an object]",
-      "tests/test_stored_check_not_a_text.py::test_the_runs_listing_reads_a_check_that_is_not_a_text_in_an_evidence_file_beside_records_as_none[null]"
+      "tests/test_stored_check_not_a_text.py::test_the_runs_listing_reads_a_check_that_is_not_a_text_in_an_evidence_file_beside_records_as_none[null]",
+      "tests/test_ci_workflow.py::test_every_job_that_installs_a_pytorch_minor_version_installs_the_newest_of_the_gate",
+      "tests/test_ci_workflow.py::test_the_frameworks_extras_and_three_seed_jobs_install_the_framework_extras_under_the_framework_pins"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -22405,7 +22410,10 @@
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-cut]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-long]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-path]",
-        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-short]"
+        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-short]",
+        "tests/test_fsdp2_uneven_and_dim1_slices.py::test_fsdp2_shards_each_parameter_on_its_dimension_and_unevenly_on_dimension_1_from_2_16",
+        "tests/test_fsdp2_uneven_and_dim1_slices.py::test_the_combined_whole_norms_are_full_tensors_norms_and_each_ranks_is_its_own_chunks",
+        "tests/test_fsdp2_uneven_and_dim1_slices.py::test_the_slices_local_counts_add_up_to_the_whole_and_count_no_padding"
       ]
     },
     {
@@ -23829,7 +23837,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "Accelerate is not installed",
       "ids": [
@@ -23838,7 +23846,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "Lightning is not installed",
       "ids": [
@@ -23851,7 +23859,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "NumPy is not installed, so its stream is not drawn from or compared",
       "ids": [
@@ -23859,7 +23867,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "TENSORQUILL_SERVER_BIN names no server binary",
       "ids": [
@@ -23868,7 +23876,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "Trainer needs Transformers and Accelerate",
       "ids": [
@@ -23879,7 +23887,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "bitsandbytes' optimizers are checked on CUDA only",
       "ids": [
@@ -23890,7 +23898,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "build_evidence refuses every rank of this list, by design of the fixture",
       "ids": [
@@ -23898,7 +23906,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'accelerate': No module named 'accelerate'",
       "ids": [
@@ -23954,7 +23962,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'datasets': No module named 'datasets'",
       "ids": [
@@ -23963,7 +23971,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'deepspeed': No module named 'deepspeed'",
       "ids": [
@@ -23971,7 +23979,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'lightning': No module named 'lightning'",
       "ids": [
@@ -23984,7 +23992,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'lightning.pytorch': No module named 'lightning'",
       "ids": [
@@ -24014,7 +24022,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'lightning.pytorch.plugins.precision': No module named 'lightning'",
       "ids": [
@@ -24022,7 +24030,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'mcp': No module named 'mcp'",
       "ids": [
@@ -24124,7 +24132,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'mlflow': No module named 'mlflow'",
       "ids": [
@@ -24137,7 +24145,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'numpy': No module named 'numpy'",
       "ids": [
@@ -24152,7 +24160,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'olmo_core': No module named 'olmo_core'",
       "ids": [
@@ -24161,7 +24169,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'transformers': No module named 'transformers'",
       "ids": [
@@ -24318,7 +24326,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'trl': No module named 'trl'",
       "ids": [
@@ -24347,7 +24355,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "could not import 'wandb': No module named 'wandb'",
       "ids": [
@@ -24367,7 +24375,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "needs a second device beside the CPU (CUDA or Apple MPS)",
       "ids": [
@@ -24377,7 +24385,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "needs the server binary (TENSORQUILL_SERVER_BIN)",
       "ids": [
@@ -24398,7 +24406,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "needs the server binary and pyarrow",
       "ids": [
@@ -24413,7 +24421,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "needs the tensorquill-server binary (TENSORQUILL_SERVER_BIN, or one built under server/target)",
       "ids": [
@@ -24424,7 +24432,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "one rank file: not the all-ranks view",
       "ids": [
@@ -24435,7 +24443,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "os.getcwd() needs no permission here",
       "ids": [
@@ -24443,7 +24451,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "rows resolved by load_records lose the older attempt's place (README, first_divergence)",
       "ids": [
@@ -24451,7 +24459,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "tensorquill-server is not built",
       "ids": [
@@ -24600,7 +24608,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "tensorquill-server is not built (TENSORQUILL_SERVER_BIN)",
       "ids": [
@@ -24610,7 +24618,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "the commit before the kind is not in this clone",
       "ids": [
@@ -24618,7 +24626,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "the lane's base commit e9b1598 is not in this checkout (a shallow clone, or no repository)",
       "ids": [
@@ -24626,7 +24634,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "the mcp package is not installed",
       "ids": [
@@ -24634,7 +24642,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "the recorded GPU capture is not on this machine",
       "ids": [
@@ -24642,7 +24650,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call xfailed",
       "reason": "0.2.0, lane AN-6 (evidence.py): load_records manifest-first, contract section 8.8",
       "ids": [
@@ -24650,7 +24658,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call xfailed",
       "reason": "a finite gradient norm whose squares overflow float32 is recorded as inf (validation finding, Dec 12, 2026)",
       "ids": [
@@ -24658,7 +24666,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call xfailed",
       "reason": "recommended, not made (trigger.py, Trigger._post): when urllib sends the webhook through a proxy (urllib.request.getproxies() names one for the URL's scheme and urllib.request.proxy_bypass(host) is false, read when the trigger is made, as its opener reads them), a failure says so, e.g. 'the webhook at <host> answered HTTP 403 through the proxy at <proxy host:port>' and 'could not be reached through the proxy at <proxy host:port>: ...', with the proxy's credentials left out",
       "ids": [
@@ -24666,7 +24674,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "collection skipped",
       "reason": "could not import 'accelerate': No module named 'accelerate'",
       "ids": [
@@ -24674,7 +24682,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "collection skipped",
       "reason": "could not import 'boto3': No module named 'boto3'",
       "ids": [
@@ -24682,7 +24690,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "collection skipped",
       "reason": "could not import 'lightning.pytorch': No module named 'lightning'",
       "ids": [
@@ -24690,7 +24698,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "collection skipped",
       "reason": "could not import 'safetensors.torch': No module named 'safetensors'",
       "ids": [
@@ -24698,7 +24706,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "collection skipped",
       "reason": "could not import 'transformers': No module named 'transformers'",
       "ids": [
@@ -24714,7 +24722,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "collection skipped",
       "reason": "could not import 'trl': No module named 'trl'",
       "ids": [
@@ -24722,7 +24730,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "collection skipped",
       "reason": "needs OLMo-core (pip install ai2-olmo-core)",
       "ids": [
@@ -24734,7 +24742,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "collection skipped",
       "reason": "peft is not installed",
       "ids": [
@@ -24742,7 +24750,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "CUDA optimizer check requires a GPU",
       "ids": [
@@ -24776,7 +24784,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "MPS is not available",
       "ids": [
@@ -24784,7 +24792,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "TENSORQUILL_LM_RESILIENCY does not name an lm-resiliency checkout",
       "ids": [
@@ -24792,7 +24800,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "could not import 'mcp': No module named 'mcp'",
       "ids": [
@@ -24802,7 +24810,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "could not import 'transformers': No module named 'transformers'",
       "ids": [
@@ -24900,7 +24908,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "got empty parameter set for (name, body)",
       "ids": [
@@ -24908,7 +24916,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs Apple MPS",
       "ids": [
@@ -24917,7 +24925,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs Apple MPS, which this machine does not have",
       "ids": [
@@ -24929,7 +24937,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs Apple's MPS",
       "ids": [
@@ -24940,7 +24948,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs a CUDA device",
       "ids": [
@@ -24948,7 +24956,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs a CUDA or MPS device where a fused Adam steps",
       "ids": [
@@ -24958,7 +24966,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs a GPU",
       "ids": [
@@ -24977,7 +24985,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs an MPS device",
       "ids": [
@@ -24986,7 +24994,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs lightning",
       "ids": [
@@ -24997,7 +25005,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs the built tensorquill-server and POSIX signals",
       "ids": [
@@ -25005,7 +25013,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs the server binary (TENSORQUILL_SERVER_BIN) and pyarrow",
       "ids": [
@@ -25019,7 +25027,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs the server binary and pyarrow (TENSORQUILL_SERVER_BIN)",
       "ids": [
@@ -25030,7 +25038,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "no Apple GPU on this machine",
       "ids": [
@@ -25038,7 +25046,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "no CUDA device",
       "ids": [
@@ -25046,7 +25054,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "no CUDA device on this machine",
       "ids": [
@@ -25056,7 +25064,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "no MPS",
       "ids": [
@@ -25083,7 +25091,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "no MPS device",
       "ids": [
@@ -25093,7 +25101,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "no MPS device on this machine",
       "ids": [
@@ -25101,7 +25109,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "no Megatron-LM clone beside the project",
       "ids": [
@@ -25109,7 +25117,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "pyarrow or tensorquill-server is not here",
       "ids": [
@@ -25118,7 +25126,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "tensorquill-server is not built",
       "ids": [
@@ -26055,7 +26063,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "tensorquill-server is not built (TENSORQUILL_SERVER_BIN)",
       "ids": [
@@ -26108,7 +26116,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "the device branch needs CUDA or MPS",
       "ids": [
@@ -26118,7 +26126,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "the driver's measurements are macOS's (/usr/bin/time -l, sysctl)",
       "ids": [
@@ -26129,7 +26137,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "the live server needs tensorquill-server (cargo build --manifest-path server/Cargo.toml)",
       "ids": [
@@ -26137,7 +26145,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "the recorded GPU captures are not on this machine",
       "ids": [
@@ -26145,7 +26153,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "the recorded captures are not on this machine",
       "ids": [
@@ -26153,7 +26161,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "the sync check needs CUDA",
       "ids": [
@@ -28945,7 +28953,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "peft is not installed",
       "ids": [
@@ -29057,7 +29065,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "TorchTitan is not installed",
       "ids": [
@@ -29067,7 +29075,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "TorchTitan is not installed",
       "ids": [
@@ -29339,7 +29347,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "needs the server binary and pyarrow",
       "ids": [
@@ -29383,7 +29391,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "needs the tensorquill-server binary and pyarrow",
       "ids": [
@@ -29422,7 +29430,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "call skipped",
       "reason": "accelerate cannot be imported",
       "ids": [
@@ -29430,7 +29438,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "TorchAO's NF4Tensor module (torchao.quantization.quantize_.workflows.nf4.nf4_tensor) cannot be imported",
       "ids": [
@@ -29509,7 +29517,7 @@
       ]
     },
     {
-      "cell": "cpu-3.14-2.15",
+      "cell": "cpu-3.14-2.16",
       "status": "setup skipped",
       "reason": "TorchAO's QAT module (torchao.quantization.qat) cannot be imported",
       "ids": [

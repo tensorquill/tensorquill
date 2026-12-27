@@ -32,7 +32,7 @@ def problems(report, case):
         yield "missing or duplicate phase"
 
 
-PLAIN = {("3.11", "2.6"), ("3.14", "2.15")}
+PLAIN = {("3.11", "2.6"), ("3.14", "2.16")}
 
 
 def cells():
@@ -40,12 +40,12 @@ def cells():
     pairs = {(cell["python"], cell["torch"]) for cell in matrix}
     for python, torch in sorted(pairs | PLAIN):
         yield "cpu", python, torch, 3, f"CPU, Python {python}, PyTorch {torch}"
-    yield "extras", "3.12", "2.15", 4, "CPU with Lightning and Hugging Face"
-    yield "server", "3.12", "2.15", 4, "Ingest server and end-to-end streaming"
-    yield "frameworks", "3.12", "2.15", 1, "CPU framework cases with Transformers, Accelerate, Lightning, TRL, Datasets and PEFT"
+    yield "extras", "3.12", "2.16", 4, "CPU with Lightning and Hugging Face"
+    yield "server", "3.12", "2.16", 4, "Ingest server and end-to-end streaming"
+    yield "frameworks", "3.12", "2.16", 1, "CPU framework cases with Transformers, Accelerate, Lightning, TRL, Datasets and PEFT"
     yield "torchtitan", "3.12", "2.15", 1, "CPU TorchTitan 0.4.0 with PyTorch 2.15"
-    yield "trackers", "3.12", "2.15", 1, "Offline trackers and historical records"
-    yield "olmo-core", "3.12", "2.11", 1, "CPU OLMo-core cases with OLMo-core 2.6.0 and PyTorch 2.11"
+    yield "trackers", "3.12", "2.16", 1, "Offline trackers and historical records"
+    yield "olmo-core", "3.12", "2.13", 1, "CPU OLMo-core cases with OLMo-core 3.0.0 and PyTorch 2.13"
 
 
 def validate(report, label, sharded):

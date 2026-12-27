@@ -96,7 +96,7 @@ def test_every_required_case_of_a_targeted_job_is_one_its_pytest_command_runs(na
     assert not unrun, unrun
 
 
-@pytest.mark.parametrize("cell", ["cpu-3.11-2.6", "cpu-3.14-2.15", "extras", "server"])
+@pytest.mark.parametrize("cell", ["cpu-3.11-2.6", "cpu-3.14-2.16", "extras", "server"])
 def test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell(cell):
     """The plan weighs a test file it has no measured time for by its size alone. On Dec 26, 2026 the times were five
     days old, 144 of 619 test files had none, those held a third of a cell's seconds, and one shard of three was stopped
@@ -301,7 +301,7 @@ def test_the_nightly_cells_hold_every_pytorch_minor_version_from_the_declared_fl
     (floor,) = re.findall(r"^torch>=(\d+\.\d+)$", project["optional-dependencies"]["torch"][0])
     python_floor = project["requires-python"].removeprefix(">=")
     short, full = cell_lists()
-    assert short == [{"python": python_floor, "torch": floor}, {"python": "3.14", "torch": "2.15"}], short
+    assert short == [{"python": python_floor, "torch": floor}, {"python": "3.14", "torch": "2.16"}], short
     assert all(cell in full for cell in short) and len(full) == len({tuple(cell.items()) for cell in full})
     minors = sorted({tuple(map(int, cell["torch"].split("."))) for cell in full})
     newest = max(minors)
@@ -334,7 +334,7 @@ def test_a_push_decides_the_same_jobs_and_cells_as_before_and_starts_no_schedule
 
     done, outputs = decide(tmp_path, EVENT="push", TODAY_UTC="2026-12-27")
     assert done.returncode == 0, done.stderr
-    cells = [{"python": "3.11", "torch": "2.6"}, {"python": "3.14", "torch": "2.15"}]
+    cells = [{"python": "3.11", "torch": "2.6"}, {"python": "3.14", "torch": "2.16"}]
     assert outputs == {"docs_only": "false", "full": "false", "nightly_jobs": "false", "weekly_jobs": "false", "seeds": "[]",
                        "cpu_matrix": json.dumps({"include": [{**cell, "shard": s, "shards": 3} for cell in cells for s in (1, 2, 3)]})}
 
@@ -439,8 +439,40 @@ def test_the_three_seed_run_installs_what_the_extras_and_server_jobs_install_and
     assert "set -o pipefail" in tests
 
 
+def test_the_frameworks_extras_and_three_seed_jobs_install_the_framework_extras_under_the_framework_pins():
+    """Each pip line of these jobs that installs the lightning or huggingface extra gives `-c` the framework pins, so
+    each job tests the versions that file names and a new release of a library changes nothing they run. The floors
+    job, which installs the declared floors in their place, is held apart (the floor test above)."""
+    assert (SDK / "packaging/framework-pins.txt").is_file()
+    for name in ("frameworks", "extras", "three-seeds"):
+        install = job(name).split("      - name: Install\n", 1)[1].split("\n      - ", 1)[0]
+        lines = [line.split("  #", 1)[0].strip() for line in install.splitlines()]
+        framework = [line for line in lines
+                     if line.startswith("pip install ") and re.search(r"\.\[[a-z,]*\b(lightning|huggingface)\b", line)]
+        assert framework, name
+        for line in framework:
+            words = line.split()
+            constraints = [words[i + 1] for i, word in enumerate(words[:-1]) if word == "-c"]
+            assert "packaging/framework-pins.txt" in constraints, (name, line)
+
+
 PINNED_BY_FILE = ("boto3", "build", "moto", "numpy", "twine")
 CI_REQUIREMENTS = SDK / "packaging/ci-requirements.txt"
+
+
+def test_every_job_that_installs_a_pytorch_minor_version_installs_the_newest_of_the_gate():
+    """Each job that installs a released PyTorch as `torch==<minor>.*` installs the newest PyTorch of the gate's cells,
+    so that moving the newest moves every such job. OLMo-core's job is apart (OLMo-core holds its users below a
+    version), and TorchTitan's names one exact version."""
+    from test_docs_tested_versions import cell_lists
+
+    short, _ = cell_lists()
+    newest = max((cell["torch"] for cell in short), key=lambda version: tuple(map(int, version.split("."))))
+    names = re.findall(r"^  ([\w-]+):$", WORKFLOW.split("\njobs:\n", 1)[1], flags=re.M)
+    found = {name: set(re.findall(r'pip install "torch==(\d+\.\d+)\.\*"', job(name))) for name in names}
+    found = {name: versions for name, versions in found.items() if versions and name != "olmo-core"}
+    assert {"docs", "extras", "frameworks", "trackers", "server", "frameworks-floor", "three-seeds"} <= set(found), found
+    assert all(versions == {newest} for versions in found.values()), (newest, found)
 
 
 def _steps(text):

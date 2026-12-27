@@ -39,9 +39,9 @@ SKIP_STEP_REASONS: dict[str, str] = {
 
 
 class SkipStepAdamWReader(UpdateReader):
-    """The update size of OLMo-core's SkipStepAdamW (read against OLMo-core 2.6.0, its for-loop and its foreach step),
-    and of any optimizer that steps as it does: AdamW whose decay, both moments, update and, with `stepfix`, step
-    count are multiplied by a factor of 0 or 1 that it decides on the device, keeping `step_skipped = 1 - factor`.
+    """The update size of OLMo-core's SkipStepAdamW (read against OLMo-core 2.6.0 and 3.0.0, whose SkipStepAdamW is the
+    same, its for-loop and its foreach step), and of any optimizer that steps as it does: AdamW whose decay, both
+    moments, update and, with `stepfix`, step count are multiplied by a factor of 0 or 1 that it decides on the device, keeping `step_skipped = 1 - factor`.
 
     Read after the step, from the optimizer's own state, by Adam's formula: `lr / (1 - beta1**t) * ||m / (sqrt(v) /
     sqrt(1 - beta2**t) + eps)|| / sqrt(n)`, in float32 or wider, with `t` the optimizer's own step count as its
@@ -121,26 +121,29 @@ class SkipStepAdamWReader(UpdateReader):
 class OlmoCoreAttentionReader(AttentionReader):
     """The probe's attention reader for OLMo-core's attention modules (`init(..., attention_readers=[...])`, also through
     `TensorQuillCallback`). Each module holding one of OLMo-core's FlashAttention 2, 3 or 4 or Transformer Engine
-    backends (`self.backend`), each called causal by OLMo-core 2.6.0, has it replaced for the probe's pass by a PyTorch
-    backend that calls `scaled_dot_product_attention` with the same heads, scale and window, and gets its very backend
-    object back after the pass. A module holding a backend of another class, which may compute another attention, or
+    backends (`self.backend`), each called causal by OLMo-core 2.6.0 and 3.0.0, has it replaced for the probe's pass by
+    a PyTorch backend that calls `scaled_dot_product_attention` with the same heads, scale and window, and gets its very
+    backend object back after the pass. A module holding a backend of another class, which may compute another attention, or
     a window other than `(left, 0)` or none (`(-1, -1)`), the only ones OLMo-core's attention builds, is not switched
     and is named under the probe record's `attention_not_read` with why.
 
-    The PyTorch backend computes the attention the flash backends compute in OLMo-core 2.6.0: causal, the sliding
-    window as `(left, 0)` keys around each query, the key and value heads repeated for grouped queries, packed
+    The PyTorch backend computes the attention the flash backends compute in OLMo-core 2.6.0 and 3.0.0: causal, the
+    sliding window as `(left, 0)` keys around each query, the key and value heads repeated for grouped queries, packed
     QKV split, and document lengths given as `cu_doc_lens` with `max_doc_len` as a mask that keeps each query to its
     own document, with the output flattened over the batch as the flash kernels' variable-length call gives it. What
     it does not compute that way is computed by the module's own backend, and the module is named under the probe
     record's `attention_not_read` with why: a KV cache, `local_k_slice`, document lengths given apart for queries
-    and keys, and documents that do not start at each row of the batch or do not cover it. A backend with context
+    and keys, documents that do not start at each row of the batch or do not cover it, and attention sinks (the
+    `sinks=` OLMo-core 3.0.0's attention passes its backend; None, the only value it gives the backends switched here,
+    is taken and not passed on, since 2.6.0's backends take no `sinks`). A backend with context
     parallelism on, or with a dropout above 0 (which OLMo-core's FlashAttention 2 backend applies also in eval mode;
     its FlashAttention 3 and 4 backends refuse one when built), is not switched and is named there too. A forward
-    another thread makes while the probe runs uses the module's own backend. Read against OLMo-core 2.6.0's
-    `olmo_core.nn.attention` and tested on the CPU only, with a backend of the tests' own, of FlashAttention 2's class,
-    that makes no `scaled_dot_product_attention` call, since OLMo-core builds only PyTorch's backend without CUDA;
-    packed QKV is tested on the backend itself, since OLMo-core builds its fused attention module only with flash_2.
-    What FlashAttention 2, 3 and 4 and Transformer Engine compute is read from OLMo-core's calls to them, not run."""
+    another thread makes while the probe runs uses the module's own backend. Read against OLMo-core 2.6.0's and
+    3.0.0's `olmo_core.nn.attention` and tested on the CPU only, with a backend of the tests' own, of FlashAttention
+    2's class, that makes no `scaled_dot_product_attention` call, since OLMo-core builds only PyTorch's backend without
+    CUDA; packed QKV is tested on the backend itself, since OLMo-core 2.6.0 builds its fused attention module only with
+    flash_2 (3.0.0's hands its backend queries, keys and values apart). What FlashAttention 2, 3 and 4 and Transformer
+    Engine compute is read from OLMo-core's calls to them, not run."""
 
     name = "olmo_core"
     _preserve_refusals = True
@@ -225,10 +228,12 @@ def _stand_in_class(base: type) -> type:
 
         def forward(self, qkv: Any, cu_doc_lens: Any = None, cu_doc_lens_q: Any = None, cu_doc_lens_k: Any = None,
                     max_doc_len: Any = None, max_doc_len_q: Any = None, max_doc_len_k: Any = None,
-                    local_k_slice: Any = None, kv_cache_manager: Any = None) -> torch.Tensor:
+                    local_k_slice: Any = None, kv_cache_manager: Any = None, sinks: Any = None) -> torch.Tensor:
             given = dict(cu_doc_lens=cu_doc_lens, cu_doc_lens_q=cu_doc_lens_q, cu_doc_lens_k=cu_doc_lens_k,
                          max_doc_len=max_doc_len, max_doc_len_q=max_doc_len_q, max_doc_len_k=max_doc_len_k,
                          local_k_slice=local_k_slice, kv_cache_manager=kv_cache_manager)
+            if sinks is not None:  # OLMo-core 3.0.0 passes sinks=; 2.6.0's backends take none
+                given["sinks"] = sinks
             own = self.__dict__["_own"]
             if not self.live or threading.get_ident() != self._thread:
                 return own(qkv, **given)
@@ -236,8 +241,8 @@ def _stand_in_class(base: type) -> type:
             batch, tokens = q.shape[0], q.shape[1]
             varlen = cu_doc_lens is not None and max_doc_len is not None
             why = _not_reproduced(given, batch, tokens) if varlen or any(
-                given[key] is not None for key in ("cu_doc_lens_q", "cu_doc_lens_k", "max_doc_len_q", "max_doc_len_k",
-                                                   "local_k_slice", "kv_cache_manager")) else None
+                given.get(key) is not None for key in ("cu_doc_lens_q", "cu_doc_lens_k", "max_doc_len_q", "max_doc_len_k",
+                                                       "local_k_slice", "kv_cache_manager", "sinks")) else None
             if why is not None:
                 self._unread(why)
                 return own(qkv, **given)
@@ -263,6 +268,8 @@ def _stand_in_class(base: type) -> type:
 
 def _not_reproduced(given: dict[str, Any], batch: int, tokens: int) -> str | None:
     """Why the probe's PyTorch backend would not compute a call as the flash backends do, or None."""
+    if given.get("sinks") is not None:
+        return "its backend was called with attention sinks, which the probe's PyTorch backend does not compute"
     if given["kv_cache_manager"] is not None:
         return "its backend was called with a KV cache, which the probe's PyTorch backend does not keep"
     if given["local_k_slice"] is not None:

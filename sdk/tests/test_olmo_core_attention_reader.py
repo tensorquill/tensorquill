@@ -46,7 +46,8 @@ MAX_DOC_LENS = [11, 16]
 
 class OwnBackend(FlashAttention2Backend):
     """The stand-in for OLMo-core's FlashAttention 2 backend (the module docstring), of its class so that the reader
-    switches it. `threads` lists the thread of each call."""
+    switches it. `threads` lists the thread of each call. It takes `sinks=`, which OLMo-core 3.0.0's `Attention`
+    passes to its backend, and computes none, as OLMo-core's flash backends compute none."""
 
     @classmethod
     def assert_supported(cls):
@@ -77,7 +78,7 @@ class OwnBackend(FlashAttention2Backend):
         self.threads: list[int] = []
 
     def forward(self, qkv, cu_doc_lens=None, cu_doc_lens_q=None, cu_doc_lens_k=None, max_doc_len=None,
-                max_doc_len_q=None, max_doc_len_k=None, local_k_slice=None, kv_cache_manager=None):
+                max_doc_len_q=None, max_doc_len_k=None, local_k_slice=None, kv_cache_manager=None, sinks=None):
         if not torch.compiler.is_compiling():
             self.threads.append(threading.get_ident())
         q, k, v = qkv.unbind(2) if isinstance(qkv, torch.Tensor) else qkv
@@ -314,6 +315,51 @@ def test_packed_queries_keys_and_values_give_the_output_of_the_module_s_own_back
             F.scaled_dot_product_attention = call
             restore()
         assert unread == [] and seen == [1] and switched.shape == own.shape, (window, kwargs)
+        torch.testing.assert_close(switched, own, atol=TOLERANCE, rtol=TOLERANCE)
+
+
+SINKS_CALLS = {"2.6.0": {}, "3.0.0": {"sinks": None}, "3.0.0-with-sinks": {"sinks": torch.tensor([0.5, -1.0, 2.0, 0.0])}}
+
+
+@pytest.mark.parametrize("call", list(SINKS_CALLS))
+def test_the_switched_backend_takes_the_call_of_olmo_core_2_6_and_3_0(call):
+    """Called as OLMo-core 2.6.0's `Attention.sdpa` calls its backend (no `sinks`) and as 3.0.0's does
+    (`sinks=self.sinks`, None unless the module has attention sinks), the switched backend gives its own backend's
+    output through PyTorch's call. Sinks given are not computed by PyTorch's call: the module's own backend is handed
+    them and computes the call, and the module is named. Built here, so it needs no OLMo-core 3.0.0."""
+    attention = _attention(3, 2)
+    own_backend = attention.backend
+    handed = []
+    own_forward = own_backend.forward
+    own_backend.forward = lambda qkv, **kw: handed.append(kw.get("sinks", "none given")) or own_forward(qkv, **kw)
+    generator = torch.Generator().manual_seed(6)
+    qkv = tuple(torch.randn(2, 16, heads, 4, generator=generator) for heads in (4, 2, 2))
+    kwargs = dict(cu_doc_lens=torch.tensor([0, 5, 16, 32], dtype=torch.int32), cu_doc_lens_q=None, cu_doc_lens_k=None,
+                  max_doc_len=16, max_doc_len_q=None, max_doc_len_k=None, local_k_slice=None, kv_cache_manager=None,
+                  **SINKS_CALLS[call])
+    own = attention.backend(qkv, **kwargs)
+    handed.clear()
+    unread: list[str] = []
+    restore = OlmoCoreAttentionReader().switch(attention, unread.append)
+    seen = []
+    sdpa = F.scaled_dot_product_attention
+    try:
+        F.scaled_dot_product_attention = lambda *a, **k: seen.append(1) or sdpa(*a, **k)
+        switched = attention.backend(qkv, **kwargs)
+        attention.backend(qkv, **dict(kwargs, cu_doc_lens=None, max_doc_len=None))
+        other = threading.Thread(target=attention.backend, args=(qkv,), kwargs=kwargs)
+        other.start()
+        other.join()
+    finally:
+        F.scaled_dot_product_attention = sdpa
+        restore()
+    assert attention.backend is own_backend
+    if call == "3.0.0-with-sinks":
+        assert handed == [SINKS_CALLS[call]["sinks"]] * 3 and seen == [] and len(unread) == 2
+        assert all("sinks" in why for why in unread)
+        assert torch.equal(switched, own)
+    else:
+        assert handed == ["none given"] and seen == [1, 1] and unread == []
         torch.testing.assert_close(switched, own, atol=TOLERANCE, rtol=TOLERANCE)
 
 
