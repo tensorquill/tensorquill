@@ -190,4 +190,3 @@ def test_a_tool_that_cuts_its_own_answer_counts_the_notes_and_keeps_its_order(tm
     assert size <= mcp_protocol.MAX_ANSWER_BYTES
     assert cut.get("truncated") and all(part.startswith("guidance.") for part in cut["truncated"]), cut.get("truncated")
     assert cut["incident"] == answer["incident"]
-

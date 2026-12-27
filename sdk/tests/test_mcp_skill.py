@@ -302,4 +302,3 @@ def test_no_file_is_written_no_process_started_and_no_connection_opened_while_th
     assert done.returncode == 0, done.stderr[-3000:]
     assert done.stdout.split(" ", 2)[:2] == [str(1 + len(REFERENCES)), "0"], done.stdout
     assert list(tmp_path.iterdir()) == []
-
