@@ -885,19 +885,22 @@ def test_a_stream_s_placeholders_are_no_indices_and_the_ids_a_loop_gives_are():
 
 
 class Shrinking:
-    """An iterator over sample indices whose length is what is left of them: 0 once it was read."""
+    """Sample indices that give their items once, with a length that is what is left of them: 0 once they were read.
+
+    `reads` counts the passes asked of it. Each pass is an iterator of its own: an object that is its own iterator
+    has `__iter__` called twice by one comprehension on Python 3.13 (seen on 3.13.9 with PyTorch 2.15.0, Dec 27, 2026),
+    which would count one read of the capture as two."""
 
     def __init__(self, indices):
         self.left, self.reads = list(indices), 0
 
     def __iter__(self):
         self.reads += 1
-        return self
+        return self._items()
 
-    def __next__(self):
-        if not self.left:
-            raise StopIteration
-        return self.left.pop(0)
+    def _items(self):
+        while self.left:
+            yield self.left.pop(0)
 
     def __len__(self):
         return len(self.left)
