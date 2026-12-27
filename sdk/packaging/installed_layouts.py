@@ -29,9 +29,10 @@ of the system's folders alone and no installer cache, each check prints one line
   build one, and no program is in the layout (the protocol check and the live serve are then not run);
 - protocol: the program answers the installed judge's protocol, and `--version` the package's version;
 - record: the wheel holds exactly the files its RECORD lists; every file the installed RECORD lists, but the
-  installer's own (INSTALLER, REQUESTED, direct_url.json, bytecode, the two console scripts), is one of the wheel's,
-  with the wheel's hash; every file of the wheel is installed; and the installed package folder holds exactly the
-  source tree's package files, byte for byte (in a checkout: those git tracks, or every file but bytecode);
+  installer's own (INSTALLER, REQUESTED, direct_url.json, uv's uv_cache.json, bytecode, the two console scripts), is
+  one of the wheel's, with the wheel's hash; every file of the wheel is installed; and the installed package folder
+  holds exactly the source tree's package files, byte for byte (in a checkout: those git tracks, or every file but
+  bytecode);
 - contained: every file the installed RECORD lists is inside the layout's folder; `pip install --target DIR` writes
   the scripts' lines as ../../bin, above DIR, and moves them into DIR/bin: each must be there and nothing at the
   place its line names;
@@ -64,7 +65,7 @@ HERE = Path(__file__).resolve()
 CHECKOUT = HERE.parents[2] if len(HERE.parents) > 2 and (HERE.parents[1] / "pyproject.toml").is_file() else None
 PROGRAM = "tensorquill-server"
 SCRIPTS = ("tensorquill", "tensorquill-mcp")
-INSTALLERS_OWN = ("INSTALLER", "REQUESTED", "direct_url.json", "RECORD")
+INSTALLERS_OWN = ("INSTALLER", "REQUESTED", "direct_url.json", "uv_cache.json", "RECORD")
 CHECKS = ("install", "import", "installer", "version", "program", "protocol", "record", "contained", "serve")
 BINARY_ENV = "TENSORQUILL_SERVER_BIN"
 SAID = "python -m tensorquill serve: "

@@ -301,6 +301,39 @@ def test_a_file_installed_outside_the_layout_fails_the_contained_check(tmp_path,
         assert layouts.contained(layout, layout, layout / INFO, tmp_path / "bin").startswith("every file")
 
 
+def test_the_record_check_takes_the_file_uv_leaves_in_the_dist_info_folder_and_no_unknown_one(tmp_path):
+    """uv writes a file of its own, uv_cache.json, into the dist-info folder and lists it in the installed RECORD, as
+    every installer lists INSTALLER: it is no fault. Another file listed there that the wheel does not hold still is."""
+    wheel = stand_in_wheel(tmp_path / "wheels") / f"tensorquill-{VERSION}-py3-none-any.whl"
+    site, program = tmp_path / "site", tmp_path / "bin" / "tensorquill-server"
+    script = f"tensorquill-{VERSION}.data/scripts/tensorquill-server"
+    installed = io.StringIO()
+    writer = csv.writer(installed, lineterminator="\n")
+    with zipfile.ZipFile(wheel) as z:
+        for row in layouts.rows(z.read(f"{INFO}/RECORD").decode()):
+            if row[0] == script:
+                program.parent.mkdir(parents=True)
+                program.write_bytes(z.read(script))
+                row = ["../bin/tensorquill-server", *row[1:]]
+            elif row[0] != f"{INFO}/RECORD":
+                (site / row[0]).parent.mkdir(parents=True, exist_ok=True)
+                (site / row[0]).write_bytes(z.read(row[0]))
+            writer.writerow(row)
+
+    def with_file(name):
+        (site / INFO / name).write_bytes(b"{}")
+        (site / INFO / "RECORD").write_text(f"{installed.getvalue()}{INFO}/{name},{layouts.record_hash(b'{}')},2\n",
+                                            encoding="utf-8")
+
+    with_file("uv_cache.json")
+    assert layouts.check_record(wheel, site / INFO, site, program, None).startswith(f"{len(z.namelist())} files of ")
+    with_file("uv_other.json")
+    with pytest.raises(layouts.Failed) as refused:
+        layouts.check_record(wheel, site / INFO, site, program, None)
+    assert refused.value.check == "record", refused.value
+    assert refused.value.reason == f"the installed RECORD lists {INFO}/uv_other.json, which is no file of {wheel.name}"
+
+
 @needs_posix
 def test_the_uv_cell_run_with_pip_fails_the_installer_check(tmp_path):
     """A uv that is pip under the name (as a step that ran pip in the uv cell would be) leaves INSTALLER saying pip."""

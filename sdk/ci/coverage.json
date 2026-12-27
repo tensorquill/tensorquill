@@ -13229,7 +13229,8 @@
       "tests/test_targeted_job_cases.py::test_a_targeted_job_s_command_selects_only_cases_the_job_has_reviewed[olmo-core]",
       "tests/test_targeted_job_cases.py::test_a_targeted_job_s_command_selects_only_cases_the_job_has_reviewed[torchtitan]",
       "tests/test_targeted_job_cases.py::test_every_job_with_a_group_of_reviewed_cases_is_read_here",
-      "tests/test_store_cli_run_end.py::test_the_text_of_every_rank_names_the_exceptions_that_closed_sessions[entries4-wanted4]"
+      "tests/test_store_cli_run_end.py::test_the_text_of_every_rank_names_the_exceptions_that_closed_sessions[entries4-wanted4]",
+      "tests/test_installed_layouts.py::test_the_record_check_takes_the_file_uv_leaves_in_the_dist_info_folder_and_no_unknown_one"
     ],
     "cpu-3.11-2.6 extras server": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x04\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"
