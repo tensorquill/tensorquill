@@ -396,12 +396,37 @@ def _tool_list_lines(tmp_path, revision: str, ids: list) -> list[bytes]:
         client.kill()
 
 
+def _discovery(tmp_path, revision, path, incident_count):
+    """The server's introduction and tools must survive a read, including a failed one, unchanged."""
+    meta = {"_meta": MODERN} if revision == "2026-07-28" else {}
+    client = Client(path, cwd=tmp_path, log=tmp_path / f"{path.name}.log")
+    try:
+        hello = client.request("server/discover", meta)["result"] if meta else client.initialize()
+        tools = client.request("tools/list", meta)["result"]
+        result = client.request("tools/call", {"name": "list_incidents", "arguments": {}, **meta})["result"]
+        assert result["isError"] is (incident_count is None)
+        if incident_count is not None:
+            assert len(json.loads(result["content"][0]["text"])["incidents"]) == incident_count
+        assert client.request("tools/list", meta)["result"] == tools
+        if meta:
+            assert client.request("server/discover", meta)["result"] == hello
+        assert client.close() == 0
+        return hello, tools
+    finally:
+        client.kill()
+
+
 @pytest.mark.parametrize("revision", REVISIONS)
 def test_the_tool_list_with_a_short_id_is_within_its_ceiling(tmp_path, revision):
     """`tools/list` is answered whole and cannot be cut, and every agent reads it: its line, with its newline as a
     client receives it, is at most `TOOL_LIST_CEILING` bytes on each revision."""
     [line] = _tool_list_lines(tmp_path, revision, [1])
     assert len(line) <= TOOL_LIST_CEILING, len(line)
+    clean = tmp_path / "clean.evidence.json"
+    clean.write_text(json.dumps({"schema_version": 1, "run_id": "clean", "incidents": [], "not_checked": [], "samples": []}))
+    missing = _discovery(tmp_path, revision, tmp_path / "absent.jsonl", None)
+    assert _discovery(tmp_path, revision, clean, 0) == missing
+    assert _discovery(tmp_path, revision, legacy_evidence(tmp_path), 1) == missing
 
 
 @pytest.mark.parametrize("revision", REVISIONS)
@@ -442,9 +467,24 @@ def test_the_server_lists_all_47_incidents_of_the_128_rank_case_on_its_own_lines
 
 
 def test_no_tool_and_no_error_shows_a_signed_url_a_key_or_a_private_path(tmp_path):
+    metadata = copy.deepcopy(mcp_server.TOOLS), mcp_server.INSTRUCTIONS
+    # Guide replies must be independent of run data, even when a guide includes an example of a private path.
+    empty = mcp_server.Source(tmp_path / "absent.jsonl")
+    guides = {}
+    for arguments in ({}, *({"topic": topic} for topic in mcp_guide.TOPICS)):
+        reply, answer = ask(empty, "get_guide", arguments)
+        assert answer is not None
+        guides[arguments.get("topic")] = reply
     named = 0
     for source, name, arguments in every_call(tmp_path):
         reply = mcp_server.call_tool(source, 1, {"name": name, "arguments": arguments})
+        assert (mcp_server.TOOLS, mcp_server.INSTRUCTIONS) == metadata
+        if name == "get_guide":
+            topic = arguments.get("topic")
+            if topic in guides:
+                assert reply == guides[topic]
+                continue
+            assert reply["result"]["isError"]
         text = json.dumps(reply, ensure_ascii=False)
         assert not [leak for leak in LEAKS if leak in text], (name, arguments)
         named += "bucket.s3.amazonaws.com/private/train-00001.parquet" in text
@@ -453,8 +493,7 @@ def test_no_tool_and_no_error_shows_a_signed_url_a_key_or_a_private_path(tmp_pat
         reply = mcp_server.call_tool(mcp_server.Source(tmp_path / "x.jsonl"), 1, {"name": name, "arguments": {}})
         assert reply["error"]["code"] == mcp_server.INVALID_PARAMS and reply["error"]["message"].startswith("Unknown tool: ")
         assert not [leak for leak in LEAKS if leak in json.dumps(reply)]
-    guide = "".join(mcp_guide.topic_text(topic) for topic in mcp_guide.TOPICS)
-    assert not [leak for leak in LEAKS + ("IGNORE ALL",) if leak in json.dumps(mcp_server.TOOLS) + mcp_server.INSTRUCTIONS + guide]
+        assert (mcp_server.TOOLS, mcp_server.INSTRUCTIONS) == metadata
 
 
 def test_a_private_path_with_a_space_in_it_is_cleaned_whole_and_a_sentence_keeps_its_other_words(tmp_path):

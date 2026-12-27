@@ -214,8 +214,10 @@ def test_cli19_runs_lists_a_case_in_the_folder_given_as_out(tmp_path):
 
 def megatron_example() -> str:
     guide = (SDK / "RUN_ON_YOUR_JOB.md").read_text(encoding="utf-8")
-    section = guide.split("### Megatron-LM", 1)[1].split("\n### ", 1)[0]
-    return re.search(r"```python\n(.*?)```", section, re.S).group(1)
+    blocks = re.findall(r"```python\n(.*?)```", guide, re.S)
+    examples = [code for code in blocks if "model_chunk" in compile(code, "RUN_ON_YOUR_JOB.md", "exec").co_names]
+    assert len(examples) == 1, f"Expected one example using model_chunk, found {len(examples)}"
+    return examples[0]
 
 
 def test_x09_a_step_megatron_did_not_apply_is_recorded_as_such():
@@ -240,6 +242,7 @@ def test_x09_a_step_megatron_did_not_apply_is_recorded_as_such():
     names["session"].close()
     (record,) = sink.records
     assert taken and record["step"] == 12 and record["clip_grad_norm"] == 7.0
+    assert record["step_skipped"] is True
     assert record["scalars"]["megatron/update_successful"] == 0
 
 

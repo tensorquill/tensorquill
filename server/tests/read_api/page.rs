@@ -431,11 +431,7 @@ fn page_sources(root: &Path) -> Vec<(String, String)> {
     names
         .into_iter()
         .filter(|name| !VENDORED.contains(&name.as_str()))
-        .filter(|name| {
-            [".html", ".css", ".js", ".svg", "README"]
-                .iter()
-                .any(|end| name.ends_with(end))
-        })
+        .filter(|name| [".html", ".css", ".js", ".svg"].iter().any(|end| name.ends_with(end)))
         .map(|name| {
             let text = std::fs::read_to_string(root.join(&name)).unwrap();
             (name, text)

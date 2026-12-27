@@ -82,13 +82,11 @@ def test_each_topic_comes_back_byte_for_byte_as_its_file(tmp_path, topic):
     assert answer == {"topic": topic, "text": guide_file(topic).read_text(encoding="utf-8")}
 
 
-def test_with_no_topic_each_topic_is_listed_with_its_heading(tmp_path):
+def test_with_no_topic_each_topic_is_listed_with_its_heading(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp_guide, "topic_text", lambda name: f"#  [{name}]  \nbody")
     error, answer = ask(mcp_server.Source(tmp_path / "absent.jsonl"), {"topic": None})
     assert not error, answer
-    assert answer == {"topics": [
-        {"topic": topic, "about": guide_file(topic).read_text(encoding="utf-8").split("\n", 1)[0].removeprefix("# ").strip()}
-        for topic in mcp_guide.TOPICS]}
-    assert set(answer) == {"topics"}
+    assert answer == {"topics": [{"topic": topic, "about": f"[{topic}]"} for topic in mcp_guide.TOPICS]}
 
 
 @pytest.mark.parametrize("topic", ["faults", "Core", "core.md", "../core", "", 3, ["kinds"]])

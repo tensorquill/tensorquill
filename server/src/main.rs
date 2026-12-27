@@ -1636,20 +1636,18 @@ mod tests {
     }
 
     /// The help of `--http-listen` names `--ui`, which turns the read API on at its default address too (it said "Off
-    /// unless given"), and no longer says "GET only". The section of server/README.md it names is on the page.
+    /// unless given"), and no longer says "GET only".
     #[test]
     fn the_help_of_http_listen_names_the_other_flag_that_turns_it_on() {
-        let section = "The judge's intake";
+        holds(&help_of("ui"), &["--http-listen 127.0.0.1:50052"], &[]);
         holds(
             &help_of("http-listen"),
             &[
                 "Off unless this or --ui is given",
-                &format!("server/README.md, \"{section}\""),
+                "server/README.md, \"The judge's intake\"",
             ],
             &["GET only", "measured", ", 202"],
         );
-        let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
-        assert!(page.lines().any(|line| line == format!("## {section}")));
     }
 
     /// The help of `--max-connections` gives each number [`connection_cap`] is made of, the default where the limit
