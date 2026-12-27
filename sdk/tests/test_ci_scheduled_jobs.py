@@ -49,6 +49,104 @@ def test_the_floor_script_writes_each_lower_bound_and_refuses_a_requirement_with
     assert done.returncode == 1 and "the lightning extra's requirement 'lightning' is not a plain name>=version" in done.stderr
 
 
+HIDE = """import sys
+
+
+class Hide:
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in {names!r}:
+            raise ModuleNotFoundError(f"No module named {{name.partition('.')[0]!r}}", name=name.partition(".")[0])
+
+
+sys.meta_path.insert(0, Hide())
+"""
+
+
+def test_the_floor_check_leaves_out_each_test_that_imports_a_package_the_job_does_not_install_and_no_other(tmp_path):
+    """The floors job installs neither TRL nor PEFT, and its check is the frameworks job's with LEFT_OUT_PACKAGES. A
+    pytest run where those packages cannot be imported, with a test that imports one in its body, a parameter that
+    imports one and a file that imports one before its tests, passes the job's check: those tests are left out and
+    counted, and every other test passed. The same report fails the frameworks job's check, and the check fails when a
+    test is skipped for want of any other package or when a package named there left out no test."""
+    import os
+    import re
+    import textwrap
+
+    from test_ci_workflow import WORKFLOW, job
+
+    step = job("frameworks-floor").split("      - name: The framework cases, offline, each required case run\n", 1)[1]
+    step = step.split("\n      - ", 1)[0]
+    (group,) = re.findall(r"\n          CASES_GROUP: (\S+)", step)
+    (packages,) = re.findall(r"\n          LEFT_OUT_PACKAGES: (.*)", step)
+    assert packages.split() == ["trl", "peft"]
+    first, last = packages.split()
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "conftest.py").write_text(HIDE.format(names=set(packages.split())))
+    kept = textwrap.dedent(f"""\
+        import pytest
+
+
+        def test_runs():
+            pass
+
+
+        @pytest.mark.parametrize("case", ["kept", "left"])
+        def test_by_parameter(case):
+            if case == "left":
+                pytest.importorskip("{first}.trainer")
+
+
+        def test_in_body():
+            pytest.importorskip("{last}")
+        """)
+    (tests / "test_kept.py").write_text(kept)
+    (tests / "test_whole_file.py").write_text(f"import pytest\n\npytest.importorskip({first!r})\n\n\n"
+                                               "def test_one():\n    pass\n\n\ndef test_two():\n    pass\n")
+    required = ["tests/test_kept.py::test_runs", "tests/test_kept.py::test_by_parameter[kept]",
+                "tests/test_kept.py::test_by_parameter[left]", "tests/test_kept.py::test_in_body",
+                "tests/test_whole_file.py::test_one", "tests/test_whole_file.py::test_two"]
+    (tmp_path / "ci").mkdir()
+    (tmp_path / "ci/required_cases.json").write_text(json.dumps({group: required}))
+    base = {k: v for k, v in os.environ.items()
+            if k not in ("PYTEST_ADDOPTS", "LEFT_OUT_PACKAGES", "EXPECTED_SKIPS", "REQUIRED_CASES")}
+    script = textwrap.dedent(WORKFLOW.split("  CASES_CHECK: |\n", 1)[1].split("\njobs:", 1)[0])
+    xml = tmp_path / "cases.xml"
+
+    def check(status=0, **env):
+        done = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1",
+                               f"--junitxml={xml}", "tests"], cwd=tmp_path, capture_output=True, text=True, env=base)
+        assert done.returncode == status, done.stdout + done.stderr
+        return subprocess.run([sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True,
+                              env={**base, "CASES_REPORT": str(xml), "CASES_GROUP": group, **env})
+
+    done = check(LEFT_OUT_PACKAGES=packages)
+    assert done.returncode == 0, done.stdout
+    assert "6 required, 0 expected skips; 4 required left out (1 for want of peft, 3 for want of trl)" in done.stdout
+    done = check()
+    assert done.returncode == 1
+    assert {line for line in done.stdout.splitlines() if line.startswith("::error::")} == {
+        "::error::tests/test_kept.py::test_by_parameter[left]: required, and skipped",
+        "::error::tests/test_kept.py::test_in_body: required, and skipped",
+        "::error::tests/test_whole_file.py::test_one: required, and not in the report",
+        "::error::tests/test_whole_file.py::test_two: required, and not in the report",
+        "::error::tests/test_whole_file.py::tests.test_whole_file: skipped, and not named as an expected skip"}
+    done = check(LEFT_OUT_PACKAGES=packages + " datasets")
+    assert done.returncode == 1
+    assert "::error::datasets: named in LEFT_OUT_PACKAGES, and no test was skipped for want of it" in done.stdout
+    (tests / "test_kept.py").write_text(kept.replace("    pass", "    pytest.importorskip('a_package_not_installed')"))
+    done = check(LEFT_OUT_PACKAGES=packages)
+    assert done.returncode == 1
+    assert [line for line in done.stdout.splitlines() if line.startswith("::error::")] == [
+        "::error::tests/test_kept.py::test_runs: required, and skipped"]
+    (tests / "test_kept.py").write_text(kept.replace("    pass", f"    import {first}"))
+    done = check(1, LEFT_OUT_PACKAGES=packages)
+    assert done.returncode == 1
+    assert [line for line in done.stdout.splitlines() if line.startswith("::error::")] == [
+        "::error::tests/test_kept.py::test_runs: required, and failure"]
+
+
 def report(tmp_path, seed, results, collectors=()):
     folder = tmp_path / f"scheduled-seed-{seed}"
     folder.mkdir(parents=True)

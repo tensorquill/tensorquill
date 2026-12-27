@@ -382,12 +382,16 @@ def test_the_floor_run_installs_the_floors_sdk_pyproject_declares_and_runs_the_f
     install = floor.split("      - name: Install\n", 1)[1].split("\n      - ", 1)[0]
     assert 'python packaging/framework_floors.py > "$RUNNER_TEMP/floors.txt"' in install
     (pinned,) = [line.strip() for line in job("frameworks").splitlines() if "-c packaging/framework-pins.txt" in line]
-    assert pinned.replace("-c packaging/framework-pins.txt", '-c "$RUNNER_TEMP/floors.txt"') in install, pinned
-    assert "pip install -e '.[dev,torch,lightning,huggingface]' trl datasets peft -c \"$RUNNER_TEMP/floors.txt\"" in install
+    left_out = "\n          LEFT_OUT_PACKAGES: trl peft"
+    kept = " ".join(word for word in pinned.split(" ") if word not in ("trl", "peft"))
+    assert kept.replace("-c packaging/framework-pins.txt", '-c "$RUNNER_TEMP/floors.txt"') in install, pinned
+    assert not {"trl", "peft"} & set(re.split(r"[\s,;]+", install)), install
     libraries = r"(lightning|transformers|accelerate|trl|datasets|peft)"
     assert not re.findall(libraries + r"\s*[=<>~!]=", floor) and "framework-pins" not in floor, install
     cases = "      - name: The framework cases, offline, each required case run\n"
-    assert floor.split(cases, 1)[1].split("\n      - ", 1)[0] == job("frameworks").split(cases, 1)[1].split("\n      - ", 1)[0]
+    step = floor.split(cases, 1)[1].split("\n      - ", 1)[0]
+    assert step.count(left_out) == 1
+    assert step.replace(left_out, "") == job("frameworks").split(cases, 1)[1].split("\n      - ", 1)[0]
     assert re.findall(r'pip install "torch==([\d.*]+)"', floor) == re.findall(r'pip install "torch==([\d.*]+)"', job("frameworks"))
 
 

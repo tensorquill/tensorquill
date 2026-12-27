@@ -148,13 +148,17 @@ env:
     EXPECTED_SKIPS, the ids that may be skipped, each named, one id a line. It fails on a required id the report does
     not hold (not collected, renamed or deselected) or that did not pass (skipped for want of a package, failed, or in
     error), on a skip of any id not named as expected, on an expected skip the report does not hold (a list gone stale),
-    on any failure or error, on an id named twice or in both lists, and on a report it cannot read. Every reported test needs a reviewed disposition."""
-    import collections, json, os, sys
+    on any failure or error, on an id named twice or in both lists, and on a report it cannot read. Every reported test needs a reviewed disposition.
+    A job that does not install some packages names them in LEFT_OUT_PACKAGES, separated by spaces: a test skipped because
+    one of them cannot be imported, or a required id of a file skipped whole for that, is left out, as the test's own
+    import asks, and counted; the check fails on a package named there that no test was skipped for."""
+    import collections, json, os, re, sys
     import xml.etree.ElementTree as ET
 
     def listed(name):
         return [line.strip() for line in os.environ.get(name, "").splitlines() if line.strip()]
 
+    absent, left_out, unrun_files = set(os.environ.get("LEFT_OUT_PACKAGES", "").split()), {}, {}
     required, expected = listed("REQUIRED_CASES"), listed("EXPECTED_SKIPS")
     if "CASES_GROUP" in os.environ:
         with open("ci/required_cases.json", encoding="utf-8") as inventory:
@@ -181,16 +185,28 @@ env:
         if case in outcomes:
             wrong.append(f"{case}: duplicate test result")
         outcomes[case] |= found or {"passed"}
+        skips = [child for child in element if child.tag == "skipped"]
+        missing = re.search(r"No module named '([^'.]+)", " ".join(f"{s.get('message')} {s.text}" for s in skips))
+        if found == {"skipped"} and missing and missing.group(1) in absent:
+            left_out[case] = missing.group(1)
+            if skips[0].get("message") == "collection skipped":
+                unrun_files[where] = missing.group(1)
     for case in required:
-        if case not in outcomes:
+        if case not in outcomes and case.split("::", 1)[0] in unrun_files:
+            left_out[case] = unrun_files[case.split("::", 1)[0]]
+        elif case in left_out:
+            pass
+        elif case not in outcomes:
             wrong.append(f"{case}: required, and not in the report")
         elif outcomes[case] != {"passed"}:
             wrong.append(f"{case}: required, and {', '.join(sorted(outcomes[case]))}")
     for case in expected:
         if case not in outcomes:
             wrong.append(f"{case}: named as an expected skip, and not in the report")
+    for package in sorted(absent - set(left_out.values())):
+        wrong.append(f"{package}: named in LEFT_OUT_PACKAGES, and no test was skipped for want of it")
     for case, found in sorted(outcomes.items()):
-        if case in required:
+        if case in required or case in left_out:
             continue
         if found & {"failure", "error"}:
             wrong.append(f"{case}: {', '.join(sorted(found))}")
@@ -201,8 +217,10 @@ env:
         elif found != {"skipped"}:
             wrong.append(f"{case}: expected skip changed")
     counts = collections.Counter(sorted(found)[0] if len(found) == 1 else "mixed" for found in outcomes.values())
+    gone = collections.Counter(left_out[case] for case in required if case in left_out)
     print(f"{len(outcomes)} cases in the report ({', '.join(f'{n} {k}' for k, n in sorted(counts.items()))}); "
-          f"{len(required)} required, {len(expected)} expected skips")
+          f"{len(required)} required, {len(expected)} expected skips"
+          + (f"; {sum(gone.values())} required left out ({', '.join(f'{n} for want of {p}' for p, n in sorted(gone.items()))})" if absent else ""))
     for line in wrong:
         print(f"::error::{line}")
     sys.exit(1 if wrong else 0)
@@ -1336,12 +1354,16 @@ jobs:
           overwrite: true
 
   frameworks-floor:
-    # The frameworks job's cases with Lightning, Transformers and Accelerate at the lowest versions the lightning and
+    # The frameworks job's cases of Lightning, Transformers and Accelerate at the lowest versions the lightning and
     # huggingface extras accept in sdk/pyproject.toml, which packaging/framework_floors.py reads and writes as
-    # constraints (no version is written here), beside the pinned versions the frameworks job runs at every gate. TRL,
-    # Datasets and PEFT are not extras: pip chooses the versions that fit beside the floors, and the job prints every
-    # version it got. Everything else as the frameworks job has it (Python 3.12, PyTorch 2.15 kept as installed, the
-    # same command and reviewed cases), so a difference is the libraries' versions alone.
+    # constraints (no version is written here), beside the pinned versions the frameworks job runs at every gate. TRL
+    # and PEFT are not extras and have no declared floor, so this job does not install them: whatever version pip chose
+    # beside the floors would be one nobody chose, and their cases would say nothing about the three floors. Each case
+    # that imports TRL or PEFT, in its body or for its whole file, is skipped by that import, and LEFT_OUT_PACKAGES has
+    # the check take it as left out and count it, so a new case needs no edit here. Datasets stays, at whatever version
+    # pip chooses, because two Transformers cases build their data with it. Everything else as the frameworks job has it
+    # (Python 3.12, PyTorch 2.15 kept as installed, the same command and reviewed cases), so a difference is the
+    # libraries' versions alone. The job prints every version it got.
     name: CPU framework cases at the declared floors of Lightning, Transformers and Accelerate
     needs: [changes, server-binary]
     if: ${{ needs.changes.outputs.nightly_jobs == 'true' }}
@@ -1364,8 +1386,8 @@ jobs:
           python packaging/framework_floors.py > "$RUNNER_TEMP/floors.txt"
           python -c "import torch; print('torch==' + torch.__version__)" >> "$RUNNER_TEMP/floors.txt"
           cat "$RUNNER_TEMP/floors.txt"
-          pip install -e '.[dev,torch,lightning,huggingface]' trl datasets peft -c "$RUNNER_TEMP/floors.txt"
-          python -c "import torch, transformers, accelerate, lightning, trl, datasets, peft; print(*(m.__name__ + ' ' + m.__version__ for m in (torch, transformers, accelerate, lightning, trl, datasets, peft)))"
+          pip install -e '.[dev,torch,lightning,huggingface]' datasets -c "$RUNNER_TEMP/floors.txt"
+          python -c "import torch, transformers, accelerate, lightning, datasets; print(*(m.__name__ + ' ' + m.__version__ for m in (torch, transformers, accelerate, lightning, datasets)))"
       - name: The framework cases, offline, each required case run
         env:
           HF_HUB_OFFLINE: "1"
@@ -1375,6 +1397,7 @@ jobs:
           CHECK_RUN_ID: ${{ job.check_run_id }}
           CASES_REPORT: ${{ runner.temp }}/framework-cases.xml
           CASES_GROUP: frameworks
+          LEFT_OUT_PACKAGES: trl peft
           EXPECTED_SKIPS: |
             tests/test_integration_twins.py::test_torchtitan_records_match_the_plain_loop[1]
             tests/test_integration_twins.py::test_torchtitan_records_match_the_plain_loop[2]

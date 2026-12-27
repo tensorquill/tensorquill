@@ -5943,7 +5943,8 @@
     "tests/test_capability_table.py::test_the_inventory_finds_these_public_names",
     "tests/test_capability_table.py::test_the_project_has_one_required_dependency_and_its_wheel_ships_the_server_program",
     "tests/test_docs_tested_versions.py::test_the_framework_job_pins_every_library_of_the_lightning_and_huggingface_extras",
-    "tests/test_mcp_server.py::test_the_help_exits_0"
+    "tests/test_mcp_server.py::test_the_help_exits_0",
+    "tests/test_ci_scheduled_jobs.py::test_the_floor_check_leaves_out_each_test_that_imports_a_package_the_job_does_not_install_and_no_other"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
