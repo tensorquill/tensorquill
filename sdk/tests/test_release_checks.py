@@ -68,7 +68,11 @@ PACKAGE_FILES = ("tensorquill/integrations/__init__.py", "tensorquill/integratio
                  "tensorquill/readers/flash_attn.py", "tensorquill/readers/huggingface.py",
                  "tensorquill/readers/lightning.py", "tensorquill/readers/megatron.py",
                  "tensorquill/readers/olmo_core.py", "tensorquill/readers/peft.py",
-                 "tensorquill/readers/torchdata.py")
+                 "tensorquill/readers/torchdata.py",
+                 "tensorquill/guide/benign_causes.md", "tensorquill/guide/compare.md", "tensorquill/guide/core.md",
+                 "tensorquill/guide/incident.md", "tensorquill/guide/kinds.md", "tensorquill/guide/not_checked.md",
+                 "tensorquill/guide/ranks.md", "tensorquill/guide/records.md", "tensorquill/guide/series.md",
+                 "tensorquill/guide/setup.md", "tensorquill/guide/stalls.md", "tensorquill/guide/updates.md")
 
 
 def files_under(folder: Path) -> list[str]:
@@ -140,11 +144,13 @@ def test_an_sdist_without_what_cargo_builds_the_program_from_fails(tmp_path, mis
 
 
 def test_the_archives_list_every_file_of_the_package_s_folders():
-    """PACKAGE_FILES here and in check_archives.py are one list, and it names every file of the two folders."""
+    """PACKAGE_FILES here and in check_archives.py are one list, and it names every file of the two folders and every
+    topic file of the guide (`get_guide` answers from them, so an archive without one cannot serve that topic)."""
     checker = CHECK_ARCHIVES.read_text(encoding="utf-8")
     written = ast.literal_eval(checker.split("PACKAGE_FILES = ", 1)[1].split("\nSDIST_CRATE", 1)[0])
-    on_disk = sorted(path.relative_to(SDK / "src").as_posix() for folder in ("integrations", "readers")
-                     for path in (SDK / "src" / "tensorquill" / folder).glob("*.py"))
+    on_disk = sorted(path.relative_to(SDK / "src").as_posix() for folder, pattern in (
+        ("integrations", "*.py"), ("readers", "*.py"), ("guide", "*.md"))
+                     for path in (SDK / "src" / "tensorquill" / folder).glob(pattern))
     assert list(PACKAGE_FILES) == written and sorted(written) == on_disk, (written, on_disk)
 
 
@@ -766,3 +772,41 @@ def test_a_busy_port_is_refused_before_anything_is_made(tmp_path):
                                 timeout=60)
     assert result.returncode == 1 and "already listens on port" in result.stderr, result
     assert not (tmp_path / "results" / "r2").exists()  # the same label can be run again at once
+
+
+# --- The installed package's MCP step: get_guide from the installed files -------------------------------------------
+
+
+def _installed_package_module():
+    spec = importlib.util.spec_from_file_location("installed_package_check", SDK / "packaging" / "installed_package.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _mcp_step(tmp_path: Path, guide: Path, module=None) -> str:
+    """Step 7 of `installed_package.py` against this checkout's server, started by a script as the installed
+    `tensorquill-mcp` would be, with `guide` standing for the installed package's guide folder."""
+    from test_mcp_server import child_env, dense, needs_mcp, write_capture
+
+    needs_mcp()
+    script = tmp_path / "tensorquill-mcp"
+    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m tensorquill.mcp_server "$@"\n', encoding="utf-8")
+    script.chmod(0o755)
+    records = write_capture(tmp_path / "installed.rank0.jsonl", dense(12, run="installed"))
+    return (module or _installed_package_module()).mcp(script, child_env(), tmp_path, records, guide)
+
+
+def test_the_installed_package_check_calls_get_guide_and_reads_the_installed_topic(tmp_path):
+    guide = SDK / "src" / "tensorquill" / "guide"
+    said = _mcp_step(tmp_path, guide)
+    assert "lists 10 tools" in said and "get_guide" in said and f"{guide / 'kinds.md'}" in said, said
+
+
+def test_the_installed_package_check_fails_when_get_guide_gives_other_text_than_the_installed_file(tmp_path):
+    other = tmp_path / "other-guide"
+    other.mkdir()
+    (other / "kinds.md").write_text("# Another text\n", encoding="utf-8")
+    module = _installed_package_module()
+    with pytest.raises(module.Failed, match="get_guide listed"):
+        _mcp_step(tmp_path, other, module)

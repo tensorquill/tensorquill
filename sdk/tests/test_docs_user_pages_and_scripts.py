@@ -26,7 +26,7 @@ from torch import nn
 
 import tensorquill
 from tensorquill import evidence as ev
-from tensorquill import mcp_server
+from tensorquill import mcp_render, mcp_server
 from tensorquill import tracker
 from tensorquill.capture import Router
 from tensorquill.sink import JsonlSink, MemorySink
@@ -133,7 +133,8 @@ def test_the_measurements_reach_one_ranks_answers_and_a_run_folders_by_rank(tmp_
     blocks = {key: expected(name)[key] for key, name in (
         ("gradient_trend", "gradient_trend_a_steady_rise"), ("weight_jumps", "weight_jumps_one_tensor_jumps"))}
     listed = call(served(tmp_path, "r1", **blocks), "list_incidents")
-    assert all(listed[key] == block for key, block in blocks.items())
+    assert all(listed[key] == {**block, "note": listed[key]["note"]} for key, block in blocks.items())
+    assert all(listed[key]["note"].endswith(mcp_render.topic("updates")) for key in blocks)
     # A run folder (wave AF, EV-04): each judged rank's block, with its rank, under `<block>_by_rank`.
     source = {"r": {"form": "scores", "point": "requested"}}
     folder = store_folder(tmp_path / "store", "run", {0: {**blocks, "moe_source": source}, 1: {}})

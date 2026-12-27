@@ -6,9 +6,10 @@ What these tests hold it to:
 - a scripted client that uses only the four tools recovers, for each of the seven Gate 1
   fixtures, the kind, the first step and the layer, parameter or module of the answer key, and
   finds that step again in the series itself;
-- the tool list is exactly the nine, all marked read-only, and a session changes no file (four
+- the tool list is exactly the ten, all marked read-only, and a session changes no file (four
   until Nov 17, 2026, when `list_runs` and `compare_runs` joined them on purpose, six until
-  `get_step_context` joined them, seven until `get_expert_load` did, and eight until `get_run_summary` did);
+  `get_step_context` joined them, seven until `get_expert_load` did, eight until `get_run_summary` did, and nine
+  until `get_guide` did);
 - `list_runs` and `compare_runs` read the folder the run is kept in, take run IDs and names and
   never a path, and refuse a name that fits several runs with their IDs;
 - every reply is strict JSON of at most `MAX_ANSWER_BYTES`, whatever the run's length: a series
@@ -51,7 +52,7 @@ SRC = Path(tensorquill.__file__).resolve().parents[1]
 SDK = Path(__file__).resolve().parents[1]
 # The first four answer about the run at PATH; the last two (C4) about the runs kept beside it.
 TOOLS = ["list_incidents", "get_incident", "get_series", "get_all_ranks_status", "list_runs", "compare_runs",
-         "get_step_context", "get_expert_load", "get_run_summary"]
+         "get_step_context", "get_expert_load", "get_run_summary", "get_guide"]
 GATE_1 = ["seeded"]
 RUN = "two-ranks"
 
@@ -297,7 +298,12 @@ def test_the_help_exits_0(capsys):
     assert done.value.code == 0
 
 
-def test_the_tool_list_is_exactly_the_nine_read_only_tools(start, tmp_path):
+def test_the_instructions_initialize_gives_are_under_2000_bytes(start, tmp_path):
+    hello = start(tmp_path / "absent.jsonl", hello=False).initialize()
+    assert len(hello["instructions"].encode("utf-8")) < 2_000
+
+
+def test_the_tool_list_is_exactly_the_ten_read_only_tools(start, tmp_path):
     client = start(tmp_path / "absent.jsonl", hello=False)
     hello = client.initialize()
     assert hello["protocolVersion"] == "2025-06-18"
@@ -895,7 +901,7 @@ def test_values_that_are_not_finite_are_strings_in_a_series(start, tmp_path):
 # --- The tools in process ---------------------------------------------------------------------
 
 
-def test_the_tools_in_process_are_the_nine_in_their_order():
+def test_the_tools_in_process_are_the_ten_in_their_order():
     assert [tool["name"] for tool in mcp_server.TOOLS] == TOOLS
 
 

@@ -1,0 +1,43 @@
+# Updates: skipped updates, microbatches, the batch plan, update checks, the four measurements
+
+## Skipped updates
+
+A record can say that its update was due and was not applied: `step_skipped` is true, and `step_skipped_by` says who said so. `"caller"` is the training code, through `session.step(skipped=True)`, as with Megatron-LM or DeepSpeed. `"scaler"` is the loss scaler given to TensorQuill. `"both"` is both. `"optimizer"` is an optimizer's own flag on an update the scaler did not skip. A skipped record with no `step_skipped_by` was written before the key existed, and is the scaler's.
+
+`skipped_updates` (in `list_incidents` and `get_all_ranks_status`, and in `get_incident` for non_finite, grad_spike, update_spike, stalled_weights and loss_scale_trouble) is present only where a step record says who skipped an update. It counts the skipped updates by who reported them (`caller`, `scaler`, `both`, and `optimizer` only when above zero), with `partial` only when above zero, and under `non_finite_gradients` (`steps`, `first_step`, `gradients`) the steps where a skip the caller or the optimizer reported had a gradient that was not finite. With no key, no record says who skipped an update: none was skipped, or the capture was written before that was recorded. A run folder has `skipped_updates_by_rank` (topic `ranks`).
+
+- No gradient spike or update-size jump is judged on a skipped step, and a skipped step does not advance a stalled-weights streak.
+- With several optimizers through one scaler, a step on which the scaler skipped some and applied others is a partial step: `skipped_updates` counts it under `partial` and under no other name. An update occurred on it, so it does not count toward the loss-scale kind's skips in a row. The record does not say which optimizer's update was applied, so the gradient-spike, update-size and stalled-weights kinds read it as a skipped step.
+- Only skips the scaler confirmed count toward the loss-scale kind. A run of skips the caller reported raises nothing there, even when the framework's own loss scaler caused them. So in a run whose skips are all the caller's, the loss-scale kind finding nothing does not mean there was no overflow.
+- A gradient that is not finite on a skip the caller or the optimizer reported raises no incident, since a skipped update is not judged on its gradient: `non_finite_gradients` is the only place it shows. When you cite it, say that the update of that step was reported skipped.
+- A layer statistic that is not finite on a skipped step still raises `non_finite`, an invariant.
+- In a capture written before `step_skipped_by`, the scaler's skips no longer extend a stall's streak, so a stalled-weights incident can count fewer steps (`stalled_steps`) than an older version reported for the same file. That is the rule, not a change in the run.
+
+## Microbatches
+
+`microbatches` (`microbatches_by_rank` for a run folder) is present only where a step record says how many microbatches its update covered. `known` and `unknown` count the step records with and without a count, and `counts` the known steps by their count. `per_microbatch_gradients`, only where some update covered more than one microbatch, has `available` false and the `reason`: the gradient is read once an update, so no statistic of one microbatch's gradient is recorded. `noted_differs`, only where the count the training loop stated differs from its training data notes on some step, gives how many such steps, the first, and its `stated` and `noted` counts (the stated one is recorded). `batches_differ`, only where a step's data notes of every phase, an evaluation's included, number other than both its count and its training notes or evaluation notes alone match its count, gives how many such steps, the first, and its `count` and `batches`. A layer's mean, std and zero_frac are of an update's last microbatch, its abs_max the largest over all of them; gradient norms, router counts and data notes span the update. With no key, no record has a count: the loop stated none and noted no data, or the capture was written before the count.
+
+## A declared batch plan
+
+`batch_plan_mismatch` is judged in four categories, each by itself (`grouping`, `units`, `total_updates`, `plan_inconsistent`), and one rank can have an incident of each. The states are in the evidence's `batch_plan.categories` and in the kind's `categories`:
+
+- **`pending`** means a later record, the other ranks or the end of the run can still settle it: `waits_for` says which. The kind is then listed under `kinds.not_enough_history`, and the run is not degraded for it. Say that this part of the plan is not finished. Never say that it matched.
+- **`unavailable`** means it can no longer be compared. The `not_checked` entry with that `category` gives the reason, and the run is `degraded`. Say that it was not compared, and why.
+- One category may have fired while another is pending or unavailable: report both.
+- `updates` counts **attempted** updates. Read `applied`, `skipped`, `partly_skipped` and `unknown` before saying what became of them, and never call an attempted update applied.
+- `by_reason` on a `data_stalled` incident counts the stall's records of each reason (`no_batch`, `same_batch`) where it has both; `reason` is its first record's.
+- `lower_bound: true` on a `total_updates` or `plan_inconsistent` incident means its `observed` is only the least there can have been: a step number before it has no record (`total_updates` only), or the count before the session was not taken. Say "at least N", never N, and for `total_updates` name no step as the first past the plan: the total may have been passed at an earlier update.
+
+## Learning rates and the update checks
+
+`lr` and `lr_before` on an update-size jump (the update-spike kind, an anomaly) are the learning rates at the flagged step and at the step it was compared with, one per parameter group, each only where that record carries them. The rule does not read them.
+
+- **A check named `clip_groups` under `not_checked`** means some steps clipped gradients with more than one call, and the update-size comparisons that would need the total split by parameter were not made: `comparisons` not made, `compared` made. When `compared` is 0 the update-size kind is unavailable: none was judged.
+- **A check named `update_pairs` under `not_checked`** means the update-size rule compared no pair of records, so `update_spike` is unavailable: nothing was judged. `records` counts the records with update sizes, `compared` is 0, `passed_over` counts those the rule passed over, by cause (`no_total`, `skipped`, `no_size`, `other_attempt`, `no_shared`), and `step` is the first of them. One record alone reads so too, with `passed_over` empty: it has no record before it to be compared with, and the entry goes when the second is compared. There is no such entry when `clip_groups` already says none was compared. Say that the update sizes were not judged, never that they were steady.
+- **A check named `zero_lr` under `not_checked`** means every learning rate the records gave was 0 over the interval of some weight checks, so the invariant `stalled_weights` did not judge them: weights are not expected to move at a rate of 0. It gives `weight_checks` passed over, `judged`, and `first_step` and `last_step`. When `judged` is 0 the kind is unavailable. A learning rate of 0 for a whole run is often a scheduler fault: say that the weights were not judged and why, never that nothing was wrong with them.
+
+## The four measurements, and the head's numbers
+
+`gradient_trend`, `attention_trends`, `update_trends` and `weight_jumps` are in `list_incidents` on one rank's capture or evidence file, each only where the records hold what it reads; `get_incident` carries `gradient_trend` for a gradient spike, `update_trends` and `weight_jumps` for an update-size jump, and `attention_trends` for the attention kinds. They are descriptions of the run: numbers with no threshold, which no rule reads and which change no state. They are not findings or warnings: a large `growth`, a low `update_trends` ratio or a large `weight_jumps` ratio is not by itself a fault (a healthy run can rise more than a faulty one). Use them as context for an incident, never as the incident. With no key, the records do not hold what it reads (`gradient_trend` needs six points). For a run folder each is listed by rank (topic `ranks`).
+
+Where one rank's evidence has them, `head_trends` gives the probe's language-model head numbers over the run: values with no threshold, never an incident (`get_series` with kind `head` gives each probe's).

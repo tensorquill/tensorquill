@@ -644,7 +644,8 @@ def _same_answers(path: Path, document: dict[str, Any], calls: list[tuple[str, d
             _summary_names_the_block_and_holds_none_of_it(one, other)
             summaries += 1
             continue
-        assert "expert_load" not in one, call
+        if call[0] != "get_guide":  # the guide's text speaks of the tool, and is the same on any file
+            assert "expert_load" not in one, call
         assert one == other, call
     return summaries
 

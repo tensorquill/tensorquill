@@ -14,7 +14,7 @@ import pytest
 
 import tensorquill
 from tensorquill import evidence as ev
-from tensorquill import mcp_server
+from tensorquill import mcp_render, mcp_server
 from tensorquill import runs as runs_module
 
 from _reader_helpers import call
@@ -33,6 +33,7 @@ from _reader_helpers import call
 
 ROWS_0, LATE_0 = 60, 12  # rank 0: the page's 60-row part
 ROWS_1 = 7  # rank 1: rows not newer, none confirmed late
+TOPIC = " " + mcp_render.topic("records")  # what an MCP answer adds to the note
 
 
 def page_sentence(rows: int, late: int) -> str:
@@ -146,16 +147,17 @@ def test_the_mcp_answers_carry_both_keys(source):
     where = source / "runs" / "after"
     status = call(where, "get_all_ranks_status")
     assert status["rows_not_newer"]["rows"] == ROWS_0 + ROWS_1 and status["rows_not_newer"]["late_steps_confirmed"] == LATE_0
-    assert status["rows_not_newer"]["note"] == page_sentence(ROWS_0 + ROWS_1, LATE_0)
+    # In an MCP answer the evidence's note ends with the guide's topic.
+    assert status["rows_not_newer"]["note"] == page_sentence(ROWS_0 + ROWS_1, LATE_0) + TOPIC
     assert status["dropped_rows"]["rows"] == 3
     per_rank = {entry["rank"]: entry for entry in status["per_rank"]}
     assert (per_rank[0]["rows_not_newer"], per_rank[0]["late_steps_confirmed"]) == (ROWS_0, LATE_0)
     assert per_rank[1]["rows_not_newer"] == ROWS_1 and "late_steps_confirmed" not in per_rank[1]
     assert "rows_not_newer" not in per_rank[2] and "late_steps_confirmed" not in per_rank[2]
     one = call(where, "get_all_ranks_status", {"rank": 0})["rank"]["rows_not_newer"]
-    assert one == {"rows": ROWS_0, "late_steps_confirmed": LATE_0, "note": page_sentence(ROWS_0, LATE_0)}
+    assert one == {"rows": ROWS_0, "late_steps_confirmed": LATE_0, "note": page_sentence(ROWS_0, LATE_0) + TOPIC}
     listed = call(where, "list_incidents", {"rank": 1})["rank"]["rows_not_newer"]
-    assert listed == {"rows": ROWS_1, "note": page_sentence(ROWS_1, 0)}
+    assert listed == {"rows": ROWS_1, "note": page_sentence(ROWS_1, 0) + TOPIC}
     assert "rows_not_newer" not in call(where, "list_incidents", {"rank": 2})["rank"]
     rows = {row["run_id"]: row for row in call(where, "list_runs")["runs"]}
     assert rows["after"]["rows_not_newer"]["late_steps_confirmed"] == LATE_0 and "rows_not_newer" not in rows["base"]

@@ -12,7 +12,7 @@ from typing import Any
 
 import tensorquill
 from tensorquill import evidence as ev
-from tensorquill import mcp_server
+from tensorquill import mcp_render, mcp_server
 
 from _reader_helpers import write
 
@@ -163,9 +163,12 @@ def test_l22_the_mcp_compare_runs_answer_has_the_count_bounded(tmp_path):
                                  {"name": "compare_runs", "arguments": {"runs": ["base", "after"]}})
     assert reply["result"]["isError"] is False, reply
     answer = json.loads(reply["result"]["content"][0]["text"])
-    assert "truncated" not in answer, answer.get("truncated")
+    # However long the store's path, the cap never takes the runs' own parts (it takes the settings first).
+    assert not [part for part in answer.get("truncated", ()) if part.startswith("runs")], answer.get("truncated")
     base, after = answer["runs"]
     assert "dropped_rows" not in base
     dropped = after["dropped_rows"]
     assert (dropped["rows"], dropped["by_key"], dropped["upper_bound"]) == (2 * many, {"step": 2 * many}, True)
     assert len(dropped["ranks"]) == mcp_server.PER_RANK_ROWS and dropped["ranks_omitted"] == 6
+    # The block's note says the count is an upper bound, with the guide's topic.
+    assert "upper bound" in dropped["note"] and dropped["note"].endswith(mcp_render.topic("records"))

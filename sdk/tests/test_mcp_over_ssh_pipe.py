@@ -9,9 +9,9 @@ argument. `ssh` itself is not run.
 
 What these tests hold:
 
-- all nine tools answer through that pipe on a store the real server wrote, its reports written by
-  the judge beside it (two runs, one with two ranks and a gradient spike), and the server ends
-  when the client closes its input;
+- all ten tools answer through that pipe on a store the real server wrote, its reports written by
+  the judge beside it (two runs, one with two ranks and a gradient spike), the guide with each of
+  its topics as its file holds it, and the server ends when the client closes its input;
 - text the remote shell prints on standard output before the server starts (a `.bashrc` that
   echoes, a login banner) reaches the client ahead of the first reply: with a newline it is a
   first line that is not JSON, and without one it is joined to the reply to `initialize`, so
@@ -37,6 +37,7 @@ from pathlib import Path
 import pytest
 
 from tensorquill import evidence as ev
+from tensorquill import mcp_guide
 
 from test_mcp_server import TOOLS, Client, child_env, dense, write_capture, needs_mcp
 
@@ -198,6 +199,11 @@ def test_all_six_tools_answer_through_a_plain_pipe_on_a_real_store(remote, store
     assert [entry["id"] for entry in summary["incidents"]] == [
         entry["id"] for entry in client.call("list_incidents", rank=1, order="priority")["incidents"]]
     assert spike["id"] in [entry["id"] for entry in summary["incidents"]]
+
+    listed_topics = client.call("get_guide")
+    assert [entry["topic"] for entry in listed_topics["topics"]] == list(mcp_guide.TOPICS)
+    for topic in mcp_guide.TOPICS:
+        assert client.call("get_guide", topic=topic) == {"topic": topic, "text": mcp_guide.topic_text(topic)}
 
     # The client closing its side (SSH ends the remote command's input) ends the server cleanly.
     assert client.close() == 0

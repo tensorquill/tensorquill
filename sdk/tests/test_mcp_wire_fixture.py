@@ -6,8 +6,9 @@ onto the MCP Python SDK (lane M of the wave-1 build), by `fixtures/mcp_wire/make
 the six tools on two small captures, and the answers to an unknown tool, an unknown argument and an argument of
 the wrong type; four requests of `get_step_context` were added at the end when it joined as the seventh tool, four
 of `get_expert_load` after them when it joined as the eighth, and three refusals of `get_run_summary` after those when
-it joined as the ninth (its answers carry the time they were made, so the fixture holds none). These tests hold the
-server to it:
+it joined as the ninth (its answers carry the time they were made, so the fixture holds none), and two refusals of
+`get_guide` after those when it joined as the tenth. The fixture was written again on purpose when the answers' rare
+blocks gained their notes. These tests hold the server to it:
 
 - in process, `TOOLS` and `call_tool` give exactly what the fixture holds (this needs no MCP package, so the
   plain jobs run it);
@@ -128,7 +129,7 @@ def test_call_tool_answers_each_call_of_the_fixture_as_written():
     """In process: the same function the server calls for `tools/call`, with the same request id."""
     source = mcp_server.Source(CAPTURE)
     calls = [(request, reply) for request, reply in zip(WIRE["requests"], WIRE["replies"]) if request["method"] == "tools/call"]
-    assert len(calls) == 24
+    assert len(calls) == 26
     for request, reply in calls:
         assert not differences(reply, mcp_server.call_tool(source, request["id"], request["params"])), request
 

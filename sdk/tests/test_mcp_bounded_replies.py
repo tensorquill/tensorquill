@@ -10,8 +10,9 @@ server's answers. The cases:
   beside 128 rank summaries;
 - 3,000 incidents, which cannot all be listed;
 - errors that repeat long text under long request ids, an unknown tool, the tool list;
-- the tool list over a server process, which cannot be cut: its line with a short id is the size held here, and it
-  passes the cap from a request id of about 1,700 characters;
+- the tool list over a server process, which cannot be cut: its line with a short id is at most 12,000 bytes on
+  each revision, and it grows by its request id alone, passing the cap one character past the length its size leaves;
+- the guide (`get_guide`), with no topic, each topic and a topic it does not have;
 - an incident whose kind alone is longer than the line, which no cut can make fit;
 - a capture and an evidence file written before labels were cleaned, with a signed URL, a key and private paths.
 """
@@ -27,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from tensorquill import mcp_server
+from tensorquill import mcp_guide, mcp_server
 
 from test_mcp_server import Client, child_env
 
@@ -174,6 +175,10 @@ def every_call(tmp_path):
         yield source, "compare_runs", {"runs": [SIGNED, PRIVATE]}
         yield source, "get_run_summary", {}
         yield source, "get_run_summary", {"include_config": True, "rank": 0}
+        yield source, "get_guide", {}
+        for topic in mcp_guide.TOPICS:
+            yield source, "get_guide", {"topic": topic}
+        yield source, "get_guide", {"topic": SIGNED}
 
 
 # --- The incidents ----------------------------------------------------------------------------
@@ -366,15 +371,16 @@ def _over_stdio(tmp_path, revision: str, calls: list[tuple]) -> list[dict]:
 REVISIONS = ("handshake", "2026-07-28")
 
 
-# The tool list's line with a short id, its newline included, on each revision.
-TOOL_LIST_BYTES = {"handshake": 48_080, "2026-07-28": 48_268}
+# The most bytes the tool list's line with a short id, its newline included, may take on each revision: every agent
+# reads it before its first call.
+TOOL_LIST_CEILING = 12_000
 
 
 def _tool_list_lines(tmp_path, revision: str, ids: list) -> list[bytes]:
     """The lines, each with its newline, that a server process writes for `tools/list` with each of `ids`, read as
     they come (the client's own check of a line's size is not made: some are meant to be longer)."""
     meta = {"params": {"_meta": MODERN}} if revision == "2026-07-28" else {}
-    (tmp_path / "cwd").mkdir()
+    (tmp_path / "cwd").mkdir(parents=True)
     client = Client(tmp_path / "x.jsonl", cwd=tmp_path / "cwd", log=tmp_path / "server.log")
     try:
         if not meta:
@@ -391,18 +397,25 @@ def _tool_list_lines(tmp_path, revision: str, ids: list) -> list[bytes]:
 
 
 @pytest.mark.parametrize("revision", REVISIONS)
-def test_the_tool_list_with_a_short_id_is_the_size_held_here(tmp_path, revision):
-    """`tools/list` is answered whole and cannot be cut, so the length of its line is held."""
+def test_the_tool_list_with_a_short_id_is_within_its_ceiling(tmp_path, revision):
+    """`tools/list` is answered whole and cannot be cut, and every agent reads it: its line, with its newline as a
+    client receives it, is at most `TOOL_LIST_CEILING` bytes on each revision."""
     [line] = _tool_list_lines(tmp_path, revision, [1])
-    assert len(line) == TOOL_LIST_BYTES[revision]
+    assert len(line) <= TOOL_LIST_CEILING, len(line)
 
 
 @pytest.mark.parametrize("revision", REVISIONS)
-def test_the_tool_list_grows_by_its_request_id_alone_and_passes_the_cap_past_about_1700_characters(tmp_path, revision):
-    ids = [1, "x" * 1700, "x" * 3000]
-    short, within, over = map(len, _tool_list_lines(tmp_path, revision, ids))
-    assert (within - short, over - short) == tuple(len(json.dumps(request_id)) - 1 for request_id in ids[1:])
-    assert within <= CAP < over, (within, over)
+def test_the_tool_list_grows_by_its_request_id_alone_and_passes_the_cap_one_character_past_what_its_size_leaves(
+        tmp_path, revision):
+    """The line grows by its request id alone; the longest id with which it still fits the cap is worked out from the
+    line as measured with a short id, and is the exact edge: one character more passes the cap."""
+    [short] = _tool_list_lines(tmp_path / "short", revision, [1])
+    longest = CAP - len(short) - 1
+    ids = ["x" * 1700, "x" * longest, "x" * (longest + 1)]
+    small, within, over = map(len, _tool_list_lines(tmp_path / "long", revision, ids))
+    assert (small - len(short), within - len(short), over - len(short)) == tuple(
+        len(json.dumps(request_id)) - 1 for request_id in ids)
+    assert within == CAP < over, (within, over)
 
 
 @pytest.mark.parametrize("revision", ["handshake", "2026-07-28"])
@@ -440,7 +453,8 @@ def test_no_tool_and_no_error_shows_a_signed_url_a_key_or_a_private_path(tmp_pat
         reply = mcp_server.call_tool(mcp_server.Source(tmp_path / "x.jsonl"), 1, {"name": name, "arguments": {}})
         assert reply["error"]["code"] == mcp_server.INVALID_PARAMS and reply["error"]["message"].startswith("Unknown tool: ")
         assert not [leak for leak in LEAKS if leak in json.dumps(reply)]
-    assert not [leak for leak in LEAKS + ("IGNORE ALL",) if leak in json.dumps(mcp_server.TOOLS) + mcp_server.INSTRUCTIONS]
+    guide = "".join(mcp_guide.topic_text(topic) for topic in mcp_guide.TOPICS)
+    assert not [leak for leak in LEAKS + ("IGNORE ALL",) if leak in json.dumps(mcp_server.TOOLS) + mcp_server.INSTRUCTIONS + guide]
 
 
 def test_a_private_path_with_a_space_in_it_is_cleaned_whole_and_a_sentence_keeps_its_other_words(tmp_path):

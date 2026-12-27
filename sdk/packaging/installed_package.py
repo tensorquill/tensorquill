@@ -25,7 +25,8 @@ torch, flight and mcp extras, whose requirements come from PyPI. Then, from a fo
    /v1/status says the judge's intake is on and gives the same protocol, and the rank's report read through
    /v1/runs/<run>/ranks/0/report is current through the last step of the file; then SIGTERM, and serve must
    exit 0 within 60 s;
-7. tensorquill-mcp on the records file answers initialize and tools/list over standard input and output.
+7. tensorquill-mcp on the records file answers initialize and tools/list over standard input and output, and
+   get_guide lists its topics and gives the topic `kinds` as the installed package's guide/kinds.md holds it.
 
 It exits 1 at the first step that fails, saying which and why, and 0 after the last. A program of another protocol
 than the package's fails at step 5, and at step 6 if step 5 were taken out. Not checked: a GPU, torch.compile,
@@ -197,23 +198,42 @@ def serve_and_read(python: Path, env: dict, proj: Path, records: Path, protocol:
             process.wait(10)
 
 
-def mcp(script: Path, env: dict, proj: Path, records: Path) -> str:
-    """Step 7: initialize and tools/list over standard input and output."""
+def mcp(script: Path, env: dict, proj: Path, records: Path, guide: Path) -> str:
+    """Step 7: initialize, tools/list and get_guide (with no topic, then the topic `kinds`) over standard input and
+    output. The guide's answer must list `core` and `kinds`, and give the text of `guide/kinds.md` as the installed
+    package holds it (`guide` is that folder)."""
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
          "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                     "clientInfo": {"name": "installed-package", "version": "0"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_guide", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+         "params": {"name": "get_guide", "arguments": {"topic": "kinds"}}},
     ]
     out = run([script, records], env, proj, "tensorquill-mcp", timeout=120,
               stdin="".join(json.dumps(message) + "\n" for message in messages))
     replies = {reply.get("id"): reply for reply in map(json.loads, out.splitlines())}
     server = replies.get(1, {}).get("result", {}).get("serverInfo", {})
     tools = [tool["name"] for tool in replies.get(2, {}).get("result", {}).get("tools", [])]
-    if not server or "get_series" not in tools or "list_runs" not in tools:
+    if not server or "get_series" not in tools or "list_runs" not in tools or "get_guide" not in tools:
         raise Failed(f"tensorquill-mcp: initialize gave {server}, tools/list gave {tools}\n{out}")
-    return f"MCP server {server.get('name')} lists {len(tools)} tools: {', '.join(tools)}"
+
+    def answer(request_id: int) -> dict:
+        result = replies.get(request_id, {}).get("result", {})
+        if result.get("isError") is not False:
+            raise Failed(f"tensorquill-mcp: get_guide (request {request_id}) gave {result}\n{out}")
+        return json.loads(result["content"][0]["text"])
+
+    topics = [entry["topic"] for entry in answer(3).get("topics", [])]
+    kinds = answer(4)
+    held = (guide / "kinds.md").read_text(encoding="utf-8")
+    if topics[:1] != ["core"] or "kinds" not in topics or kinds != {"topic": "kinds", "text": held}:
+        raise Failed(f"tensorquill-mcp: get_guide listed {topics} and gave {str(kinds)[:300]}, not the installed"
+                     f" {guide / 'kinds.md'}")
+    return (f"MCP server {server.get('name')} lists {len(tools)} tools: {', '.join(tools)}; get_guide lists"
+            f" {len(topics)} topics and gives kinds as the installed {guide / 'kinds.md'} holds it")
 
 
 def check(args: argparse.Namespace, work: Path) -> None:
@@ -278,7 +298,7 @@ def check(args: argparse.Namespace, work: Path) -> None:
     say(f"5. the program and the package speak protocol {spoken}; the program reports {reported}")
 
     say(f"6. {serve_and_read(python, env, proj, records.parent, where['protocol'], steps[-1])}; serve stopped, exit 0")
-    say(f"7. {mcp(scripts / 'tensorquill-mcp', env, proj, records)}")
+    say(f"7. {mcp(scripts / 'tensorquill-mcp', env, proj, records, Path(where['file']).parent / 'guide')}")
 
 
 def main(argv: list | None = None) -> int:

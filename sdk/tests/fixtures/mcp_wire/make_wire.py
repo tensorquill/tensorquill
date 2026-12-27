@@ -78,6 +78,8 @@ REQUESTS = [
     call("get_run_summary", rank=1),  # a rank the capture does not hold
     call("get_run_summary", include_config="yes"),  # an argument of the wrong type
     call("get_run_summary", layer=3),  # an argument the tool does not take
+    call("get_guide", topic="faults"),  # a topic the guide does not have
+    call("get_guide", topic="core", rank=0),  # an argument the tool does not take
 ]
 
 

@@ -30,6 +30,7 @@ from .mcp_source import ToolError, Source, _CALL
 from .mcp_series import get_series
 from .mcp_incidents import get_incident, list_incidents
 from .mcp_tools import TOOLS, _HANDLERS
+from .mcp_render import incident_notes, with_notes
 from .mcp_context import get_step_context
 from .mcp_expert_load import get_expert_load
 from .mcp_summary import get_run_summary
@@ -71,7 +72,8 @@ _KEEP_LOOSE = {"entries": 1, "characters": 64, "items": 4}
 
 
 _IDENTITY = ("id", "kind", "class", "step")
-_HELD_AT_TOP = ("id", "look_next", "look_next_target", "truncated", "pagination")
+_HELD_AT_TOP = ("id", "look_next", "look_next_target", "truncated", "pagination", "observations_note",
+                "incidents_note")
 #: The parts of an incident's guidance never cut: what it is, what was observed, where, when, the limits of the
 #: evidence, the next check and what cannot be concluded. The rest is cut by `get_incident` first.
 _GUIDANCE_HELD = ("guidance_version", "kind", "category", "class", "guidance_status", "observed", "location", "timing",
@@ -166,7 +168,8 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
     of so many incidents: in step 8, each length tried for the answer's own list is measured with the `pagination` of
     that length in place, so the page kept is the longest that fits together with what says how to go on from it.
 
-    An incident's id, kind, class and step, the calls of `look_next`, an answer's `pagination` and the entries kept of
+    An incident's id, kind, class and step, the calls of `look_next`, an answer's `pagination`, `observations_note` and
+    `incidents_note` (each set again from the incidents kept, `mcp_render.incident_notes`) and the entries kept of
     what was not checked are never cut. When all of that is not enough, smaller maps and shorter strings outside them
     are cut too (`_largest`'s `loose`), and a `ToolError` is raised when nothing is left to cut. `look_next_target` and
     the parts of an incident's guidance `_GUIDANCE_HELD` names are never cut either, and the notes of what the tool cut
@@ -178,8 +181,8 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
     before = list(payload.get("truncated") or ())
 
     def noted() -> dict[str, Any]:
-        return {**payload, "truncated": before + [f"{path}: {shown} of {total} {unit} shown"
-                                                  for path, (shown, total, unit) in cut.items()]}
+        return incident_notes({**payload, "truncated": before + [f"{path}: {shown} of {total} {unit} shown"
+                                                                 for path, (shown, total, unit) in cut.items()]})
 
     entries = [("incident", payload.get("incident"))]
     rank = payload.get("rank")
@@ -414,8 +417,8 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
             """`answer` as it is sent: strict, cleaned, then cut to fit. What `turn` gives is cleaned the same way."""
             made.append(answer)
             own = _own_paths(source)
-            return fit(_private(_strict(answer), own, names), fits,
-                       None if turn is None else lambda count: _private(_strict(turn(count)), own, names))
+            return fit(_private(_strict(with_notes(answer)), own, names), fits,
+                       None if turn is None else lambda count: _private(_strict(with_notes(turn(count))), own, names))
 
         if handler is list_incidents:
             return _tool_reply(request_id, _text(handler(source, arguments, fitted)), False)
@@ -423,12 +426,12 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
             return _tool_reply(request_id, _text(fitted(handler(source, arguments, fits))), False)
         if handler is get_expert_load:
             return _tool_reply(request_id, _text(fitted(handler(
-                source, arguments, lambda answer: fits(_private(_strict(answer), _own_paths(source), names)),
+                source, arguments, lambda answer: fits(_private(_strict(with_notes(answer)), _own_paths(source), names)),
                 lambda text: _safe(text, _own_paths(source), names)))), False)
         if handler is get_run_summary:
             return _tool_reply(request_id, _text(fitted(handler(
-                source, arguments, fits, lambda answer: _private(_strict(answer), _own_paths(source), names)))), False)
-        answer = (handler(source, arguments, lambda answer: fits(_private(_strict(answer), _own_paths(source), names)),
+                source, arguments, fits, lambda answer: _private(_strict(with_notes(answer)), _own_paths(source), names)))), False)
+        answer = (handler(source, arguments, lambda answer: fits(_private(_strict(with_notes(answer)), _own_paths(source), names)),
                           lambda text: _safe(text, _own_paths(source), names))
                   if handler is get_series else handler(source, arguments))
         return _tool_reply(request_id, _text(fitted(answer)), False)

@@ -17,7 +17,7 @@ from torch.utils.data import DataLoader
 
 import tensorquill
 from tensorquill import evidence as ev
-from tensorquill import mcp_server
+from tensorquill import mcp_render, mcp_server
 from tensorquill.flight import record_to_row, row_to_record
 from test_batch_plan import Stream, codes, found, of_two_ranks, states
 from test_incident_batches import BAD, batch_of, hit
@@ -284,8 +284,9 @@ def test_the_cli_and_mcp_give_the_count(tmp_path, monkeypatch):
     assert (series["steps"], series["values"]) == ([0, 1, 2, 3], {"value": [2, 2, 8, 1]})
     reply = mcp_server.call_tool(source, 1, {"name": "list_incidents", "arguments": {}})
     answer = json.loads(reply["result"]["content"][0]["text"])
+    words, topic = mcp_render.BLOCK_NOTES["microbatches"]  # an MCP answer carries the block's note
     assert answer["microbatches"] == {"known": 4, "unknown": 0, "counts": {"1": 1, "2": 2, "8": 1},
-                                                         "per_microbatch_gradients": NOT_READ}
+                                      "per_microbatch_gradients": NOT_READ, "note": f"{words} {mcp_render.topic(topic)}"}
 
 
 def test_records_written_before_the_count_read_as_unknown_in_every_reader(tmp_path):

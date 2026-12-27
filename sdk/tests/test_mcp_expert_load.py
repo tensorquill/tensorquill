@@ -3,7 +3,7 @@ cursor that goes on with the next, while no other answer of the server changes.
 
 What these tests hold:
 
-- the tool is listed last, the seven before it as they were, its entry within 2,400 bytes as the reply cap measures
+- the tool is listed eighth, the seven before it as they were, its entry within 2,400 bytes as the reply cap measures
   a line; the wire fixture's replies to its earlier requests are those it held before the tool joined, but for the
   tool list and the names an unknown tool's refusal gives, and no other tool's answer carries the block on a run
   with routers;
@@ -116,7 +116,7 @@ def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
     """The seven tools before it are as they were, with every `description` left out: names, titles, inputs, their
     types, enums and limits, the required inputs and the annotations."""
     tools = list(mcp_server.TOOLS)
-    assert [tool["name"] for tool in tools][7] == TOOL and len(tools) == 9
+    assert [tool["name"] for tool in tools][7] == TOOL and len(tools) == 10
     bare = json.dumps(without_descriptions(tools[:7]), sort_keys=True)
     assert hashlib.sha256(bare.encode()).hexdigest() == "891db7c1d7383fe1a6ffd64bf4b5a791600a4f7cf67d3d4002d2a2a4f453d153"
     entry = tools[7]
@@ -133,16 +133,38 @@ def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
 def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_joined():
     """Of the 19 requests the fixture held, only the tool list, an unknown tool's refusal and the instructions, which
     name every tool, may differ: every other reply hashes as it did, but for the keys list_incidents and get_incident
-    have since given (requests 3 and 4: `freshness`; `guidance`, `look_next_target` and `look_next`), the reply to
-    `initialize` is the same but for its instructions, whose words are not held, and `call_tool` still gives each
-    reply; the tool's own requests come after them, and the ninth tool's after those."""
+    have since given (requests 3 and 4: `freshness`; `guidance`, `look_next_target` and `look_next`; the notes of
+    `gradient_trend` and an incident's `batch`) and but for `observations_note` beside the incidents of a reply that
+    holds an observation, the reply to `initialize` is the same but for its instructions, whose
+    words are not held, and `call_tool` still gives each reply; the tool's own requests come after them, the ninth
+    tool's after those and the tenth's last."""
     replies = {reply["id"]: reply for reply in WIRE["replies"]}
-    kept = [replies[n] for n in range(1, 20) if n not in (1, 2, 3, 4, 10)]
+
+    def without_the_observations_note(reply: dict) -> dict:
+        reply = json.loads(json.dumps(reply))
+        for part in (reply.get("result") or {}).get("content") or ():
+            answer = json.loads(part["text"]) if part["text"].startswith("{") else None
+            if isinstance(answer, dict) and answer.pop("observations_note", None) is not None:
+                part["text"] = json.dumps(answer, separators=(",", ":"))
+        return reply
+
+    kept = [without_the_observations_note(replies[n]) for n in range(1, 20) if n not in (1, 2, 3, 4, 10)]
     held = hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
     assert held == "4b54681fd876f5a782abb7f44ff69110da24a2530ab129885eb735c4dadc342b"
     added = ("freshness", "guidance", "look_next_target", "look_next")
-    bare = [{k: v for k, v in json.loads(replies[n]["result"]["content"][0]["text"]).items() if k not in added}
-            for n in (3, 4)]
+
+    def without_notes(answer: dict) -> dict:
+        """The answer without the notes its rare blocks and its incidents have carried since the tool list was cut
+        short."""
+        answer = json.loads(json.dumps(answer))
+        answer.pop("observations_note", None)
+        answer.get("gradient_trend", {}).pop("note", None)
+        for incident in [answer.get("incident", {}), *answer.get("incidents", [])]:
+            incident.get("batch", {}).pop("note", None)
+        return answer
+
+    bare = [{k: v for k, v in without_notes(json.loads(replies[n]["result"]["content"][0]["text"])).items()
+             if k not in added} for n in (3, 4)]
     assert hashlib.sha256(json.dumps(bare, sort_keys=True).encode()).hexdigest() == (
         "090a0137eefa64ed62215ff231c8588597a5d6b5304c0d61f91cc7ac76759691")
     hello = json.loads(json.dumps(replies[1]))
@@ -155,9 +177,9 @@ def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_jo
             assert not differences(replies[request["id"]], mcp_server.call_tool(source, request["id"], request["params"]))
     assert replies[10]["error"]["message"] == (
         "Unknown tool: 'pause_run'. The tools are: list_incidents, get_incident, get_series, get_all_ranks_status,"
-        " list_runs, compare_runs, get_step_context, get_expert_load, get_run_summary.")
+        " list_runs, compare_runs, get_step_context, get_expert_load, get_run_summary, get_guide.")
     added = [request["params"]["name"] for request in WIRE["requests"][19:]]
-    assert added[:4] == [TOOL] * 4 and set(added[4:]) == {"get_run_summary"}
+    assert added[:4] == [TOOL] * 4 and set(added[4:7]) == {"get_run_summary"} and added[7:] == ["get_guide"] * 2
 
 
 def test_no_other_tool_carries_the_block_on_a_run_with_routers(tmp_path):

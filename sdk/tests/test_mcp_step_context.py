@@ -173,7 +173,7 @@ def test_the_rolled_back_row_of_the_first_attempt_is_its_own_and_its_incidents_a
     assert answer["incidents_note"] == (
         f"This row is history a later attempt rolled back. The detectors judged the run as it stands, in which"
         f" attempt {SECOND} holds step 12480; only the kinds that read every attempt's rows can name attempt"
-        f" {FIRST} at this step, and any such incident is listed here.")
+        f" {FIRST} at this step, and any such incident is listed here; an empty list is not a finding that this row is clean.")
 
 
 def test_two_writes_in_one_attempt_default_to_the_last_written_as_a_default_series_shows_it(tmp_path):

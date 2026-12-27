@@ -9,9 +9,9 @@ bytecode ship in the sdist, if it lacks exactly one PKG-INFO, if that lacks the 
 author or maintainer fields the project owner has not chosen yet or a License classifier, or if a license file
 (LICENSE-MIT, and THIRD-PARTY-LICENSES, the notice of the crates compiled into the program) is missing, truncated, or
 differs between the two archives or from the tree's copy, and if either archive lacks one of PACKAGE_FILES (the
-package's sub-folders and the modules in them). Each archive must hold exactly the source tree's files: the wheel
-every file of the package and the sdist those, the crate's src/ and ui/ and the files of SDIST_TOP; a file missing or
-one the tree does not hold (a note, a local changelog, build output) fails by name. The tree's files are those git
+package's sub-folders and the modules in them, and the guide's topic files that the MCP server's `get_guide` serves).
+Each archive must hold exactly the source tree's files: the wheel every file of the package and the sdist those, the
+crate's src/ and ui/ and the files of SDIST_TOP; a file missing or one the tree does not hold (a note, a local changelog, build output) fails by name. The tree's files are those git
 tracks in this checkout, or, outside a git checkout, every file there but bytecode and .DS_Store. The wheel itself
 (its contents, metadata, requirements and console scripts) is checked by packaging/check_wheel.py, which every job
 that runs this also runs on the wheel.
@@ -35,7 +35,11 @@ PACKAGE_FILES = ["tensorquill/integrations/__init__.py", "tensorquill/integratio
                  "tensorquill/readers/flash_attn.py", "tensorquill/readers/huggingface.py",
                  "tensorquill/readers/lightning.py", "tensorquill/readers/megatron.py",
                  "tensorquill/readers/olmo_core.py", "tensorquill/readers/peft.py",
-                 "tensorquill/readers/torchdata.py"]
+                 "tensorquill/readers/torchdata.py",
+                 "tensorquill/guide/benign_causes.md", "tensorquill/guide/compare.md", "tensorquill/guide/core.md",
+                 "tensorquill/guide/incident.md", "tensorquill/guide/kinds.md", "tensorquill/guide/not_checked.md",
+                 "tensorquill/guide/ranks.md", "tensorquill/guide/records.md", "tensorquill/guide/series.md",
+                 "tensorquill/guide/setup.md", "tensorquill/guide/stalls.md", "tensorquill/guide/updates.md"]
 SDIST_CRATE = ["hatch_build.py", "rust-toolchain.toml", "server/Cargo.toml", "server/Cargo.lock", "server/src/main.rs",
                "server/ui/index.html"]
 # The sdist's files outside the package and the crate's two folders; hatchling adds the .gitignore it read.

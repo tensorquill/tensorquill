@@ -16,10 +16,16 @@ from tensorquill import compact
 from tensorquill import compare as compare_module
 from tensorquill import divergence
 from tensorquill import evidence as ev
-from tensorquill import mcp_server
+from tensorquill import mcp_render, mcp_server
 from tensorquill import runs as runs_module
 from tensorquill.divergence import first_divergence
 from tensorquill.evidence import load_records, resolve_attempts, resolve_attempts_across
+
+
+def noted(key: str, block: dict) -> dict:
+    """`block` as an MCP answer carries it: with the note of its kind inside it (`mcp_render.BLOCK_NOTES`)."""
+    words, topic = mcp_render.BLOCK_NOTES[key]
+    return {**block, "note": f"{words} {mcp_render.topic(topic)}"}
 
 
 # --------------------------------------------------------------------------------------------------
@@ -94,7 +100,7 @@ def test_a_nan_gradient_kept_on_a_callers_skip_is_in_the_answer(tmp_path):
     assert expected["non_finite_gradients"] == {"steps": 1, "first_step": 3, "gradients": ["blk.weight"]}
     answer = call(capture, "list_incidents")
     assert answer["incidents"] == []
-    assert answer["skipped_updates"] == expected  # the evidence's key, unchanged in shape
+    assert answer["skipped_updates"] == noted("skipped_updates", expected)  # the evidence's key, with its note
     # A capture with no such record: none of the new keys, so its answer is as before.
     plain = write_capture(tmp_path / "p1.rank0.jsonl", plain_rows("p1"))
     assert not set(L29_KEYS) & set(call(plain, "list_incidents"))
@@ -129,16 +135,16 @@ def test_checkpoint_tensors_in_the_answers_and_in_a_compact_file(tmp_path):
     block = evidence["checkpoint_tensors"]
     assert block["entries"][0]["missing"] == {"count": 2, "names": ["lstm.bias_hh_l0", "lstm.weight_hh_l0"]}
     answer = call(capture, "list_incidents")
-    assert answer["checkpoint_tensors"] == block
+    assert answer["checkpoint_tensors"] == noted("checkpoint_tensors", block)
     [resume] = [i for i in answer["incidents"] if i["kind"] == "resume_incomplete"]
     incident = call(capture, "get_incident", {"id": resume["id"]})
-    assert incident["checkpoint_tensors"] == block and "skipped_updates" not in incident
+    assert incident["checkpoint_tensors"] == noted("checkpoint_tensors", block) and "skipped_updates" not in incident
     # Item 2: the compact file keeps the block (it did on the base too), and the server started on
     # the compact file, as a trigger hands it to an agent, now gives it.
     written = compact.write_compact(evidence, tmp_path / "r1.rank0.evidence.json")
     on_disk = json.loads(written.read_text())
     assert on_disk["checkpoint_tensors"] == block and isinstance(on_disk["compact"], dict)
-    assert call(written, "list_incidents")["checkpoint_tensors"] == block
+    assert call(written, "list_incidents")["checkpoint_tensors"] == noted("checkpoint_tensors", block)
     # A resume recorded before the check: no block anywhere.
     before = write_capture(tmp_path / "old.rank0.jsonl", checkpoint_rows("a_resume_recorded_before_this_check"))
     assert "checkpoint_tensors" not in call(before, "list_incidents")
@@ -176,7 +182,8 @@ def test_an_optimizers_own_skips_reach_the_answers_under_their_own_name(tmp_path
     expected = ev.build_evidence(rows)["skipped_updates"]
     assert expected == {"caller": 0, "scaler": 0, "both": 0, "optimizer": 1,
                         "non_finite_gradients": {"steps": 1, "first_step": 3, "gradients": ["blk.weight"]}}
-    assert call(write_capture(tmp_path / "r1.rank0.jsonl", rows), "list_incidents")["skipped_updates"] == expected
+    assert call(write_capture(tmp_path / "r1.rank0.jsonl", rows), "list_incidents")["skipped_updates"] == noted(
+        "skipped_updates", expected)
     with_data = ev.kind_checks({**dict.fromkeys(ev.INPUT_NEEDS, 0), "steps": 10}, [])
     folder = store(tmp_path, "run", {0: {"skipped_updates": expected, "kind_checks": with_data},
                                      1: {"skipped_updates": {"caller": 0, "scaler": 0, "both": 0, "optimizer": 2},
@@ -272,7 +279,8 @@ def test_a_row_whose_evidence_is_older_than_its_records_says_how_far_it_judged(t
     assert row["run_state"] == "healthy" and row["incidents"] == {} and row["kinds_checked"] is not None
     text = runs_module.listing_text([row], tmp_path)
     assert "r1: as of a step its evidence file does not name; records reach step 29" in text
-    assert call(capture, "list_runs")["runs"][0]["freshness"] == row["freshness"]
+    assert call(capture, "list_runs")["runs"][0]["freshness"] == mcp_render._with_note(row["freshness"],
+                                                                                        *mcp_render.FRESHNESS_NOTE)
     # Written after the records: covered, no block, the row as before.
     newer(written, capture)
     row = only_row(tmp_path)
@@ -474,7 +482,8 @@ def test_a_score_is_shown_in_the_cases_words_and_a_null_score_is_never_0(tmp_pat
     activation = expected("score_on_activation_spike")["incident"]
     path = served(tmp_path, document(incidents=[by_total, short, activation]))
     found = call(path, "get_incident", {"id": "grad_spike@60"})
-    assert found["incident"] == by_total  # the incident whole, `score` beside each `ratio`
+    # the incident whole, `score` beside each `ratio`, and its `batch` with the batch's note
+    assert found["incident"] == {**by_total, "batch": mcp_render._with_note(by_total["batch"], *mcp_render.BATCH_NOTE)}
     assert found["scores"] == [
         {"at": "incident", "ratio": 9.8, "score": by_total["score"], "display": "score 593.6"},
         {"at": "parameters: w", "ratio": by_total["parameters"][0]["ratio"], "score": by_total["parameters"][0]["score"],
@@ -533,12 +542,14 @@ def test_the_learning_rate_on_update_spike_and_the_measurements_are_carried_as_d
     path = served(tmp_path, document(incidents=[spike, grad], **blocks))
     listed = call(path, "list_incidents")
     for key, block in blocks.items():
-        assert listed[key] == block, key
+        assert listed[key] == noted(key, block), key
     on_update = call(path, "get_incident", {"id": f"update_spike@{spike['step']}"})
     assert (on_update["incident"]["lr"], on_update["incident"]["lr_before"]) == ([0.003, 0.0003], [0.001, 0.0001])
-    assert on_update["update_trends"] == blocks["update_trends"] and on_update["weight_jumps"] == blocks["weight_jumps"]
+    assert on_update["update_trends"] == noted("update_trends", blocks["update_trends"])
+    assert on_update["weight_jumps"] == noted("weight_jumps", blocks["weight_jumps"])
     assert "gradient_trend" not in on_update
-    assert call(path, "get_incident", {"id": "grad_spike@60"})["gradient_trend"] == blocks["gradient_trend"]
+    assert call(path, "get_incident", {"id": "grad_spike@60"})["gradient_trend"] == noted("gradient_trend",
+                                                                                         blocks["gradient_trend"])
     # A case whose block is absent (`gradient_trend` under six points): no key.
     assert expected("gradient_trend_under_six_points")["gradient_trend"] is None
     # (On the merged tree `build_evidence` itself gives a `gradient_trend` for `document()`'s rows,
@@ -549,6 +560,8 @@ def test_the_learning_rate_on_update_spike_and_the_measurements_are_carried_as_d
     whole = document(incidents=[spike, grad], **blocks)
     kept = compact.compact_evidence(whole)
     assert {k: kept[k] for k in blocks} == blocks and kept["incidents"] == [spike, grad]
+    # Described, never worded as a finding, in each block's note.
+    assert all(listed[key]["note"].startswith("A description of the run with no threshold") for key in blocks)
 
 
 def test_the_routing_source_is_said_in_the_cases_words(tmp_path):

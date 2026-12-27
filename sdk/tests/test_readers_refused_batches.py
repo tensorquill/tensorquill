@@ -19,7 +19,7 @@ import pytest
 import conftest
 import tensorquill
 from tensorquill import evidence as ev
-from tensorquill import mcp_server
+from tensorquill import mcp_render, mcp_server
 from tensorquill import runs
 from tensorquill import runs as runs_module
 
@@ -207,10 +207,13 @@ def test_the_mcp_answers_carry_refused_batches_on_their_own_key(source):
     assert (per_rank[0].get("dropped_rows"), per_rank[0].get("refused_batches")) == (NULL_ROWS + VERSION_ROWS, REFUSED_0)
     assert (per_rank[1].get("dropped_rows"), per_rank[1].get("refused_batches")) == (None, REFUSED_1)
     assert "dropped_rows" not in per_rank[2] and "refused_batches" not in per_rank[2]
+    # One rank's entry carries the run block's note, with the guide's topic.
+    noted = f"{runs_module.REFUSED_BATCHES_NOTE}. {mcp_render.topic('records')}"
     one = call(where, "get_all_ranks_status", {"rank": 1})["rank"]
-    assert one["refused_batches"] == {"batches": REFUSED_1, "by_key": {"attempt": REFUSED_1}} and "dropped_rows" not in one
+    assert one["refused_batches"] == {"batches": REFUSED_1, "by_key": {"attempt": REFUSED_1}, "note": noted}
+    assert "dropped_rows" not in one
     listed = call(where, "list_incidents", {"rank": 0})["rank"]
-    assert listed["refused_batches"] == {"batches": REFUSED_0, "by_key": {"step": REFUSED_0}}
+    assert listed["refused_batches"] == {"batches": REFUSED_0, "by_key": {"step": REFUSED_0}, "note": noted}
     assert listed["dropped_rows"]["rows"] == NULL_ROWS + VERSION_ROWS
     assert "refused_batches" not in call(where, "list_incidents", {"rank": 2})["rank"]
     rows = {row["run_id"]: row for row in call(where, "list_runs")["runs"]}
@@ -291,6 +294,31 @@ def test_the_four_tools_answer_with_these_counts(source):
     carrying = {name for name, answer in answers.items()
                 if re.search(r'"(dropped_rows|refused_batches)"', json.dumps(answer))}
     assert carrying >= {"get_all_ranks_status", "list_incidents", "list_runs", "compare_runs"}
+    # Wherever an answer carries one of the blocks with a note, the note says both reasons a row is dropped, that
+    # the count is an upper bound, that `refused_batches` counts batches, and ends with the guide's topic.
+    found: dict[str, list[tuple[str, dict]]] = {}
+
+    def blocks(name: str, value) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in ("dropped_rows", "refused_batches") and isinstance(item, dict) and "note" in item:
+                    found.setdefault(name, []).append((key, item))
+                blocks(name, item)
+        elif isinstance(value, list):
+            for item in value:
+                blocks(name, item)
+
+    for name, answer in answers.items():
+        blocks(name, answer)
+    assert set(found) >= {"get_all_ranks_status", "list_incidents", "list_runs", "compare_runs"}
+    for name, carried in found.items():
+        for key, block in carried:
+            note = block["note"]
+            assert note.endswith(mcp_render.topic("records")), (name, key, note)
+            if key == "dropped_rows":
+                assert "null" in note and "schema version" in note and "upper bound" in note, (name, note)
+            else:
+                assert "missing or of another type" in note and "batches, not rows" in note, (name, note)
 
 
 # --- 3. The store path of `compare`, end to end against a real server --------------------------
@@ -434,10 +462,14 @@ def test_compare_of_a_live_servers_store_shows_its_dropped_rows_and_refused_batc
         assert after["last_step"] == 13  # the dropped rows were never stored: 12 and 13 are rank 0's last kept rows
     one = tensorquill.compare_runs("base", "after", source=root, rank=1)["runs"][1]
     assert "dropped_rows" not in one and one["refused_batches"]["ranks"] == [expected_refused["ranks"][1]]
+    # An MCP answer carries each block with the guide's topic after its note.
+    topic = mcp_render.topic("records")
+    answered = ({**expected_dropped, "note": f"{expected_dropped['note']}. {topic}"},
+                {**expected_refused, "note": f"{expected_refused['note']}. {topic}"})
     answer = call(root / "runs" / "base", "compare_runs", {"runs": ["base", "after"]})
-    assert (answer["runs"][1]["dropped_rows"], answer["runs"][1]["refused_batches"]) == (expected_dropped, expected_refused)
+    assert (answer["runs"][1]["dropped_rows"], answer["runs"][1]["refused_batches"]) == answered
     status_answer = call(root / "runs" / "after", "get_all_ranks_status")
-    assert status_answer["refused_batches"] == expected_refused and status_answer["dropped_rows"] == expected_dropped
+    assert (status_answer["dropped_rows"], status_answer["refused_batches"]) == answered
 
     out = tmp_path / "compare.json"
     done = subprocess.run([sys.executable, "-m", "tensorquill", "compare", "base", "after", "--source", str(root),

@@ -103,7 +103,9 @@ def test_l15_list_incidents_gives_the_head_trends_of_a_capture(tmp_path):
     assert expected is not None and answer["head_trends"] == expected
     # Through the protocol too, as an agent reads it.
     reply = mcp_server.call_tool(source, 1, {"name": "list_incidents", "arguments": {}})
-    assert json.loads(reply["result"]["content"][0]["text"])["head_trends"] == expected
+    words, topic = mcp_render.BLOCK_NOTES["head_trends"]
+    assert json.loads(reply["result"]["content"][0]["text"])["head_trends"] == {
+        **expected, "note": f"{words} {mcp_render.topic(topic)}"}
 
 
 @pytest.mark.parametrize("compact", [False, True])

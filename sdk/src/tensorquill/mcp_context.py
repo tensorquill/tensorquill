@@ -470,7 +470,7 @@ def _as_sent(source: Source, answer: dict[str, Any]) -> dict[str, Any]:
                 found.append(frozenset())
         return found[0]
 
-    return _protocol._private(_protocol._strict(answer), _protocol._own_paths(source), names)
+    return _protocol._private(_protocol._strict(_protocol.with_notes(answer)), _protocol._own_paths(source), names)
 
 
 def _least_cut(states: int, apply: Callable[[int], None], sent_fits: Callable[[], bool]) -> None:
@@ -706,5 +706,5 @@ def get_step_context(source: Source, arguments: Mapping[str, Any],
         answer["incidents_note"] = (
             f"This row is history a later attempt rolled back. The detectors judged the run as it stands, in which"
             f" {held_by}; only the kinds that read every attempt's rows can name attempt {chosen} at this step, and"
-            " any such incident is listed here.")
+            " any such incident is listed here; an empty list is not a finding that this row is clean.")
     return _shed(source, answer, fits)

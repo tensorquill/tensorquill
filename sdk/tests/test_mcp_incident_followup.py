@@ -21,7 +21,7 @@ import pytest
 
 from tensorquill import evidence_report as rep
 from tensorquill import evidence_report_store as store_report
-from tensorquill import mcp_context, mcp_incidents, mcp_server
+from tensorquill import mcp_context, mcp_incidents, mcp_render, mcp_server
 
 from _real_server_readers import _Server, needs_binary, needs_pyarrow
 from test_mcp_bounded_replies import CAP, MARGINS, rank_evidence, wire
@@ -363,10 +363,13 @@ def test_freshness_of_saved_evidence_and_of_a_capture_is_the_report_s(tmp_path, 
 
 
 def test_the_list_s_entries_hold_no_guidance_and_no_new_key(rolled):
+    """Each entry is its brief, with only the note an incident's `batch` carries in every MCP answer."""
     source = mcp_server.Source(rolled)
     listed = answer(source, "list_incidents", limit=200)
     entries = mcp_server._entries(source.open(None))
-    assert listed["incidents"] == json.loads(json.dumps([mcp_server._brief(entry, 0) for entry in entries[:200]]))
+    briefs = mcp_render.with_notes({"incidents": [mcp_server._brief(entry, 0) for entry in entries[:200]]})["incidents"]
+    assert listed["incidents"] == json.loads(json.dumps(briefs))
+    assert any("note" in brief.get("batch", {}) for brief in listed["incidents"])
 
 
 @pytest.mark.parametrize("margin", MARGINS)

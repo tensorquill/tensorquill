@@ -237,7 +237,7 @@ def _rank_counts(evidence: Mapping[str, Any]) -> dict[str, Any]:
                                 **({"judged": judged_to_stop_words(evidence["judged_to_stop"])}
                                    if evidence.get("judged_to_stop") else {})}}
            if isinstance(evidence.get("capture_stopped"), Mapping) and evidence["capture_stopped"] else {}),
-        "note": "an unknown rank's report is not current: it is not counted as having no incidents",
+        "note": f"an unknown rank's report is not current: it is not counted as having no incidents. {topic('ranks')}",
     }
 
 
@@ -541,3 +541,197 @@ def _freshness(opened: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str
 def _not_current_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`rows` with the ranks that are not current first, then the others, each part by rank."""
     return sorted(rows, key=lambda row: (row["current"] is True, row["rank"]))
+
+
+def topic(name: str) -> str:
+    """How a note names the guide's topic that explains its block (`mcp_guide.TOPICS`): as where more is, not as a
+    step to take."""
+    return f"More in get_guide topic {name}."
+
+
+_MEASURED = "A description of the run with no threshold: no rule reads it, and it is never a finding."
+#: The note a block that an answer holds only sometimes carries inside it, in an MCP answer only (never in the
+#: evidence, a report or the command line's JSON): what the block is or what is most often misread in it, and the
+#: guide's topic. A list of such a block (`<key>_by_rank`) has the same words beside it, as `<key>_by_rank_note`.
+BLOCK_NOTES: dict[str, tuple[str, str]] = {
+    "skipped_updates": ("Updates skipped, by who reported them: a non-finite gradient on an update the caller or the"
+                        " optimizer skipped raises no incident and shows only under `non_finite_gradients`.",
+                        "updates"),
+    "microbatches": ("How many microbatches each update covered: a layer's mean, std and zero_frac are of the last"
+                     " one.", "updates"),
+    "batch_plan": ("The declared batch plan: a part still pending is not matched.", "updates"),
+    **{key: (_MEASURED, "updates") for key in MEASUREMENT_BLOCKS},
+    "head_trends": ("The probe's head numbers over the run: values with no threshold, never an incident.", "updates"),
+    "checkpoint_tensors": ("What a judged resume's load found of the checkpoint's tensors: only an entry `compared`"
+                           " was matched.", "incident"),
+    "writers": ("Another process wrote this run ID and rank at once: this file is one of the rank's writers, not the"
+                " rank's whole.", "records"),
+    "stopped_stacks": ("Where the stopped ranks' main threads were: an observation, never the cause; a group is called"
+                       " odd only when `verdict` is odd_group.", "stalls"),
+}
+BATCH_NOTE = ("The batch at the incident's rank, attempt and step: association, not cause; check `incomplete`"
+              " first.", "incident")
+KIND_CHECKS_NOTE = ("What `kinds` leaves out of a kind's entry: what it did not judge, its coverage, or no peer to"
+                    " compare with.", "not_checked")
+ATTRIBUTION_NOTE = ("An inconclusive verdict names no rank: which replica is wrong is not known, and that is not a"
+                    " clean result.", "ranks")
+CHECKED_NOTE = ("A kind one run did not look for cannot be called absent there: only `checked` in `absent_from` means"
+                " that run looked.", "compare")
+#: A block keyed by data (a router's name) whose `_by_rank` list carries a note beside it; the block itself has none.
+LIST_NOTES = {"moe_source": ("How each rank's capture read the routing: only `point` dispatched gives the dispatched"
+                             " assignments.", "benign_causes")}
+FRESHNESS_NOTE = ("The row's evidence does not cover the newest step its records reach: the steps after"
+                  " `judged_to_step` are not judged, and unless `why` is records_newer the row's state is unknown.",
+                  "records")
+#: The blocks whose note the evidence already gives; the MCP answer adds the topic to it.
+NOTED_BLOCKS = {"rows_not_newer": "records", "dropped_rows": "records", "refused_batches": "records"}
+
+
+def _with_note(block: Mapping[str, Any], words: str, name: str) -> dict[str, Any]:
+    """`block`, copied, with `note`: its own note with the topic after it where it has one, else `words` and the
+    topic."""
+    own = block.get("note")
+    if isinstance(own, str) and own:
+        if own.endswith(topic(name)):
+            return dict(block)
+        return {**block, "note": f"{own.rstrip()}{'' if own.rstrip().endswith('.') else '.'} {topic(name)}"}
+    return {**block, "note": f"{words} {topic(name)}"}
+
+
+def _noted_level(level: dict[str, Any]) -> None:
+    """The notes of `BLOCK_NOTES` and `kind_checks` on one mapping that holds blocks (an answer, its `rank` entry),
+    each only where the block is."""
+    for key, (words, name) in {**BLOCK_NOTES, **LIST_NOTES}.items():
+        if key in BLOCK_NOTES and isinstance(level.get(key), Mapping) and level[key]:
+            level[key] = _with_note(level[key], words, name)
+        listed = f"{key}_by_rank"
+        if isinstance(level.get(listed), list) and level[listed]:
+            level[f"{listed}_note"] = f"{words} {topic(name)}"
+    if isinstance(level.get("kind_checks"), Mapping) and level["kind_checks"]:
+        level["kind_checks_note"] = f"{KIND_CHECKS_NOTE[0]} {topic(KIND_CHECKS_NOTE[1])}"
+
+
+def _noted_incident(incident: Any) -> Any:
+    """An incident as an answer holds it, copied, with the note of its `batch` and, when an entry of its
+    `attribution` is inconclusive, `attribution_note` beside that list."""
+    if not isinstance(incident, Mapping):
+        return incident
+    out = dict(incident)
+    if isinstance(out.get("batch"), Mapping) and out["batch"]:
+        out["batch"] = _with_note(out["batch"], *BATCH_NOTE)
+    if isinstance(out.get("attribution"), list) and any(
+            isinstance(e, Mapping) and e.get("verdict") == "inconclusive" for e in out["attribution"]):
+        out["attribution_note"] = f"{ATTRIBUTION_NOTE[0]} {topic(ATTRIBUTION_NOTE[1])}"
+    return out
+
+
+def _noted_counts(value: Any) -> Any:
+    """`value`, each mapping in it copied, with the topic after the note of each block of `NOTED_BLOCKS` in it."""
+    if isinstance(value, list):
+        return [_noted_counts(item) for item in value]
+    if not isinstance(value, Mapping):
+        return value
+    out = {key: _noted_counts(item) for key, item in value.items()}
+    for key, name in NOTED_BLOCKS.items():
+        if isinstance(out.get(key), Mapping) and isinstance(out[key].get("note"), str):
+            out[key] = _with_note(out[key], "", name)
+    return out
+
+
+def _noted_rank_counts(entry: dict[str, Any]) -> None:
+    """One rank's `dropped_rows` and `refused_batches` in an answer's `rank` entry, which the evidence gives without
+    the run's note: the note of the run's block, with the topic. A rank's entry in `per_rank` has none (the run's
+    block beside it has it)."""
+    for key in ("dropped_rows", "refused_batches"):
+        block = entry.get(key)
+        if isinstance(block, Mapping) and "note" not in block:
+            words = (_runs_not_stored.REFUSED_BATCHES_NOTE if key == "refused_batches"
+                     else _runs_not_stored.DROPPED_ROWS_NOTE_WITH_VERSIONS
+                     if _runs_not_stored.UNSUPPORTED_VERSION_KEY in (block.get("by_key") or {})
+                     else _runs_not_stored.DROPPED_ROWS_NOTE)
+            entry[key] = {**block, "note": f"{words}. {topic(NOTED_BLOCKS[key])}"}
+
+
+#: The note beside the incidents of an answer that carries one of class observation (a stall among them), once per
+#: answer: what such an incident claims, never that the run is sound.
+OBSERVATIONS_NOTE = ("An incident of class observation claims no failure: none is concluded from it, and it does not"
+                     " make the run sound.", "benign_causes")
+#: The note beside an answer's `incidents` when that list is empty, whatever its filter or page.
+INCIDENTS_NOTE = ("An empty incident list is not a clean run: it speaks only for the kinds checked and the steps"
+                  " judged, and for this filter and page.", "kinds")
+#: Where an answer carries incidents, the key the note of observations stands beside first.
+_CARRIERS = ("incidents", "incident", "incidents_at_step")
+
+
+def _beside(answer: dict[str, Any], anchor: str | None, key: str, value: str) -> dict[str, Any]:
+    """`answer`, copied, with `key` right after `anchor` (at the end where `anchor` is None)."""
+    out: dict[str, Any] = {}
+    for name, item in answer.items():
+        if name != key:
+            out[name] = item
+        if name == anchor:
+            out[key] = value
+    if anchor is None:
+        out[key] = value
+    return out
+
+
+def incident_notes(answer: Any) -> Any:
+    """`answer` with `observations_note` beside its incidents when one it carries (`incidents`, `incident`,
+    `incidents_at_step`, `run_incidents_apart.incidents`, `rank.last_report.incidents`) is of class observation, and
+    `incidents_note` beside `incidents` when that list is empty and has no note of its own, each taken out where it no
+    longer holds (`fit` calls it again after a cut). Incidents in another shape (by kind and run in `compare_runs`, a
+    rank's kinds in `per_rank`) are not read. The answer's own `note` is not touched."""
+    if not isinstance(answer, Mapping):
+        return answer
+    out = dict(answer)
+    carried: list[Any] = []
+    if isinstance(out.get("incident"), Mapping):
+        carried.append(out["incident"])
+    for key in ("incidents", "incidents_at_step"):
+        if isinstance(out.get(key), list):
+            carried += out[key]
+    apart, rank = out.get("run_incidents_apart"), out.get("rank")
+    last = rank.get("last_report") if isinstance(rank, Mapping) else None
+    for holder in (apart, last):
+        if isinstance(holder, Mapping) and isinstance(holder.get("incidents"), list):
+            carried += holder["incidents"]
+    seen = any(isinstance(item, Mapping) and _class_of(item) == "observation" for item in carried)
+    words = f"{OBSERVATIONS_NOTE[0]} {topic(OBSERVATIONS_NOTE[1])}"
+    out.pop("observations_note", None)
+    if seen:
+        out = _beside(out, next((key for key in _CARRIERS if key in out), None), "observations_note", words)
+    empty = f"{INCIDENTS_NOTE[0]} {topic(INCIDENTS_NOTE[1])}"
+    if isinstance(out.get("incidents"), list):
+        if out["incidents"] and out.get("incidents_note") == empty:
+            out.pop("incidents_note")
+        elif not out["incidents"] and not isinstance(out.get("incidents_note"), str):
+            out = _beside(out, "incidents", "incidents_note", empty)
+    return out
+
+
+def with_notes(answer: Any) -> Any:
+    """A tool's answer with the note of each block it holds that an answer holds only sometimes, inside the block (a
+    list's beside it), each naming the guide's topic that explains it. Nothing is added where a block is absent, and
+    nothing to the answer's own `note`. Every mapping of the answer is copied, so the evidence it was made from is not
+    changed."""
+    if not isinstance(answer, Mapping):
+        return answer
+    out = _noted_counts(answer)
+    _noted_level(out)
+    if isinstance(out.get("rank"), Mapping):
+        out["rank"] = dict(out["rank"])
+        _noted_level(out["rank"])
+        _noted_rank_counts(out["rank"])
+    if isinstance(out.get("incident"), Mapping):
+        out["incident"] = _noted_incident(out["incident"])
+    if isinstance(out.get("incidents"), list):
+        out["incidents"] = [_noted_incident(item) for item in out["incidents"]]
+    checked = out.get("checked")
+    if isinstance(checked, Mapping) and (checked.get("differs") or checked.get("not_said_by")):
+        out["checked"] = _with_note(checked, *CHECKED_NOTE)
+    if isinstance(out.get("runs"), list):
+        out["runs"] = [{**row, "freshness": _with_note(row["freshness"], *FRESHNESS_NOTE)}
+                       if isinstance(row, Mapping) and isinstance(row.get("freshness"), Mapping) and row["freshness"]
+                       else row for row in out["runs"]]
+    return incident_notes(out)

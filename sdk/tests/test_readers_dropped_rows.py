@@ -14,7 +14,7 @@ import pytest
 
 import tensorquill
 from tensorquill import evidence as ev
-from tensorquill import mcp_server
+from tensorquill import mcp_render, mcp_server
 from tensorquill import runs
 from tensorquill import runs as runs_module
 
@@ -203,6 +203,24 @@ def test_l22_a_large_run_whose_every_rank_dropped_rows_has_a_bounded_answer(tmp_
 
 def _status(keys: dict) -> dict:
     return {"ranks": [{"rank": 0, "dropped_rows": sum(keys.values()), "dropped_row_keys": keys}]}
+
+
+def test_l22_the_answers_say_the_count_is_an_upper_bound_in_the_blocks_note(tmp_path):
+    """The block's own `note` says it, with the guide's topic, in each answer that carries it (until the tool list
+    was cut short, the tools' descriptions said it)."""
+    folder = tmp_path / "store" / "runs" / STORE_RUN
+    folder.mkdir(parents=True)
+    (folder / "watchdog.json").write_text(json.dumps({
+        "schema_version": 1, "run_id": STORE_RUN, "summary": "active", "written_at_ms": int(time.time() * 1000),
+        "world_size": 2, "missing_ranks": [], "incidents": [], "pauses": {},
+        "ranks": [{"rank": r, "state": "active", "stream": "open", "attempt": 1, "last_step": 9,
+                   "dropped_rows": 2, "dropped_row_keys": {"step": 2}} for r in range(2)],
+    }))
+    source = mcp_server.Source(folder)
+    for tool in ("get_all_ranks_status", "list_runs"):
+        answer = json.loads(mcp_server.call_tool(source, 1, {"name": tool, "arguments": {}})["result"]["content"][0]["text"])
+        note = (answer["dropped_rows"] if tool == "get_all_ranks_status" else answer["runs"][0]["dropped_rows"])["note"]
+        assert "upper bound" in note and note.endswith(mcp_render.topic("records")), (tool, note)
 
 
 def test_rows_dropped_for_their_schema_version_are_not_called_null_keys():

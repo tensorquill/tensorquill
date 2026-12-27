@@ -1,23 +1,26 @@
 """The MCP server's tool list as `tools/list` gives it (`TOOLS`: each tool's name, title, description, input schema
-and read-only annotations, with the passages of words several descriptions share), and the function that answers
-each tool (`_HANDLERS`).
+and read-only annotations), and the function that answers each tool (`_HANDLERS`).
+
+Each description says what the tool returns, when to call it and its hard rules, and nothing more: every agent reads
+the whole list, so its line is held under a ceiling (`tests/test_mcp_bounded_replies.py`, at most 12,000 bytes on
+each revision). What a block of an answer means is in the guide `get_guide` serves (`mcp_guide`), and the block's
+note names that topic (`mcp_render.with_notes`); the passages the descriptions shared until Dec 27, 2026 stand there.
 
 Divided out of `mcp_server.py` on Dec 6, 2026, moved without a change: `tensorquill.mcp_server` still gives every name
 defined here.
 
-Imports: the standard library and, of the package, `evidence_common`, `evidence_kinds`, `mcp_source`, `mcp_render` and
-the modules of the tools (`mcp_incidents`, `mcp_series`, `mcp_status`, `mcp_other_runs`), for the functions and the
-limits they define. It must not import `mcp_server` or `mcp_protocol`, which import it.
+Imports: the standard library and, of the package, `evidence_kinds`, `mcp_source`, `mcp_guide` and the modules of the
+tools (`mcp_incidents`, `mcp_series`, `mcp_status`, `mcp_other_runs`, `mcp_context`, `mcp_expert_load`,
+`mcp_summary`), for the functions and the limits they define. It must not import `mcp_server` or `mcp_protocol`,
+which import it.
 """
 
 from __future__ import annotations
 
 from typing import Any, Callable
 
-from .evidence_common import NO_PEER_WORDS
 from .evidence_kinds import SERVER_KINDS
 from .mcp_source import SERIES_KINDS
-from .mcp_render import PER_RANK_ROWS
 from .mcp_incidents import CLASS_MEANINGS, DEFAULT_INCIDENTS, MAX_INCIDENTS, ORDERS, list_incidents, get_incident
 from .mcp_series import DEFAULT_POINTS, MAX_POINTS, get_series
 from .mcp_status import get_all_ranks_status
@@ -25,126 +28,13 @@ from .mcp_other_runs import DEFAULT_RUNS, MAX_RUNS, MAX_COMPARED, list_runs, com
 from .mcp_context import TOP_K_DEFAULT, TOP_K_MOST, get_step_context
 from .mcp_expert_load import get_expert_load
 from .mcp_summary import get_run_summary
+from .mcp_source import ToolError
+from . import mcp_guide as _mcp_guide
 
-
-_NOT_NEWER_WORDS = (
-    " `{where}`, only when the server received rows of {whose} and did not store them because their step was not"
-    " above a step it had already kept for their attempt: `rows` is how many such rows, and a row sent again"
-    " after the server acknowledged it (or after a restart) is counted again, so it is not a number of steps"
-    " lost. `late_steps_confirmed`, beside it only when above zero,"
-    " is how many distinct steps among them are confirmed to have arrived out of order inside one stored part, and"
-    " are not stored. It is a lower bound: a late step that crosses a part boundary is not in it, so the same rows"
-    " can give another count when the parts are cut elsewhere. With no `late_steps_confirmed`, none is confirmed"
-    " as a step that arrived out of order. The other rows, if any, are not told apart from rows sent again. `note` says"
-    " this with the numbers. Neither count is added to `dropped_rows`. With no key, the server reported no such row."
-)
-
-_SKIPS_WORDS = (
-    "`skipped_updates`, only where a step record says who skipped an update: the updates skipped by who"
-    " reported them (`caller`, `scaler`, `both`, and `optimizer` for an optimizer's own flag on an update the scaler did not skip, only when above zero), with `partial`, only when above zero, for the steps on which the scaler skipped some optimizers and applied others (counted there and under no other name; an update occurred on such a step) and, under `non_finite_gradients` (`steps`, `first_step`,"
-    " `gradients`), the steps where a skip the caller or the optimizer reported had a gradient that was not finite. Such a"
-    " gradient raises no incident (a skipped update is not judged on its gradient), so this is the only place it"
-    " shows. With no key, no record says who skipped an update: none was skipped, or the capture was written"
-    " before that was recorded."
-)
-_TENSORS_WORDS = (
-    " `checkpoint_tensors`, only where a judged resume's load recorded what it found of the checkpoint's tensors:"
-    " `resumes` counts those loads and `entries` gives the first five by step, each with its `step`, `rank`,"
-    " `attempt` and `state`. `compared` means the checkpoint entry named by `entry` was matched with the model's"
-    " tensors (`by` says how the entry was found; `model`, `trainable`, `checkpoint`, `matched` count them; `missing`, `missing_frozen`, `missing_buffers`,"
-    " `unexpected` and `shape_differs` each give a `count` and `names`); `unavailable` means they could not be,"
-    " and `why` says why (for example a folder, an ambiguous source, a model state not identified). No"
-    " resume_incomplete incident means every trainable tensor was there only for a resume whose entry says"
-    " `compared`. With no key, no load recorded its tensors, so nothing is said of them."
-)
-_BY_RANK_WORDS = (
-    " For a run folder they are `skipped_updates_by_rank` and `checkpoint_tensors_by_rank`: one entry"
-    " (`{\"rank\", ...}`) for each judged rank whose report has the block, listed up to"
-    f" {PER_RANK_ROWS} (`skipped_updates_by_rank_omitted` or `checkpoint_tensors_by_rank_omitted` counts the rest),"
-    " and with `rank`, that rank's entry only; a rank with no entry has no such block, and a rank that is not"
-    " judged is in neither."
-)
-_KIND_KEYS_WORDS = (
-    " `kind_checks`, only for kinds whose entry has one of them, gives what `kinds` leaves out of the entry:"
-    " `stalled_weights.parameters_not_judged`, the parameters whose gradient could not be read, so no stall was"
-    " looked for on them (the kind is still checked on the rest); `replica_drift.coverage`, how many of the ranks'"
-    " replica step entries compared fingerprints (`steps`, `compared`), the ranks missing from any"
-    " (`missing_ranks`), and the latest steps not compared with why (`not_compared`, `not_compared_omitted` the"
-    " rest); `replica_activation_mismatch.coverage`, how many of the ranks' probe steps were compared (`steps`,"
-    " `compared`, and `evidence_only` for those that could not raise, on a GPU or with a probe batch not read)"
-    " and the latest not compared with why;"
-    f" and `note` \"{NO_PEER_WORDS}\" on a cross-rank kind (`duplicate_batches`, `replica_drift`,"
-    " `replica_activation_mismatch`) that saw"
-    " one rank and had no other to compare it with, which is why it reads not_configured. With no `kind_checks`,"
-    " no kind's entry has any of these."
-)
-_MICROBATCHES_WORDS = (
-    " `microbatches`, only where a step record says how many microbatches its update covered: `known` and"
-    " `unknown` count the step records with and without a count, `counts` the known steps by their count,"
-    " `per_microbatch_gradients`, only where some update covered more than one microbatch, `available` false and"
-    " the `reason` (the gradient is read once an update, so no statistic of one microbatch's gradient is recorded), and"
-    " `noted_differs`, only where the count the training loop stated differs from its training data notes on some step,"
-    " how many such steps, the first, and its `stated` and `noted` counts (the stated one is recorded), and"
-    " `batches_differ`, only where a step's data notes of every phase, an evaluation's included, number other than"
-    " both its count and its training notes or evaluation notes alone match its count, how many such steps,"
-    " the first, and its `count` and `batches`. A layer's"
-    " mean, std and"
-    " zero_frac are of an update's last microbatch, its abs_max the largest over all of them; gradient norms, router"
-    " counts and data notes span the update. For a run folder it is `microbatches_by_rank`. With no key, no record"
-    " has a count: the loop stated none and noted no data, or the capture was written before the count."
-)
-_MEASUREMENTS_WORDS = (
-    " `gradient_trend`, `attention_trends`, `update_trends` and `weight_jumps`, each only where the records hold"
-    " what it reads, are descriptions of the run: numbers with no threshold, which no rule reads and which change"
-    " no state. They are not findings or warnings, and a large `growth`, a low `update_trends` ratio or a large"
-    " `weight_jumps` ratio is not by itself a fault (a healthy run can rise more than a faulty one). With no key the"
-    " records do not hold what it reads (`gradient_trend` needs six points)."
-)
-_RULES_WORDS = (
-    " A `moe_imbalance` incident with `since_start` true began at `step` and became reportable only at"
-    " `reportable_step` (`when` says \"collapsed since step S, reportable at step R\"): it was not found at `step`."
-    " `kind_checks.moe_imbalance.starting_state` lists routers still flagged on every sample since step 0 and"
-    " not yet reportable (`{\"router\", \"samples\"}`); the kind then has not enough history for them."
-    " `kind_checks.<kind>.modules_not_judged` names modules an activation kind did not judge because the capture"
-    " could not read them (the `layers` entry of not_checked, with `coverage` `partial`; with `coverage` `none` the"
-    " kinds are unavailable), and, on an attention kind, modules whose attention the probe did not read at one probe"
-    " or more (the `attention_not_read` entry, with `coverage` `partial`): what was read of them is still judged,"
-    " and an incident on one stands; where that entry names `kinds` (no module was read, or a reader could not list"
-    " its modules) those kinds are unavailable. `stalled_weights.parameters_not_judged_by_rank` gives each rank's list when ranks"
-    " differ. `moe_source`, only where the capture said how it read the routing, gives each router's `form`"
-    " (scores, indices or map: the representation only) and `point`; `moe_source_words` says what the assignments"
-    " are: \"the dispatched assignments\" only for `point` dispatched, \"the assignments the router asked for\""
-    " for requested, and for unknown that whether a capacity limit came first is not known. With no `moe_source`,"
-    " nothing is said of where the routing was taken."
-)
-_SCORES_WORDS = (
-    " `scores` lists each `ratio` of the incident that has a `score` beside it (the incident's own, then each"
-    " parameter's or module's, named under `at`), with `display`: \"score 31.2\", \"no score: fewer than 10 earlier"
-    " values\" or \"no score: the earlier values had zero median absolute deviation\". A null score is no score,"
-    " never 0. The score is how far the value is from the median of the earlier values, in units of their spread: a"
-    " description, from which nothing is judged. An incident written before the score has no `scores`. A"
-    " `moe_imbalance` incident with `since_start` has `when` (\"collapsed since step S, reportable at step R\");"
-    " an `update_spike` incident may carry `lr` and `lr_before`, the learning rates at the step and at the step it"
-    " was compared with; a router's incident carries its `moe_source` and `moe_source_words` where the capture said."
-)
-
-_BATCH_WORDS = (
-    " For non_finite, grad_spike, activation_spike and update_spike, `batch` describes the affected rank, attempt"
-    " and step. Check `incomplete` before using its hash or sample references. Association does not establish cause."
-    " Select a rank for its own batch in a group. Older reports may lack attribution."
-)
-
-_INCIDENT_BLOCKS_WORDS = (
-    " By its kind, and only where the evidence has them, it also carries what bears on it, as list_incidents"
-    " describes each: `skipped_updates` for non_finite, grad_spike, update_spike, stalled_weights and"
-    " loss_scale_trouble, `checkpoint_tensors` for resume_incomplete (for a run folder the `_by_rank` lists, of the"
-    " ranks that show the incident), and `kind_checks` with its own kind's `parameters_not_judged`, `coverage` or"
-    " the no-peer `note`."
-)
 
 _RANK = {
     "type": "integer", "minimum": 0,
-    "description": "The rank to read, when the path holds several. Default: the path's own rank, else the lowest.",
+    "description": "The rank to read (default: the path's own, else the lowest).",
 }
 _READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 TOOLS: tuple[dict[str, Any], ...] = (
@@ -152,50 +42,17 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "list_incidents",
         "title": "List incidents",
         "description": (
-            "Call this first. Lists what TensorQuill's detectors found in the run: each incident's id, kind, class"
-            " (invariant, anomaly or observation), first step and `where` (the MoE layer and router with expert"
-            " numbers, or the parameters or modules it names), in the order the evidence lists them. Also gives the"
-            " run state with its reasons, what was not checked, and a text summary. An empty list is not by itself"
-            " \"no failure\": read the run state's reasons and `kinds`. With no incidents, a state of healthy means"
-            " the recorded steps were judged and nothing was found, for the kinds listed under `kinds.checked`"
-            " only. A kind under `kinds.not_enough_history` is checked but its rule is still warming up: it has"
-            " seen `records` of the `records_needed` it needs, could not have fired yet, and nothing found is not a"
-            " verdict for it, though the state stays healthy (with `reported`, one of its faster rules did find the"
-            " listed incident, which stands). `batch_plan_mismatch` is listed there while a declared part of the batch"
-            " plan is pending: its `batch_plan` says what each waits for, so do not call it matched. A kind under"
-            " `kinds.not_configured` was never looked"
-            " for, because the capture does not record what it needs; one under `kinds.unavailable` was asked for"
-            " and could not be judged, and makes the state degraded. Kinds under `kinds.history_not_stated` come"
-            " from a file written before this was recorded: treat them as not enough history. When the answer has"
-            " no `kinds` (a file from an older version, or a run folder with `kinds_not_stated`, which gives the"
-            " reason), what was checked is not stated: do not infer it. A not_checked entry or an unknown rank"
-            " means that part was not judged."
-            " `pagination` says where this page stands in the whole list (`offset`, `returned`, `total`, `remaining`):"
-            " while `has_more` is true, call `next_call` as given for the next page, until it is null. A page can hold"
-            " fewer than `limit`. When the incidents asked for do not fit one answer and no `order` was given, the list"
-            " is in `priority` order, and `pagination.order` says so. `snapshot_changed_since_cursor` true means the"
-            " list changed since the page before (`previous_total` is the length it had): the pages read so far may"
-            " then miss or repeat an incident, so start the list again for a complete one."
-            " For a run folder the incidents are grouped across ranks, and `rank` keeps one rank's; `kinds` is"
-            " then the whole run's, read as get_all_ranks_status describes; `rank.dropped_rows`, only when the server"
-            " dropped rows of that rank (for a null key or a schema version it does not support), counts them (an"
-            " upper bound); `rank.refused_batches`, only when it refused whole batches of that rank because a key"
-            " column was missing or of another type, counts those batches apart (never added to the rows)."
-            + _NOT_NEWER_WORDS.format(where="rank.rows_not_newer", whose="that rank") +
-            " For a local .jsonl file, `run_end` says whether its session closed it: any state but `closed` means not"
-            " known to have finished (still running, killed or never closed look the same)."
-            " `freshness` gives how far the judgment reaches, as `tensorquill report` says it: for a run folder in a"
-            " store each rank's row, `current` only when its report was judged through its newest stored attempt and"
-            " step under the thresholds of the other current ranks, else `why` (those not current first, at most 16,"
-            " `ranks_omitted` the rest). Steps stored past `judged_place` are not judged, and nothing is said of them."
-            " get_incident gives an incident's full guidance."
-            " `writers`, only when another process wrote the same run ID and rank at once in a file of its own beside"
-            " it (`<run_id>.rank<N>.<pid>.jsonl`), names those files: this file is one of the rank's writers, not the"
-            " rank's whole, whatever its run state says."
-            " Where one rank's evidence has them, `head_trends` gives the probe's language-model head numbers over"
-            " the run: values with no threshold, never an incident (get_series with kind head gives each probe's). "
-            + _SKIPS_WORDS + _TENSORS_WORDS + _BY_RANK_WORDS + _KIND_KEYS_WORDS + _MEASUREMENTS_WORDS
-            + _MICROBATCHES_WORDS + _BATCH_WORDS + _RULES_WORDS
+            "Call this first. Lists what the detectors found in the run: each incident's id, kind, class (invariant,"
+            " anomaly or observation), first step and `where`, with the run state and its reasons, `kinds` (what was"
+            " checked), `not_checked`, `freshness` (how far the judgment reaches) and a summary. An empty list is not"
+            " \"no failure\": read the run state's reasons and `kinds`. Healthy speaks for the kinds under"
+            " `kinds.checked` only: one under `kinds.not_enough_history` (still warming up, `records` of"
+            " `records_needed`) or `kinds.history_not_stated` has no verdict yet, and one under"
+            " `kinds.not_configured` was never looked for. With no `kinds`, what was checked is not stated: infer"
+            " nothing. A `not_checked` entry or an unknown rank was not judged. An observation claims no failure."
+            " Most blocks shown only sometimes carry a `note` naming its get_guide topic; what an absent block means"
+            " is in that topic. While `pagination.has_more` is true, call `next_call` as given. For a run folder the"
+            " incidents are grouped across ranks."
         ),
         "inputSchema": {
             "type": "object",
@@ -203,15 +60,12 @@ TOOLS: tuple[dict[str, Any], ...] = (
                 "rank": _RANK,
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_INCIDENTS,
                           "description": f"Most incidents to list (default {DEFAULT_INCIDENTS})."},
-                "offset": {"type": "integer", "minimum": 0,
-                           "description": "How many incidents of the list to pass over first (default 0)."},
-                "cursor": {"type": "string",
-                           "description": "`pagination.next_cursor` of the answer before, exactly as given: goes on with that list."},
+                "offset": {"type": "integer", "minimum": 0, "description": "Incidents to pass over (default 0)."},
+                "cursor": {"type": "string", "description": "`pagination.next_cursor` of the page before, as given."},
                 "order": {"type": "string", "enum": list(ORDERS),
-                          "description": "`default`, the evidence's own order, or `priority`: by class (invariant, anomaly,"
-                                         " observation, then any other), then step, kind, rank and id."},
+                          "description": "`priority`: by class, then step."},
                 "incident_class": {"type": "string", "enum": list(CLASS_MEANINGS),
-                                   "description": "List the incidents of this class only."},
+                                   "description": "This class only."},
             },
             "additionalProperties": False,
         },
@@ -221,27 +75,11 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "get_incident",
         "title": "Get one incident",
         "description": (
-            "One incident in full, by the id list_incidents gave (for example grad_spike@310), or by the `mcp_id` a"
-            " trigger handed over (`TENSORQUILL_INCIDENT_MCP_ID`, for example my-run/rank0/grad_spike@310, which names"
-            " its run and ranks and needs no `rank`; a stall's is resolved only on the evidence file the trigger"
-            " named, and when the stall listed now cannot be shown to be the one that fired, the answer is"
-            " `original_incident_no_longer_identifiable` with the current stall's own id): every number the"
-            " detector recorded, what its class means, the ranks that show it, for an MoE incident the sample it"
-            " points at (largest expert shares, and the sample before; from compact evidence that left the steps"
-            " between out, the last earlier one it keeps is `previous_kept_sample` instead), and the get_series"
-            " calls that show the data behind it, with the rank to read." + _INCIDENT_BLOCKS_WORDS + _BATCH_WORDS + _SCORES_WORDS
-            + " By its kind it also carries the measurement that bears on it (`gradient_trend` for grad_spike,"
-            " `update_trends` and `weight_jumps` for update_spike, `attention_trends` for the attention kinds): a"
-            " description, never a finding."
-            " `guidance` is the incident's full guidance: what was observed, where (rank, attempt, step), when, the"
-            " limits of the evidence, hypotheses (never causes), one next check and what cannot be concluded. `look_next` starts with get_step_context at the incident's step when the attempt wrote it once,"
-            " then reads 20 steps on either side, each call with the incident's rank and attempt; `look_next_target`"
-            " says whether the step was found in the rank's records (`verified`, with `reason` when not), how many rows"
-            " the attempt wrote there, and whether the window was cut at the attempt's first or last step. A long reply"
-            " loses the guidance's supporting measurements, then its hypotheses, then its notes (`truncated` says so)"
-            " before anything else. The guidance is from the report get_run_summary gives: the first call of either on"
-            " a records file builds it once (about a minute for 200 MB) and later calls reuse it until a file changes."
-            " With `rank` on evidence of every rank there is no guidance; `guidance_note` says why."
+            "One incident in full, by the id list_incidents gave (kind@step) or a trigger's `mcp_id`: every number"
+            " the detector recorded, what its class means, the ranks that show it, the blocks that bear on it,"
+            " `guidance` (what was observed, where, when, the limits of the evidence, hypotheses, one next check) and"
+            " `look_next`, the get_step_context and get_series calls that show the data behind it. An observation"
+            " claims no failure, and association is not cause: a hypothesis is never a cause. Topic: incident."
         ),
         "inputSchema": {
             "type": "object",
@@ -258,73 +96,28 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "get_series",
         "title": "Get a series",
         "description": (
-            "The recorded values of one layer (module: mean, std, abs_max, zero_frac), parameter (grad_norm, update_rms,"
-            " weight_norm), MoE router (diversity, largest share and expert, experts with no tokens; `expert` adds"
-            " that expert's share; token_entropy, token_entropy_share, max_abs_logit and z_loss where the capture"
-            " recorded the router's token entropy and logit statistics, which routing_entropy_collapse judges), logged scalar (such as the loss, grad_norm, lr or microbatches, how many microbatches each update covered), captured batch data metric (kind='data': input_tokens, pad_tokens, non_pad_tokens, loss_tokens, loss_frac, counted_loss_frac, min_loss_tokens, max_loss_tokens, min_loss_frac, max_loss_frac and zero_loss_batches), or,"
-            " from the probe, its language-model head (kind head: norm, mean, log_z, gap, gap_relative, positions)"
-            " or an attention module (kind attention: entropy_share, the mean of its heads' finite shares; max_logit;"
-            " heads; the rows counted) over a step range. A name that is also a layer's is the layer unless"
-            " kind says otherwise, and the answer's `also` says so."
-            f" At most `max_points` points come back (default {DEFAULT_POINTS}): a longer range, or an answer longer"
-            " than a reply holds, is thinned to fewer points, about one in `stride`: the first value that is not a"
-            " finite number, the first integer too large for a float, the maximum and the minimum of each column"
-            " `over_range` summarizes first, then the first and the last point, then points spread evenly (with `whole`,"
-            " each replica group the same way and on its own, at most `max_points` steps each, with its own `points`,"
-            " `over_range` and `thinning`, each rank's values aligned to its steps, and the answer's `stride` the"
-            " largest group's). Only a thinned answer has `thinning`, which lists the"
-            " steps of the extrema shown and of those left out, with a call for each that reads the steps around it;"
-            " `over_range` gives the minimum, maximum (with their steps) and median over every recorded step in the"
-            " range, so a one-step spike is not lost. Narrow `start` and `end` to see each step. Numbers have six significant digits; a NaN or"
-            ' Inf is the string "nan", "inf" or "-inf". An integer too large for a float is shown as recorded and'
-            " counted in `over_range` as `too_large_for_a_float`, out of its minimum, maximum and median."
-            " A router's series from compact evidence that left steps"
-            " out says under `compact` which steps it covers. A rank's records that hold more than one run ID are"
-            " refused with the IDs, as list_incidents refuses them: a series is of one run. A router's series carries"
-            " `moe_source` and `moe_source_words` where the capture said how it read the routing: \"the dispatched"
-            " assignments\" only when `point` is dispatched. A sharded parameter's own values on a rank are its slice's;"
-            " `whole` gives the whole parameter's from the ranks of a run folder in a store or of a folder of records"
-            " files every rank writes to, per replica group, and names each step where a rank's slice was missing and"
-            " why, with no value made from fewer ranks; what kept a rank out of a span of steps (a slice that was not"
-            " labelled, say) comes first in `not_checked`, with no `step`. A `whole` answer too long for a reply"
-            " shows fewer steps, then lists fewer of those entries (`not_checked_omitted` counts the rest), then"
-            " leaves out each rank's values (`by_rank: {}` with `by_rank_omitted: true`; one rank's own values are its"
-            " series without `whole`: with `rank` from a store's run folder, and from a folder of records files by"
-            " starting the server on that rank's own records file), then shows no step, each group keeping its"
-            " `over_range` and calls."
-            " Without `attempt` a series is the run as it stands, which leaves out what an earlier attempt wrote from"
-            " the step a job was started again from; pass `attempt` with an attempt's number (get_incident gives it"
-            " as `incident.attempt` where the incident names its own, else as `incident.batch.attempt` where it has a"
-            " `batch`, and for a resume incident as `incident.changes[].attempt`, one for each resume) for that"
-            " attempt's own rows, those a later"
-            " attempt rolled back included, with at most 16 of the rank's attempts listed in order, the oldest and the"
-            " newest among them."
+            "The recorded values of one layer, parameter, MoE router, logged scalar, data metric, probe head or"
+            f" attention module over a step range, at most `max_points` points (default {DEFAULT_POINTS}): a longer"
+            " range is thinned to about one in `stride`, and `over_range` gives the minimum, maximum and median over"
+            " every step, so a one-step spike is not lost. Records of more than one run ID are refused."
+            " Topic: series."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string",
-                         "description": "The layer (module), parameter, router, scalar, data metric, head or attention module name,"
-                                        " as an incident's `where` gives it."},
-                "kind": {"type": "string", "enum": list(SERIES_KINDS), "description": "Only needed when one name is used for two kinds."},
-                "stat": {"type": "string", "description": "One column only, such as abs_max or grad_norm. Default: all of them."},
-                "expert": {"type": "integer", "minimum": 1,
-                           "description": "For a router: also give this expert's share. Experts are numbered from 1."},
-                "start": {"type": "integer", "description": "First step of the range (default: the first recorded)."},
-                "end": {"type": "integer", "description": "Last step of the range, inclusive (default: the last recorded)."},
+                "name": {"type": "string", "description": "As an incident's `where` gives it."},
+                "kind": {"type": "string", "enum": list(SERIES_KINDS), "description": "When a name has two."},
+                "stat": {"type": "string", "description": "One column (default: all)."},
+                "expert": {"type": "integer", "minimum": 1, "description": "A router's expert's share too."},
+                "start": {"type": "integer", "description": "First step."},
+                "end": {"type": "integer", "description": "Last step, inclusive."},
                 "max_points": {"type": "integer", "minimum": 1, "maximum": MAX_POINTS,
-                               "description": f"Most points to return (default {DEFAULT_POINTS})."},
+                               "description": f"Default {DEFAULT_POINTS}."},
                 "rank": _RANK,
                 "whole": {"type": "boolean",
-                          "description": "For a sharded parameter, or grad_norm for the whole model's total, of a run"
-                                         " folder in a store or a folder of records files every rank writes to: the"
-                                         " whole values combined from every rank's slices,"
-                                         " with each rank's own and the steps where one was not made, and why."},
+                          "description": "A sharded parameter's whole values, from every rank."},
                 "attempt": {"type": "integer", "minimum": 0,
-                            "description": "One attempt of the rank, by its number: only the rows that attempt wrote,"
-                                           " also those a later attempt rolled back, with the rank's attempts in"
-                                           " order under `attempts`. An attempt the rank does not have is refused."
-                                           " Default: the run as it stands."},
+                            "description": "One attempt's own rows (default: the run as it stands)."},
             },
             "required": ["name"],
             "additionalProperties": False,
@@ -335,48 +128,19 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "get_all_ranks_status",
         "title": "Get the all-ranks status",
         "description": (
-            "For a run folder in a tensorquill-server store, or an all-ranks evidence file: the run state, how many"
-            " ranks are judged, unknown, clean and with incidents, each report state with its reason, the incidents"
-            " grouped across ranks and those of the run as a whole (a stall, a silent rank), and the server's"
-            " progress status. A rank whose report is not current is unknown and is never counted as clean."
-            " `kinds` says what was checked for the run, over the judged ranks only (`kinds.judged_ranks`; those"
-            " under `kinds.ranks_not_counted` are in no value). A kind under `kinds.checked` was checked on every"
-            " judged rank with enough history, and only for those does nothing found mean anything. A kind takes"
-            " its worst judged rank's value, so one under `kinds.not_configured` or `kinds.unavailable` may still"
-            " be checked on other ranks: `kinds.differs_by_rank` names each such kind's ranks by value (with"
-            " `not_enough_history` for those of its checked ranks still warming up, where nothing found is no"
-            " verdict either), and an incident of that kind stands for the ranks that show it. `kinds.not_enough_history` gives the fewest"
-            " `records` any judged rank has and the ranks still warming up. When a judged rank's report does not"
-            " say what was checked, or no rank is judged, there is no `kinds`: `kinds_not_stated` gives the reason,"
-            f" and nothing is to be inferred. `per_rank[].kinds` counts each rank's own {len(SERVER_KINDS)} kinds. While ranks are"
-            " stopped, `stopped_stacks` groups those that sent a stack by where their main thread was and names an odd"
-            " group only when one is clearly apart (`verdict`); it is an observation, never the cause (see its"
-            " `caveats`), and the ranks with no stack are listed, not compared. `dropped_rows`, only when the"
-            " server dropped rows of the run (never stored) because a key of theirs was null or their schema version"
-            " is one it does not support: how many in all, by key (`unsupported_schema_version` for the version) and"
-            " by rank (`per_rank[].dropped_rows`, and in the `rank` entry). It is an upper bound: a batch sent again"
-            " after a lost acknowledgement is counted again. With no key, none was dropped. `refused_batches`, only"
-            " when the server refused whole batches of the run because a key column was missing or of another type"
-            " (no row of them stored): how many batches in all, by key column and by rank (`per_rank[].refused_batches`,"
-            " and in the `rank` entry). A count of batches, not rows, never added to `dropped_rows`; the same batch"
-            " sent again is not counted again. With no key, none was refused."
-            + _NOT_NEWER_WORDS.format(where="rows_not_newer", whose="the run (by rank in `ranks`, in"
-                                      " `per_rank[].rows_not_newer` and `per_rank[].late_steps_confirmed`, and in the"
-                                      " `rank` entry)") +
-            " `rank` gives one rank's entry in full. On one rank's capture or evidence file this is an error that says so."
-            " `freshness` is as list_incidents describes it, with each rank's row in its entry."
-            " Each judged rank's skipped updates and checkpoint tensors, as list_incidents describes them for one rank:"
-            + _BY_RANK_WORDS + " " + _SKIPS_WORDS.replace("`skipped_updates`", "A rank's `skipped_updates`", 1)
-            + _TENSORS_WORDS.replace(" `checkpoint_tensors`", " A rank's `checkpoint_tensors`", 1) + _KIND_KEYS_WORDS
-            + " `per_rank[].capture_stopped` (and the `rank` entry's), only for a rank whose capture stopped, is the"
-            " server's status as written: `reason`, and `step`, the last step of the last write the session's sink had"
-            " completed when the stop was told. It can lag a write that was under way, and a completed write is not one"
-            " synced to disk or acknowledged by a remote store. `step` 0 is step 0; `step` null means no write had"
-            " completed; no `step` key means the sender is older than the key and the step is not known."
+            "For a run folder in a store, or an all-ranks evidence file: the run state, how many ranks are judged,"
+            " unknown, clean and with incidents, the incidents grouped across ranks and those of the whole run (a"
+            " stall, a silent rank), and each rank's entry"
+            " (`rank` gives one). A rank whose report is not current is unknown and is never counted as clean."
+            " `kinds` is over the judged ranks (`kinds.ranks_not_counted` are in none), nothing found speaks for"
+            " `kinds.checked` alone, and `kinds.differs_by_rank` names ranks by value; with no `kinds`,"
+            " `kinds_not_stated` says why."
+            f" `per_rank[].kinds` counts each rank's own {len(SERVER_KINDS)} kinds. An observation claims no failure."
+            " Topic: ranks."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"rank": {"type": "integer", "minimum": 0, "description": "Give this rank's entry in full."}},
+            "properties": {"rank": {"type": "integer", "minimum": 0, "description": "This rank's entry in full."}},
             "additionalProperties": False,
         },
         "annotations": {"title": "Get the all-ranks status", **_READ_ONLY},
@@ -385,55 +149,17 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "list_runs",
         "title": "List runs",
         "description": (
-            "The runs kept in the same folder or store as this one, by project: each run's name, run ID, run state,"
-            " last step, incidents by class, first incident (kind and step), how many of the kinds were checked, and"
-            " start time. The run ID is the identity; a name is a label and may repeat. It reads each run's manifest,"
-            " its small evidence or report files and the ends of its .jsonl files (one over a megabyte is scanned"
-            " for the attempts its lines name), and runs no detector: a local run whose evidence file was"
-            " never written has `run_state` null and `evidence.state` \"missing\", which is not \"clean\"."
-            " `evidence.state` \"several_run_ids\" is a run one of whose .jsonl files holds, for a rank, the records"
-            " of more than one run ID (`evidence.run_ids`, and `evidence.files` with each file's ranks and IDs): its"
-            " rows are not one run's, so the row gives no run state, last step or incident, whatever evidence file"
-            " lies beside it, and compare_runs on another of those IDs names the file."
-            " `evidence.state` \"several_writers\" is a run of which a rank was written by two processes at once, each"
-            " in a file of its own (`evidence.writers`, each rank's files): the row gives no run state, last step or"
-            " incident, and compare_runs refuses that rank."
-            " `evidence.state` \"refused\" is a local run of which a .jsonl file holds a record whose identity is not"
-            " valid (such as a step past Int64), which compare_runs refuses, and no evidence file was read: the run is"
-            " listed with its last step as written and no run state or incident. Any run with such a file has"
-            " `refused`: the file (`path`) and `reason`, the words compare_runs refuses it with, cut to 300 characters."
-            " Only the lines the listing reads are looked at (a file's first line, its last megabyte and a last line"
-            " with no newline): such a record in the middle of a file over a megabyte is not seen by list_runs, and"
-            " compare_runs still refuses that run."
-            " A run"
-            " with `has_manifest` false was recorded before runs had a project, and is listed under"
-            " `uncategorized` with its run ID as its name. `rank_count` is how many ranks the run has, or null when the"
-            " listing cannot count them without reading every record (`rank_count_not_known` says why). For a run of"
-            " several ranks the row is the whole run's, by the all-ranks rules: the incidents of every judged rank"
-            " (`ranks_with_incidents` names them), and a kind counts as checked only when every judged rank checked"
-            " it. A rank without a current report or evidence file is unknown (`evidence.unknown_ranks`), never"
-            " clean; `kinds_not_stated` says why there is no count. `dropped_rows`, on a store run's row only when"
-            " the server dropped rows of it (never stored) because a key of theirs was null or their schema version is"
-            " one it does not support: how many in all, by key and by rank; an upper bound, since a batch sent again"
-            " after a lost acknowledgement is counted again. No key means none was dropped. `refused_batches`, on a"
-            " store run's row only when the server refused whole batches of it because a key column was missing or of"
-            " another type: how many batches in all, by key column and by rank, never added to `dropped_rows`. No key"
-            " means none was refused."
-            + _NOT_NEWER_WORDS.format(where="rows_not_newer", whose="a store run, on its row, by rank in `ranks`") +
-            " `freshness`, on a local run's row only when its evidence files do not cover the"
-            " newest step its records reach: `current` false, `judged_to_step` (the step the evidence says it judged to,"
-            " null when the file does not name one, as a file the command line writes does not), `records_to_step` and"
-            " `why`. With `why` `records_newer` the row's state and incidents are the evidence's, as of that judgment, and"
-            " say nothing of the steps after it; with `nothing_judged` (the evidence judged no step) or"
-            " `thresholds_changed` no earlier result is shown and the state is unknown. No key means the evidence covers"
-            " the newest step (a store's row never has it: a rank whose report is behind its stored parts is unknown)."
+            "The runs kept beside this one, by project: each run's name, run ID, run state, last step, incidents by"
+            " class and kinds checked. A rank without a current report is unknown (`evidence.unknown_ranks`), never"
+            " clean; with `run_state` null, `evidence.state` (`missing`, `several_run_ids`, ...) says why. An"
+            " observation claims no failure. Topic: compare."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project": {"type": "string", "description": "Only this project's runs."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_RUNS,
-                          "description": f"How many runs to list (default {DEFAULT_RUNS})."},
+                          "description": f"Default {DEFAULT_RUNS}."},
             },
             "additionalProperties": False,
         },
@@ -443,42 +169,20 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "compare_runs",
         "title": "Compare runs",
         "description": (
-            "Compare two or more of the runs list_runs gives, each named by run ID or by name (a name that fits"
-            " several runs is refused with their IDs; a path is never taken). The answer has four parts, to be read in"
-            " this order. `setup`: the project, group, world size, versions and config keys that differ. `checked`:"
-            " the kinds one run checked and another did not configure, could not judge, or has not had enough"
-            " history for. `incidents`: by kind and what the incident names, with the runs that show it (`in`), each"
-            " run's `first_step`, and `absent_from`, which says for each other run whether it looked: only"
-            " `checked` there means that run looked, with enough history, and found none. `divergence`: for two"
-            " paired runs, the first step and the layer or parameter where they part (`state` `diverged`), or"
-            " `no_divergence`, or `no_answer` with the reason in `detail` (runs that never agreed early); any other"
-            " `state` says why it was not asked, such as a run in a server's store or runs whose ranks differ"
-            " (`ranks_differ`). Every rank of each run is read: its incidents come from all of its ranks (an entry's"
-            " `ranks` names the ranks that show it), and in `checked` a kind is `checked` for the run only when every"
-            " judged rank checked it with enough history (`history_not_stated`: some rank does not say). For two runs"
-            " of several ranks, `divergence` compares each rank with the same rank of the other run and gives the"
-            " earliest, with its `rank` and every rank's answer in `by_rank`. `rank` reads that one rank of every run"
-            " instead. `incidents.other_ranks_not_compared` lists a run's ranks whose incidents are not in the answer:"
-            " those not read, or, when every rank is read, those without a current report (not clean). Local files"
-            " are judged here. A run in a server's store is read from the server's reports and no part is opened; a"
-            " rank whose report is not current is unknown, and when no rank's is, the tool says so and compares"
-            " nothing. `runs[].dropped_rows`, only for a run in a server's store whose server dropped rows with a"
-            " null key or a schema version it does not support (with `rank`, that rank's): the rows in all, by key"
-            " and by rank, the ranks listed up to"
-            f" {PER_RANK_ROWS} (`ranks_omitted` counts the rest). It is an upper bound: a batch sent again after a"
-            " lost acknowledgement is counted again. A run that dropped none has no such key."
-            " `runs[].refused_batches`, only for such a run whose server refused whole batches because a key column"
-            " was missing or of another type: the batches in all, by key column and by rank, bounded the same way;"
-            " a count of batches, never added to `dropped_rows`. A run that refused none has no such key."
-            + _NOT_NEWER_WORDS.format(where="runs[].rows_not_newer", whose="such a run (with `rank`, that rank's)")
+            "Compare runs list_runs gives, by run ID or name. Read the four parts in order: `setup` (what differs),"
+            " `checked` (kinds one run checked and another did not), `incidents` (by kind, with `absent_from`) and"
+            " `divergence` (the first step and layer or parameter where two runs part). Read `checked` before"
+            " `incidents`: only `checked` in `absent_from` means that run looked and found none."
+            " `incidents.other_ranks_not_compared` are ranks not read or not current, never clean. An observation"
+            " claims no failure. Topic: compare."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "runs": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": MAX_COMPARED,
-                         "description": "Run IDs or names, as list_runs gives them. The first is A, the second B."},
-                "project": {"type": "string", "description": "Look names up in this project only."},
-                "rank": {"type": "integer", "minimum": 0, "description": "Read this one rank of every run (default: every rank)."},
+                         "description": "Run IDs or names. The first is A, the second B."},
+                "project": {"type": "string", "description": "Names of this project only."},
+                "rank": {"type": "integer", "minimum": 0, "description": "This rank of every run."},
             },
             "required": ["runs"],
             "additionalProperties": False,
@@ -489,50 +193,24 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "get_step_context",
         "title": "Get one step's context",
         "description": (
-            "One rank's own records at one training step of one attempt, for the step an incident names: what"
-            " changed most against the step before it in the same attempt (layers by abs_max, parameters by"
-            " grad_norm, else update_rms, else weight_norm, each with its bucket, ratio and change), the step's"
-            " identified loss apart from its logged values, its batch, the save in force (the attempt's own last save"
-            " before the step, else the save the resume checks judge the attempt from, `via_load` where its first"
-            " record loaded it), the last probe of the attempt at or before the step, the evaluations logged at the"
-            " step, the incidents at the step (each as list_incidents gives it, with the get_incident call), and"
-            " every attempt that wrote the step under `location.attempts_at_step`. Without `attempt` the attempt is"
-            " the one the run as it stands holds the step from; without `occurrence` the row is the attempt's last"
-            " written at the step (a store keeps the first alone, and says only stored rows are counted). Nothing is"
-            " combined across ranks and nothing of another rank, attempt or step is given in place of the one asked:"
-            " a rank with no records is answered `available: false` with the ranks that have them, and an attempt,"
-            " occurrence or step the records do not hold is refused. `sharding_scope` says whether a parameter's"
-            " values are this rank's slice (`rank_local_shard`), a run of one rank (`unsharded`) or `unknown`."
-            " An empty `incidents_at_step` with `incidents_note` means the step was not judged by what was read (a"
-            " store's report that stops below it, or saved evidence that does not say how far it judged), not that"
-            " the step is clean. The first call for a rank costs what the first list_incidents of that rank costs,"
-            " since the rank's detectors run once and are then kept: on 10,000 steps of 200 layers, measured on a"
-            " laptop (Apple M1 Pro) on Dec 25, 2026, the first call took 44.5 s and a call after it 0.1 s. A reply"
-            " too large for one message is cut in this order: the longer of the two ranked lists from its end down to"
-            " one entry each (`shed_for_size`,"
-            " `*_omitted`), then the evaluations and the incidents (`evaluations_at_step_omitted`,"
-            " `incidents_at_step_omitted`), the other attempts at the step (`attempts_at_step_omitted`) and the"
-            " logged values (`step_metrics.scalars_omitted`), each kept as long as it fits; the counts say what the"
-            " reply holds. What no stage can cut (one entry larger than the message, a very long request id) is"
-            " left to the cut every reply has, and `truncated` then says what it left out."
+            "One rank's records at one step of one attempt: what changed most against the step before, the loss,"
+            " batch, save in force, probe and incidents. Nothing of another rank, attempt or step stands in for it."
+            " An empty `incidents_at_step` with `incidents_note` means not judged, not clean. An observation claims"
+            " no failure. Topic: series."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "step": {"type": "integer", "minimum": 0,
-                         "description": "The training step to read, as an incident's `step` gives it."},
+                "step": {"type": "integer", "minimum": 0, "description": "The step to read."},
                 "rank": _RANK,
                 "attempt": {"type": "integer", "minimum": 0,
-                            "description": "One attempt of the rank, by its number, also one a later attempt rolled"
-                                           " back. Default: the attempt the run as it stands holds the step from."},
+                            "description": "Default: the run as it stands."},
                 "occurrence": {"type": "integer", "minimum": 1,
-                               "description": "Which of the attempt's rows at the step, numbered from 1 in the order"
-                                              " written. Default: the last written."},
+                               "description": "Which row at the step, from 1 (default: the last)."},
                 "top_k": {"type": "integer", "minimum": 1, "maximum": TOP_K_MOST,
-                          "description": f"Most layers and most parameters to list (default {TOP_K_DEFAULT})."},
-                "include_layers": {"type": "boolean", "description": "List the layers' changes (default true)."},
-                "include_parameters": {"type": "boolean",
-                                       "description": "List the parameters' changes (default true)."},
+                          "description": f"Default {TOP_K_DEFAULT}."},
+                "include_layers": {"type": "boolean", "description": "Default true."},
+                "include_parameters": {"type": "boolean", "description": "Default true."},
             },
             "required": ["step"],
             "additionalProperties": False,
@@ -543,26 +221,18 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "get_expert_load",
         "title": "Get the expert load",
         "description": (
-            "Each MoE router's expert load over the recorded steps, as the evidence's `expert_load` block holds it:"
-            " the window, `complete`, `top_k`, `counts` per expert, `max_vio`, `min_over_median`, `not_computed`,"
-            " `unassigned` and `left_out`. A description with no threshold, never an incident. One rank's routers,"
-            " or with `all_ranks` (run folder only) the routers pooled over every rank, each with its reason where it"
-            " is not pooled. `expert_load.routers` holds whole routers only, in the block's order: while"
-            " `pagination.next_call` is not null, call it as given for the next page. A router too large for a reply"
-            " is given without its per-expert lists (`counts_omitted`), with `series_call` for one expert where"
-            " get_series answers it (`series_note` says)."
-            " `snapshot_changed_since_cursor` true means the block changed since the page before. `note` says when the"
-            " block is empty, a rank's report is not current or a name is shown changed."
+            "Each MoE router's expert load over the recorded steps: a description with no threshold, never a"
+            " finding. While `pagination.next_call` is not null, call it as given. Topic: series."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "rank": _RANK,
-                "all_ranks": {"type": "boolean", "description": "The routers pooled over every rank. Not with `rank`."},
-                "router": {"type": "string", "description": "One router, by its name in the block."},
-                "limit": {"type": "integer", "minimum": 1, "description": "Most routers to give (default: all that fit)."},
-                "cursor": {"type": "string",
-                           "description": "`pagination.next_cursor` of the answer before, exactly as given."},
+                "all_ranks": {"type": "boolean",
+                              "description": "Pooled over every rank of a run folder; not with `rank`."},
+                "router": {"type": "string", "description": "One router."},
+                "limit": {"type": "integer", "minimum": 1, "description": "Default: all that fit."},
+                "cursor": {"type": "string", "description": "`pagination.next_cursor` of the page before, as given."},
             },
             "additionalProperties": False,
         },
@@ -572,40 +242,54 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "get_run_summary",
         "title": "Get the run summary",
         "description": (
-            "The run's report as `tensorquill report` writes it for the same path, given as a projection: `snapshot`"
-            " names that sealed report (id, SHA-256, `generated_at_utc`, the time it is as of), not this reply; a records"
-            " file's or saved evidence's is kept while their folder's files keep device, inode, size and modification"
-            " time. Values are the report's own (scope, progress, provenance, coverage, next checks) but"
-            " `incident_count`, `by_class` and `key_count`; `projection` says what is shortened or left out."
-            " `performance_and_system.carried.watchdog` holds, each only when the server reported it, `dropped_rows` (rows"
-            " never stored because a key of theirs was null or their schema version is one it does not support; an upper"
-            " bound, since a batch sent again is counted again) and `refused_batches` (whole batches refused because a"
-            " key column was missing or of another type; batches, not rows, never added to `dropped_rows`)."
-            " The configuration's value is left out unless `include_config` is true:"
-            " `key_count` is the keys the report's value holds, beside its `omitted`; credentials, signed URLs and"
-            " private paths are never shown."
-            " Incidents are listed briefly in list_incidents' priority order with its ids, each with"
-            " `guidance_available` and its `get_incident` call."
-            " `incidents_continuation.next_call` is the list_incidents call that goes on from the first not shown."
-            " With `rank` or a rank's folder, an incident of the run as a whole is under `run_incidents_apart`. When"
-            " `incidents_sequence.matches_list_incidents` is false, the continuation starts the list again: an"
-            " incident may come again, and every one the list holds is reached. An empty list is not a clean run."
+            "The run's report as `tensorquill report` writes it, shortened: scope, progress, coverage, next checks,"
+            " and the incidents briefly in priority order (`incidents_continuation.next_call` goes on). An empty"
+            " list is not a clean run. An observation claims no failure."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "rank": {"type": "integer", "minimum": 0,
-                         "description": "Report this one rank (default: the whole run; a file of several ranks needs it)."},
-                "include_config": {"type": "boolean",
-                                   "description": "Give the configuration's values (default false: its counts)."},
+                         "description": "One rank (a file of several ranks needs it)."},
+                "include_config": {"type": "boolean", "description": "The configuration's values."},
             },
             "additionalProperties": False,
         },
         "annotations": {"title": "Get the run summary", **_READ_ONLY},
     },
+    {
+        "name": "get_guide",
+        "title": "Get the guide",
+        "description": (
+            "How to read these answers, by topic. A routine diagnosis needs none: a topic is for the exception (a"
+            " field you do not know, a stall, several ranks or a replica drift, a comparison of runs, a rare block"
+            " whose note is not enough), each once. With no `topic`, lists them. Reads no run."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "enum": list(_mcp_guide.TOPICS),
+                          "description": "With none, the topics are listed."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"title": "Get the guide", **_READ_ONLY},
+    },
 )
+
+
+def get_guide(source: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """`get_guide`'s answer (`mcp_guide.get_guide`), which reads no run: `source` is not read. A topic outside
+    the list is refused with the topics."""
+    try:
+        return _mcp_guide.get_guide(arguments)
+    except _mcp_guide.UnknownTopic as error:
+        raise ToolError(str(error)) from None
+
+
 _HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
     "list_incidents": list_incidents, "get_incident": get_incident, "get_series": get_series,
     "get_all_ranks_status": get_all_ranks_status, "list_runs": list_runs, "compare_runs": compare_runs,
     "get_step_context": get_step_context, "get_expert_load": get_expert_load, "get_run_summary": get_run_summary,
+    "get_guide": get_guide,
 }
