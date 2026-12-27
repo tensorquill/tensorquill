@@ -1122,4 +1122,7 @@ CONVENTIONS = [
         ('probe.py', '_readers_switched', 'for name, module in reader.modules(model):', 1),
         ('probe.py', '_readers_switched', 'undo.callback(restore, name, choice, reader.switch(module, unread))', 1),
     ]),
+    ('Refuse to start the MCP server when the skills extension of the MCP SDK lacks its YAML reader.', [
+        ('mcp_server.py', 'mcp_package_problem', 'import yaml', 1),
+    ]),
 ]

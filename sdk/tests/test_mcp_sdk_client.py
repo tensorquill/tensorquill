@@ -129,7 +129,9 @@ def _hello(version: str | None, tmp_path: Path) -> dict:
 def test_initialize_offering_a_handshake_revision_is_answered_with_that_revision(version, tmp_path):
     result = _hello(version, tmp_path)["result"]
     assert result["protocolVersion"] == version
-    assert result["capabilities"] == {"tools": {"listChanged": False}}
+    # The tools, and since mcp 2.4 the skill's resources and extension, as the SDK's `Skills` declares them.
+    assert result["capabilities"] == {"tools": {"listChanged": False}, "resources": {"listChanged": False, "subscribe": False},
+                                      "extensions": {"io.modelcontextprotocol/skills": {"directoryRead": True}}}
     assert result["serverInfo"]["name"] == "tensorquill" and result["instructions"] == mcp_server.INSTRUCTIONS
 
 

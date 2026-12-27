@@ -39,7 +39,7 @@ huggingface = ["transformers>=4.46", "accelerate>=1.0"]
 flight = ["pyarrow>=17"]
 # NVML readings for `init(..., system=True)`: temperature, clocks, power, ECC, throttling, Xid.
 nvml = ["nvidia-ml-py"]
-mcp = ["mcp>=2.3.0,<2.4"]
+mcp = ["mcp[skills]>=2.4.0,<2.5"]
 
 [project.scripts]
 tensorquill = "tensorquill.evidence:main"

@@ -58,14 +58,14 @@ RUN = "two-ranks"
 
 
 def needs_mcp() -> None:
-    """Skip unless the `mcp` package the server runs on is installed at 2.3 or later. `pytest.importorskip`'s
+    """Skip unless the `mcp` package the server runs on is installed at 2.4 or later. `pytest.importorskip`'s
     `minversion` cannot say: the package has no `__version__`, so its distribution's version is read."""
     pytest.importorskip("mcp")
     from importlib.metadata import version
 
     found = version("mcp")
-    if tuple(int(part) for part in re.findall(r"\d+", found)[:2]) < (2, 3):
-        pytest.skip(f"mcp {found} is installed and the server needs 2.3 or later")
+    if tuple(int(part) for part in re.findall(r"\d+", found)[:2]) < (2, 4):
+        pytest.skip(f"mcp {found} is installed and the server needs 2.4 or later")
 
 
 def child_env() -> dict[str, str]:
@@ -307,7 +307,9 @@ def test_the_tool_list_is_exactly_the_ten_read_only_tools(start, tmp_path):
     client = start(tmp_path / "absent.jsonl", hello=False)
     hello = client.initialize()
     assert hello["protocolVersion"] == "2025-06-18"
-    assert hello["capabilities"] == {"tools": {"listChanged": False}}  # no resources, prompts or logging
+    # No prompts or logging; the resources and the extension are the skill's, as the SDK's `Skills` declares them.
+    assert hello["capabilities"] == {"tools": {"listChanged": False}, "resources": {"listChanged": False, "subscribe": False},
+                                     "extensions": {"io.modelcontextprotocol/skills": {"directoryRead": True}}}
     assert hello["serverInfo"]["name"] == "tensorquill"
     assert hello["instructions"] == mcp_server.INSTRUCTIONS
     tools = client.request("tools/list")["result"]["tools"]
@@ -317,7 +319,7 @@ def test_the_tool_list_is_exactly_the_ten_read_only_tools(start, tmp_path):
         assert tool["inputSchema"]["type"] == "object" and tool["inputSchema"]["additionalProperties"] is False
         assert tool["description"]
     assert client.request("ping")["result"] == {}
-    for method in ("resources/list", "prompts/list", "tools/write"):
+    for method in ("prompts/list", "tools/write"):
         assert client.request(method)["error"]["code"] == -32601
     assert client.close() == 0
 
@@ -822,17 +824,18 @@ def test_bad_requests_get_clear_errors_and_the_server_keeps_answering(start, tmp
     wrong = client.error("get_incident", id="grad_spike@41")
     assert "no incident has the id 'grad_spike@41'" in wrong and listed["incidents"][0]["id"] in wrong
 
-    # Lines that are not requests: each gets the JSON-RPC error for it, or silence for a notification, a reply or an
-    # empty line. Since the server moved onto the MCP SDK (Dec 4, 2026) two differ from the hand-written server: a
-    # null id is read by the SDK as a notification and gets nothing (it was -32600), and a batch gets one -32600
-    # (each of its requests was answered). test_mcp_malformed_lines.py holds the rest of these cases.
+    # Lines that are not requests: each gets one JSON-RPC error for it, or silence for a notification, a reply or an
+    # empty line. A batch gets one -32600 (the hand-written server answered each of its requests). Since mcp 2.4 the
+    # SDK's transport answers a line that reads as a request itself, and the server says nothing more: `params` that
+    # are not an object get its -32600 (the server's -32602 before), and a null id its -32600 with a null id (nothing
+    # before). test_mcp_malformed_lines.py holds the rest of these cases.
     for line, code in ((b"{not json", -32700), (b'"text"', -32600), (b"[]", -32600), (b'{"id":5,"method":"ping"}', -32600),
-                       (b'{"jsonrpc":"2.0","id":6,"method":"tools/call","params":[]}', -32602),
+                       (b'{"jsonrpc":"2.0","id":6,"method":"tools/call","params":[]}', -32600),
+                       (b'{"jsonrpc":"2.0","id":null,"method":"ping"}', -32600),
                        (b'[{"jsonrpc":"2.0","id":8,"method":"ping"},{"jsonrpc":"2.0","id":9,"method":"nothing"}]', -32600)):
         client.send_line(line)
         assert client.read()["error"]["code"] == code, line
-    for line in (b'{"jsonrpc":"2.0","id":null,"method":"ping"}',
-                 b'{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}',
+    for line in (b'{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}',
                  b'{"jsonrpc":"2.0","id":7,"result":{}}', b""):
         client.send_line(line)
     assert client.request("ping") == {"jsonrpc": "2.0", "id": client.last_id, "result": {}}  # the first thing said since

@@ -5557,7 +5557,6 @@
       "tests/test_mcp_wire_fixture.py::test_call_tool_answers_each_call_of_the_fixture_as_written",
       "tests/test_mcp_wire_fixture.py::test_the_fixture_asks_what_the_generator_asks_and_names_no_local_path",
       "tests/test_mcp_without_the_package.py::test_an_mcp_outside_the_extras_range_is_refused_in_one_line_naming_the_version[1.9.4]",
-      "tests/test_mcp_without_the_package.py::test_an_mcp_outside_the_extras_range_is_refused_in_one_line_naming_the_version[2.4.0]",
       "tests/test_mcp_without_the_package.py::test_without_the_package_help_and_the_pure_functions_still_work",
       "tests/test_mcp_without_the_package.py::test_without_the_package_the_server_says_so_in_one_line_and_exits_with_code_2",
       "tests/test_megatron_tp_check.py::test_a_map_in_another_form_than_tokens_by_experts_is_not_proven",
@@ -20069,7 +20068,10 @@
       "tests/test_report_coverage_lists_a_ranks_own_checks.py::test_a_rank_entry_whose_check_is_not_a_text_is_left_out_and_does_not_raise",
       "tests/test_report_coverage_lists_a_ranks_own_checks.py::test_a_router_refused_on_one_rank_is_listed_once_as_its_check",
       "tests/test_report_coverage_lists_a_ranks_own_checks.py::test_a_run_where_every_rank_is_clean_lists_nothing",
-      "tests/test_stored_incident_not_read.py::test_the_sealed_report_lists_a_ranks_other_entry_once_after_its_incidents_not_read_entry"
+      "tests/test_stored_incident_not_read.py::test_the_sealed_report_lists_a_ranks_other_entry_once_after_its_incidents_not_read_entry",
+      "tests/test_mcp_without_the_package.py::test_an_mcp_in_range_without_pyyaml_is_refused_in_one_line_naming_pyyaml",
+      "tests/test_mcp_without_the_package.py::test_an_mcp_outside_the_extras_range_is_refused_in_one_line_naming_the_version[2.3.0]",
+      "tests/test_mcp_without_the_package.py::test_an_mcp_outside_the_extras_range_is_refused_in_one_line_naming_the_version[2.5.0]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -21192,7 +21194,15 @@
       "tests/test_mcp_server.py::test_the_instructions_initialize_gives_are_under_2000_bytes",
       "tests/test_mcp_server.py::test_the_tool_list_is_exactly_the_ten_read_only_tools",
       "tests/test_release_checks.py::test_the_installed_package_check_calls_get_guide_and_reads_the_installed_topic",
-      "tests/test_release_checks.py::test_the_installed_package_check_fails_when_get_guide_gives_other_text_than_the_installed_file"
+      "tests/test_release_checks.py::test_the_installed_package_check_fails_when_get_guide_gives_other_text_than_the_installed_file",
+      "tests/test_mcp_skill.py::test_each_file_read_on_the_wire_is_the_packaged_bytes_and_its_line_stays_under_its_ceiling[2025-06-18]",
+      "tests/test_mcp_skill.py::test_each_file_read_on_the_wire_is_the_packaged_bytes_and_its_line_stays_under_its_ceiling[2025-11-25]",
+      "tests/test_mcp_skill.py::test_each_file_read_on_the_wire_is_the_packaged_bytes_and_its_line_stays_under_its_ceiling[2026-07-28]",
+      "tests/test_mcp_skill.py::test_no_file_is_written_no_process_started_and_no_connection_opened_while_the_skill_is_read",
+      "tests/test_mcp_skill.py::test_the_sdks_skills_client_finds_one_skill_whose_twelve_files_are_the_packaged_guide",
+      "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2025-06-18]",
+      "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2025-11-25]",
+      "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2026-07-28]"
     ]
   },
   "exceptions": [
@@ -21488,7 +21498,15 @@
         "tests/test_mcp_server.py::test_the_instructions_initialize_gives_are_under_2000_bytes",
         "tests/test_mcp_server.py::test_the_tool_list_is_exactly_the_ten_read_only_tools",
         "tests/test_release_checks.py::test_the_installed_package_check_calls_get_guide_and_reads_the_installed_topic",
-        "tests/test_release_checks.py::test_the_installed_package_check_fails_when_get_guide_gives_other_text_than_the_installed_file"
+        "tests/test_release_checks.py::test_the_installed_package_check_fails_when_get_guide_gives_other_text_than_the_installed_file",
+        "tests/test_mcp_skill.py::test_each_file_read_on_the_wire_is_the_packaged_bytes_and_its_line_stays_under_its_ceiling[2025-06-18]",
+        "tests/test_mcp_skill.py::test_each_file_read_on_the_wire_is_the_packaged_bytes_and_its_line_stays_under_its_ceiling[2025-11-25]",
+        "tests/test_mcp_skill.py::test_each_file_read_on_the_wire_is_the_packaged_bytes_and_its_line_stays_under_its_ceiling[2026-07-28]",
+        "tests/test_mcp_skill.py::test_no_file_is_written_no_process_started_and_no_connection_opened_while_the_skill_is_read",
+        "tests/test_mcp_skill.py::test_the_sdks_skills_client_finds_one_skill_whose_twelve_files_are_the_packaged_guide",
+        "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2025-06-18]",
+        "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2025-11-25]",
+        "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2026-07-28]"
       ]
     },
     {
@@ -24074,7 +24092,15 @@
         "tests/test_mcp_server.py::test_the_instructions_initialize_gives_are_under_2000_bytes",
         "tests/test_mcp_server.py::test_the_tool_list_is_exactly_the_ten_read_only_tools",
         "tests/test_release_checks.py::test_the_installed_package_check_calls_get_guide_and_reads_the_installed_topic",
-        "tests/test_release_checks.py::test_the_installed_package_check_fails_when_get_guide_gives_other_text_than_the_installed_file"
+        "tests/test_release_checks.py::test_the_installed_package_check_fails_when_get_guide_gives_other_text_than_the_installed_file",
+        "tests/test_mcp_skill.py::test_each_file_read_on_the_wire_is_the_packaged_bytes_and_its_line_stays_under_its_ceiling[2025-06-18]",
+        "tests/test_mcp_skill.py::test_each_file_read_on_the_wire_is_the_packaged_bytes_and_its_line_stays_under_its_ceiling[2025-11-25]",
+        "tests/test_mcp_skill.py::test_each_file_read_on_the_wire_is_the_packaged_bytes_and_its_line_stays_under_its_ceiling[2026-07-28]",
+        "tests/test_mcp_skill.py::test_no_file_is_written_no_process_started_and_no_connection_opened_while_the_skill_is_read",
+        "tests/test_mcp_skill.py::test_the_sdks_skills_client_finds_one_skill_whose_twelve_files_are_the_packaged_guide",
+        "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2025-06-18]",
+        "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2025-11-25]",
+        "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2026-07-28]"
       ]
     },
     {

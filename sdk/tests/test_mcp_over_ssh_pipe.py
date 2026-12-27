@@ -11,7 +11,8 @@ What these tests hold:
 
 - all ten tools answer through that pipe on a store the real server wrote, its reports written by
   the judge beside it (two runs, one with two ranks and a gradient spike), the guide with each of
-  its topics as its file holds it, and the server ends when the client closes its input;
+  its topics as its file holds it, the skill's main file and one reference as the packaged files'
+  bytes with their listed digests and sizes, and the server ends when the client closes its input;
 - text the remote shell prints on standard output before the server starts (a `.bashrc` that
   echoes, a login banner) reaches the client ahead of the first reply: with a newline it is a
   first line that is not JSON, and without one it is joined to the reply to `initialize`, so
@@ -25,6 +26,7 @@ Dec 4, 2026) and is skipped without it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import queue
 import shlex
@@ -32,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -204,6 +207,22 @@ def test_all_six_tools_answer_through_a_plain_pipe_on_a_real_store(remote, store
     assert [entry["topic"] for entry in listed_topics["topics"]] == list(mcp_guide.TOPICS)
     for topic in mcp_guide.TOPICS:
         assert client.call("get_guide", topic=topic) == {"topic": topic, "text": mcp_guide.topic_text(topic)}
+
+    # The skill through the same pipe: its main file and one reference are the packaged guide's bytes, with the
+    # digest and size the listing gives.
+    [skill] = client.request("skills/list")["result"]["skills"]
+    listed_files = {resource["uri"]: resource for resource in skill["resources"]}
+    guide = files("tensorquill").joinpath("guide")
+    for uri, packaged in ((skill["uri"], guide.joinpath("core.md").read_bytes()),
+                          ("skill://tensorquill-evidence/references/kinds.md", guide.joinpath("kinds.md").read_bytes())):
+        [content] = client.request("resources/read", {"uri": uri})["result"]["contents"]
+        served = content["text"].encode("utf-8")
+        if uri == skill["uri"]:  # the main file: a frontmatter, then the packaged core page
+            assert served.startswith(b"---\n") and served.endswith(packaged)
+        else:
+            assert served == packaged
+        assert listed_files[uri]["digest"] == "sha256:" + hashlib.sha256(served).hexdigest()
+        assert listed_files[uri]["size"] == len(served)
 
     # The client closing its side (SSH ends the remote command's input) ends the server cleanly.
     assert client.close() == 0

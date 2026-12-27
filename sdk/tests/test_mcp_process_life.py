@@ -14,7 +14,7 @@ Also held here, from the review of 1004a4d0 (its tests moved in): a client that 
 output ends the server quietly with code 0; text a tool prints on stdout never reaches the client; and tool calls
 run one at a time.
 The child interpreter replaces one tool's handler (to sleep) and may shorten `ANSWER_WAIT_SECONDS`. Needs the
-`mcp` package (2.3 or later) and is skipped without it.
+`mcp` package (2.4 or later) and is skipped without it.
 """
 from __future__ import annotations
 

@@ -136,7 +136,7 @@ def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_jo
     have since given (requests 3 and 4: `freshness`; `guidance`, `look_next_target` and `look_next`; the notes of
     `gradient_trend` and an incident's `batch`) and but for `observations_note` beside the incidents of a reply that
     holds an observation, the reply to `initialize` is the same but for its instructions, whose
-    words are not held, and `call_tool` still gives each reply; the tool's own requests come after them, the ninth
+    words are not held, and the skill's two capabilities, and `call_tool` still gives each reply; the tool's own requests come after them, the ninth
     tool's after those and the tenth's last."""
     replies = {reply["id"]: reply for reply in WIRE["replies"]}
 
@@ -169,6 +169,9 @@ def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_jo
         "090a0137eefa64ed62215ff231c8588597a5d6b5304c0d61f91cc7ac76759691")
     hello = json.loads(json.dumps(replies[1]))
     hello["result"].pop("instructions")
+    # The capabilities the skill added (mcp 2.4, Dec 27, 2026) are as the SDK's `Skills` declares them; the rest is as it was.
+    assert hello["result"]["capabilities"].pop("resources") == {"listChanged": False, "subscribe": False}
+    assert hello["result"]["capabilities"].pop("extensions") == {"io.modelcontextprotocol/skills": {"directoryRead": True}}
     assert hashlib.sha256(json.dumps(hello, sort_keys=True).encode()).hexdigest() == (
         "c7c85ee36e765d440a515cc5c6c7d796cc0c8d74a3019c4134e523b1571ae664")
     source = mcp_server.Source(CAPTURE)

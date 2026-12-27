@@ -26,7 +26,10 @@ torch, flight and mcp extras, whose requirements come from PyPI. Then, from a fo
    /v1/runs/<run>/ranks/0/report is current through the last step of the file; then SIGTERM, and serve must
    exit 0 within 60 s;
 7. tensorquill-mcp on the records file answers initialize and tools/list over standard input and output, and
-   get_guide lists its topics and gives the topic `kinds` as the installed package's guide/kinds.md holds it.
+   get_guide lists its topics and gives the topic `kinds` as the installed package's guide/kinds.md holds it; the
+   skill `tensorquill-evidence` is listed, and its files references/kinds.md and SKILL.md, read with resources/read,
+   are the installed guide/kinds.md's bytes and a frontmatter then the installed guide/core.md's bytes, each with the
+   SHA-256 digest and size the listing gives.
 
 It exits 1 at the first step that fails, saying which and why, and 0 after the last. A program of another protocol
 than the package's fails at step 5, and at step 6 if step 5 were taken out. Not checked: a GPU, torch.compile,
@@ -36,6 +39,7 @@ streaming over Flight, and what the `py3-none-any` wheel does (packaging/smoke.s
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -52,6 +56,7 @@ HERE = Path(__file__).resolve()
 # The checkout this file is in, when it is in one (sdk/packaging/); copied alone into a container it is in none.
 CHECKOUT = HERE.parents[2] if len(HERE.parents) > 2 and (HERE.parents[1] / "pyproject.toml").is_file() else None
 RUN = "installed-package"
+SKILL = "tensorquill-evidence"
 EXTRAS = "torch,flight,mcp"
 STEPS = 30
 
@@ -201,7 +206,9 @@ def serve_and_read(python: Path, env: dict, proj: Path, records: Path, protocol:
 def mcp(script: Path, env: dict, proj: Path, records: Path, guide: Path) -> str:
     """Step 7: initialize, tools/list and get_guide (with no topic, then the topic `kinds`) over standard input and
     output. The guide's answer must list `core` and `kinds`, and give the text of `guide/kinds.md` as the installed
-    package holds it (`guide` is that folder)."""
+    package holds it (`guide` is that folder). Then the skill: skills/list names `tensorquill-evidence`, and
+    resources/read of its `references/kinds.md` gives the bytes of `guide/kinds.md` and of its `SKILL.md` a
+    frontmatter then the bytes of `guide/core.md`, each with the digest and size its listing gives."""
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
          "params": {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -211,6 +218,10 @@ def mcp(script: Path, env: dict, proj: Path, records: Path, guide: Path) -> str:
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_guide", "arguments": {}}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
          "params": {"name": "get_guide", "arguments": {"topic": "kinds"}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "skills/list"},
+        {"jsonrpc": "2.0", "id": 6, "method": "resources/read",
+         "params": {"uri": f"skill://{SKILL}/references/kinds.md"}},
+        {"jsonrpc": "2.0", "id": 7, "method": "resources/read", "params": {"uri": f"skill://{SKILL}/SKILL.md"}},
     ]
     out = run([script, records], env, proj, "tensorquill-mcp", timeout=120,
               stdin="".join(json.dumps(message) + "\n" for message in messages))
@@ -232,8 +243,23 @@ def mcp(script: Path, env: dict, proj: Path, records: Path, guide: Path) -> str:
     if topics[:1] != ["core"] or "kinds" not in topics or kinds != {"topic": "kinds", "text": held}:
         raise Failed(f"tensorquill-mcp: get_guide listed {topics} and gave {str(kinds)[:300]}, not the installed"
                      f" {guide / 'kinds.md'}")
+    skills = replies.get(5, {}).get("result", {}).get("skills", [])
+    if [skill.get("uri") for skill in skills] != [f"skill://{SKILL}/SKILL.md"]:
+        raise Failed(f"tensorquill-mcp: skills/list gave {str(skills)[:300]}\n{out}")
+    listed = {resource["uri"]: resource for resource in skills[0].get("resources", [])}
+    for request_id, uri, whole, tail in ((6, f"skill://{SKILL}/references/kinds.md", "kinds.md", None),
+                                         (7, f"skill://{SKILL}/SKILL.md", None, "core.md")):
+        contents = replies.get(request_id, {}).get("result", {}).get("contents", [{}])
+        served = contents[0].get("text", "").encode("utf-8") if len(contents) == 1 else b""
+        held_bytes = (guide / (whole or tail)).read_bytes()
+        same = served == held_bytes if whole else served.startswith(b"---\n") and served.endswith(held_bytes)
+        entry = listed.get(uri, {})
+        if not same or entry.get("digest") != "sha256:" + hashlib.sha256(served).hexdigest() or entry.get("size") != len(served):
+            raise Failed(f"tensorquill-mcp: resources/read of {uri} gave {len(served)} bytes, listed as {entry}, not"
+                         f" the installed {guide / (whole or tail)}\n{out[-2000:]}")
     return (f"MCP server {server.get('name')} lists {len(tools)} tools: {', '.join(tools)}; get_guide lists"
-            f" {len(topics)} topics and gives kinds as the installed {guide / 'kinds.md'} holds it")
+            f" {len(topics)} topics and gives kinds as the installed {guide / 'kinds.md'} holds it; the skill {SKILL}"
+            f" gives references/kinds.md and SKILL.md as the installed kinds.md and core.md, digests and sizes as listed")
 
 
 def check(args: argparse.Namespace, work: Path) -> None:

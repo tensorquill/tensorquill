@@ -7,8 +7,11 @@ import hook, so they hold the same thing whether the package is installed or not
 - `python -m tensorquill.mcp_server PATH` prints one line to standard error and exits with code 2, before it
   reads its standard input, and prints nothing on its standard output;
 - `--help` still works, and the module imports, so the pure functions the in-process tests call need no package;
-- an `mcp` outside the range the extra declares (an mcp 1.x, which imports, or a 2.4 not yet read) is refused the
-  same way, in one line naming the extra and the version found, before any import of it can fail.
+- an `mcp` outside the range the extra declares (an mcp 1.x, which imports, a 2.3 without the skills extension, or
+  a 2.5 not yet read) is refused the same way, in one line naming the extra, the range and the version found, before
+  any import of it can fail;
+- an mcp in the range without PyYAML (which the `skills` extra of mcp brings, and the SDK needs to read the skill's
+  `SKILL.md`) is refused the same way, in one line naming PyYAML and the extra, with no traceback.
 """
 from __future__ import annotations
 
@@ -18,6 +21,8 @@ import sys
 import textwrap
 
 import pytest
+
+from tensorquill.mcp_server import MCP_VERSIONS
 
 from test_mcp_server import TOOLS, child_env
 from test_mcp_wire_fixture import CAPTURE
@@ -79,7 +84,7 @@ def _fake_mcp(folder, version: str):
     (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: mcp\nVersion: {version}\n", encoding="utf-8")
 
 
-@pytest.mark.parametrize("version", ["1.9.4", "2.4.0"])
+@pytest.mark.parametrize("version", ["1.9.4", "2.3.0", "2.5.0"])
 def test_an_mcp_outside_the_extras_range_is_refused_in_one_line_naming_the_version(version, tmp_path):
     _fake_mcp(tmp_path / "site", version)
     env = {**child_env(), "PYTHONWARNINGS": "ignore:Failed to initialize NumPy"}
@@ -90,4 +95,22 @@ def test_an_mcp_outside_the_extras_range_is_refused_in_one_line_naming_the_versi
     assert (done.returncode, done.stdout) == (2, ""), done.stderr[-2000:]
     [line] = done.stderr.splitlines()
     assert line.startswith("tensorquill: the MCP server needs the mcp package") and "pip install 'tensorquill[mcp]'" in line
-    assert f"mcp {version}" in line and ">=2.3.0,<2.4" in line, line
+    (low_major, low_minor), (high_major, high_minor) = MCP_VERSIONS
+    assert f"mcp {version}" in line and f">={low_major}.{low_minor}.0,<{high_major}.{high_minor}" in line, line
+
+
+def test_an_mcp_in_range_without_pyyaml_is_refused_in_one_line_naming_pyyaml(tmp_path):
+    """A fake mcp at the floor of the range and every import of `yaml` refused: exit code 2, one line on standard
+    error that names PyYAML and the extra, nothing on standard output, and no file written."""
+    (low_major, low_minor), _ = MCP_VERSIONS
+    _fake_mcp(tmp_path / "site", f"{low_major}.{low_minor}.0")
+    env = {**child_env(), "PYTHONWARNINGS": "ignore:Failed to initialize NumPy"}
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path / "site"), env["PYTHONPATH"]])
+    (tmp_path / "cwd").mkdir()
+    code = HIDDEN.replace('name == "mcp" or name.startswith("mcp.")', 'name == "yaml" or name.startswith("yaml.")')
+    done = subprocess.run([sys.executable, "-c", code, str(CAPTURE)], stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, cwd=tmp_path / "cwd", env=env, timeout=120)
+    assert (done.returncode, done.stdout) == (2, ""), done.stderr[-2000:]
+    [line] = done.stderr.splitlines()
+    assert line.startswith("tensorquill: ") and "PyYAML" in line and "pip install 'tensorquill[mcp]'" in line, line
+    assert list((tmp_path / "cwd").iterdir()) == []

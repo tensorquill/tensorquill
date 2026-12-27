@@ -19,7 +19,8 @@ over stdio and offers ten tools:
     get_guide              the guide to reading these answers, by topic, for the exception; it reads no run
 
 The first four and the three after the comparison answer about the run at `PATH`; get_guide gives the same text on
-any path (the files under `tensorquill/guide/`; `AGENT_INSTRUCTIONS.md` is a copy of the topic `core`). list_runs and
+any path (the files under `tensorquill/guide/`; `AGENT_INSTRUCTIONS.md` is a copy of the topic `core`), and the
+same files are served as one skill, `tensorquill-evidence` (`mcp_skill`), through the SDK's Skills extension. list_runs and
 compare_runs read the folder that run is kept in (`--runs` names another): the folder of a capture or evidence file, or the `runs/` folder
 of the store for a run folder. They take run IDs and names found there and never a path, so a
 tool argument cannot point the server at another part of the disk.
@@ -59,6 +60,7 @@ from . import compact as _compact
 from . import compare as _compare
 from . import manifest as _manifest
 from . import runs as _runs
+from . import mcp_skill as _mcp_skill
 from .kind_support import PROVEN_WORDS, proven
 from .jsontext import loads as _json_loads
 from .identity import MalformedRecordError, check as check_identity, in_file, is_scalar_record
@@ -236,6 +238,10 @@ from .mcp_expert_load import (  # noqa: F401
 from .mcp_summary import (  # noqa: F401
     get_run_summary,
 )
+from .mcp_skill import (  # noqa: F401
+    SKILL_NAME,
+    skill_files,
+)
 from .mcp_protocol import (  # noqa: F401
     MAX_ANSWER_BYTES,
     PARSE_ERROR,
@@ -284,14 +290,15 @@ INSTRUCTIONS = (
 
 
 NEEDS_PACKAGE = "tensorquill: the MCP server needs the mcp package: pip install 'tensorquill[mcp]'"
-MCP_VERSIONS = ((2, 3), (2, 4))
+MCP_VERSIONS = ((2, 4), (2, 5))
 ANSWER_WAIT_SECONDS = 60.0
 
 
 def mcp_package_problem() -> str | None:
-    """The one line that says why the installed `mcp` cannot serve, or None when it can: none installed, or a version
-    outside `MCP_VERSIONS`. Read from the package's distribution record, before anything of it is imported, since an
-    mcp 1.x imports and then fails inside."""
+    """The one line that says why the installed `mcp` cannot serve, or None when it can: none installed, a version
+    outside `MCP_VERSIONS`, or no PyYAML (the `skills` extra of mcp, which the SDK needs to read the skill's
+    `SKILL.md`). Read from the package's distribution record, before anything of it is imported, since an mcp 1.x
+    imports and then fails inside."""
     from importlib.metadata import PackageNotFoundError, version
 
     try:
@@ -309,22 +316,37 @@ def mcp_package_problem() -> str | None:
 
     major_minor = tuple(number(part) for part in (found.split(".") + ["0"])[:2])
     if not MCP_VERSIONS[0] <= major_minor < MCP_VERSIONS[1]:
-        return f"{NEEDS_PACKAGE} (mcp>=2.3.0,<2.4; found mcp {found})"
+        (low_major, low_minor), (high_major, high_minor) = MCP_VERSIONS
+        return f"{NEEDS_PACKAGE} (mcp>={low_major}.{low_minor}.0,<{high_major}.{high_minor}; found mcp {found})"
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        return "tensorquill: the MCP server needs PyYAML, which the mcp extra brings: pip install 'tensorquill[mcp]'"
     return None
 
 
 def _refusal(error: BaseException) -> tuple[int, Any, str] | None:
     """For a line the SDK's transport could not read as a JSON-RPC message (it hands on the validation error and
-    drops the line): the error to answer it with, `(code, id, message)`, in the hand-written server's words, or None
-    where nothing is answered (an empty line, a notification, a reply). The line's value is read back from the
-    validation error, which holds it."""
+    drops the line): the error the relay answers it with, `(code, id, message)`, in the hand-written server's words,
+    or None where the relay sends nothing. Nothing is sent for an empty line, a notification or a reply, nor for a
+    line the transport has answered itself: since mcp 2.4 it answers every line that reads as a request
+    (`_reads_as_request`) and every line the standard library's JSON reader stops on for its limits rather than its
+    syntax. The line's value is read back from the validation error, which holds it, except where a line reads as a
+    request and its only fault is an id that is not a string or an integer: that error holds the id alone, and
+    nothing is sent for it either, since the transport answered it."""
     errors = error.errors() if callable(getattr(error, "errors", None)) else []
     if not errors:
         return None
     if errors[0].get("type") == "json_invalid":
         text = errors[0].get("input")
-        if isinstance(text, str) and not text.strip():
-            return None
+        if isinstance(text, str):
+            try:
+                if not text.strip() or _reads_as_request(json.loads(text)):
+                    return None
+            except json.JSONDecodeError:
+                pass
+            except (ValueError, RecursionError):
+                return None
         return PARSE_ERROR, None, f"Parse error: the line is not JSON ({errors[0].get('msg')})."
     tops = [e.get("input") for e in errors if len(e.get("loc", ())) == 1]
     tops += [e.get("input") for e in errors if len(e.get("loc", ())) == 2 and e.get("type") == "missing"]
@@ -336,23 +358,29 @@ def _refusal(error: BaseException) -> tuple[int, Any, str] | None:
                 " Send each request on a line of its own.")
     if not isinstance(top, dict):
         return INVALID_REQUEST, None, "A message must be a JSON object."
-    has_id, method = "id" in top, top.get("method")
-    request_id = top.get("id")
-    if not ((isinstance(request_id, str) or isinstance(request_id, int)) and not isinstance(request_id, bool)):
-        request_id = None
-    if not isinstance(method, str):
-        if has_id and ("result" in top or "error" in top):
-            return None
-        return INVALID_REQUEST, request_id, "A request needs a `method`."
-    if not has_id:
+    if _reads_as_request(top):
         return None
-    if request_id is None:
-        return INVALID_REQUEST, None, "A request's `id` must be a string or an integer."
-    if top.get("jsonrpc") != "2.0":
-        return INVALID_REQUEST, request_id, 'A request needs "jsonrpc": "2.0".'
-    if top.get("params") is not None and not isinstance(top.get("params"), dict):
-        return INVALID_PARAMS, request_id, "`params` must be an object."
-    return INVALID_REQUEST, request_id, "The request is not one this server can read."
+    if not isinstance(top.get("method"), str):
+        if "id" in top and ("result" in top or "error" in top):
+            return None
+        request_id = top.get("id")
+        if not ((isinstance(request_id, str) or isinstance(request_id, int)) and not isinstance(request_id, bool)):
+            request_id = None
+        return INVALID_REQUEST, request_id, "A request needs a `method`."
+    if "id" not in top:
+        return None
+    return INVALID_REQUEST, None, "A request's `id` must be a string or an integer."
+
+
+def _reads_as_request(value: Any) -> bool:
+    """Whether a line's JSON value is one mcp 2.4.1's stdio transport answers itself when it cannot validate it: an
+    object with `id` and `method`, and for a `notifications/` method an id that is a string or an integer."""
+    if not (isinstance(value, dict) and "id" in value and "method" in value):
+        return False
+    method, request_id = value["method"], value["id"]
+    if isinstance(method, str) and method.startswith("notifications/"):
+        return isinstance(request_id, (str, int)) and not isinstance(request_id, bool)
+    return True
 
 
 def _sdk_server(source: Source) -> Any:
@@ -365,7 +393,8 @@ def _sdk_server(source: Source) -> Any:
     does not hold up the SDK's work on the connection, and the process can end with a call still running (after
     SIGINT, or once `ANSWER_WAIT_SECONDS` are over). On the 2026-07-28 revision the SDK adds `resultType` and its
     `_meta` server stamp to each answer, so `call_tool` is given that many bytes as a margin there, and the reply
-    line holds to `MAX_ANSWER_BYTES` on every revision. Raises ImportError without the `mcp` package."""
+    line holds to `MAX_ANSWER_BYTES` on every revision. Last, the guidance is attached as the skill of `mcp_skill`,
+    whose replies go out by the SDK's own path. Raises ImportError without the `mcp` package."""
     import asyncio
     import threading
 
@@ -424,6 +453,7 @@ def _sdk_server(source: Source) -> Any:
                     on_list_tools=list_tools, on_call_tool=answer)
     added = {"resultType": "complete", "_meta": {SERVER_INFO_META_KEY: server.server_info_stamp}}
     envelope.append(len(json.dumps(added, separators=(",", ":"), ensure_ascii=False).encode()) - 1)
+    _mcp_skill.attach(server)
     return server
 
 
@@ -435,7 +465,8 @@ def serve(source: Source) -> list[Any]:
     without the `mcp` package.
 
     Between the SDK's transport and its server a relay reads each message. A line the transport could not read is
-    answered here with its JSON-RPC error where it has one (`_refusal`). The end of the input is passed on to the
+    answered here with its JSON-RPC error where `_refusal` gives one, which it does not for a line the SDK's
+    transport has answered already (since mcp 2.4), so a line gets one reply at most. The end of the input is passed on to the
     SDK only once every request read before it has been answered or cancelled by the client, or once
     `ANSWER_WAIT_SECONDS` have passed: the SDK on its own cancels whatever is still running when the input ends,
     so a client that writes its requests and closes its side at once, as a script piping lines does, lost the
