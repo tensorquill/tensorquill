@@ -239,6 +239,7 @@ def _provenance_limits(value: Any) -> Any:
     if (value.get("current") is False or value.get("not_checked") or value.get("not_current")
             or value.get("state") in ("not_checked", "not_current", "stale")
             or value.get("recorded_state") == "not_checked"
+            or (value.get("source") == "step.weights_not_read" and (value.get("value") or value.get("omitted")))
             or value.get("reason_code") in ("read_error", "not_checked", "not_current", "streamed_rank_settings_unavailable")
             or value.get("rank_settings_coverage") in ("partial", "rank_0_only")
             or value.get("history_incomplete") or value.get("not_comparable")
@@ -246,12 +247,14 @@ def _provenance_limits(value: Any) -> Any:
         return value
     kept = {}
     for key, item in value.items():
-        if key == "records_unreadable" or (key in ("contents", "tensors") and isinstance(item, dict)
-                                           and item.get("state") == "unavailable"):
+        if key == "value" and value.get("source") == "manifest.config.git":
+            continue
+        if key == "records_unreadable" or (key in ("contents", "tensors", "resume_config")
+                                           and isinstance(item, dict) and item.get("state") == "unavailable"):
             kept[key] = item
         elif part := _provenance_limits(item):
             kept[key] = part
-    return value if kept and "observed_at" in value else kept
+    return {**value, **kept} if kept and "observed_at" in value else kept
 
 
 def _omit_provenance(reply: dict[str, Any], include_config: bool, reason: str) -> None:

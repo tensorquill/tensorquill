@@ -842,11 +842,13 @@ def test_the_configuration_s_counts_are_the_keys_the_report_holds_and_its_own_om
 
 def test_a_small_configuration_asked_for_is_the_report_s_own_value(tmp_path, monkeypatch):
     fixed_clock(monkeypatch, CLOCK)
-    config = {"lr": 0.1, "<b>markup</b>": "x\u0000y", "data_url": SIGNED, "note": f"password={SECRET_WORD}"}
+    config = {"lr": 0.1, "<b>markup</b>": "x\u0000y", "data_url": SIGNED, "note": f"password={SECRET_WORD}",
+              "git": {"current": False, "release_note": "experiment"}}
     path = capture_with_config(tmp_path, config)
     written = cli_json(monkeypatch, tmp_path, path)["provenance"]["config"]["value"]
     assert written["<b>markup</b>"] == "x\u0000y" and set(written) == set(config)
     source = mcp_server.Source(path)
+    assert "git" not in sent(source).get("provenance", {})
     config_only = sent(source, include_config=True)
     shown = config_only["provenance"]["config"]
     assert set(config_only["provenance"]) == {"config"}
@@ -953,6 +955,7 @@ def test_only_routine_provenance_leaves_the_default_summary(tmp_path):
 def test_a_check_refused_at_one_step_keeps_its_reason_in_both_summaries(tmp_path):
     rows = dense(3)
     reason = "loss weighting precision is missing or unsupported"
+    rows[0]["loss_weighting"] = {"objective": "token_mean", "rank_reduction": "local", "precision": "float32"}
     rows[1]["loss_weighting"] = {"state": "not_checked", "reason": reason}
     path = tmp_path / "dense.rank0.jsonl"
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
@@ -961,7 +964,9 @@ def test_a_check_refused_at_one_step_keeps_its_reason_in_both_summaries(tmp_path
         result = mcp_server.call_tool(source, 1, {"name": "get_run_summary", "arguments": arguments})["result"]
         assert not result["isError"], result
         summary = json.loads(result["content"][0]["text"])
-        [entry] = summary["provenance"]["capture"]["loss_weighting"]["value"]
+        history = summary["provenance"]["capture"]["loss_weighting"]["value"]
+        assert [item["step"] for item in history] == ([0, 1] if arguments.get("include_provenance") else [1])
+        entry = history[-1]
         assert (entry["step"], entry["recorded_state"], entry["detail"]) == (1, "not_checked", reason)
         assert ("identity" in summary["provenance"]) == arguments.get("include_provenance", False)
 
@@ -979,3 +984,20 @@ def test_extra_provenance_does_not_displace_incidents_or_coverage(tmp_path):
     assert default["incidents"] and not default["incidents_omitted"]
     for key in ("incidents", "progress", "coverage", "incidents_note", "snapshot"):
         assert full[key] == default[key]
+
+
+@pytest.mark.parametrize("field", ["weights_not_read", "checkpoints"])
+def test_unread_weights_and_unavailable_resume_comparisons_keep_their_reasons(tmp_path, field):
+    rows = dense(3)
+    refusal = {"blocks.2.weight": "weight norm reduction would require a host wait"}
+    rows[0]["weights_not_read"] = refusal
+    rows[1]["checkpoint"] = {"load": {"resume_config": {"v": 1, "state": "unavailable", "why": "no_path"}}}
+    path = tmp_path / "dense.rank0.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    source = mcp_server.Source(path)
+    for arguments in ({}, {"include_config": True}, {"include_provenance": True}):
+        [entry] = sent(source, **arguments)["provenance"][field]["value"]
+        if field == "weights_not_read":
+            assert (entry["step"], entry["value"]) == (0, refusal)
+        else:
+            assert (entry["step"], entry["event"], entry["resume_config"]["why"]) == (1, "load", "no_path")

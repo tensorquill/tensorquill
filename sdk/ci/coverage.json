@@ -13916,6 +13916,8 @@
       "tests/test_mcp_run_summary.py::test_extra_provenance_does_not_displace_incidents_or_coverage",
       "tests/test_mcp_run_summary.py::test_a_check_refused_at_one_step_keeps_its_reason_in_both_summaries",
       "tests/test_mcp_run_summary.py::test_only_routine_provenance_leaves_the_default_summary",
+      "tests/test_mcp_run_summary.py::test_unread_weights_and_unavailable_resume_comparisons_keep_their_reasons[weights_not_read]",
+      "tests/test_mcp_run_summary.py::test_unread_weights_and_unavailable_resume_comparisons_keep_their_reasons[checkpoints]",
       "tests/test_trl_sft_lora.py::test_tensorquill_import_without_sft_packages",
       "tests/test_batch_loss_mask.py::test_an_entirely_negative_additive_mask_counts_all_padding",
       "tests/test_capability_table.py::test_eager_lazy_and_typing_exports_agree_with_the_table",
