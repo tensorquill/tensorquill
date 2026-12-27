@@ -13428,7 +13428,10 @@
       "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-cut]",
       "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-long]",
       "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-path]",
-      "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-short]"
+      "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-short]",
+      "tests/test_fsdp2_uneven_and_dim1_slices.py::test_fsdp2_shards_each_parameter_on_its_dimension_and_unevenly_on_dimension_1_from_2_16",
+      "tests/test_fsdp2_uneven_and_dim1_slices.py::test_the_combined_whole_norms_are_full_tensors_norms_and_each_ranks_is_its_own_chunks",
+      "tests/test_fsdp2_uneven_and_dim1_slices.py::test_the_slices_local_counts_add_up_to_the_whole_and_count_no_padding"
     ],
     "extras": [
       "tests/test_accelerator.py::test_a_disabled_session_is_watched_without_touching_accelerate",
@@ -22226,7 +22229,10 @@
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-cut]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-long]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-path]",
-        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-short]"
+        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[sdpa-short]",
+        "tests/test_fsdp2_uneven_and_dim1_slices.py::test_fsdp2_shards_each_parameter_on_its_dimension_and_unevenly_on_dimension_1_from_2_16",
+        "tests/test_fsdp2_uneven_and_dim1_slices.py::test_the_combined_whole_norms_are_full_tensors_norms_and_each_ranks_is_its_own_chunks",
+        "tests/test_fsdp2_uneven_and_dim1_slices.py::test_the_slices_local_counts_add_up_to_the_whole_and_count_no_padding"
       ]
     },
     {

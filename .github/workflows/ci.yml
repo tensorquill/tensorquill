@@ -63,8 +63,8 @@ defaults:
 #   the packaging smoke.
 # - The nightly schedule, and a run started by hand with full=true: the same with the whole matrix (every cell in
 #   FULL_CELLS below), whatever changed. A fault that shows only on a middle version (Python 3.12 and 3.13, PyTorch
-#   2.7 to 2.14) or on Python 3.15 is found there, so on main it waits for the next nightly run, and on a branch for a
-#   run asked for with full=true.
+#   2.7 to 2.14), on Python 3.15 or on PyTorch 2.16 is found there, so on main it waits for the next nightly run, and
+#   on a branch for a run asked for with full=true.
 # - The GPU job runs only when started by hand with gpu ticked, as before.
 #
 # For maintainers, the scheduled jobs no gate needs (Dec 26, 2026). None is among the needs of "Gate for main", none
@@ -264,26 +264,27 @@ jobs:
           SHORT_CELLS = [
               # The declared floor on both axes (`requires-python = ">=3.11"`, `torch>=2.6`).
               {"python": "3.11", "torch": "2.6"},
-              # The newest pair: the newest PyTorch on the newest Python it ships wheels for.
+              # The newest pair at the gate: its newest PyTorch on the newest Python it ships wheels for.
               {"python": "3.14", "torch": "2.15"},
           ]
           FULL_CELLS = SHORT_CELLS + [
               {"python": python, "torch": torch} for python in ("3.11", "3.12") for torch in ("2.6", "2.10", "2.14", "2.15")
               if (python, torch) != ("3.11", "2.6")
           ] + [
-              # The newest PyTorch on Python 3.13 (2.15 has wheels for 3.11 to 3.15).
+              # The gate's newest PyTorch on Python 3.13 (2.15 has wheels for 3.11 to 3.15).
               {"python": "3.13", "torch": "2.15"},
               # PyTorch 2.9: capture.py (`_NotRecomputed`) names it as no longer saving for backward an input that
               # backward does not use, the router hook's buffer in a checkpointed block among them, where 2.6 saves
               # it.
               {"python": "3.12", "torch": "2.9"},
           ] + [
-              # The other minor versions between the floor and the newest, on Python 3.12, so that every PyTorch minor
-              # version from 2.6 to 2.15 runs every night (tests/test_ci_workflow.py holds it). A cell that
-              # ci/shard_seconds.json has no times for is planned by the size of its files.
-              {"python": "3.12", "torch": torch} for torch in ("2.7", "2.8", "2.11", "2.12", "2.13")
+              # The other minor versions between the floor and the gate's newest, and 2.16, newer than the gate's
+              # newest and at no gate, on Python 3.12, so that every PyTorch minor version from 2.6 to 2.16 runs every
+              # night (tests/test_ci_workflow.py holds it). A cell that ci/shard_seconds.json has no times for is
+              # planned by the size of its files.
+              {"python": "3.12", "torch": torch} for torch in ("2.7", "2.8", "2.11", "2.12", "2.13", "2.16")
           ] + [
-              # Python 3.15 with the newest PyTorch (2.15 has wheels for 3.11 to 3.15): every night, at no gate.
+              # Python 3.15 with the gate's newest PyTorch (2.15 has wheels for 3.11 to 3.15): every night, at no gate.
               {"python": "3.15", "torch": "2.15"},
           ]
 
@@ -742,7 +743,7 @@ jobs:
           overwrite: true
 
   olmo-core:
-    name: CPU OLMo-core cases with OLMo-core 2.6.0 and PyTorch 2.11
+    name: CPU OLMo-core cases with OLMo-core 3.0.0 and PyTorch 2.13
     needs: [changes, server-binary]
     if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -762,11 +763,11 @@ jobs:
       - name: Make the downloaded binary executable
         run: chmod +x ../server/target/debug/tensorquill-server
       - name: Install
-        # PyTorch 2.11 is the version these cases were read against; the constraint keeps OLMo-core's requirement from moving it.
+        # PyTorch 2.13, the newest minor version OLMo-core 3.0.0 accepts (torch>=2.10.0,<2.14); the constraint keeps OLMo-core's requirement from moving it.
         run: |
-          pip install "torch==2.11.*" --index-url https://download.pytorch.org/whl/cpu
-          echo "torch==2.11.*" > "$RUNNER_TEMP/torch-pin.txt"
-          pip install -e '.[dev,torch]' "ai2-olmo-core==2.6.0" -c "$RUNNER_TEMP/torch-pin.txt"
+          pip install "torch==2.13.*" --index-url https://download.pytorch.org/whl/cpu
+          echo "torch==2.13.*" > "$RUNNER_TEMP/torch-pin.txt"
+          pip install -e '.[dev,torch]' "ai2-olmo-core==3.0.0" -c "$RUNNER_TEMP/torch-pin.txt"
           python -c "import torch, olmo_core.version as v; print('torch', torch.__version__, 'olmo-core', v.VERSION)"
       - name: The OLMo-core cases, each required case run
         env:
@@ -787,7 +788,7 @@ jobs:
           overwrite: true
 
   torchtitan:
-    name: CPU TorchTitan 0.4.0 with PyTorch 2.15
+    name: CPU TorchTitan 0.5.0 with PyTorch 2.16
     needs: changes
     if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -801,8 +802,8 @@ jobs:
           cache-dependency-path: sdk/pyproject.toml
       - name: Install
         run: |
-          pip install "torch==2.15.0" --index-url https://download.pytorch.org/whl/cpu
-          pip install -e '.[dev,torch]' torch==2.15.0 torchtitan==0.4.0 pytest==9.2.0 numpy==2.5.5 pyarrow==25.0.1 datasets==4.7.0
+          pip install "torch==2.16.0" --index-url https://download.pytorch.org/whl/cpu
+          pip install -e '.[dev,torch]' torch==2.16.0 torchtitan==0.5.0 pytest==9.2.0 numpy==2.5.5 pyarrow==25.0.1 datasets==5.2.0
           pip check
           python -c "import torch, torchtitan; from torchtitan.trainer import Trainer; print(torch.__version__, torchtitan.__version__)"
       - name: The TorchTitan engine and its plain loop
@@ -844,7 +845,7 @@ jobs:
       - name: Install
         run: |
           pip install "torch==2.15.*" --index-url https://download.pytorch.org/whl/cpu
-          pip install -e '.[dev,torch]' 'wandb==0.31.2' 'mlflow==3.18.0'
+          pip install -e '.[dev,torch]' 'wandb==0.32.0' 'mlflow==3.19.0'
       - name: Offline scalar mirrors and historical comparisons
         env:
           CHECK_RUN_ID: ${{ job.check_run_id }}

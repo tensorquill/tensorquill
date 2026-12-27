@@ -43,9 +43,9 @@ def cells():
     yield "extras", "3.12", "2.15", 4, "CPU with Lightning and Hugging Face"
     yield "server", "3.12", "2.15", 4, "Ingest server and end-to-end streaming"
     yield "frameworks", "3.12", "2.15", 1, "CPU framework cases with Transformers, Accelerate, Lightning, TRL, Datasets and PEFT"
-    yield "torchtitan", "3.12", "2.15", 1, "CPU TorchTitan 0.4.0 with PyTorch 2.15"
+    yield "torchtitan", "3.12", "2.16", 1, "CPU TorchTitan 0.5.0 with PyTorch 2.16"
     yield "trackers", "3.12", "2.15", 1, "Offline trackers and historical records"
-    yield "olmo-core", "3.12", "2.11", 1, "CPU OLMo-core cases with OLMo-core 2.6.0 and PyTorch 2.11"
+    yield "olmo-core", "3.12", "2.13", 1, "CPU OLMo-core cases with OLMo-core 3.0.0 and PyTorch 2.13"
 
 
 def validate(report, label, sharded):

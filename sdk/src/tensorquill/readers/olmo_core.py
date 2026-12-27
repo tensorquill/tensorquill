@@ -133,7 +133,9 @@ class OlmoCoreAttentionReader(AttentionReader):
     own document, with the output flattened over the batch as the flash kernels' variable-length call gives it. What
     it does not compute that way is computed by the module's own backend, and the module is named under the probe
     record's `attention_not_read` with why: a KV cache, `local_k_slice`, document lengths given apart for queries
-    and keys, and documents that do not start at each row of the batch or do not cover it. A backend with context
+    and keys, documents that do not start at each row of the batch or do not cover it, and attention sinks (the
+    `sinks=` OLMo-core 3.0.0's attention passes its backend; None, the only value it gives the backends switched here,
+    is taken and not passed on, since 2.6.0's backends take no `sinks`). A backend with context
     parallelism on, or with a dropout above 0 (which OLMo-core's FlashAttention 2 backend applies also in eval mode;
     its FlashAttention 3 and 4 backends refuse one when built), is not switched and is named there too. A forward
     another thread makes while the probe runs uses the module's own backend. Read against OLMo-core 2.6.0's
@@ -225,10 +227,12 @@ def _stand_in_class(base: type) -> type:
 
         def forward(self, qkv: Any, cu_doc_lens: Any = None, cu_doc_lens_q: Any = None, cu_doc_lens_k: Any = None,
                     max_doc_len: Any = None, max_doc_len_q: Any = None, max_doc_len_k: Any = None,
-                    local_k_slice: Any = None, kv_cache_manager: Any = None) -> torch.Tensor:
+                    local_k_slice: Any = None, kv_cache_manager: Any = None, sinks: Any = None) -> torch.Tensor:
             given = dict(cu_doc_lens=cu_doc_lens, cu_doc_lens_q=cu_doc_lens_q, cu_doc_lens_k=cu_doc_lens_k,
                          max_doc_len=max_doc_len, max_doc_len_q=max_doc_len_q, max_doc_len_k=max_doc_len_k,
                          local_k_slice=local_k_slice, kv_cache_manager=kv_cache_manager)
+            if sinks is not None:  # OLMo-core 3.0.0 passes sinks=; 2.6.0's backends take none
+                given["sinks"] = sinks
             own = self.__dict__["_own"]
             if not self.live or threading.get_ident() != self._thread:
                 return own(qkv, **given)
@@ -236,8 +240,8 @@ def _stand_in_class(base: type) -> type:
             batch, tokens = q.shape[0], q.shape[1]
             varlen = cu_doc_lens is not None and max_doc_len is not None
             why = _not_reproduced(given, batch, tokens) if varlen or any(
-                given[key] is not None for key in ("cu_doc_lens_q", "cu_doc_lens_k", "max_doc_len_q", "max_doc_len_k",
-                                                   "local_k_slice", "kv_cache_manager")) else None
+                given.get(key) is not None for key in ("cu_doc_lens_q", "cu_doc_lens_k", "max_doc_len_q", "max_doc_len_k",
+                                                       "local_k_slice", "kv_cache_manager", "sinks")) else None
             if why is not None:
                 self._unread(why)
                 return own(qkv, **given)
@@ -263,6 +267,8 @@ def _stand_in_class(base: type) -> type:
 
 def _not_reproduced(given: dict[str, Any], batch: int, tokens: int) -> str | None:
     """Why the probe's PyTorch backend would not compute a call as the flash backends do, or None."""
+    if given.get("sinks") is not None:
+        return "its backend was called with attention sinks, which the probe's PyTorch backend does not compute"
     if given["kv_cache_manager"] is not None:
         return "its backend was called with a KV cache, which the probe's PyTorch backend does not keep"
     if given["local_k_slice"] is not None:
