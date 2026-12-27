@@ -440,6 +440,7 @@ def _read_evidence_file(records: Path) -> tuple[dict[str, Any] | None, dict[str,
     from . import evidence_status as _ev_status
 
     _ev_status._mark_unjudged_loss(evidence)
+    _ev_status._read_checks(evidence)
     return evidence, {"state": "older_than_records" if stale else "current", "path": str(path)}
 
 

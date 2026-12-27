@@ -238,9 +238,9 @@ def _check_buckets(evidence: Mapping[str, Any]) -> dict[str, list[dict[str, Any]
     counts them. The `incidents_not_read` entry of each rank (`read_server_report`) is listed after the top-level
     entries, once a rank; then every other check those rows name that no top-level entry names, once for each check,
     with the reason and detail of the first rank that names it in the order of the rows (rank order)."""
-    named = {entry.get("check"): {"check": entry.get("check"), "source": "not_checked", "reason": entry.get("reason"),
-                                  "detail": entry.get("detail")}
-             for entry in reversed(evidence.get("not_checked") or ()) if isinstance(entry, Mapping)}
+    named = {check: {"check": check, "source": "not_checked", "reason": entry.get("reason"), "detail": entry.get("detail")}
+             for entry in reversed(evidence.get("not_checked") or ()) if isinstance(entry, Mapping)
+             for check in [entry.get("check") if isinstance(entry.get("check"), str | None) else None]}
     degraded: list[dict[str, Any]] = list(reversed(named.values()))
     rows = [entry for key in ("ranks", "not_checked_by_rank") if isinstance(evidence.get(key), list)
             for entry in evidence[key] if isinstance(entry, Mapping) and isinstance(entry.get("not_checked"), list)]
@@ -260,8 +260,9 @@ def _check_buckets(evidence: Mapping[str, Any]) -> dict[str, list[dict[str, Any]
         if not isinstance(check, Mapping):
             continue
         value = check.get("value")
-        if value == "unavailable" and (check.get("check") or kind) not in named:
-            named[check.get("check") or kind] = {}
+        name = check.get("check") if isinstance(check.get("check"), str) else None
+        if value == "unavailable" and (name or kind) not in named:
+            named[name or kind] = {}
             degraded.append({"check": kind, "source": "kind_checks", "reason": check.get("reason"),
                              "detail": check.get("needs")})
         elif value == "not_configured":

@@ -360,6 +360,16 @@ def _not_read_shape(incident: Any) -> str | None:
     return None if kind else "an empty kind"
 
 
+def _read_checks(document: dict[str, Any]) -> None:
+    """Read each `not_checked` entry of a stored report or a saved evidence file whose `check` is neither a text nor
+    null, which no judge writes (a damaged or hand-altered file), as one whose `check` is null: it names no check, and
+    it still makes the run read degraded."""
+    if isinstance(document.get("not_checked"), list):
+        document["not_checked"] = [
+            {**i, "check": None} if isinstance(i, dict) and not isinstance(i.get("check"), str | None) else i
+            for i in document["not_checked"]]
+
+
 _STATUS_WHERE = "the run's progress status (watchdog.json)"
 
 
@@ -432,6 +442,7 @@ def read_server_report(
     (`_not_read_shape`: not an object, or its `kind` missing, null, not a text or empty), which no judge writes (a
     damaged or hand-altered report), is taken out of the report's `incidents`, and the report's `not_checked` gets one
     `incidents_not_read` entry that counts such incidents, so every reader lists them as not checked and none counts one.
+    A `not_checked` entry whose `check` is neither a text nor null is read as one whose `check` is null (`_read_checks`).
 
     Returns `{"state", "reason", "stored", "report", "stored_order", "revision", "found_by"}`: `found_by` is
     `[kind, step, attempt]` of each incident of the report that has a whole step and attempt, read before the
@@ -506,6 +517,7 @@ def read_server_report(
                                             and (k != "sentence" or _later_kind(i))}, report.get("rank"))
         for i in report["incidents"] if _not_read_shape(i) is None
     ]
+    _read_checks(report)
     if not_read:
         listed = report.get("not_checked")
         rank, attempt = _ev_records.rank_number(folder.resolve().name), _ev_records._whole_attempt(report["attempt"])

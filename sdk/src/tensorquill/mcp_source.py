@@ -284,6 +284,7 @@ class Source:
                     " not an all-ranks view."
                 )
             _ev_status._mark_unjudged_loss(found)
+            _ev_status._read_checks(found)
             return found
 
         return _answered_from(self._keep(("document", path), _stamp(path), read), keep)
