@@ -651,11 +651,18 @@ def _clips_session(session: "Session", parameters: Any) -> bool:
     trainable ones only at the optimizer's step (`_take_unfrozen`), after the clipping, so on the
     step it was unfrozen it was missed and that step had no `clip_grad_norm`. Looked for only when
     no parameter matched otherwise, through the session's weak references, so an id another tensor
-    took after a frozen parameter was freed never matches."""
+    took after a frozen parameter was freed never matches.
+
+    A plain loop with `in`, not `set.isdisjoint(map(id, parameters))`: inside a compiled function, Dynamo of
+    PyTorch 2.11 traces `isdisjoint` given an iterator by comparing the iterator with the set's first element
+    alone, so a call that did not clip that one parameter was not recorded (seen on 2.11.0, with the eager and
+    inductor backends, Dec 27, 2026; the same wrong value on 2.12 and 2.13 in CI; 2.15.0 compares every element)."""
     if isinstance(parameters, torch.Tensor):
         parameters = (parameters,)
-    if not session._param_ids.isdisjoint(map(id, parameters)):
-        return True
+    ids = session._param_ids
+    for param in parameters:
+        if id(param) in ids:
+            return True
     return bool(session._frozen) and _clips_unfrozen(session, parameters)
 
 

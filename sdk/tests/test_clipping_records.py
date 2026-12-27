@@ -120,6 +120,43 @@ def test_clipping_inside_a_compiled_step_writes_no_clip_calls():
     assert eager["clip_calls"] == 2
 
 
+@pytest.mark.parametrize("plan", ["a", "b", "ab", "ba", "aba"])
+def test_every_clip_call_inside_a_compiled_step_is_recorded_whichever_group_it_clips(plan):
+    # Dynamo of PyTorch 2.11 (and, from the same wrong value in CI, 2.12 and 2.13) traces
+    # `set.isdisjoint(iterator)` through a polyfill that compares the iterator with the set's first element alone,
+    # so a compiled call was recorded only when it clipped the parameter that came first in the session's set of
+    # ids: group b alone recorded nothing, and "ab" recorded group a's 0.40 for 16.005 (seen on PyTorch 2.11.0,
+    # CPU, eager and inductor, Dec 27, 2026).
+    from torch._dynamo.utils import counters
+
+    torch._dynamo.reset()
+    m = _groups()
+    sink = tensorquill.MemorySink()
+    opt = torch.optim.SGD(m.parameters(), lr=0.0)
+
+    @torch.compile(backend="eager")
+    def clip():
+        for group in plan:
+            torch.nn.utils.clip_grad_norm_(getattr(m, group).parameters(), 1.0)
+
+    counters.clear()
+    graphs = []
+    with tensorquill.init(m, sink=sink, every=8, weights=False):
+        for _ in range(3):
+            opt.zero_grad()
+            m(torch.ones(2, 4)).backward()
+            before = counters["stats"]["unique_graphs"]
+            clip()
+            graphs.append(counters["stats"]["unique_graphs"] - before)
+            opt.step()
+    torch._dynamo.reset()
+    norms = {"a": 0.4, "b": 16.0}
+    expected = math.sqrt(sum(norms[group] ** 2 for group in plan))
+    assert [r.get("clip_grad_norm") for r in sink.records] == pytest.approx([expected] * 3, rel=1e-6)
+    assert all("clip_calls" not in r for r in sink.records)
+    assert sum(graphs[1:]) == 0, graphs  # nothing compiles again after the first step
+
+
 def test_clip_calls_and_step_skipped_part_travel_through_extra_json():
     record = {"schema_version": 1, "run_id": "r", "rank": 0, "step": 3, "clip_grad_norm": 16.005,
               "clip_calls": 2, "step_skipped": True, "step_skipped_by": "scaler",
