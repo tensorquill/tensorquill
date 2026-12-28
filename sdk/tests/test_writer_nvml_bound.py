@@ -129,14 +129,25 @@ def _on_a_thread(call):
     return thread, out
 
 
-def test_l2_the_writer_returns_while_an_nvml_reading_hangs(fake_gpu):
+@pytest.fixture
+def readings(fake_gpu):
+    reader = SystemReadings(CUDA0)
+    yield reader
+    fake_gpu.release.set()
+    reader.close()
+    if reader._thread is not None:
+        reader._thread.join(5)  # close does not wait for a reading already declared stuck
+        assert not reader._thread.is_alive()
+
+
+def test_l2_the_writer_returns_while_an_nvml_reading_hangs(fake_gpu, readings):
     """Fail-before: `write` waits for the reading (up to the bound, here 30 s)."""
-    readings = SystemReadings(CUDA0)
     fake_gpu.hang.add("temperature")
     thread, out = _on_a_thread(lambda: readings.write({"cuda": {"allocated": 1}}))
     thread.join(5.0)
     assert not thread.is_alive(), "the writer waited for a hung NVML reading"
     assert out["result"] == {"cuda": {"allocated": 1}}  # no reading had finished: nothing attached
+    assert fake_gpu.entered.wait(5)
     thread, out = _on_a_thread(lambda: readings.write({}))
     thread.join(5.0)
     assert not thread.is_alive(), "the writer waited for the reading still in the driver"
@@ -197,12 +208,11 @@ def test_l2_the_writer_keeps_up_while_an_nvml_reading_hangs(fake_gpu):
     assert all("cuda" in r.get("system", {}) for r in sink.records)  # memory is read at every flush
 
 
-def test_l2_a_reading_still_in_the_driver_past_the_bound_turns_nvml_off_once(fake_gpu, monkeypatch):
+def test_l2_a_reading_still_in_the_driver_past_the_bound_turns_nvml_off_once(fake_gpu, monkeypatch, readings):
     """Guard: the note and NVML going off stay, judged at a later flush instead of waited for. Short
     bounds here; the note is written once and nothing is asked of NVML after it."""
     monkeypatch.setattr(system_module, "NVML_SLOW_SECONDS", 0.05, raising=False)
     monkeypatch.setattr(system_module, "NVML_OPEN_SECONDS", 0.05, raising=False)
-    readings = SystemReadings(CUDA0)
     fake_gpu.hang.add("init")
     notes = []
     deadline = time.monotonic() + DEADLINE
