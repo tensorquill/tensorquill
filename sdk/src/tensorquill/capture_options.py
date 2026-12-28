@@ -302,9 +302,21 @@ def _update_name(reader: Any) -> str:
             if name is _OMITTED:
                 name = fields.get("name", _OMITTED)
             storage = fields.get("__dict__")
-            if (reader is not cls and type(storage) is GetSetDescriptorType
-                    and storage.__objclass__ is base and storage.__name__ == "__dict__"):
-                name = dict.get(storage.__get__(reader), "name", name)
+            # Python 3.15 shares the instance dictionary descriptor across classes.
+            if (reader is not cls and type(storage) is GetSetDescriptorType and storage.__name__ == "__dict__"
+                    and (storage.__objclass__ is base or storage.__objclass__ is object)):
+                try:
+                    namespace = storage.__get__(reader)
+                except AttributeError:  # A slotted reader may have no dictionary.
+                    continue
+                # A lookup could invoke a custom key's equality method.
+                try:
+                    for key, value in dict.items(namespace):
+                        if type(key) is str and key == "name":
+                            name = value
+                            break
+                except RuntimeError:  # The dictionary changed during iteration.
+                    continue
     if type(name) is str and name.strip() and name.isprintable():
         return name
     if type(reader) is FunctionType:

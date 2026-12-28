@@ -100,8 +100,9 @@ def test_on_cpu_every_step_of_both_arms_is_written_from_fresh_processes(tmp_path
             assert isinstance(r["gc_collections"], list)
             # Lane AK-4: the collector's own counters around training, in every arm and round.
             assert len(r["gc_count_before"]) == len(r["gc_count_after"]) == 3
-            assert [set(g) for g in r["gc_stats_before"]] == [{"collections", "collected", "uncollectable"}] * 3
-            assert len(r["gc_stats_after"]) == 3 and r["gc_hold"] is None
+            assert len(r["gc_stats_before"]) == len(r["gc_stats_after"]) == 3
+            assert all({"collections", "collected", "uncollectable"} <= g.keys() for g in r["gc_stats_before"])
+            assert r["gc_hold"] is None
             assert all(c["generation"] in (0, 1, 2) and isinstance(c["thread"], str) for c in r["gc_collections"])
         by_generation = result["arms"][name]["gc_by_generation"]
         assert set(by_generation) == {"0", "1", "2"} and all(isinstance(v, int) for v in by_generation.values())

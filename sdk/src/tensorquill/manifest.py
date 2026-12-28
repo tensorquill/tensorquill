@@ -631,11 +631,12 @@ def _metadata_text_rule(text: str, counts: dict[str, int] | None = None) -> tupl
     safe, marker = _urls_in_text(text) if ":" in text or "//" in text else (text, None)
     limit = len(text)
     if safe != text:
-        limit = len(os.path.commonprefix((text, safe)))
         if safe in _REDACTIONS:
             found = [m.start() for m in (_URI.search(text), _FILE_URI.search(text), _MALFORMED_SCHEME.search(text),
                                          _PATH_LIST.search(text)) if m] + [i for i in (text.find("://"),) if i >= 0]
             limit = min(found, default=0)
+        else:
+            limit = next((i for i, (a, b) in enumerate(zip(text, safe)) if a != b), min(len(text), len(safe)))
         rule = (_URL_RULES.get(marker, "url_signed"), limit, "")
     path = _PATH.search(safe)
     glued = None if path else _GLUED_PATH.search(_URI.sub(" ", safe))

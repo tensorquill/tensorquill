@@ -122,10 +122,21 @@ def test_explicit_reader_choices_disable_or_replace_each_family():
     class Child(Named):
         name = None
 
+    comparisons = []
+
+    class Key(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            comparisons.append(other)
+            raise RuntimeError("an update reader's dictionary key was compared")
+
     named = Named()
     named.name = "custom-change"
     shadowed = Inherited()
     shadowed.name = None
+    unusual = Named()
+    unusual.__dict__ = {Key("name"): "ignored"}
 
     model = Sparse()
     optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
@@ -134,7 +145,8 @@ def test_explicit_reader_choices_disable_or_replace_each_family():
     updates = {optimizer: Update(), torch.optim.Adam: custom, torch.optim.SGD: bound,
                torch.optim.AdamW: Delta, torch.optim.RMSprop: Change(),
                torch.optim.Adagrad: named, torch.optim.Adadelta: Inherited(),
-               torch.optim.Adamax: Child, torch.optim.ASGD: Child(), torch.optim.RAdam: shadowed}
+               torch.optim.Adamax: Child, torch.optim.ASGD: Child(), torch.optim.RAdam: shadowed,
+               torch.optim.Rprop: unusual}
     with tq.init(model, sink=tq.MemorySink(), routers="auto", router_readers=register(_entry()),
                  probe=lambda model: model(torch.ones(2, 3)), gradient_readers=[MegatronGradientReader],
                  attention_readers=[HuggingFaceAttentionReader()],
@@ -148,8 +160,9 @@ def test_explicit_reader_choices_disable_or_replace_each_family():
             "dataset": ["corpus"], "checkpoint": ["torchdata"],
             "attention": ["huggingface"],
             "update": ["delta", "custom", "partial", "Delta", "Change", "custom-change", "default",
-                       "Child", "Child", "Inherited"],
+                       "Child", "Child", "Inherited", "default"],
         }
+        assert comparisons == []
         assert session.manifest["readers"] == expected
         capture = session.manifest["capture"]
         assert capture["reader_overrides"] == list(expected)
