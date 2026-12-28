@@ -24477,7 +24477,15 @@
         "tests/test_status_texts_reach_no_reader_as_given.py::test_an_incident_of_the_status_with_a_planted_kind_is_listed_once_under_its_kind_cleaned[by a real server]",
         "tests/test_status_texts_reach_no_reader_as_given.py::test_the_places_are_every_text_of_the_status",
         "tests/test_known_update_six_surfaces.py::test_the_first_judgment_is_behind_while_the_older_session_awaits_its_turn",
-        "tests/test_judge_cross_and_bad_parts.py::test_a_new_earlier_fifo_invalidates_the_rank_report_before_restart"
+        "tests/test_judge_cross_and_bad_parts.py::test_a_new_earlier_fifo_invalidates_the_rank_report_before_restart",
+        "tests/test_measurement_round_trip.py::test_a_delayed_device_sample_never_patches_an_acknowledged_step[flight]",
+        "tests/test_measurement_round_trip.py::test_a_delayed_device_sample_never_patches_an_acknowledged_step[folder]",
+        "tests/test_measurement_round_trip.py::test_clip_calls_and_structured_measurements_keep_their_shape_and_omissions[flight]",
+        "tests/test_measurement_round_trip.py::test_clip_calls_and_structured_measurements_keep_their_shape_and_omissions[folder]",
+        "tests/test_measurement_round_trip.py::test_only_a_new_training_part_invalidates_the_report_at_an_unchanged_tip[flight]",
+        "tests/test_measurement_round_trip.py::test_only_a_new_training_part_invalidates_the_report_at_an_unchanged_tip[folder]",
+        "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[flight]",
+        "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[folder]"
       ]
     },
     {
@@ -26826,7 +26834,15 @@
         "tests/test_status_texts_reach_no_reader_as_given.py::test_an_incident_of_the_status_with_a_planted_kind_is_listed_once_under_its_kind_cleaned[by a real server]",
         "tests/test_status_texts_reach_no_reader_as_given.py::test_the_places_are_every_text_of_the_status",
         "tests/test_known_update_six_surfaces.py::test_the_first_judgment_is_behind_while_the_older_session_awaits_its_turn",
-        "tests/test_judge_cross_and_bad_parts.py::test_a_new_earlier_fifo_invalidates_the_rank_report_before_restart"
+        "tests/test_judge_cross_and_bad_parts.py::test_a_new_earlier_fifo_invalidates_the_rank_report_before_restart",
+        "tests/test_measurement_round_trip.py::test_a_delayed_device_sample_never_patches_an_acknowledged_step[flight]",
+        "tests/test_measurement_round_trip.py::test_a_delayed_device_sample_never_patches_an_acknowledged_step[folder]",
+        "tests/test_measurement_round_trip.py::test_clip_calls_and_structured_measurements_keep_their_shape_and_omissions[flight]",
+        "tests/test_measurement_round_trip.py::test_clip_calls_and_structured_measurements_keep_their_shape_and_omissions[folder]",
+        "tests/test_measurement_round_trip.py::test_only_a_new_training_part_invalidates_the_report_at_an_unchanged_tip[flight]",
+        "tests/test_measurement_round_trip.py::test_only_a_new_training_part_invalidates_the_report_at_an_unchanged_tip[folder]",
+        "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[flight]",
+        "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[folder]"
       ]
     },
     {
@@ -28592,7 +28608,15 @@
         "tests/test_status_texts_reach_no_reader_as_given.py::test_an_incident_of_the_status_with_a_planted_kind_is_listed_once_under_its_kind_cleaned[by a real server]",
         "tests/test_status_texts_reach_no_reader_as_given.py::test_the_places_are_every_text_of_the_status",
         "tests/test_known_update_six_surfaces.py::test_the_first_judgment_is_behind_while_the_older_session_awaits_its_turn",
-        "tests/test_judge_cross_and_bad_parts.py::test_a_new_earlier_fifo_invalidates_the_rank_report_before_restart"
+        "tests/test_judge_cross_and_bad_parts.py::test_a_new_earlier_fifo_invalidates_the_rank_report_before_restart",
+        "tests/test_measurement_round_trip.py::test_a_delayed_device_sample_never_patches_an_acknowledged_step[flight]",
+        "tests/test_measurement_round_trip.py::test_a_delayed_device_sample_never_patches_an_acknowledged_step[folder]",
+        "tests/test_measurement_round_trip.py::test_clip_calls_and_structured_measurements_keep_their_shape_and_omissions[flight]",
+        "tests/test_measurement_round_trip.py::test_clip_calls_and_structured_measurements_keep_their_shape_and_omissions[folder]",
+        "tests/test_measurement_round_trip.py::test_only_a_new_training_part_invalidates_the_report_at_an_unchanged_tip[flight]",
+        "tests/test_measurement_round_trip.py::test_only_a_new_training_part_invalidates_the_report_at_an_unchanged_tip[folder]",
+        "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[flight]",
+        "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[folder]"
       ]
     },
     {

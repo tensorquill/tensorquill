@@ -7535,7 +7535,15 @@
     "tests/test_status_incident_not_read.py::test_several_unreadable_status_incidents_are_one_entry_counted_in_a_fixed_order_by_every_reader[by a real server]",
     "tests/test_status_incident_not_read.py::test_the_ranks_put_together_take_the_status_s_incidents_alike[by a real server]",
     "tests/test_known_update_six_surfaces.py::test_the_first_judgment_is_behind_while_the_older_session_awaits_its_turn",
-    "tests/test_judge_cross_and_bad_parts.py::test_a_new_earlier_fifo_invalidates_the_rank_report_before_restart"
+    "tests/test_judge_cross_and_bad_parts.py::test_a_new_earlier_fifo_invalidates_the_rank_report_before_restart",
+    "tests/test_measurement_round_trip.py::test_a_delayed_device_sample_never_patches_an_acknowledged_step[flight]",
+    "tests/test_measurement_round_trip.py::test_a_delayed_device_sample_never_patches_an_acknowledged_step[folder]",
+    "tests/test_measurement_round_trip.py::test_clip_calls_and_structured_measurements_keep_their_shape_and_omissions[flight]",
+    "tests/test_measurement_round_trip.py::test_clip_calls_and_structured_measurements_keep_their_shape_and_omissions[folder]",
+    "tests/test_measurement_round_trip.py::test_only_a_new_training_part_invalidates_the_report_at_an_unchanged_tip[flight]",
+    "tests/test_measurement_round_trip.py::test_only_a_new_training_part_invalidates_the_report_at_an_unchanged_tip[folder]",
+    "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[flight]",
+    "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[folder]"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",
