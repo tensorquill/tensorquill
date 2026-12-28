@@ -645,3 +645,87 @@ def test_native_gradients_clear_previous_buffer_advice():
     assert first["grad_norms"]["weight"] > 0
     assert native["grad_norms"] == {"weight": 0.} and "grads_not_read" not in native
     assert "main_grad was all zero" in again["grads_not_read"]["weight"]
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_repeated_gradient_refusals_are_cleaned_once_per_distinct_reason_per_read(monkeypatch, raises):
+    from tensorquill import capture_gradients
+
+    class Refuses(Moved):
+        def read(self, parameter):
+            if raises:
+                raise ValueError("not recorded")
+            return parameter.why
+
+    model = nn.ParameterList([nn.Parameter(torch.ones(1)) for _ in range(8)])
+    for i, parameter in enumerate(model):
+        parameter.why = "/Users/alice-private/data" if i % 2 else "not ready"
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, auto_step=False, gradient_readers=[Refuses]) as session:
+        clean = capture_gradients.sanitize_text
+        calls = []
+
+        def counted(text):
+            calls.append(text)
+            return clean(text)
+
+        monkeypatch.setattr(capture_gradients, "sanitize_text", counted)
+        with pytest.warns(RuntimeWarning, match="gradient reader moved") as shown:
+            for _ in range(2):
+                session.record_grads()
+                session.step()
+        assert len(shown) == 1
+    assert calls == (["ValueError"] if raises else ["not ready", "/Users/alice-private/data"]) * 2
+    reasons = sink.records[0]["grads_not_read"]
+    for i in range(len(model)):
+        why = "ValueError" if raises else ("<redacted:private_path>" if i % 2 else "not ready")
+        assert reasons[str(i)] == f"gradient reader moved: {why}"
+
+
+def test_distinct_and_oversized_gradient_refusals_are_still_cleaned_before_truncation():
+    model = nn.ParameterList([nn.Parameter(torch.ones(1)) for _ in range(70)])
+    for i, parameter in enumerate(model):
+        parameter.moved_grad = f"reason {i}"
+    model[-1].moved_grad = "/gpfs/alice-private/" + "x" * 5000 + "/home/data"
+    with pytest.warns(RuntimeWarning, match="gradient reader moved"):
+        reasons = _run(model, gradient_readers=[Moved])["grads_not_read"]
+    for i in range(len(model) - 1):
+        assert reasons[str(i)] == f"gradient reader moved: reason {i}"
+    assert reasons["69"] == "gradient reader moved: <redacted:private_path>"
+
+
+@pytest.mark.parametrize("bad_length", [False, True], ids=["unhashable", "unreadable-length"])
+def test_an_unhashable_error_name_refuses_only_its_gradient(bad_length):
+    class Name(str):
+        __hash__ = None
+
+        def __len__(self):
+            if bad_length:
+                raise TypeError("no length")
+            return super().__len__()
+
+    class Meta(type):
+        @property
+        def __name__(cls):
+            return Name("ReadError")
+
+    class ReadError(RuntimeError, metaclass=Meta):
+        pass
+
+    class Reader(Moved):
+        def read(self, parameter):
+            if parameter is model.weight:
+                raise ReadError
+            return parameter.moved_grad
+
+    model = nn.Linear(2, 1)
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, every=1, weights=1, auto_step=False, gradient_readers=[Reader]) as session:
+        with pytest.warns(RuntimeWarning, match="gradient reader moved: ReadError") as shown:
+            for value in (7., 8.):
+                model.bias.moved_grad = torch.tensor([value])
+                session.record_grads()
+                session.step()
+        assert session.writer_error is None and len(shown) == 1
+    assert [r["grad_norms"] for r in sink.records] == [{"bias": 7.}, {"bias": 8.}]
+    assert sink.records[0]["grads_not_read"] == {"weight": "gradient reader moved: ReadError"}

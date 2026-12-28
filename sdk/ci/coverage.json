@@ -20214,7 +20214,12 @@
       "tests/test_a_stop_warning_reads_the_errors_message_guarded.py::test_an_interrupted_sink_close_preserves_the_prior_stop_and_last_written_step[False-KeyboardInterrupt]",
       "tests/test_a_stop_warning_reads_the_errors_message_guarded.py::test_an_interrupted_sink_close_preserves_the_prior_stop_and_last_written_step[False-SystemExit]",
       "tests/test_a_stop_warning_reads_the_errors_message_guarded.py::test_an_interrupted_sink_close_preserves_the_prior_stop_and_last_written_step[True-KeyboardInterrupt]",
-      "tests/test_a_stop_warning_reads_the_errors_message_guarded.py::test_an_interrupted_sink_close_preserves_the_prior_stop_and_last_written_step[True-SystemExit]"
+      "tests/test_a_stop_warning_reads_the_errors_message_guarded.py::test_an_interrupted_sink_close_preserves_the_prior_stop_and_last_written_step[True-SystemExit]",
+      "tests/test_gradient_readers.py::test_distinct_and_oversized_gradient_refusals_are_still_cleaned_before_truncation",
+      "tests/test_gradient_readers.py::test_repeated_gradient_refusals_are_cleaned_once_per_distinct_reason_per_read[False]",
+      "tests/test_gradient_readers.py::test_repeated_gradient_refusals_are_cleaned_once_per_distinct_reason_per_read[True]",
+      "tests/test_gradient_readers.py::test_an_unhashable_error_name_refuses_only_its_gradient[unhashable]",
+      "tests/test_gradient_readers.py::test_an_unhashable_error_name_refuses_only_its_gradient[unreadable-length]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

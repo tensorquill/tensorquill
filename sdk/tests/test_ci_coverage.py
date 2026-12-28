@@ -29,8 +29,8 @@ def test_every_supported_execution_is_required(monkeypatch):
 
     cells = coverage.inventory()
     assert {name: len(passes) for name, (passes, _) in cells.items()} == {
-        "cpu-3.11-2.6": 19432, "cpu-3.14-2.16": 19644, "extras": 20410,
-        "server": 20912, "frameworks": 81, "olmo-core": 289, "trackers": 21, "torchtitan": 72}
+        "cpu-3.11-2.6": 19437, "cpu-3.14-2.16": 19649, "extras": 20415,
+        "server": 20917, "frameworks": 81, "olmo-core": 289, "trackers": 21, "torchtitan": 72}
     case = "tests/test_ui_page.py::test_the_page_s_pure_functions_pass_their_tests"
     assert case in cells["server"][0]
     expected = ({case}, {})

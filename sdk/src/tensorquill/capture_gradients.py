@@ -48,12 +48,21 @@ class _Reader:
         except Exception as error:
             self.failure = self.refuse(_reader_error(error))
 
-    def refuse(self, reason):
+    def refuse(self, reason, prepared=None):
+        """Reuse common reasons within one read until its table reaches 64 entries.
+        Longer reasons and overflow still pass the cleaner whole."""
+        key = None
+        if prepared is not None and len(prepared) < 64 and type(reason) is str and len(reason) <= 4096:
+            key = (self, reason)
+            if key in prepared:
+                return prepared[key]
         text = " ".join(sanitize_text(reason).split()).replace("; ", ", ") or "no reason given"
         why = f"gradient reader {self.shown}: {text[:200]}".encode("utf-8", "replace").decode()
         if not self.warned:
             self.warned = True
             warn_safely(f"TensorQuill could not read a gradient with {why}")
+        if key is not None:
+            prepared[key] = why
         return why
 
     def read(self, param, parameters, shard_view, prepared):
@@ -77,7 +86,7 @@ class _Reader:
             if value is None:
                 return None
             if type(value) is str:
-                return value if self.shipped else self.refuse(value)
+                return value if self.shipped else self.refuse(value, prepared)
             if not isinstance(value, torch.Tensor):
                 return self.refuse("expected a tensor, None or a reason")
             value = unwrap_local(value)
@@ -90,4 +99,4 @@ class _Reader:
                 return self.refuse("gradient device or shape differs from the weight")
             return value
         except Exception as error:
-            return self.refuse(type(error).__name__)
+            return self.refuse(type(error).__name__, prepared)
