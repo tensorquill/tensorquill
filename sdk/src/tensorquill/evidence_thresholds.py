@@ -18,13 +18,12 @@ from . import evidence_common as _ev_common
 from . import evidence_weights as _ev_weights
 
 
-THRESHOLD_NAMES = ("overload_threshold", "drift_tolerance", "starve_window", "starve_ratio", "update_window",
-                   "below_precision")
 THRESHOLD_DEFAULTS: dict[str, Any] = {
     "overload_threshold": _ev_common.OVERLOAD_THRESHOLD, "drift_tolerance": _ev_common.DRIFT_TOLERANCE,
     "starve_window": _ev_common.STARVE_WINDOW, "starve_ratio": _ev_common.STARVE_RATIO,
     "update_window": _ev_common.UPDATE_WINDOW, "below_precision": _ev_weights.BELOW_PRECISION_SHOWN,
 }
+THRESHOLD_NAMES = tuple(THRESHOLD_DEFAULTS)
 BELOW_PRECISION_UNLISTED = _ev_weights.BELOW_PRECISION_INCIDENT
 
 

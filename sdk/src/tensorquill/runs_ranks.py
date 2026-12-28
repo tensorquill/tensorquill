@@ -16,7 +16,6 @@ functions that read it. It must not import `runs` or the `runs_*` modules that i
 
 from __future__ import annotations
 
-import math
 import os
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -129,24 +128,20 @@ def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None) 
     (`compare._not_read_yet`), the attempts in contract 1's order across the files
     (`attempt_order_report`), and the last step the highest that `resolve_attempts` keeps.
 
-    What is kept is each attempt's first record in each file (all the order needs) and its
-    steps, 8 bytes each (a step at or above 2**63, which no 8 bytes hold, in a list beside them:
-    lane AO-6, BUG-29, where such a step was dropped and the last step read 0); never the records. `last_step` (None for no step), `order` (oldest
+    Keep each attempt's first timestamp in each file for ordering, and its highest training step, including steps
+    outside the signed 64-bit range. Only the last ordered attempt with training steps can hold the maximum:
+    any surviving earlier step is below this attempt's minimum training step. `last_step` (None for no step), `order` (oldest
     first), `report` (`attempt_order_report`'s entry for the rank), `run_ids`, the run IDs each file holds records
     of, `files`, each file given summed up as `compare._rank_end` reads a file: its path, the attempts of its
     records not already read (`new`) and its last record of each attempt (`last`), a scalar-only record counted as
-    any record, as it is in the attempts' order, and `newest`, the newest record of the newest attempt. Those are
-    the only records kept: one for each attempt of each file. The rank's end is not read here: the listing gives `_rank_end` these summaries
+    any record, as it is in the attempts' order, and `newest`, the newest record of the newest attempt after
+    duplicate suppression. The listing gives `_rank_end` these summaries
     with each file's end marker (`runs_rows._split_end`), the rule every reader of the folder takes the end from."""
-    from array import array
-    from bisect import bisect_left
-
-    from .evidence_records import run_of, attempt_order_report, resolve_attempts
+    from .evidence_records import run_of, attempt_order_report
 
     seen: set[int] = set()
     firsts: list[list[dict[str, Any]]] = []
-    steps: dict[tuple[str, Any], array] = {}
-    wide: dict[tuple[str, Any], list[int]] = {}
+    highest: dict[tuple[str, Any], int] = {}
     holders: dict[tuple[str, Any], list[Path]] = {}
     summaries: list[dict[str, Any]] = []
     newest_at: dict[Any, Any] = {}
@@ -180,11 +175,8 @@ def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None) 
                 continue
             step = record.get("step")
             if isinstance(step, int) and not isinstance(step, bool):
-                held = steps.setdefault(found, array("q"))
-                if -(1 << 63) <= step < (1 << 63):
-                    held.append(step)
-                else:
-                    wide.setdefault(found, []).append(step)
+                if found not in highest or step > highest[found]:
+                    highest[found] = step
         seen |= mine
         firsts.append(list(here.values()))
     report = attempt_order_report(firsts, [p.name for p in paths])
@@ -198,18 +190,8 @@ def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None) 
         return {"last_step": None, "order": [], "report": None, "run_ids": run_ids, "files": summaries,
                 "newest": None}
     order = report[picked]["order"]
-    chosen: list[dict[str, Any]] = []
-    firsts = {key: min(min(held, default=math.inf), min(wide.get(key, ()), default=math.inf))
-              for key, held in steps.items() if key[0] == picked[0]}
-    for (run, attempt), held in steps.items():
-        if run != picked[0]:
-            continue
-        ordered = sorted(set(held) | set(wide.get((run, attempt), ())))
-        cuts = {first for (r, a), first in firsts.items() if a != attempt}
-        keep = {ordered[0], ordered[-1]} | {ordered[at - 1] for cut in cuts if (at := bisect_left(ordered, cut)) > 0}
-        chosen += [{"run_id": run, "rank": rank, "attempt": attempt, "step": step} for step in sorted(keep)]
-    kept = resolve_attempts(chosen, order={(picked[0], rank): order})
-    return {"last_step": max((r["step"] for r in kept), default=None), "order": order, "report": report[picked],
+    last = next((highest[picked[0], attempt] for attempt in reversed(order) if (picked[0], attempt) in highest), None)
+    return {"last_step": last, "order": order, "report": report[picked],
             "run_ids": run_ids, "files": summaries, "newest": newest_at.get(order[-1]) if order else None}
 
 

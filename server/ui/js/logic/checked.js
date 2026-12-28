@@ -322,9 +322,14 @@ function thresholdsOf(report) {
   return listed && typeof listed === "object" && !Array.isArray(listed) && Object.keys(listed).length ? listed : null;
 }
 
-function sameValue(a, b) {
-  if (typeof a === "number" && typeof b === "number") return a === b;
-  return JSON.stringify(a) === JSON.stringify(b);
+function sameSetting(a, b, name) {
+  if (typeof a[name] === "number" && typeof b[name] === "number") return a[name] === b[name];
+  return valueText(a, name) === valueText(b, name);
+}
+
+function differentNames(tables) {
+  return [...new Set(tables.flatMap(Object.keys))].sort()
+    .filter((name) => tables.some((table) => !sameSetting(tables[0], table, name)));
 }
 
 function valueText(listed, name) {
@@ -348,9 +353,11 @@ function thresholdGroups(read) {
   const groups = [];
   for (const report of read) {
     const listed = thresholdsOf(report);
-    const group = groups.find((other) => (other.listed === null) === (listed === null) && (listed === null ||
-      [...new Set([...Object.keys(listed), ...Object.keys(other.listed)])].every((name) => valueText(listed, name) === valueText(other.listed, name) &&
-        sameValue(listed[name], other.listed[name]))));
+    const names = listed && Object.keys(listed);
+    const group = groups.find((other) => listed && other.listed
+      ? names.length === Object.keys(other.listed).length &&
+        names.every((name) => sameSetting(listed, other.listed, name))
+      : listed === other.listed);
     if (group) group.ranks.push(report.rank);
     else groups.push({ listed, ranks: [report.rank] });
   }
@@ -385,9 +392,7 @@ export function thresholdLines(options) {
   const groups = thresholdGroups(read);
   if (groups.length > 1) {
     // A group that lists no thresholds lists none of the names: every name another lists differs from it.
-    const names = [...new Set(groups.flatMap((group) => (group.listed ? Object.keys(group.listed) : [])))].sort()
-      .filter((name) => groups.some((group) => groups.some((other) => valueText(group.listed || {}, name) !== valueText(other.listed || {}, name) ||
-        !sameValue((group.listed || {})[name], (other.listed || {})[name]))));
+    const names = differentNames(groups.map((group) => group.listed || {}));
     lines.push(capital(OTHER_THRESHOLDS) + ": " + groups.map((group) =>
       rankList(group.ranks) + (group.listed ? (group.ranks.length === 1 ? " lists " : " list ") + boundedNames(names, (name) => name + " " + valueText(group.listed, name))
         : (group.ranks.length === 1 ? " lists" : " list") + " no thresholds")).join("; ") + ".");
@@ -397,8 +402,7 @@ export function thresholdLines(options) {
     if (!was) continue;
     const then = thresholdsOf({ thresholds: was.thresholds }) || {};
     const listed = thresholdsOf(report) || {};
-    const names = [...new Set([...Object.keys(then), ...Object.keys(listed)])].sort()
-      .filter((name) => valueText(then, name) !== valueText(listed, name) || !sameValue(then[name], listed[name]));
+    const names = differentNames([then, listed]);
     if (!names.length) continue;
     lines.push("Rank " + report.rank + "'s report was judged under other thresholds than its first report this page read, at " + utcText(was.at) + ": " +
       boundedNames(names, (name) => name + " " + valueText(then, name) + " then " + valueText(listed, name)) + ". Findings made under the two are not the same judgment.");

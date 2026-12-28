@@ -60,7 +60,7 @@ from . import mcp_incidents as _mcp_incidents
 from .evidence_all_ranks import _discover_rank_folders
 from .evidence_common import ALL_RANKS_VIEW
 from .mcp_expert_load import get_expert_load
-from .mcp_render import _class_of
+from .mcp_render import _base_id, _class_of
 from .mcp_source import Source, ToolError, _integer, _judged_rank
 
 LIMIT = _mcp_incidents.MAX_INCIDENTS
@@ -181,10 +181,6 @@ def _sequence(source: Source, rank: int | None) -> tuple[list[dict[str, Any]], C
     return entries, held[0], changed
 
 
-def _base(kind: Any, step: Any) -> str:
-    return f"{kind}@{step}" if isinstance(step, int) and not isinstance(step, bool) else str(kind)
-
-
 def _pair(incidents: list[Mapping[str, Any]], entries: list[Mapping[str, Any]]) -> tuple[dict[int, int], list[int]]:
     """Entry index -> report index for every pair, and the report's incidents left without one."""
     ids: dict[str, list[tuple[int, int]]] = {}
@@ -196,7 +192,7 @@ def _pair(incidents: list[Mapping[str, Any]], entries: list[Mapping[str, Any]]) 
     taken: dict[str, int] = {}
     pairs, alone = {}, []
     for index, incident in enumerate(incidents):
-        base = _base(incident.get("kind"), incident.get("step"))
+        base = _base_id(incident.get("kind"), incident.get("step"))
         found, n = ids.get(base, []), taken.get(base, 0)
         own = incident.get("class")
         if n < len(found) and (not isinstance(own, str) or own == entries[found[n][1]].get("class")):

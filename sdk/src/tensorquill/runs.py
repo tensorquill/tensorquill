@@ -23,9 +23,9 @@ A run kept both as local files and in a store under one folder is one row, read 
 files, and the row says where its store copy is (`also_in_store`). A rank whose records are in
 several files (a restart that wrote a file of a name of its own) keeps them all: every record of
 those files is read, as `compare` reads them, so its attempts are in contract 1's order (each
-file's own order first, then `ts`, then number; never path order) and its last step and `end`
-cell are the newest attempt's; its files are named, and it is not judged by the listing (an
-evidence file is of one file).
+file's own order first, then `ts`, then number, never path order). The newest attempt with
+training steps gives the last step. The `end` cell follows the newest record, even a scalar,
+or a later stop notice. The listing names the files and does not judge the rank from one file's evidence.
 A store run with no judged rank lists its incidents as not known (`?`), never as none.
 
 The listing reads the manifest and the small evidence or report files only. It never opens a
@@ -37,8 +37,8 @@ time, the last step, and the ranks and attempts they name: about 8 ms a file at 
 except the files of a rank whose records are in several files, which are read whole, line by line (lane X5, CLI-13, Nov 19, 2026: from their first and last records
 alone, an attempt seen only in the middle of a file was not seen, and the order across the
 files could be wrong). That costs a JSON parse of every line, about 120 MB a second on a
-recorded capture here, and only for such a rank; what is kept is each attempt's first record in
-each file and its steps, never the records. A file whose last megabyte shows a rank in more
+recorded capture here, and only for such a rank. Keep the first timestamp and last record of
+each attempt per file and the highest training step per attempt. A file whose last megabyte shows a rank in more
 than one attempt is read whole the same way, for that rank's last step (XC4, lane
 Y3, Nov 20, 2026: a late row of an attempt that a later one replaced was taken as the last step).
 The part of a file larger than a megabyte before its last megabyte is scanned for the attempts

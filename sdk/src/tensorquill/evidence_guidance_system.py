@@ -692,6 +692,7 @@ def _traincheck_violation(look: "_guide._Look", microbatch: Mapping[str, Any]) -
     if isinstance(incident.get("violations"), list) and len(incident["violations"]) >= _invariants.SHOWN:
         notes.append(look.say("The incident lists at most {shown} violations and lists {count}: it does not say whether"
                               " more were found.", shown=_invariants.SHOWN, count=len(incident["violations"])))
+    own_count = False
     if block is None or _FIRST_VIOLATION not in block:
         counted = look.say("The document holds no block of TrainCheck's summary: whether step {step} is a count of"
                            " TrainCheck's or the last step TensorQuill had recorded when the report was read is not"
@@ -700,10 +701,10 @@ def _traincheck_violation(look: "_guide._Look", microbatch: Mapping[str, Any]) -
         counted = look.say("TrainCheck gave no step for any violation: step {step} is the last step TensorQuill had"
                            " recorded when the report was read, and no count of TrainCheck's.", step=step)
     else:
+        own_count = True
         counted = look.say("The reader's note: {note}. The incident does not say how TrainCheck's count lines up with"
                            " the steps of this run's records, and no step of those records is given for the"
                            " violation.", note=incident.get("note"))
-    own_count = counted.startswith("The reader's note")
     violated = incident.get(_VIOLATED)
     several = _invariants._from_several(incident)
     whole = several and _invariants._lists_every_violation(incident)

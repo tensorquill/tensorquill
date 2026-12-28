@@ -18,15 +18,11 @@ from typing import Any, Iterable, Mapping
 from .jsontext import loads as _json_loads
 from .evidence_common import ALL_RANKS_VIEW
 from .mcp_source import Source, ToolError, _ranges
-from .mcp_render import _entries
+from .mcp_render import _base_id, _entries
 
 
 
 _STALL_KINDS = ("job_stalled", "rank_silent")
-
-
-def _base_id(kind: Any, step: Any) -> str:
-    return f"{kind}@{step}" if isinstance(step, int) and not isinstance(step, bool) else str(kind)
 
 
 def lookup_id(run_id: Any, ranks: Iterable[Any], kind: Any, step: Any, nth: int = 1) -> str:

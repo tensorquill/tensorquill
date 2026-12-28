@@ -102,6 +102,10 @@ def _where(incident: Mapping[str, Any]) -> dict[str, Any]:
     return where
 
 
+def _base_id(kind: Any, step: Any) -> str:
+    return f"{kind}@{step}" if isinstance(step, int) and not isinstance(step, bool) else str(kind)
+
+
 def _entries(opened: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Every incident of the evidence with its id: `<kind>@<step>`, and `#2` onwards when the
     same kind is listed at the same step more than once. In the all-ranks view an entry is a
@@ -120,8 +124,7 @@ def _entries(opened: Mapping[str, Any]) -> list[dict[str, Any]]:
     seen: dict[str, int] = {}
     for entry in found:
         incident = entry["incident"]
-        step = incident.get("step")
-        base = f"{incident.get('kind')}@{step}" if isinstance(step, int) and not isinstance(step, bool) else str(incident.get("kind"))
+        base = _base_id(incident.get("kind"), incident.get("step"))
         seen[base] = seen.get(base, 0) + 1
         entry["id"] = base if seen[base] == 1 else f"{base}#{seen[base]}"
     return found
