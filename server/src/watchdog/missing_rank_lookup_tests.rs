@@ -250,8 +250,12 @@ fn held_for_status(dog: &Watchdog, now: Instant) -> usize {
 /// says each rank's reason, as Python's does, its ranks in Python's order. Checked when they were retaken: the
 /// eleven are the cases with a capture stopped, each grew (by 47 to 3,109 bytes, about 24 a rank stopped), the six
 /// without one are unchanged, and no status changed.
+///
+/// One run state was taken again on Dec 28, 2026. In a world of one, rank 0's report is behind.
+/// Saying `report_not_current` instead of `no_steps` adds 42 bytes. The other 16 run states and all
+/// 17 statuses are unchanged.
 const AT_BASE: &[(i32, bool, usize, bool, u64, &str, &str)] = &[
-    (1, true, 1, true, 400, "1223:e003d7fce7c72736", "518:66648ae466f72eb6"),
+    (1, true, 1, true, 400, "1223:e003d7fce7c72736", "560:705d865b72c9c6b1"),
     (1, false, 0, true, 400, "331:15179483c82d6405", "108:3f785a961528264b"),
     (8, true, 7, true, 400, "5085:82608f7e9bb17c6b", "973:ba8f385760ce6a85"),
     (8, false, 1, true, 400, "1347:b7233eb92b17e04b", "676:39d32c32491a424d"),

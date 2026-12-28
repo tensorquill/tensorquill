@@ -164,11 +164,11 @@ def _freshness_rows(view: Mapping[str, Any], unreadable: Any, disagree: bool, ke
 
 def _run_freshness(ranks: list[Mapping[str, Any]], status: Mapping[str, Any] | None) -> dict[str, Any]:
     """The run's freshness from its ranks' rows (`_freshness_rows`): current only when there is a rank and every rank
-    is current; otherwise the first of thresholds_changed, earlier_attempt, nothing_judged and records_newer that a
+    is current; otherwise the first of thresholds_changed, earlier_attempt, records_newer and nothing_judged that a
     rank reads. With one rank, the steps it was judged and stored through and its unjudged steps."""
     stale = [r["rank"] for r in ranks if not r["current"]]
     run_why = None if ranks and not stale else next(
-        (w for w in ("thresholds_changed", "earlier_attempt", "nothing_judged", "records_newer")
+        (w for w in ("thresholds_changed", "earlier_attempt", "records_newer", "nothing_judged")
          if any(r["why"] == w for r in ranks)), "nothing_judged")
     written = _ev_status.status_time_ms((status or {}).get("written_at_ms"))
     freshness = {"stated": True, "current": run_why is None, "why": run_why,
@@ -248,10 +248,9 @@ def _as_the_report_says(view: dict[str, Any], folders: Mapping[int, Path], looks
     """The all-ranks view of a store's run folder made to say its run state and freshness as the report says them,
     from the report's rows of the view's ranks (`_freshness_rows`): its `no_steps` replaced where a stored report
     judged steps that are not current (`_behind_not_unjudged`), and its freshness block, where that says no rank was
-    judged (`nothing_judged`), given the run's `why` (`_run_freshness`) and, where that counts the steps not judged
-    (one rank behind its records in the same attempt), its judged and stored steps, and where every rank is behind
-    its records in the same attempt, the lowest step a rank was judged through. A block the watcher made from
-    what it remembers of a rank's last current report is kept as it is. Every reader of a store's view gets it from
+    judged (`nothing_judged`), given the run's `why` (`_run_freshness`) and the lowest step a stored judgment
+    reaches when every rank has one. A block the watcher made from what it remembers of a rank's last current
+    report is kept as it is. Every reader of a store's view gets it from
     here (`evidence_all_ranks._all_ranks_whole`): the report, `all_ranks_evidence`, the watcher, the evidence it
     writes and the MCP server's tools. `looks` have the report's two rules applied; `ruled` is `_store_rules`'s, which
     the watcher does not keep: without it the ranks whose order could not be read are found again from `looks` and
@@ -264,10 +263,8 @@ def _as_the_report_says(view: dict[str, Any], folders: Mapping[int, Path], looks
     block, fresh = view.get("freshness"), _run_freshness(ranks, status)
     if isinstance(block, Mapping) and block.get("why") == "nothing_judged" and fresh["current"] is False:
         judged = [(r["judged_place"] or {}).get("step") for r in ranks]
-        steps = ({"judged_to_step": fresh["judged_to_step"], "records_to_step": fresh["records_to_step"]}
-                 if fresh["unjudged_steps"] is not None else {"judged_to_step": min(judged)}
-                 if fresh["why"] == "records_newer" and judged and all(type(s) is int for s in judged) else {})
-        view["freshness"] = {**block, **steps, "why": fresh["why"]}
+        lowest = min(judged) if judged and all(type(s) is int for s in judged) else None
+        view["freshness"] = {**block, "judged_to_step": lowest, "why": fresh["why"]}
 
 
 def _store_look(run: Path, rank: int | None = None, *, watchdog: str | Path | None = None,

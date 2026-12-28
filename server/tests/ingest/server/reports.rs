@@ -23,7 +23,9 @@ async fn written_status(server: &TestServer, store: &TestStore) -> serde_json::V
 /// Whether the status's run state counts rank 0 as judged by a current report.
 fn judged(status: &serde_json::Value) -> bool {
     let codes = run_state_codes(status);
-    !codes.iter().any(|code| code == "ranks_unknown" || code == "no_steps")
+    !codes
+        .iter()
+        .any(|code| matches!(code.as_str(), "ranks_unknown" | "no_steps" | "report_not_current"))
 }
 
 /// Rank 0's report at `(attempt, last_step)`, given as the judge gives it; the intake must take it.
@@ -71,6 +73,7 @@ async fn a_report_of_other_rows_than_the_status_shows_does_not_judge_the_rank() 
     );
     assert!(!judged(&status), "{}", status["run_state"]);
     assert_eq!(status["run_state"]["state"], "unknown");
+    assert_eq!(run_state_codes(&status), ["report_not_current", "ranks_unknown"]);
     give_report(&server, 2, 79).await;
     let status = written_status(&server, &store).await;
     assert!(judged(&status), "{}", status["run_state"]);
@@ -80,6 +83,7 @@ async fn a_report_of_other_rows_than_the_status_shows_does_not_judge_the_rank() 
     assert_eq!(put.ack().await, Ok(300));
     let status = written_status(&server, &store).await;
     assert_eq!(status["ranks"][0]["last_step"], 129);
+    assert_eq!(run_state_codes(&status), ["report_not_current", "ranks_unknown"]);
     assert!(!judged(&status), "{}", status["run_state"]);
     give_report(&server, 2, 129).await;
     let status = written_status(&server, &store).await;
@@ -157,6 +161,7 @@ async fn training_parts_of_an_earlier_attempt_invalidate_an_unchanged_tip_until_
     let status = written_status(&server, &store).await;
     assert_eq!(status["ranks"][0]["attempt"], 2);
     assert_eq!(status["ranks"][0]["last_step"], 49);
+    assert_eq!(run_state_codes(&status), ["report_not_current", "ranks_unknown"]);
     assert!(!judged(&status), "{}", status["run_state"]);
     // The judge listed its inputs before the new rows and its report arrives after them.
     assert!(!judged(&report_and_status(&server, &store, &report).await));

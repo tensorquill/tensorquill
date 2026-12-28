@@ -233,7 +233,12 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
     }
     let judged: Vec<i32> = ranks.iter().copied().filter(|rank| current(rank)).collect();
     if judged.is_empty() {
-        reasons.push(json!({"state": "unknown", "code": "no_steps", "detail": "no step has been judged yet"}));
+        if reports.values().any(|report| report.last_step.is_some()) {
+            reasons.push(json!({"state": "unknown", "code": "report_not_current",
+                "detail": "A stored judgment exists, but no rank has a current report."}));
+        } else {
+            reasons.push(json!({"state": "unknown", "code": "no_steps", "detail": "no step has been judged yet"}));
+        }
     }
     let judged_set: std::collections::HashSet<i32> = judged.iter().copied().collect();
     let mut unknown: Vec<i32> = ranks

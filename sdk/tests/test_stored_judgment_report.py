@@ -1282,3 +1282,122 @@ def test_two_ranks_holding_different_incidents_naming_what_no_judge_writes_are_t
     assert [(g["kind"], g["step"], g["ranks"]) for g in evidence["incident_groups"]] == [
         ("non_finite", 12400, [0]), ("non_finite", 12400, [1])]
     assert "2 incidents listed" in json.dumps(evidence["run_state"])
+
+
+def test_freshness_reasons_include_a_report_of_an_earlier_attempt():
+    from tensorquill import evidence
+
+    assert "earlier_attempt" in evidence.FRESHNESS_WHY
+
+
+@pytest.mark.parametrize("case", ["equal_step_two_attempts", "earlier_attempt_by_status", "unreadable_order"])
+def test_a_past_judgment_keeps_its_step_without_counting_across_attempts(tmp_path, no_pyarrow, case):
+    from tensorquill import evidence_guidance_text as guidance
+    from tensorquill.evidence import run_state_line, watch
+
+    folder = make_case(tmp_path, case)
+    saved = json.loads(watch(folder, tmp_path / "all.json", interval=0.0, polls=1, rank="all").read_text())
+    summary = rep._summary(saved, generated_at_utc=NOW)
+    assert _fresh(summary["progress"]["freshness"]) == (False, "earlier_attempt", 12480, 12480, None)
+    assert "stored judgment through step 12480 (earlier_attempt)" in run_state_line(saved)
+    assert "no step judged" not in rep._markdown(summary)
+    expected = "stale_behind_stored" if case == "equal_step_two_attempts" else "static_snapshot"
+    assert guidance._freshness(saved) == expected
+
+
+@pytest.mark.parametrize("last", [0, 40])
+def test_a_past_judgment_with_a_different_tip_needs_a_known_attempt_order(tmp_path, no_pyarrow, last):
+    from tensorquill import evidence_guidance_text as guidance
+    from tensorquill.evidence import all_ranks_evidence
+
+    run = "new-attempt"
+    folder = run_folder(tmp_path, run, [finished(0, A1, last)])
+    rank_folder(folder, 0, [(A2, 0, 20), (A1, 0, last)],
+                stored_report(rows(run, 0, A2, 0, 20), attempt=A2, last_step=20), order=(A2, A1))
+    view = all_ranks_evidence(folder)
+    assert guidance._freshness(view) == "stale_behind_stored"
+    assert _fresh(rep._progress(view)[0]["freshness"]) == (False, "earlier_attempt", 20, last, None)
+    # An unreadable order falls back to numeric ordering, which cannot prove which attempt came last.
+    rank_folder(folder, 0, [], stored_report(rows(run, 0, A1, 0, last), attempt=A1, last_step=last), order_text="{")
+    assert guidance._freshness(all_ranks_evidence(folder)) == "static_snapshot"
+
+
+def test_some_judgments_and_one_missing_report_keep_the_stale_rank_and_the_gap_unknown(tmp_path, no_pyarrow):
+    from tensorquill import mcp_source, mcp_status
+    from tensorquill.evidence import run_state_line, watch
+
+    run = "partial"
+    folder = run_folder(tmp_path, run, [finished(n, A2, 400) for n in (0, 1)], world_size=2)
+    rank_folder(folder, 0, [(A2, 0, 0), (A2, 1, 400)],
+                stored_report(rows(run, 0, A2, 0, 0), attempt=A2, last_step=0), order=(A2,))
+    rank_folder(folder, 1, [(A2, 0, 400)], order=(A2,))
+    saved = json.loads(watch(folder, tmp_path / "all.json", interval=0.0, polls=1, rank="all").read_text())
+    summary = rep._summary(saved, generated_at_utc=NOW)
+    report, _ = store_report._store_document(folder, generated_at_utc=NOW)
+    status = mcp_status.get_all_ranks_status(mcp_source.Source(folder), {})
+    for fresh in (status["freshness"], report["progress"]["freshness"], summary["progress"]["freshness"]):
+        assert fresh["why"] == "records_newer" and fresh["current"] is False
+        assert fresh["judged_to_step"] is fresh["unjudged_steps"] is None
+    assert [(r["why"], r["unjudged_steps"]) for r in report["progress"]["ranks"]] == [
+        ("records_newer", 400), ("nothing_judged", None)]
+    assert "only some ranks have a judgment" in run_state_line(saved)
+    assert "only some ranks have a judgment" in rep._markdown(summary)
+
+
+def test_threshold_disagreement_counts_only_a_real_gap_on_one_rank(tmp_path, no_pyarrow):
+    from tensorquill.evidence import all_ranks_evidence
+
+    for case, wanted in (("thresholds_changed", None), ("current", None), ("judged_behind", 20)):
+        view = all_ranks_evidence(make_case(tmp_path / case, case), **({} if case == "thresholds_changed"
+                                                                      else {"starve_window": 20}))
+        fresh = rep._progress(view)[0]["freshness"]
+        assert (fresh["why"], fresh["unjudged_steps"]) == ("thresholds_changed", wanted)
+
+
+def test_different_tips_and_late_training_parts_give_no_count_even_when_every_tip_matches(tmp_path, no_pyarrow):
+    from tensorquill.evidence import all_ranks_evidence
+
+    run = "unchanged-tips"
+    tips = [(0, 6), (1, 9)]
+    folder = run_folder(tmp_path, run, [finished(rank, 2, tip) for rank, tip in tips], world_size=2)
+    for rank, tip in tips:
+        report = stored_report(rows(run, rank, 2, 5, tip, every=1), attempt=2, last_step=tip, training_parts=1)
+        rank_folder(folder, rank, [(2, 5, tip)], report, order=(2,))
+    assert all_ranks_evidence(folder)["judged_ranks"] == [0, 1]
+    other = all_ranks_evidence(folder, starve_window=20)
+    assert _fresh(rep._progress(other)[0]["freshness"]) == (False, "thresholds_changed", 6, 9, None)
+    for rank, _ in tips:
+        rank_folder(folder, rank, [(900, 4, 4)], order=(900, 2))
+    saved = tmp_path / "all.json"
+    saved.write_text(json.dumps(all_ranks_evidence(folder)), encoding="utf-8")
+    loaded = json.loads(saved.read_text(encoding="utf-8"))
+    assert loaded["ranks_by_state"] == {"behind": [0, 1]}
+    direct, _ = store_report._store_document(folder, generated_at_utc=NOW)
+    assert all(row["unjudged_steps"] is None for row in direct["progress"]["ranks"])
+    for block in (direct["progress"]["freshness"], rep._progress(loaded)[0]["freshness"]):
+        assert block["current"] is False and block["why"] == "records_newer"
+        assert block["unjudged_steps"] is None
+
+
+def test_forward_steps_allow_a_count_only_while_the_judged_training_parts_still_match(tmp_path, no_pyarrow):
+    from tensorquill.evidence import all_ranks_evidence
+
+    run = "forward-and-older"
+    folder = run_folder(tmp_path, run, [finished(0, 2, 7)])
+    report = stored_report(rows(run, 0, 2, 5, 6, every=1), attempt=2, last_step=6, training_parts=1)
+    rank_folder(folder, 0, [(2, 5, 6), (2, 7, 7)], report, order=(900, 2))
+    for expected in (1, None):
+        if expected is None:
+            rank_folder(folder, 0, [(900, 4, 4)])
+        direct, _ = store_report._store_document(folder, generated_at_utc=NOW)
+        saved = json.loads(json.dumps(all_ranks_evidence(folder)))
+        for block in (direct["progress"]["freshness"], rep._progress(saved)[0]["freshness"]):
+            assert _fresh(block) == (False, "records_newer", 6, 7, expected)
+
+
+def test_one_rank_gap_is_counted_even_when_another_rank_reports_an_earlier_attempt(tmp_path, no_pyarrow):
+    from tensorquill.evidence import all_ranks_evidence
+
+    view = all_ranks_evidence(two_whys(tmp_path))
+    fresh = rep._progress(view)[0]["freshness"]
+    assert (fresh["why"], fresh["unjudged_steps"]) == ("earlier_attempt", 20)

@@ -1191,7 +1191,7 @@ def run_state_line(evidence: Mapping[str, Any], own: tuple[str, ...] = ()) -> st
     return _ev_common.one_line(line)
 
 
-FRESHNESS_WHY = ("records_newer", "thresholds_changed", "nothing_judged")
+FRESHNESS_WHY = ("records_newer", "thresholds_changed", "nothing_judged", "earlier_attempt")
 
 
 def freshness_block(judged_to_step: Any, records_to_step: Any, why: str) -> dict[str, Any]:
@@ -1202,16 +1202,40 @@ def freshness_block(judged_to_step: Any, records_to_step: Any, why: str) -> dict
             "why": why}
 
 
+def _rank_gap(entry: Mapping[str, Any]) -> int | None:
+    """A positive gap within one attempt. Older watchers put the new stored step only in the block
+    while holding a report, but a replacement under other thresholds has both places in detection."""
+    detection = entry.get("detection") or {}
+    block = entry.get("freshness")
+    if not isinstance(detection, Mapping) or _changed_parts(detection) or detection.get("state") in (
+            "unusable", "unreadable", "missing", "earlier_attempt"):
+        return None
+    if (type(detection.get("report_attempt")) is not int or type(detection.get("stored_attempt")) is not int
+            or detection["report_attempt"] != detection["stored_attempt"]):
+        return None
+    judged, stored = detection.get("report_last_step"), detection.get("stored_last_step")
+    if isinstance(block, Mapping):
+        if block.get("why") not in ("records_newer", "thresholds_changed"):
+            return None
+        if block.get("why") == "records_newer" or judged is None or stored is None:
+            judged, stored = block.get("judged_to_step"), block.get("records_to_step")
+    return stored - judged if type(judged) is int and type(stored) is int and stored > judged else None
+
+
 def freshness_text(block: Any) -> str | None:
     """`as of step {judged_to_step}; records reach step {records_to_step}` for a `freshness` block,
-    with "nothing judged yet" or "records reach no step" for a step that is null; None without one."""
+    qualifying a partial judgment or an earlier attempt. None without a block."""
     if not isinstance(block, Mapping) or block.get("current") is not False:
         return None
     judged, stored = block.get("judged_to_step"), block.get("records_to_step")
     first = f"as of step {judged}" if isinstance(judged, int) else "nothing judged yet"
+    if block.get("why") in ("records_newer", "earlier_attempt") and judged is None:
+        first = "only some ranks have a judgment"
+    elif block.get("why") == "earlier_attempt":
+        first = f"stored judgment through step {judged} (earlier_attempt)"
     second = f"records reach step {stored}" if isinstance(stored, int) else "records reach no step"
     text = f"{first}; {second}"
-    return text + (" (judged under other thresholds than those in force)" if block.get("why") == "thresholds_changed" else "")
+    return text + (" (thresholds changed or differ)" if block.get("why") == "thresholds_changed" else "")
 
 
 def _per_rank_run_state(evidence: Mapping[str, Any], status: Mapping[str, Any] | None,
@@ -1592,7 +1616,8 @@ def _same_place(reported: tuple[Any, Any], stored: Any) -> bool:
 def _report_freshness(look: Mapping[str, Any], judged: bool) -> dict[str, Any] | None:
     """The `freshness` block of evidence built from `look`'s report (CLI-10, lane AD1), or None when
     the report covers the newest stored step: `records_newer` beside a report kept while the next
-    one is awaited, `nothing_judged` when it judged no step and steps are stored. Read from the
+    one is awaited in the same attempt, `earlier_attempt` across attempts, `nothing_judged`
+    when it judged no step and steps are stored. Read from the
     report and the newest part's name (`look["stored"]`): no part is opened."""
     report, stored = look.get("report") or {}, look.get("stored")
     if not judged:
@@ -1601,7 +1626,8 @@ def _report_freshness(look: Mapping[str, Any], judged: bool) -> dict[str, Any] |
         return None
     if _same_place((report.get("attempt"), report.get("last_step")), stored):
         return None
-    return freshness_block(report.get("last_step"), stored[1], "records_newer")
+    why = EARLIER_ATTEMPT if report.get("attempt") != stored[0] else "records_newer"
+    return freshness_block(report.get("last_step"), stored[1], why)
 
 
 def _rows_not_newer(entries: Iterable[Any]) -> dict[str, Any] | None:

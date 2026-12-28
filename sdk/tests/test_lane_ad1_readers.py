@@ -394,6 +394,8 @@ def test_item5_both_watchers_show_the_last_result_with_the_steps_it_does_not_cov
 
 
 def test_item5_a_server_started_again_with_other_thresholds_carries_no_earlier_result_over(tmp_path):
+    from tensorquill import evidence_report as report
+
     run = _run(tmp_path)
 
     def first():
@@ -410,12 +412,13 @@ def test_item5_a_server_started_again_with_other_thresholds_carries_no_earlier_r
     last = seen[-1][1]
     # fail-before: rank 0 kept reading as its last current report (judged [0, 1]) under the old thresholds
     assert last["judged_ranks"] == [1] and last["ranks_by_state"] == {"behind": [0], "current": [1]}
-    block = {"current": False, "judged_to_step": 9, "records_to_step": 19, "why": "thresholds_changed"}
+    assert report._progress(last)[0]["freshness"]["unjudged_steps"] == 5
+    block = {"current": False, "judged_to_step": 14, "records_to_step": 19, "why": "thresholds_changed"}
     assert last["freshness"] == block
     assert next(e for e in last["ranks"] if e["rank"] == 0)["freshness"] == block
     assert last["run_state"]["state"] == "unknown"
     assert ev.run_state_line(last).endswith(
-        "; as of step 9; records reach step 19 (judged under other thresholds than those in force)")
+        "; as of step 14; records reach step 19 (thresholds changed or differ)")
     # The single-rank watcher's rule is the same one: the wait ends for such a report.
     look = {"state": "behind", "report": _report(0, 1, 14) | {"thresholds": {**LISTED, "spike_sustain": 3}}}
     assert ev._thresholds_moved(look, _report(0, 1, 9))
@@ -470,3 +473,141 @@ def test_item5_the_single_rank_watcher_judges_here_when_the_server_s_thresholds_
     assert len(trigger.seen) == 2
     assert last["detection"]["source"] == "python" and last["detection"]["thresholds"] == LISTED
     assert "freshness" not in last  # judged here through the newest stored step
+
+
+def _two_advancing_ranks(tmp_path, change_thresholds):
+    run = _run(tmp_path)
+
+    def first():
+        for rank, end in enumerate((9, 29)):
+            _part(run, rank, 1, 0, end)
+            _write_report(run, _report(rank, 1, end))
+        _write_status(run, _status([{"rank": rank, "attempt": 1, "last_step": end}
+                                    for rank, end in enumerate((9, 29))]))
+
+    def second():
+        _part(run, 0, 1, 10, 19)
+        _part(run, 1, 1, 30, 34)
+        if change_thresholds:
+            _write_report(run, _report(1, 1, 31, thresholds={**LISTED, "spike_sustain": ev.SPIKE_SUSTAIN}))
+        status = _status([{"rank": rank, "attempt": 1, "last_step": end} for rank, end in enumerate((19, 34))])
+        status["incidents"] = [THROTTLED]
+        _write_status(run, status)
+
+    return _watch_all(run, tmp_path / "all.json", first, second)[-1][1]
+
+
+def test_the_widest_live_gap_uses_each_watched_ranks_own_saved_places(tmp_path):
+    from tensorquill import evidence_report as report
+
+    view = _two_advancing_ranks(tmp_path, False)
+    assert view["freshness"] == {"current": False, "why": "records_newer", "judged_to_step": 9, "records_to_step": 34}
+    assert report._progress(view)[0]["freshness"]["unjudged_steps"] == 10
+    for rank in view["ranks"]:
+        rank["detection"].pop("report_last_step")
+    assert report._progress(view)[0]["freshness"]["unjudged_steps"] == 10
+    for rank in view["ranks"]:
+        rank["detection"]["stored_attempt"] = True
+    assert report._progress(view)[0]["freshness"]["unjudged_steps"] is None
+    for rank in view["ranks"]:
+        rank["detection"]["stored_attempt"] = 1
+        rank.pop("freshness")
+    assert report._progress(view)[0]["freshness"]["unjudged_steps"] is None
+    view.pop("ranks")
+    assert report._progress(view)[0]["freshness"]["unjudged_steps"] is None
+
+
+def test_a_threshold_change_does_not_hide_another_ranks_wait_for_a_judgment(tmp_path):
+    from tensorquill import evidence_guidance_text as guidance
+
+    view = _two_advancing_ranks(tmp_path, True)
+    assert view["freshness"]["why"] == "thresholds_changed"
+    assert view["ranks"][0]["freshness"]["why"] == "records_newer"
+    assert guidance._freshness(view) == "stale_behind_stored"
+    [(incident, found)] = guidance._read(view)
+    assert incident["kind"] == "gpu_throttled"
+    assert found["coverage_limits"]["report_freshness"] == "stale_behind_stored"
+    for entry in view["ranks"]:
+        block = entry["freshness"]
+        block.update(why="thresholds_changed", records_to_step=block["judged_to_step"])
+        entry["detection"].update(state="other_thresholds", stored_last_step=block["judged_to_step"])
+    assert guidance._freshness(view) == "static_snapshot"
+
+
+def test_a_new_attempt_within_grace_is_not_a_gap_between_the_attempts_steps(tmp_path):
+    from tensorquill import evidence_guidance_text as guidance
+    from tensorquill import evidence_report as report
+
+    def read(root, last, order):
+        run = _run(root)
+        first, _ = _awaited(run)
+
+        def second():
+            _part(run, 0, 2, 0, last)
+            if order is not None:
+                (run / "rank=0" / "attempts.json").write_text(order)
+            status = _status([{"rank": 0, "attempt": 2, "last_step": last}, OTHER])
+            status["incidents"] = [THROTTLED]
+            _write_status(run, status)
+
+        return _watch_all(run, root / "all.json", first, second)[-1][1]
+
+    ordered = json.dumps({"attempts": [{"attempt": 1}, {"attempt": 2}]})
+    for i, (last, order) in enumerate(((19, ordered), (9, ordered), (0, ordered), (19, None), (19, "{"))):
+        view = read(tmp_path / str(i), last, order)
+        entry = view["ranks"][0]
+        assert entry["freshness"]["why"] == view["freshness"]["why"] == "earlier_attempt"
+        assert report._progress(view)[0]["freshness"]["unjudged_steps"] is None
+        [(incident, found)] = guidance._read(view)
+        assert incident["kind"] == "gpu_throttled"
+        expected = "stale_behind_stored" if order == ordered else "static_snapshot"
+        assert found["coverage_limits"]["report_freshness"] == expected
+        assert entry["detection"]["stored_attempt"] == 2
+        assert entry["detection"]["stored_last_step"] == last
+
+
+def test_a_replacement_judgment_after_restart_counts_only_its_own_attempt(tmp_path):
+    from tensorquill import evidence_report as report
+
+    run = _run(tmp_path)
+    first, _ = _awaited(run)
+
+    def second():
+        _part(run, 0, 2, 100, 119)
+        _write_report(run, _report(0, 2, 114, thresholds={**LISTED, "spike_sustain": ev.SPIKE_SUSTAIN}))
+        _write_status(run, _status([{"rank": 0, "attempt": 2, "last_step": 119}, OTHER]))
+
+    view = _watch_all(run, tmp_path / "all.json", first, second)[-1][1]
+    assert report._progress(view)[0]["freshness"]["unjudged_steps"] == 5
+    assert view["freshness"] == {"current": False, "judged_to_step": 114, "records_to_step": 119,
+                                 "why": "thresholds_changed"}
+    # Earlier evidence used the previous attempt's step in the block despite replacing the report.
+    view["freshness"]["judged_to_step"] = view["ranks"][0]["freshness"]["judged_to_step"] = 9
+    assert report._progress(view)[0]["freshness"]["unjudged_steps"] == 5
+
+
+def test_one_rank_gap_survives_threshold_disagreement_unless_a_judgment_is_missing(tmp_path):
+    from tensorquill import evidence_report as report
+
+    run = _run(tmp_path)
+    _store_at_attempt_1(run)
+    _write_report(run, _report(1, 1, 9, thresholds={**LISTED, "spike_sustain": ev.SPIKE_SUSTAIN}))
+    _part(run, 2, 1, 0, 19)
+    _write_report(run, _report(2, 1, 9))
+    for expected in (10, None):
+        if expected is None:
+            _part(run, 3, 1, 0, 9)
+        view = ev.all_ranks_evidence(run)
+        assert view["freshness"] == {"current": False, "judged_to_step": 9, "records_to_step": 9,
+                                     "why": "thresholds_changed"}
+        assert report._progress(view)[0]["freshness"]["unjudged_steps"] == expected
+
+
+def test_a_legacy_single_rank_gap_cannot_span_two_known_attempts():
+    from tensorquill import evidence_report as report
+
+    saved = {"freshness": {"current": False, "why": "records_newer", "judged_to_step": 9, "records_to_step": 19},
+             "detection": {"report_attempt": 1, "report_last_step": 9, "stored_attempt": 2, "stored_last_step": 19}}
+    assert report._progress(saved)[0]["freshness"]["unjudged_steps"] is None
+    saved["detection"]["stored_attempt"] = 1
+    assert report._progress(saved)[0]["freshness"]["unjudged_steps"] == 10

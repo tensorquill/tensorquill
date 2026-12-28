@@ -19,12 +19,15 @@ export function joinRanks(ranks, status) {
     .map((rank) => Object.assign({}, rank, { entry: entries.get(rank && rank.rank) || null }));
 }
 
-const JUDGING_CODES = ["no_steps", "ranks_unknown"];
+function judgingCodes(reasons) {
+  // A stale comparison also says report_not_current, without a ranks_unknown reason.
+  return reasons.some((entry) => entry.code === "ranks_unknown") ? ["no_steps", "report_not_current", "ranks_unknown"] : ["no_steps"];
+}
 
-function olderThanReports(reason, ranks) {
-  if (!reason || !JUDGING_CODES.includes(reason.code)) return false;
+function olderThanReports(reason, ranks, codes) {
+  if (!reason || !codes.includes(reason.code)) return false;
   const fresh = new Set((ranks || []).filter(upToDate).map((rank) => rank.rank));
-  if (reason.code === "no_steps") return fresh.size > 0;
+  if (reason.code === "no_steps" || reason.code === "report_not_current") return fresh.size > 0;
   return Array.isArray(reason.ranks) && reason.ranks.length > 0 && reason.ranks.every((rank) => fresh.has(rank));
 }
 
@@ -67,9 +70,11 @@ export function runStanding(options) {
   else if (options.old) why = unwatchedLine(status, true).replace(/^The/, "the").replace(/[.]$/, "");
   else if (options.notRead?.length) why = "part of the run's status could not be read";
   else if (runState !== "healthy") {
-    const own = reasonsOf(status).find((entry) => entry.state === runState && typeof entry.detail === "string" && entry.detail &&
-      !JUDGING_CODES.includes(entry.code));
-    const older = reasonsOf(status).some((entry) => olderThanReports(entry, ranks));
+    const reasons = reasonsOf(status);
+    const codes = judgingCodes(reasons);
+    const own = reasons.find((entry) => entry.state === runState && typeof entry.detail === "string" && entry.detail &&
+      !codes.includes(entry.code));
+    const older = reasons.some((entry) => olderThanReports(entry, ranks, codes));
     why = own ? "the server says " + runState + ": " + own.detail.replace(/[.]$/, "")
       : older ? "the server has not yet taken the report into its state"
       : "the server says " + (runState || "nothing of its state");
@@ -202,10 +207,11 @@ export function serverStateSentence(status, ranks) {
   const state = stateOf(status);
   if (state === "healthy") return null;
   const reasons = reasonsOf(status);
-  const own = reasons.find((entry) => entry.state === state && typeof entry.detail === "string" && entry.detail && !JUDGING_CODES.includes(entry.code));
+  const codes = judgingCodes(reasons);
+  const own = reasons.find((entry) => entry.state === state && typeof entry.detail === "string" && entry.detail && !codes.includes(entry.code));
   if (own) return "The server does not call this run healthy (" + state + "): " + own.detail.replace(/[.]$/, "") + ".";
-  if (reasons.some((entry) => olderThanReports(entry, ranks))) return NOT_YET_TAKEN;
-  if (reasons.some((entry) => entry.state === state && JUDGING_CODES.includes(entry.code))) return null;
+  if (reasons.some((entry) => olderThanReports(entry, ranks, codes))) return NOT_YET_TAKEN;
+  if (reasons.some((entry) => entry.state === state && codes.includes(entry.code))) return null;
   return "The server does not call this run healthy (" + (state || "no state") + "): " + (status ? "it gives no reason" : "the run has no status yet") + ".";
 }
 
@@ -217,11 +223,13 @@ export function serverLines(options) {
   const said = (shown || []).filter(Boolean).join(" ");
   const lines = old && !said.includes(unwatchedLine(status, true)) ? [unwatchedLine(status, true)] : [];
   let older = false;
-  for (const entry of reasonsOf(status)) {
+  const reasons = reasonsOf(status);
+  const codes = judgingCodes(reasons);
+  for (const entry of reasons) {
     if (entry.code === "incidents" || typeof entry.detail !== "string" || !entry.detail) continue;
     if (stopped && (entry.code === "status_summary" || entry.code === "observations")) continue;
-    if (JUDGING_CODES.includes(entry.code)) {
-      older = older || olderThanReports(entry, ranks);
+    if (codes.includes(entry.code)) {
+      older = older || olderThanReports(entry, ranks, codes);
       continue;
     }
     const detail = entry.detail.replace(/[.]$/, "");

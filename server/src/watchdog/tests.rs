@@ -1733,6 +1733,30 @@ fn two_ranks(summary: &str) -> Value {
 }
 
 #[test]
+fn a_stored_judgment_is_not_no_steps_when_no_rank_has_a_current_report() {
+    let status = two_ranks("active");
+    for (attempt, behind) in [(0, true), (1, false)] {
+        let mut report = RankReport {
+            attempt,
+            behind,
+            ..Default::default()
+        };
+        let empty = run_state_with_intake(&status, &BTreeMap::from([(0, report.clone())]), true);
+        assert_eq!(empty["reasons"][0]["code"], "no_steps");
+        report.last_step = Some(0);
+        let found = run_state_with_intake(&status, &BTreeMap::from([(0, report)]), true);
+        assert_eq!(found["state"], "unknown");
+        assert_eq!(
+            found["reasons"][0],
+            json!({"state": "unknown", "code": "report_not_current",
+                "detail": "A stored judgment exists, but no rank has a current report."})
+        );
+        assert_eq!(found["reasons"][1]["code"], "ranks_unknown");
+        assert_eq!(found["reasons"][1]["ranks"], json!([0, 1]));
+    }
+}
+
+#[test]
 fn the_run_state_is_healthy_only_when_every_rank_is_judged_and_clean() {
     let none: &[&str] = &[];
     let clean = [(0, none, none), (1, none, none)];

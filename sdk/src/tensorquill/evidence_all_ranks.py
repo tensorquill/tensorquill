@@ -1590,8 +1590,8 @@ def _look_at_ranks(
 ) -> tuple[dict[int, Path], dict[int, dict[str, Any]], tuple[Any, ...]]:
     """One look at every rank of a run folder: its `rank=<n>` folders, each rank's look
     (`_rank_look`), and the key the watcher compares with what it last wrote, every rank's.
-    A rank inside its wait is given as its look when it was last current, in the looks and in
-    the key. `memory` is what the watcher keeps about each rank between looks, updated here;
+    Inside the wait keep the last current report under unchanged thresholds, alongside the
+    newest stored place and attempt order. `memory` is what the watcher keeps about each rank between looks, updated here;
     an empty one is a first look. A single-rank watcher checking the comparison can supply its
     selected rank's completed look so only its peers need reading here."""
     folders = _discover_rank_folders(source)
@@ -1616,11 +1616,12 @@ def _look_at_ranks(
             last = held.last_current_look
             if _ev_thresholds._thresholds_moved(look, last.get("report")):
                 look = {**look, "freshness": _ev_status.freshness_block(
-                    (last.get("report") or {}).get("last_step"), (look.get("stored") or (None, None))[1],
+                    (look.get("report") or {}).get("last_step"), (look.get("stored") or (None, None))[1],
                     "thresholds_changed")}
             else:
                 block = _ev_status._report_freshness({**last, "state": look["state"], "stored": look.get("stored")}, True)
-                look = {**last, **({"freshness": block} if block else {})}
+                look = {**last, "stored": look["stored"], "stored_order": look["stored_order"],
+                        "attempt_order": look["attempt_order"], **({"freshness": block} if block else {})}
         looks[number] = look
         keys.append((number, _ev_common._rank_key(look)))
     return folders, looks, tuple(keys)
@@ -1695,15 +1696,16 @@ def _all_ranks_freshness(evidence: Mapping[str, Any], looks: Mapping[int, Mappin
     """The all-ranks view's `freshness` block (CLI-10, lane AD1), or None when every judged rank's
     report covers its newest stored step: `thresholds_changed` when a rank's server judges by other
     thresholds since its last current report or the rank is `other_thresholds`, `nothing_judged` when no rank is judged and steps are
-    stored, `records_newer` when a judged rank is inside its wait with steps stored since. The steps
+    stored, `earlier_attempt` across attempts and `records_newer` during a wait within one attempt. The steps
     are the lowest judged and the highest stored over the ranks with a block of their own, on their
     entries in `ranks` (a rank inside its wait, or judged under thresholds not in force). Other
     unjudged ranks beside judged ones give no block: they are unknown by their state."""
     blocks = [look["freshness"] for look in looks.values() if isinstance(look.get("freshness"), Mapping)]
     judged = [b["judged_to_step"] for b in blocks if type(b.get("judged_to_step")) is int]
     stored = [b["records_to_step"] for b in blocks if type(b.get("records_to_step")) is int]
-    if any(b.get("why") == "thresholds_changed" for b in blocks):
-        return _ev_status.freshness_block(min(judged, default=None), max(stored, default=None), "thresholds_changed")
+    for why in ("thresholds_changed", "earlier_attempt"):
+        if any(b.get("why") == why for b in blocks):
+            return _ev_status.freshness_block(min(judged, default=None), max(stored, default=None), why)
     if not evidence.get("judged_ranks") and not evidence.get("judged_to_stop_ranks"):
         steps = [look["stored"][1] for look in looks.values() if look.get("stored")]
         return _ev_status.freshness_block(None, max(steps), "nothing_judged") if steps else None

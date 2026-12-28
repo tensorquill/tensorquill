@@ -282,20 +282,43 @@ def _check_buckets(evidence: Mapping[str, Any]) -> dict[str, list[dict[str, Any]
     return {"degraded_required_checks": degraded, "warming_up_or_pending": pending, "optional_not_configured": optional}
 
 
+def _unjudged_steps(evidence: Mapping[str, Any], fresh: Mapping[str, Any]) -> int | None:
+    """The widest same-attempt gap when every rank has a judgment. Run bounds can describe other ranks."""
+    ranks = evidence.get("ranks")
+    if isinstance(ranks, list):
+        widest = None
+        for rank in ranks:
+            if not isinstance(rank, Mapping):
+                return None
+            detection, block = rank.get("detection"), rank.get("freshness")
+            if not isinstance(detection, Mapping) or detection.get("state") in (
+                    "nothing_stored", "missing", "unreadable", "unusable"):
+                return None
+            if _whole(detection.get("report_last_step")) is None and not (
+                    isinstance(block, Mapping) and _whole(block.get("judged_to_step")) is not None):
+                return None
+            width = _ev_status._rank_gap(rank)
+            if width is not None and (widest is None or width > widest):
+                widest = width
+        return widest
+    if evidence.get("view") == _ev_common.ALL_RANKS_VIEW or "ranks" in evidence:
+        return None
+    detection = evidence.get("detection")
+    if isinstance(detection, Mapping) and "report_attempt" in detection and "stored_attempt" in detection:
+        return _ev_status._rank_gap(evidence)
+    judged, stored = _whole(fresh.get("judged_to_step")), _whole(fresh.get("records_to_step"))
+    if judged is not None and stored is not None and stored > judged and fresh.get("why") != "earlier_attempt":
+        return stored - judged
+    return None
+
+
 def _progress(evidence: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     limits: list[dict[str, Any]] = []
     fresh = evidence.get("freshness")
     if isinstance(fresh, Mapping):
-        judged, stored = _whole(fresh.get("judged_to_step")), _whole(fresh.get("records_to_step"))
-        own = [d["stored_last_step"] - d["report_last_step"] for d in (e.get("detection") or {} for e in
-               evidence.get("ranks") or ()) if _whole(d.get("report_last_step")) is not None
-               and _whole(d.get("stored_last_step")) is not None and d.get("report_attempt") == d.get("stored_attempt")]
         freshness = {"stated": True, "current": fresh.get("current"), "why": fresh.get("why"),
                      "judged_to_step": fresh.get("judged_to_step"), "records_to_step": fresh.get("records_to_step"),
-                     "unjudged_steps": (min(stored - judged, max(own, default=stored - judged))
-                                        if judged is not None and stored is not None and stored >= judged
-                                        and not (stored == judged and fresh.get("why") == "records_newer")
-                                        else None)}
+                     "unjudged_steps": _unjudged_steps(evidence, fresh)}
     else:
         freshness = {"stated": False, "current": None, "why": None, "judged_to_step": None, "records_to_step": None,
                      "unjudged_steps": None}
@@ -961,6 +984,8 @@ def _markdown(report: Mapping[str, Any]) -> str:
     if fresh["stated"]:
         judged = ("no step judged" if fresh["judged_to_step"] is None
                   else f"judged through step {_md(fresh['judged_to_step'])}")
+        if fresh["judged_to_step"] is None and fresh["why"] in ("records_newer", "earlier_attempt"):
+            judged = "only some ranks have a judgment"
         unjudged_ranks = [] if store else [
             r["rank"] for r in progress.get("ranks") or () if r["stored_place"]["step"] is None
             and r.get("why", "").startswith("The rank's records were not judged")]

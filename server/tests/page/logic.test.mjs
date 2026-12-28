@@ -1134,6 +1134,29 @@ export const tests = {
     equal(L.serverLines({ status: unknown, ranks: one, shown: [], stopped: false }), []);
   },
 
+  "a stored judgment without a current rank is superseded only by an up-to-date report"() {
+    const status = { run_state: { state: "unknown", reasons: [
+      { state: "unknown", code: "report_not_current", detail: "A stored judgment exists, but no rank has a current report." },
+      { state: "unknown", code: "ranks_unknown", ranks: [0, 1], detail: "2 ranks without a current report" }] } };
+    const lines = (report) => L.serverLines({ status, ranks: [{ rank: 0, attempt: 2, last_step: 9, report },
+      { rank: 1, last_step: 9, report: null }], shown: [], stopped: false });
+    equal(lines({ attempt: 2, last_step: 9 }), [L.NOT_YET_TAKEN]);
+    equal(lines({ attempt: 1, last_step: 9 }), []);
+    equal(lines({ attempt: 2, last_step: 8 }), []);
+    equal(lines({ attempt: 2, last_step: 9, behind: true }), []);
+    equal(lines(null), []);
+  },
+
+  "current ranks cannot supersede a stale comparison"() {
+    const detail = "The stored rank comparison is not current.";
+    const status = { run_state: { state: "unknown", reasons: [
+      { state: "unknown", code: "report_not_current", detail }] } };
+    const ranks = [{ rank: 0, attempt: 2, last_step: 9, report: { attempt: 2, last_step: 9 } }];
+    equal(L.serverLines({ status, ranks, shown: [] }), [detail]);
+    equal(L.serverStateSentence(status, ranks), "The server does not call this run healthy (unknown): " + detail);
+    equal(L.runStanding({ status, ranks, last: 9 }).why, "the server says unknown: The stored rank comparison is not current");
+  },
+
   "a report of an earlier attempt judges nothing now, as the server decides it"() {
     const parts = { fired: [], clear: ["a"], notChecked: [] };
     const status = { run_state: { state: "unknown", reasons: [

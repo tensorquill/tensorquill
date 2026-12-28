@@ -10,7 +10,7 @@ Nothing given is changed, and the evidence document a command writes holds none 
 A next check is an inspection to make before anything is changed. It names no cause, and neither does any other line
 here: the possible explanations are printed under their own sentence, which says they are hypotheses.
 
-Every name is private. Imports the standard library, `evidence_common` and `evidence_guidance`; `manifest` is
+Every name is private. Imports the standard library, `evidence_common`, `evidence_status` and `evidence_guidance`; `manifest` is
 imported when the default sanitizer is first used.
 """
 
@@ -21,6 +21,7 @@ from typing import Any, Callable, Mapping
 
 from . import evidence_common as _ev_common
 from . import evidence_guidance as _catalog
+from . import evidence_status as _ev_status
 
 
 def _default_sanitize(text: str) -> str:
@@ -31,14 +32,30 @@ def _default_sanitize(text: str) -> str:
 
 
 def _freshness(evidence: Mapping[str, Any]) -> str:
-    """How current the command may call a document, from the document's own `freshness` block: `stale_behind_stored`
-    where the block says steps are stored that the report does not judge (`records_newer`, `nothing_judged`), and
-    `static_snapshot` otherwise, also for a block of another reason, a block that is not as the watcher writes it,
-    and no block. Never `current`: the absence of a block does not show that every judgment covers its store."""
+    """Use a rank's own places to establish lag when thresholds differ or an attempt changed.
+    Neither a spread between ranks nor an unreadable attempt order proves a later training step."""
     block = evidence.get("freshness")
-    behind = (isinstance(block, Mapping) and block.get("current") is False
-              and block.get("why") in ("records_newer", "nothing_judged"))
-    return "stale_behind_stored" if behind else "static_snapshot"
+    if not isinstance(block, Mapping) or block.get("current") is not False:
+        return "static_snapshot"
+    if block.get("why") in ("records_newer", "nothing_judged"):
+        return "stale_behind_stored"
+    if block.get("why") in ("thresholds_changed", "earlier_attempt"):
+        ranks = evidence.get("ranks")
+        for entry in ranks if isinstance(ranks, list) else (evidence,):
+            if not isinstance(entry, Mapping):
+                continue
+            if _ev_status._rank_gap(entry) is not None:
+                return "stale_behind_stored"
+            d = entry.get("detection")
+            held = entry.get("freshness")
+            if (isinstance(d, Mapping) and (d.get("state") in ("behind", "stale")
+                    or isinstance(held, Mapping) and held.get("why") == "earlier_attempt")
+                    and d.get("attempt_order") in ("first_seen", "numeric_then_first_seen")
+                    and all(type(d.get(key)) is int for key in ("report_attempt", "stored_attempt",
+                                                               "report_last_step", "stored_last_step"))
+                    and d["report_attempt"] != d["stored_attempt"]):
+                return "stale_behind_stored"
+    return "static_snapshot"
 
 
 def _read(evidence: Mapping[str, Any], sanitize: Callable[[str], str] | None = None,
