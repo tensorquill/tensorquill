@@ -1667,11 +1667,33 @@ class _keeping_device_numbers:
     them, such a tensor is not read."""
 
     def __enter__(self) -> None:
-        self.before = getattr(_on_device, "keep", False)
-        _on_device.keep = True
+        self.before = getattr(_on_device, "keep", None)
+        _on_device.keep = []
 
     def __exit__(self, *exc: Any) -> None:
-        _on_device.keep = self.before
+        snapshots, _on_device.keep = _on_device.keep, self.before
+        # Attach stream handles only after readers have made their deep copies of the note.
+        for snapshot, stream in snapshots:
+            snapshot._tensorquill_counter_stream = stream
+
+
+def _counter_clone(value: torch.Tensor) -> torch.Tensor:
+    """Keep the producer stream with the snapshot even if another thread or stream flushes the step."""
+    snapshot = value.detach().clone()
+    if snapshot.is_cuda or snapshot.is_xpu:
+        stream = torch.get_device_module(snapshot.device).current_stream(snapshot.device)
+    elif snapshot.is_mps and hasattr(torch.mps, "current_stream"):
+        stream = torch.mps.current_stream()
+    elif snapshot.device.type == "cpu":
+        return snapshot
+    else:
+        stream = None
+    pending = getattr(_on_device, "keep", None)
+    if pending is None:
+        snapshot._tensorquill_counter_stream = stream
+    else:
+        pending.append((snapshot, stream))
+    return snapshot
 
 
 def _number(value: Any) -> float | int | torch.Tensor | None:
@@ -1683,9 +1705,9 @@ def _number(value: Any) -> float | int | torch.Tensor | None:
             return None
         if value.device.type != "cpu":
             dtype = value.dtype
-            kept = (getattr(_on_device, "keep", False) and value.device.type != "meta"
+            kept = (getattr(_on_device, "keep", None) is not None and value.device.type != "meta"
                     and dtype is not torch.bool and not dtype.is_complex)
-            return value.detach().clone() if kept else None
+            return _counter_clone(value) if kept else None
         value = value.item()
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
         return None
@@ -2926,5 +2948,5 @@ def optimizer_step_value(optimizer: Any) -> Any:
     for entry in state.values():
         if isinstance(entry, Mapping) and "step" in entry:
             step = entry["step"]
-            return step.detach().clone() if isinstance(step, torch.Tensor) else step
+            return _counter_clone(step) if isinstance(step, torch.Tensor) else step
     return None

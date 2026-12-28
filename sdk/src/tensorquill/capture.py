@@ -3599,7 +3599,7 @@ class Session:
         data position) with cheap identities: counts, the optimizer's step, the scheduler's
         `last_epoch`, the loss scale. Such a number held on a device (the step counter of a fused Adam, or of state
         loaded with `map_location` to the device) is copied there by the call, which reads nothing on the host, and
-        read at the flush with the step's other device values. A save names the last step taken at the start of the call
+        read by the writer, in the pinned transfer when possible. A save names the last step taken at the start of the call
         (`after_step`, null before the first step). A load goes on the next step. The detectors
         then say what a resume did not restore, for a load inside an attempt too, compared at the
         step it resumes at (`data_checks.ResumeState._loaded_inside`).
@@ -5191,6 +5191,13 @@ class Session:
         if self.updates and n > 1:
             self._move_newest_update(n)
 
+    @staticmethod
+    def _blocking_parts(moves: _Moves) -> list[torch.Tensor]:
+        """Leave checkpoint snapshots for the writer and packed-only counts unresolved."""
+        return [torch.empty(0, device="cpu") if i in moves.pinned_only
+                else part if i in moves.counters else _cpu_copy(part)
+                for i, part in enumerate(moves.parts)]
+
     def _flush_ring(self, *, hold_newest: bool) -> None:
         if self._step_account.probe_owed and not hold_newest:
             self._step_account.run_owed_probe()
@@ -5211,7 +5218,7 @@ class Session:
                 return
             self._enqueue_pending(item)
             return
-        values = [_cpu_copy(part) for part in moves.parts]
+        values = self._blocking_parts(moves)
         block = self._assemble_block(data, values, on_writer=False)
         held_block: _Block | None = None
         if hold_newest:
@@ -5253,38 +5260,35 @@ class Session:
         return getattr(self._copier, "read", None) or (lambda staging: staging.cpu())
 
     def _launch(self, moves: _Moves) -> _Transfer:
-        """Start moving `moves` to the host, on the training thread, with no host read: each part on the
-        session's device packed into one fresh staging tensor (on the current stream, so after whatever
-        wrote the ring), then one copy into a pinned buffer (`_CudaCopies.copy`). A part on another device is
-        read at once, on the training thread, with `_cpu_copy`'s blocking `.cpu()`, which waits for that device's
-        queued work (a CPU part is cloned, with no wait): the limit sdk/README.md states, kept because a copy per
-        device could not be run on a second device (docs/adr/sdk-capture/pinned-flush-other-devices.md). With the copy off, or in a forked process, every part is read now
-        with a blocking copy, as `_flush_ring` reads it; a failure here turns it off, said once."""
+        """Pack the session's device parts on its current stream for one pinned copy. A checkpoint
+        snapshot on another device or left unpacked by a fallback stays on its device for the writer.
+        Other unpacked parts use a blocking copy as on the ordinary flush."""
         parts = moves.parts
         copier = self._copier
-        def fallback():
-            # Empty CPU slots leave the corresponding optional counts unresolved.
-            return _Transfer([torch.empty(0, device="cpu") if index in moves.pinned_only else _cpu_copy(part)
-                              for index, part in enumerate(parts)])
-
         if not (self.pinned_flush and copier is not None and os.getpid() == self._pid):
-            return fallback()
+            return _Transfer(self._blocking_parts(moves))
         layout: list[Any] = []
         packed: list[tuple[int, torch.Tensor]] = []
         size = 0
-        for part in parts:
+        for index, part in enumerate(parts):
             if part.device == self.device:
                 nbytes = part.numel() * part.element_size()
                 layout.append((size, nbytes, part.dtype, tuple(part.shape)))
                 packed.append((size, part))
                 size += -(-nbytes // _PINNED_ALIGN) * _PINNED_ALIGN
             else:
-                layout.append(_cpu_copy(part))
+                layout.append(part if index in moves.counters else _cpu_copy(part))
         if not packed:
             return _Transfer(layout)
         try:
             staging = torch.empty(size, dtype=torch.uint8, device=self.device)
             for start, part in packed:
+                producer = getattr(part, "_tensorquill_counter_stream", None)
+                if producer is not None:
+                    current = torch.cuda.current_stream(self.device)
+                    if current != producer:
+                        current.wait_stream(producer)
+                        part.record_stream(current)
                 flat = part.detach().reshape(-1)
                 if flat.numel():
                     staging[start : start + flat.numel() * flat.element_size()].copy_(flat.view(torch.uint8))
@@ -5298,7 +5302,7 @@ class Session:
                 raise
         except Exception as error:  # noqa: BLE001  never into training: this flush and the rest read now
             self._say_pinned_off(f"a copy to pinned host memory could not be made ({_short(error)})", now=True)
-            return fallback()
+            return _Transfer(self._blocking_parts(moves))
         return _Transfer(layout, event=event, buffer=buffer, kept=kept, staging=staging, pool=self._pool)
 
     def _gather_scalar_records(self, moves: _Moves) -> tuple[list[dict[str, Any]], Any] | None:
@@ -5396,7 +5400,8 @@ class Session:
         )
         amps = _scalars_settle(d["amps"], values)
         scalars = _scalars_settle(d["scalars"], values)
-        checkpoints = _checkpoints_settle(d["checkpoints"], values)
+        reads = None if on_writer else []
+        checkpoints = _checkpoints_settle(d["checkpoints"], values, reads)
         data_rows = _data_settle(d["data_rows"], values)
         skipped_no_opt = any(
             flag and not (amp and amp.get("step_skipped")) for flag, amp in zip(d["no_optimizer"], amps)
@@ -5434,7 +5439,7 @@ class Session:
             steps=d["steps"], lrs=d["lrs"], floats=floats, counts=counts, spreads=spreads, clips=clips,
             clip_seen=d["clip_seen"], grad_seen=d["grad_seen"], weight_seen=d["weight_seen"],
             spread_seen=d["spread_seen"], scalars=scalars, probes=d["probes"], stamps=d["stamps"], amps=amps,
-            data_rows=data_rows, checkpoints=checkpoints, waits=d["waits"], system=d["system"],
+            data_rows=data_rows, checkpoints=checkpoints, checkpoint_reads=reads, waits=d["waits"], system=d["system"],
             refused=refused, announce=announce, updates=updates, update_seen=d["update_seen"],
             update_why=update_why, grad_why=d["grad_why"], obs=obs, obs_sig=obs_sig, obs_seen=d["obs_seen"],
             scopes=d["scopes"], param_names=d["param_names"], moe_source=sources, layers_not_read=layers_why,
@@ -5445,7 +5450,8 @@ class Session:
         self, held: _Block, d: dict[str, Any], values: list[torch.Tensor], *, on_writer: bool,
     ) -> _Block:
         """Apply updates that arrived after a step was held back into its kept `_Block`."""
-        held.checkpoints = _checkpoints_settle(d["checkpoints"], values)
+        held.checkpoint_reads = None if on_writer else []
+        held.checkpoints = _checkpoints_settle(d["checkpoints"], values, held.checkpoint_reads)
         held.probes = d["probes"]
         held.weight_seen = d["weight_seen"]
         held.update_seen = d["update_seen"]
@@ -5521,6 +5527,8 @@ class Session:
                     "stamps", "amps", "data_rows", "checkpoints", "waits", "update_seen", "obs_seen", "scopes"):
             val = getattr(block, key)
             first[key], held[key] = val[:-1], val[-1:]
+        if block.checkpoint_reads:
+            first["checkpoint_reads"], held["checkpoint_reads"] = block.checkpoint_reads[:-1], block.checkpoint_reads[-1:]
         for key in ("spreads", "clips", "updates", "obs", "obs_sig"):
             rows = getattr(block, key)
             first[key], held[key] = (None, None) if rows is None else (rows[:-1], rows[-1:].clone())
@@ -5571,7 +5579,7 @@ class Session:
             self._clear_ring_lists()
             self._enqueue_pending(_Pending("release", data, transfer, source=held["source"]))
             return
-        values = [_cpu_copy(part) for part in moves.parts]
+        values = self._blocking_parts(moves)
         block = self._patch_held_block(held["block"], data, values, on_writer=False)
         self._clear_ring_lists()
         self._put(block)
@@ -6374,15 +6382,20 @@ class Session:
                 if item is None:
                     return
                 blocks = [item]
-                if isinstance(item, _Pending):
-                    blocks = []
-                    if self._error is None:
-                        try:
+                if self._error is None:
+                    try:
+                        if isinstance(item, _Pending):
                             blocks = self._settle(item)
-                        except BaseException as error:  # noqa: BLE001
-                            self._error = _without_traceback(error)
-                            self._error_said = (f"moving a block of steps off the device raised {_short(error)}",
-                                                "flush_error")
+                        else:
+                            item.read_counters()
+                    except BaseException as error:  # noqa: BLE001
+                        try:
+                            message = f"moving a block of steps off the device raised {_short(error)}"
+                        except BaseException:  # noqa: BLE001  a failed warning must not hide the lost block
+                            message = "moving a block of steps off the device failed"
+                        self._error_said = (message, "flush_error")
+                        self._error = _without_traceback(error)
+                if isinstance(item, _Pending):
                     item.transfer.drop()
                     if item.source is not None:
                         item.source.transfer.drop()

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import copy
 import io
+import math
+import threading
 import time
 import warnings
 
@@ -373,6 +375,257 @@ class _OnADevice(torch.Tensor):
 
     def __deepcopy__(self, memo):  # a device tensor's deep copy is a clone on its device (the readers' layout makes one)
         return self.clone()
+
+
+@pytest.mark.parametrize("path", ["blocking", "pinned", "fallback"])
+def test_checkpoint_numbers_on_other_devices_never_wait_on_the_training_thread(monkeypatch, path):
+    from test_pinned_flush import FakeCopies
+
+    class SecondDevice(_OnADevice):
+        @property
+        def device(self):
+            return torch.device("cuda:1")
+
+    class Reads(list):
+        def append(self, name):
+            super().append((threading.get_ident(), name))
+
+    copies = FakeCopies(fail_copy=lambda _: path == "fallback")
+    monkeypatch.setattr(tensorquill.capture, "_pinned_backend", lambda device: copies)
+    training, sink = threading.get_ident(), MemorySink()
+    session = tensorquill.init(nn.Linear(2, 2), sink=sink, heartbeat_seconds=None, every=2,
+                               auto_step=False, pinned_flush=path != "blocking")
+    wide = 2**53 + 1
+    counter = torch.tensor(wide).as_subclass(_OnADevice)
+    epoch = torch.tensor(wide + 1).as_subclass(SecondDevice)
+    scale = torch.tensor(-0.0).as_subclass(SecondDevice)
+    _OnADevice.seen = reads = Reads()
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            session.checkpoint({"global_step": counter}, event="load")
+            counter.add_(2)
+            session.step(step=0)
+            session.checkpoint({"global_step": counter, "epoch": epoch,
+                                "scaler": {"scale": scale, "_growth_tracker": 3}}, path="first")
+            counter.add_(2)
+            epoch.zero_()
+            scale.fill_(4)
+            session.checkpoint({"step": counter}, path="second")
+            counter.zero_()
+            session.step(step=1)
+            session.checkpoint({"iteration": epoch})
+            epoch.add_(1)
+            session.flush()
+            session.step(step=2)
+            session.close()
+    finally:
+        _OnADevice.seen = None
+        session.close()
+
+    assert [r["step"] for r in sink.records] == [0, 1, 2]
+    first, second, last = sink.records
+    row = first["checkpoint"]
+    assert row["load"]["counters"] == {"global_step": wide}
+    assert row["save"]["counters"] == {"step": wide + 4}
+    [earlier] = row["more_saves"]
+    assert earlier["counters"] == {"global_step": wide + 2, "epoch": wide + 1}
+    assert all(type(value) is int for value in earlier["counters"].values())
+    saved = earlier["components"]["scaler"]["scale"]
+    assert type(saved) is float and saved == 0 and math.copysign(1, saved) < 0
+    assert second["checkpoint"]["save"]["counters"] == {"iteration": 0}
+    assert "checkpoint" not in last
+    assert _tensors_in(sink.records) == 0
+    assert len([w for w in caught if "pinned flush" in str(w.message)]) == (path == "fallback")
+    assert not [name for thread, name in reads if thread == training]
+    assert reads
+
+
+def test_a_counter_copy_failure_stops_at_the_last_written_step(tmp_path):
+    _counter_copy_failure(tmp_path, interrupted=False)
+
+
+def test_a_counter_copy_failure_cannot_end_cleanly_when_its_message_raises(tmp_path):
+    _counter_copy_failure(tmp_path, interrupted=True)
+
+
+def _counter_copy_failure(tmp_path, *, interrupted):
+    import json
+
+    from tensorquill.sink import JsonlSink, end_marker_path, stop_notice_path
+
+    where = []
+    training = threading.get_ident()
+    formatting, release = threading.Event(), threading.Event()
+
+    class CopyError(RuntimeError):
+        def __str__(self):
+            if threading.get_ident() != training:
+                formatting.set()
+                release.wait(10)
+                if interrupted:
+                    raise SystemExit
+            return super().__str__()
+
+    failure = CopyError("counter copy failed")
+
+    class Broken(_OnADevice):
+        def cpu(self, *args, **kwargs):
+            where.append(threading.get_ident())
+            raise failure
+
+    path = tmp_path / "counters.rank0.jsonl"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        session = tensorquill.init(nn.Linear(2, 2), run_id="counters", sink=JsonlSink(path),
+                                   heartbeat_seconds=None, auto_step=False)
+        session.step(step=0)
+        session.flush()
+        session.step(step=1)
+        session.checkpoint({"step": torch.tensor(13).as_subclass(Broken)})
+        session.flush()
+        try:
+            assert formatting.wait(10)
+            session.step(step=2)
+        finally:
+            release.set()
+            session.close()
+    assert where and training not in where
+    assert [json.loads(line)["step"] for line in path.read_text().splitlines()] == [0]
+    assert not end_marker_path(path).exists()
+    notice = json.loads(stop_notice_path(path).read_text())
+    assert notice["reason"] == "flush_error" and notice["step"] == 0
+    assert session.writer_error is failure
+    message = "moving a block of steps off the device failed" if interrupted else "counter copy failed"
+    assert sum(message in str(w.message) for w in caught) == 1
+
+
+def test_a_delayed_writer_gets_the_counter_snapshots_in_flush_order():
+    release = threading.Event()
+    training = threading.get_ident()
+
+    class Slow(_OnADevice):
+        def cpu(self, *args, **kwargs):
+            assert threading.get_ident() != training and release.wait(10)
+            return self.as_subclass(torch.Tensor).clone()
+
+    counter = torch.tensor(5).as_subclass(Slow)
+    sink = MemorySink()
+    session = tensorquill.init(nn.Linear(2, 2), sink=sink, heartbeat_seconds=None, auto_step=False)
+    try:
+        for step in range(3):
+            session.step(step=step)
+            if step == 1:
+                session.checkpoint_manifest({"counters": {"step": counter}})
+            else:
+                session.checkpoint({"step": counter, "epoch": torch.tensor(float("nan")).as_subclass(_OnADevice),
+                                    "steps": torch.empty((), device="meta")})
+            session.flush()
+            counter.add_(1)
+    finally:
+        release.set()
+        session.close()
+    assert [(row["step"], row["checkpoint"]["save"]["counters"]) for row in sink.records] == [
+        (0, {"step": 5}), (1, {"step": 6}), (2, {"step": 7})]
+
+
+@pytest.mark.parametrize("path", ["blocking", "packed", "copy_failed", "xpu"])
+def test_a_checkpoint_read_follows_the_stream_that_cloned_the_counter(monkeypatch, path):
+    """The CPU stands in for the session device and the copy stream. A packed snapshot needs a
+    device-side dependency and allocator protection. A writer copy must use the producing stream."""
+    from contextlib import contextmanager
+
+    from test_pinned_flush import FakeCopies
+
+    calls = []
+    training = threading.get_ident()
+    producer = object()
+    active = threading.local()
+
+    @contextmanager
+    def stream(chosen):
+        previous = getattr(active, "stream", None)
+        active.stream = chosen
+        try:
+            yield
+        finally:
+            active.stream = previous
+
+    class Stream:
+        def wait_stream(self, stream):
+            calls.append(("wait", stream))
+
+    device = torch.device("xpu:1" if path == "xpu" else "cuda")
+    backend = torch.xpu if path == "xpu" else torch.cuda
+    pinned = path in ("packed", "copy_failed")
+
+    class Counter(_OnADevice):
+        @property
+        def device(self):
+            return device
+
+        @property
+        def is_cuda(self):
+            return device.type == "cuda"
+
+        @property
+        def is_xpu(self):
+            return device.type == "xpu"
+
+        def record_stream(self, stream):
+            calls.append(("keep", stream))
+
+        def cpu(self, *args, **kwargs):
+            calls.append(("read", (threading.get_ident() == training, getattr(active, "stream", None))))
+            return self.as_subclass(torch.Tensor).clone()
+
+    copies, sink = FakeCopies(fail_copy=lambda _: path == "copy_failed"), MemorySink()
+    monkeypatch.setattr(tensorquill.capture, "_pinned_backend", lambda device: copies)
+    session = tensorquill.init(nn.Linear(2, 2), sink=sink, auto_step=False, heartbeat_seconds=None,
+                               pinned_flush=pinned)
+    current = Stream()
+    empty = torch.empty
+
+    def allocate(*args, **kwargs):
+        if kwargs.get("device") == torch.device("cuda"):
+            kwargs["device"] = "cpu"
+        return empty(*args, **kwargs)
+
+    try:
+        with monkeypatch.context() as m, warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            m.setattr(backend, "current_stream", lambda on: producer if on == device else None)
+            session.step(step=0)
+            counter = torch.tensor(2**53 + 1).as_subclass(Counter)
+            session.checkpoint({"global_step": counter, "epoch": torch.tensor(11).as_subclass(Counter)})
+            counter.zero_()
+            if path == "xpu":
+                session.checkpoint_manifest({"counters": {"step": torch.tensor(17).as_subclass(Counter)}},
+                                            folder="later")
+            m.setattr(session, "device", device)
+            m.setattr(torch, "empty", allocate)
+            m.setattr(backend, "current_stream", lambda on: current if on == device else None)
+            m.setattr(backend, "stream", stream)
+            session.flush()
+            session.close()
+    finally:
+        session.close()
+
+    row = sink.records[0]["checkpoint"]
+    reads = [read for kind, read in calls if kind == "read"]
+    if path == "xpu":
+        assert row["save"]["counters"] == {"step": 17}
+        assert reads.count((False, current)) == 1
+        reads.remove((False, current))
+        saved, = row["more_saves"]
+    else:
+        saved = row["save"]
+    assert saved["counters"] == {"global_step": 2**53 + 1, "epoch": 11}
+    assert copies.copies == int(pinned) and copies.waits == int(path == "packed")
+    assert len([w for w in caught if "pinned flush" in str(w.message)]) == int(path == "copy_failed")
+    if pinned:
+        assert ("wait", producer) in calls and ("keep", current) in calls
+    assert reads == ([] if path == "packed" else [(False, producer)] * 2)
 
 
 def _tensors_in(value) -> int:

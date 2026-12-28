@@ -26,6 +26,9 @@ from typing import Any, Callable, Mapping, Sequence
 import torch
 
 
+_CounterRead = tuple[dict[str, Any], Any, torch.Tensor, bool]
+
+
 @dataclass(slots=True)
 class _Block:
     """One flushed block of step records (and optional trailing scalar-only records) ready for `Session._decode`."""
@@ -46,6 +49,7 @@ class _Block:
     amps: list[dict[str, Any]] | None = None
     data_rows: list[dict[str, Any] | None] | None = None
     checkpoints: list[dict[str, Any] | None] | None = None
+    checkpoint_reads: list[list[_CounterRead]] | None = None
     waits: list[tuple[float, float | None] | None] | None = None
     system: dict[str, Any] | None = None
     refused: Mapping[str, str] | None = None
@@ -63,6 +67,14 @@ class _Block:
     layers_not_read: Mapping[str, str] | None = None
     entropy: torch.Tensor | None = None
     scalar_records: list[dict[str, Any]] | None = None
+
+    def read_counters(self) -> None:
+        """On the writer, settle a blocking flush's unpinned device counters before decoding."""
+        if self.checkpoint_reads:
+            for reads in self.checkpoint_reads:
+                for read in reads:
+                    _read_counter(*read)
+            self.checkpoint_reads = None
 
     @classmethod
     def empty(cls, scalar_records: list[dict[str, Any]] | None = None) -> "_Block":
@@ -163,15 +175,34 @@ class _Moves:
     def __init__(self) -> None:
         self.parts: list[torch.Tensor] = []
         self.pinned_only: set[int] = set()
+        self.counters: set[int] = set()
 
     def add(self, tensor: torch.Tensor) -> int:
         self.parts.append(tensor)
         return len(self.parts) - 1
 
+    def counter(self, value: torch.Tensor) -> int:
+        """Only owned snapshots can travel to the writer without a host copy."""
+        part = value.detach().reshape(1)
+        if value.device.type == "cpu":
+            return self.add(part)
+        if hasattr(value, "_tensorquill_counter_stream"):
+            part._tensorquill_counter_stream = value._tensorquill_counter_stream
+        else:
+            # A tensor supplied directly in checkpoint_manifest can still change after the flush.
+            part = part.clone()
+            if value.is_cuda or value.is_xpu:
+                part._tensorquill_counter_stream = torch.get_device_module(value.device).current_stream(value.device)
+            elif value.is_mps and hasattr(torch.mps, "current_stream"):
+                part._tensorquill_counter_stream = torch.mps.current_stream()
+        index = self.add(part)
+        self.counters.add(index)
+        return index
+
 
 class _Transfer:
-    """One flush's values on the host: ready at once, or packed (`layout` holds `(offset, nbytes,
-    dtype, shape)` for a packed part and the host tensor itself for one already there)."""
+    """One flush's parts. A packed part has (offset, nbytes, dtype, shape), an unpacked one its
+    tensor, already on the host except for checkpoint snapshots the writer still needs to read."""
 
     def __init__(self, layout: list[Any], event: Any = None, buffer: torch.Tensor | None = None,
                  kept: bool = False, staging: torch.Tensor | None = None, pool: _PinnedPool | None = None) -> None:
@@ -299,7 +330,7 @@ def _kept_in(held: Any, moves: _Moves, plan: _Plan, whole: bool) -> Any:
     held = dict(held)
     for key, value in held.items():
         if isinstance(value, torch.Tensor) and value.numel() == 1 and value.device.type != "meta":
-            plan.append((held, key, moves.add(value.detach().reshape(1)), whole))
+            plan.append((held, key, moves.counter(value), whole))
     return held
 
 
@@ -321,18 +352,24 @@ def _note_numbers(note: Any, moves: _Moves, plan: _Plan) -> Any:
     return out if len(plan) > before else note
 
 
-def _checkpoints_gather(rows: list[dict[str, Any] | None], moves: _Moves) -> tuple[list[dict[str, Any] | None], _Plan]:
+def _checkpoints_gather(
+    rows: list[dict[str, Any] | None], moves: _Moves,
+) -> tuple[list[dict[str, Any] | None], list[tuple[int, _Plan]]]:
     """A resumed optimizer's `step` tensor, and each number a checkpoint note kept on its device (`_note_numbers`),
     added to `moves`, on a copy of its row (the training thread may still change the row of a held step)."""
     out: list[dict[str, Any] | None] = []
-    plan: _Plan = []
+    plans = []
     for row in rows:
+        if row is None:
+            out.append(None)
+            continue
+        plan: _Plan = []
         snapshot = row.get("optimizer") if row else None
         if snapshot is not None and isinstance(snapshot.get("step_after"), torch.Tensor):
             value = snapshot["step_after"]
             row = {**row, "optimizer": {**snapshot}}
             if value.numel() == 1:
-                plan.append((row["optimizer"], "step_after", moves.add(value.detach().reshape(1)), False))
+                plan.append((row["optimizer"], "step_after", moves.counter(value), False))
             else:
                 row["optimizer"]["step_after"] = None
         each = row.get("optimizers") if row else None
@@ -343,7 +380,7 @@ def _checkpoints_gather(rows: list[dict[str, Any] | None], moves: _Moves) -> tup
                 value = snapshot.get("step_after") if isinstance(snapshot, dict) else None
                 if isinstance(value, torch.Tensor):
                     if value.numel() == 1:
-                        plan.append((snapshot, "step_after", moves.add(value.detach().reshape(1)), False))
+                        plan.append((snapshot, "step_after", moves.counter(value), False))
                     else:
                         snapshot["step_after"] = None
         for name in ("load", "save"):
@@ -356,24 +393,48 @@ def _checkpoints_gather(rows: list[dict[str, Any] | None], moves: _Moves) -> tup
             kept_saves = [_note_numbers(note, moves, plan) for note in more]
             if any(a is not b for a, b in zip(kept_saves, more)):
                 row = {**row, "more_saves": kept_saves}  # type: ignore[dict-item]
+        if plan:
+            plans.append((len(out), plan))
         out.append(row)
-    return out, plan
+    return out, plans
 
 
-def _checkpoints_settle(gathered: tuple[list[dict[str, Any] | None], _Plan], values: list[torch.Tensor]) -> list[dict[str, Any] | None]:
-    """Each planned tensor's number written in its place; a counter's as a whole number, left out where it is none."""
-    rows, plan = gathered
-    for held, key, index, whole in plan:
-        number = values[index].reshape(()).item()
-        if whole:
-            try:
-                number = None if isinstance(number, bool) else int(number)
-            except (OverflowError, TypeError, ValueError):
-                number = None
-            if number is None:
-                del held[key]
-                continue
-        held[key] = number
+def _read_counter(held: dict[str, Any], key: Any, value: torch.Tensor, whole: bool) -> None:
+    """Read a snapshot on the writer, or an already staged host value."""
+    if value.device.type != "cpu":
+        stream = getattr(value, "_tensorquill_counter_stream", None)
+        if stream is None:
+            value = value.cpu()
+        else:
+            with torch.get_device_module(value.device).stream(stream):
+                value = value.cpu()
+    number = value.reshape(()).item()
+    if whole:
+        try:
+            number = None if isinstance(number, bool) else int(number)
+        except (OverflowError, TypeError, ValueError):
+            number = None
+        if number is None:
+            del held[key]
+            return
+    held[key] = number
+
+
+def _checkpoints_settle(
+    gathered: tuple[list[dict[str, Any] | None], list[tuple[int, _Plan]]], values: list[torch.Tensor],
+    pending: list[list[_CounterRead]] | None = None,
+) -> list[dict[str, Any] | None]:
+    """Keep unstaged device reads with their step until the writer takes it, including a held step's release."""
+    rows, plans = gathered
+    for i, plan in plans:
+        for held, key, index, whole in plan:
+            value = values[index]
+            if pending is not None and value.device.type != "cpu":
+                if not pending:
+                    pending.extend([] for _ in rows)
+                pending[i].append((held, key, value, whole))
+            else:
+                _read_counter(held, key, value, whole)
     return rows
 
 
