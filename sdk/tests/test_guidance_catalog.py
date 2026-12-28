@@ -922,6 +922,7 @@ def test_guidance_is_private_and_imports_without_torch():
     assert imported["evidence_guidance_text"] == {"evidence_guidance"}
     code = ("import sys, importlib, tensorquill, tensorquill.evidence\n"
             "assert not any('evidence_guidance' in name for name in sys.modules)\n"
+            "import tensorquill.offline\n"
             f"loaded = [importlib.import_module('tensorquill.' + name) for name in {names!r}]\n"
             "assert 'torch' not in sys.modules and 'numpy' not in sys.modules and 'pyarrow' not in sys.modules\n"
             "for g in loaded:\n"
@@ -936,6 +937,6 @@ def test_guidance_is_private_and_imports_without_torch():
     assert done.returncode == 0, done.stderr
     users = [path.name for path in (SDK / "src/tensorquill").rglob("*.py")
              if path not in modules and "evidence_guidance" in path.read_text()]
-    assert sorted(users) == ["evidence.py", "evidence_report.py", "judge.py"]
+    assert sorted(users) == ["evidence.py", "evidence_report.py", "judge.py", "offline.py"]
     evidence = cases.COMPLETE["non_finite"]()
     assert "guidance" not in json.dumps(evidence)
