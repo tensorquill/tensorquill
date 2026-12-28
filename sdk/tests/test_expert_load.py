@@ -665,18 +665,59 @@ def _calls(folder: Path) -> list[tuple[str, dict[str, Any]]]:
     return found + [("list_incidents", {"limit": limit}) for limit in limits]
 
 
-def _replies(path: Path, calls: list[tuple[str, dict[str, Any]]]) -> list[str]:
+def _checked_summary(source, arguments, reply):
+    """The pointer costs bytes. Hold each answer to the last whole incident that fits, then compare the complete
+    walks and both projections, including the incidents of the report before the wire cut."""
+    from test_mcp_bounded_replies import expected, wire
+    from test_mcp_run_summary import fitting, walk_ids
+
+    shown = json.loads(reply["result"]["content"][0]["text"])
+    full = mcp_server.get_run_summary(source, arguments)
+    rank = arguments.get("rank")
+    selection = {"order": "priority", **({"rank": rank} if rank is not None else {})}
+
+    def prefix(count):
+        listed = mcp_server.list_incidents(source, {**selection, "limit": count})
+        entries = full["incidents"][:count]
+        assert [e["id"] for e in entries] == [e["id"] for e in listed["incidents"]]
+        cursor = listed["pagination"]["next_cursor"]
+        return {"incidents": entries, "incidents_returned": count, "incidents_omitted": 300 - count,
+                "incidents_continuation": {
+                    "order": "priority", "rank": rank, "offset": count, "limit": 200, "remaining": 300 - count,
+                    "cursor": cursor, "next_call": {"tool": "list_incidents", "arguments": {"cursor": cursor, "limit": 200}}}}
+
+    assert shown["incident_count"] == full["incident_count"] == 300
+    assert shown["incidents_sequence"] == full["incidents_sequence"] == {"matches_list_incidents": True, "listed_now": 300}
+    assert "truncated" not in shown and wire(reply, 0) <= 50_000
+    count = len(shown["incidents"])
+    assert 0 < count < len(full["incidents"]) == 200
+    for key, value in prefix(200).items():
+        assert full[key] == value
+    for key, value in prefix(count).items():
+        assert shown[key] == value
+    assert not fitting(0)({**shown, **prefix(count + 1)})
+    ids = walk_ids(source, full)
+    assert ids == walk_ids(source, shown)
+    assert len(ids) == 300 and set(ids) == {name for name, _, _ in expected(300)}
+    for key in ("incidents", "incidents_returned", "incidents_omitted", "incidents_continuation"):
+        del shown[key]
+    return shown, full, ids
+
+
+def _replies(path: Path, calls: list[tuple[str, dict[str, Any]]]) -> list:
     source = mcp_server.Source(path)
-    return [json.dumps(mcp_server.call_tool(source, 1, {"name": name, "arguments": arguments}),
-                       separators=(",", ":"), ensure_ascii=True) for name, arguments in calls]
+    replies = []
+    for name, arguments in calls:
+        reply = mcp_server.call_tool(source, 1, {"name": name, "arguments": arguments})
+        if name == "get_run_summary" and not reply["result"]["isError"]:
+            replies.append(_checked_summary(source, arguments, reply))
+        else:
+            replies.append(json.dumps(reply, separators=(",", ":"), ensure_ascii=True))
+    return replies
 
 
-def _summary_names_the_block_and_holds_none_of_it(one: str, other: str) -> None:
-    """The run summary is the report's projection, and the report says whether the file holds the block. On the file
-    with the block the summary names it once, as left out with the `get_expert_load` call that gives it, and holds
-    nothing else of it; on the file without, it lists `expert_load` among what the saved evidence does not hold. But
-    for that and the identity of the sealed report, which is another report, the two answers are equal."""
-    with_block, bare = (json.loads(json.loads(reply)["result"]["content"][0]["text"]) for reply in (one, other))
+def _summary_names_the_block_and_holds_none_of_it(with_block: dict, bare: dict) -> None:
+    """Only the pointer, missing block and sealed report identity distinguish the two projections."""
     named = [entry for entry in with_block["projection"]["left_out"] if entry["path"].endswith("expert_load")]
     assert [entry["call"]["tool"] for entry in named] == ["get_expert_load"], named
     assert set(named[0]) == {"path", "count", "reason", "call"} and set(named[0]["call"]) == {"tool", "arguments"}, named
@@ -701,8 +742,13 @@ def _same_answers(path: Path, document: dict[str, Any], calls: list[tuple[str, d
     path.write_text(json.dumps(bare), encoding="utf-8")
     summaries = 0
     for call, one, other in zip(calls, with_block, _replies(path, calls), strict=True):
-        if call[0] == "get_run_summary" and not json.loads(one)["result"]["isError"]:
-            _summary_names_the_block_and_holds_none_of_it(one, other)
+        if call[0] == "get_run_summary" and isinstance(one, tuple):
+            assert isinstance(other, tuple)
+            shown, full, ids = one
+            bare_shown, bare_full, bare_ids = other
+            assert ids == bare_ids
+            _summary_names_the_block_and_holds_none_of_it(full, bare_full)
+            _summary_names_the_block_and_holds_none_of_it(shown, bare_shown)
             summaries += 1
             continue
         if call[0] != "get_guide":  # the guide's text speaks of the tool, and is the same on any file
