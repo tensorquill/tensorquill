@@ -20134,7 +20134,13 @@
       "tests/test_mcp_bounded_replies.py::test_status_next_call_walks_each_present_list_once_in_order[512-current]",
       "tests/test_mcp_bounded_replies.py::test_status_next_call_walks_each_present_list_once_in_order[512-overall]",
       "tests/test_mcp_bounded_replies.py::test_status_next_call_walks_each_present_list_once_in_order[512-stale]",
-      "tests/test_mcp_bounded_replies.py::test_status_omitted_incidents_leave_no_batch_notes_on_the_page"
+      "tests/test_mcp_bounded_replies.py::test_status_omitted_incidents_leave_no_batch_notes_on_the_page",
+      "tests/test_mcp_whole_series_groups.py::test_a_made_parameter_point_does_not_inherit_its_groups_missing_total",
+      "tests/test_mcp_whole_series_groups.py::test_two_finite_whole_norms_have_a_finite_median_even_when_their_sum_overflows",
+      "tests/test_whole_norms_not_finite.py::test_a_whole_norm_too_large_for_a_float_is_an_infinity_in_strict_json",
+      "tests/test_whole_norms_not_finite.py::test_representable_whole_norms_survive_the_scale_of_their_squares[square-overflows]",
+      "tests/test_whole_norms_not_finite.py::test_representable_whole_norms_survive_the_scale_of_their_squares[sum-overflows]",
+      "tests/test_whole_norms_not_finite.py::test_representable_whole_norms_survive_the_scale_of_their_squares[tiny]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

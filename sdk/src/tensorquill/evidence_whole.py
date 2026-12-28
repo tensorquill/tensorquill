@@ -73,16 +73,13 @@ def _recorded(value: Any) -> float | str | None:
     return "nan" if math.isnan(number) else ("inf" if number > 0 else "-inf")
 
 
-def _not_finite(values: Iterable[Any]) -> str | None:
-    """Of recorded norms (`_recorded`), "nan" when one is NaN, else "inf" when one is infinite, else None."""
-    found = {value for value in values if isinstance(value, str)}
-    return ("nan" if "nan" in found else "inf") if found else None
-
-
-def _root(squares: float) -> float | str:
-    """The root of a sum of squares, "inf" where the sum passed the largest float."""
-    root = math.sqrt(squares)
-    return root if math.isfinite(root) else "inf"
+def _whole_norm(*values: Any) -> float | str:
+    """Combine recorded norms without overflowing or losing small squares. A NaN takes priority over infinity."""
+    markers = {value for value in values if isinstance(value, str)}
+    if markers:
+        return "nan" if "nan" in markers else "inf"
+    norm = math.hypot(*values)
+    return norm if math.isfinite(norm) else "inf"
 
 
 def _count(value: Any) -> int | None:
@@ -153,11 +150,10 @@ def _combine(values: Mapping[int, Any], locals_: Mapping[int, int]) -> tuple[flo
                                                                        list[int], bool]:
     """The whole value of one parameter from each rank's slice value: (whole, by_rank, ranks unread, any read).
     An empty slice (no element) counts 0 whether or not a value was recorded for it. A slice value that is not finite
-    is a value (`_recorded`): the whole is then "nan" or "inf" (`_not_finite`)."""
+    is a value (`_recorded`): the whole is then "nan" or "inf" (`_whole_norm`)."""
     by_rank: dict[str, float | str] = {}
     unread: list[int] = []
     read = False
-    squares = 0.0
     for rank in sorted(locals_):
         value = _recorded(values.get(rank))
         if value is None:
@@ -168,11 +164,9 @@ def _combine(values: Mapping[int, Any], locals_: Mapping[int, int]) -> tuple[flo
             continue
         read = read or locals_[rank] > 0
         by_rank[str(rank)] = value
-        if not isinstance(value, str):
-            squares += value * value
     if unread:
         return None, by_rank, unread, read
-    return _not_finite(by_rank.values()) or _root(squares), by_rank, [], read
+    return _whole_norm(*by_rank.values()), by_rank, [], read
 
 
 def _weights_refused(row: Mapping[str, Any], params: Mapping[str, Any], group: tuple[int, ...]) -> set[str]:
@@ -329,9 +323,7 @@ def _group_total(group: tuple[int, ...], rows: Mapping[int, Mapping[str, Any]], 
     own = {name: _recorded(value) for name, value in (rows[lowest].get("grad_norms") or {}).items() if name not in sharded}
     if any(value is None for value in own.values()):
         return f"rank {lowest} recorded a gradient norm that is not a number for a parameter that is not sharded"
-    marker = _not_finite([*combined.values(), *own.values()])
-    whole = marker or _root(sum(value * value for value in combined.values())  # type: ignore[operator]
-                            + sum(v * v for v in own.values()))  # type: ignore[operator]
+    whole = _whole_norm(*combined.values(), *own.values())
     return {"whole": whole, "by_rank": {str(rank): totals[rank] for rank in group}, "slice": True,
             **({"unsharded_from_rank": lowest} if own else {})}
 

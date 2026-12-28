@@ -89,6 +89,40 @@ def at(found, step):
 
 # --- The combination ---------------------------------------------------------------------------------------------
 
+@pytest.mark.parametrize("scale", [1e200, 2.75e153, 1e-200], ids=["square-overflows", "sum-overflows", "tiny"])
+def test_representable_whole_norms_survive_the_scale_of_their_squares(tmp_path, scale):
+    """Slices of 3 and 4 make 5. The unsharded 12 counts once, so the total is 13, all at the same scale."""
+    built = {}
+    for rank, part in enumerate((3 * scale, 4 * scale)):
+        row, = rows(rank, steps=[0])
+        row.update(grad_norms={"w": part, "b": 12 * scale}, weight_norms={"w": part},
+                   grad_norm=math.sqrt((3 + rank) ** 2 + 12 ** 2) * scale)
+        built[rank] = [row]
+    folder = written(tmp_path / "run", built)
+    found = evidence_whole.whole_norms(folder)
+    strict(found)
+    entry, group = at(found, 0)
+    assert entry["not_checked"] == []
+    for stat in ("grad_norm", "weight_norm"):
+        value = group["params"]["w"][stat]
+        assert value["whole"] == pytest.approx(5 * scale, rel=1e-14, abs=0)
+        assert value["by_rank"] == {"0": 3 * scale, "1": 4 * scale}
+    assert group["grad_norm"]["whole"] == pytest.approx(13 * scale, rel=1e-14, abs=0)
+    block = ev.all_ranks_evidence(folder)["whole_norms"]
+    assert block["groups"][0]["grad_norm"] == group["grad_norm"]
+
+
+def test_a_whole_norm_too_large_for_a_float_is_an_infinity_in_strict_json():
+    built = {rank: rows(rank, steps=[0]) for rank in (0, 1)}
+    for records in built.values():
+        records[0].update(grad_norms={"w": 1.5e308}, grad_norm=1.5e308)
+    found = evidence_whole.whole_series(built)
+    strict(found)
+    entry, group = at(found, 0)
+    assert entry["not_checked"] == []
+    assert group["params"]["w"]["grad_norm"]["whole"] == group["grad_norm"]["whole"] == "inf"
+
+
 @BAD
 def test_a_slice_norm_that_is_not_finite_makes_the_whole_and_the_total_not_finite_with_nothing_said_missing(
         tmp_path, bad, marker, whole):

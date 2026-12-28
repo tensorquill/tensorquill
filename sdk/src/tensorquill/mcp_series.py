@@ -427,7 +427,7 @@ def _kept_series(index: SeriesIndex | None, key: tuple[Any, ...], basis: tuple[A
     return made
 
 
-def _over_range(rows: list[tuple[int, dict[str, Any]]], column: str) -> dict[str, Any]:
+def _over_range(rows: list[tuple[int, dict[str, Any]]], column: str, *, whole: bool = False) -> dict[str, Any]:
     """What a column did over every recorded step in the range, sampled or not. An integer too
     large for a float is counted apart (`too_large_for_a_float`), out of min, max and median: it
     is finite, and no float holds it."""
@@ -436,9 +436,13 @@ def _over_range(rows: list[tuple[int, dict[str, Any]]], column: str) -> dict[str
     out: dict[str, Any] = {"recorded": len(held)}
     if finite:
         low, high = min(finite, key=lambda item: item[1]), max(finite, key=lambda item: item[1])
+        median = statistics.median(number for _, number in finite)
+        if whole and not math.isfinite(median):
+            # The sum of the middle pair overflowed before division by two.
+            median = 2 * statistics.median(number / 2 for _, number in finite)
         out.update({
             "min": _strict_number(low[1]), "min_step": low[0], "max": _strict_number(high[1]), "max_step": high[0],
-            "median": _strict_number(statistics.median(number for _, number in finite)),
+            "median": _strict_number(median),
             "first": _strict_number(finite[0][1]), "last": _strict_number(finite[-1][1]),
         })
     large = [step for step, value in held if _too_large(value)]
@@ -580,14 +584,19 @@ def _whole_series(source: Source, name: str, kind: str | None, stat: str | None,
         step = entry["step"]
         if (start is not None and step < start) or (end is not None and step > end):
             continue
-        for item in entry["not_checked"]:
-            if total or not item.get("parameters") or name in item["parameters"] or item.get("parameters_omitted"):
-                not_checked.append(item)
+        supplied = set()
         for group in entry["groups"]:
             held = group if total else group["params"].get(name)
             point = {c: held[c] for c in columns if isinstance(held, Mapping) and isinstance(held.get(c), Mapping)}
             if point:
-                groups.setdefault(tuple(group["ranks"]), []).append((step, point))
+                ranks = tuple(group["ranks"])
+                groups.setdefault(ranks, []).append((step, point))
+                supplied.add(ranks)
+        for item in entry["not_checked"]:
+            if not total and item["why"] == "total_not_combined" and tuple(item["group"]) in supplied:
+                continue
+            if total or not item.get("parameters") or name in item["parameters"] or item.get("parameters_omitted"):
+                not_checked.append(item)
     if not groups and not not_checked and name not in found["not_combined"]:
         raise ToolError(f"no rank of this run labels {name!r} as a slice of a sharded parameter, so it has no whole"
                         " values: ask without `whole` for its own values." if not total else
@@ -599,7 +608,7 @@ def _whole_series(source: Source, name: str, kind: str | None, stat: str | None,
     for ranks, rows in sorted(groups.items()):
         plain = [(step, {c: (point.get(c) or {}).get("whole") for c in columns}) for step, point in rows]
         anchors = _anchors(plain, list(columns))
-        made.append((ranks, rows, plain, {c: _over_range(plain, c) for c in columns}, anchors,
+        made.append((ranks, rows, plain, {c: _over_range(plain, c, whole=True) for c in columns}, anchors,
                      _lookup_calls(plain, anchors, asked, {})))
     listed = min(len(not_checked), _ev_whole.PARAMETERS_LISTED * 8)
 

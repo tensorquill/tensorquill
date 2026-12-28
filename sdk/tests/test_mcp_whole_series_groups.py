@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import math
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -246,6 +247,38 @@ def test_a_missing_behind_stopped_other_launch_or_mismatched_shard_gives_no_valu
     assert ("elements_differ", (10, 11), 0) in whys
 
 
+def test_a_made_parameter_point_does_not_inherit_its_groups_missing_total(tmp_path):
+    built = records(range(2), [(0, 1), (2, 3)], lambda g, r, s: (3.0, 4.0)[r % 2])
+    for rows in built.values():
+        rows[0]["slices"]["not_combined"] = {"flat": "unavailable"}
+    for rank, step in ((1, 1), (3, 0)):
+        built[rank][step]["grad_norms"].clear()
+    source = mcp_server.Source(folder(tmp_path / "run", built))
+    parameter = ask(source, {"name": "w", "whole": True}, 512)
+    assert [(g["ranks"], g["steps"], g["values"]["grad_norm"]) for g in parameter["groups"]] == [
+        ([0, 1], [0], [5.0]), ([2, 3], [1], [5.0])]
+    assert [(n["step"], n["group"], n["why"]) for n in parameter["not_checked"]] == [
+        (0, [2, 3], "grads_not_read"), (0, [2, 3], "total_not_combined"),
+        (1, [0, 1], "grads_not_read"), (1, [0, 1], "total_not_combined")]
+    assert "not_checked_omitted" not in parameter
+    total = ask(source, {"name": "grad_norm", "whole": True}, 256)
+    assert total["groups"] == []
+    assert [(n["step"], n["group"]) for n in total["not_checked"] if n["why"] == "total_not_combined"] == [
+        (0, [0, 1]), (0, [2, 3]), (1, [0, 1]), (1, [2, 3])]
+
+
+def test_two_finite_whole_norms_have_a_finite_median_even_when_their_sum_overflows(tmp_path):
+    built = records(range(2), [(0, 1)], lambda g, r, s: ((6e307, 8e307), (9e307, 1.2e308))[s][r])
+    source = mcp_server.Source(folder(tmp_path / "run", built))
+    for name in ("w", "grad_norm"):
+        reply = ask(source, {"name": name, "whole": True}, 512)
+        group, = reply["groups"]
+        assert group["values"]["grad_norm"] == [1e308, 1.5e308]
+        over = group["over_range"]["grad_norm"]
+        assert over["recorded"] == 2 and "not_finite" not in over
+        assert over["median"] == 1.25e308
+
+
 def test_a_rank_that_labelled_no_slice_is_listed_first_with_its_span(tmp_path):
     """Rank 3 wrote steps 0 to 5 with no slice label: its scope is not known, so group (2, 3) gives no value, and the
     entry that says so, with no step and its span, comes before the entries of each step. A range after its span
@@ -391,7 +424,7 @@ def _reference(built, groups, other, bad):
             continue
         by_step = [{row["step"]: row["grad_norms"]["w"] for row in built[rank]} for rank in members]
         steps = set.intersection(*(set(held) for held in by_step))
-        out[tuple(members)] = {s: math.sqrt(sum(held[s] * held[s] for held in by_step)) for s in steps}
+        out[tuple(members)] = {s: float(sum(Decimal(held[s]) ** 2 for held in by_step).sqrt()) for s in steps}
     return out
 
 
