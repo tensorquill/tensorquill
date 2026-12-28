@@ -423,6 +423,13 @@ def test_tls_ca_is_loaded_at_init_and_ignored_for_plaintext(tmp_path, monkeypatc
 
 def test_thread_stacks_name_where_each_thread_is_without_the_caller_or_tensorquill_s_own():
     import threading
+    import traceback
+
+    if __name__ != "__main__":
+        # Other tests' threads can fill the eight slots before the loader.
+        env = dict(os.environ, PYTHONOPTIMIZE="0", PYTHONPATH=str(Path(tensorquill.__file__).resolve().parents[1]))
+        subprocess.run([sys.executable, __file__], env=env, check=True, timeout=60)
+        return
 
     from tensorquill.flight import STACK_OTHER_FRAMES, thread_stacks
 
@@ -431,8 +438,13 @@ def test_thread_stacks_name_where_each_thread_is_without_the_caller_or_tensorqui
     def parked_here():
         release.wait(30)
 
+    def inside(thread, function):
+        frame = sys._current_frames()[thread.ident]
+        return any(f.f_code is function.__code__ for f, _ in traceback.walk_stack(frame))
+
     def looks():
-        time.sleep(0.3)  # until the main thread is in `main_waits`
+        wait_for(lambda: inside(threading.main_thread(), threading.Thread.join)
+                 and inside(parked, parked_here) and inside(own, parked_here), timeout=5)
         seen["stacks"] = thread_stacks()
 
     def main_waits(thread):
@@ -514,3 +526,7 @@ def test_frames_of_tensorquill_s_own_files_are_marked_by_where_the_package_is(mo
     assert capture() and not any(f.get("own") for f in capture())
     monkeypatch.setattr(flight_heartbeat, "_PACKAGE", str(Path(__file__).parent) + os.sep)  # as if this file were the package's
     assert all(f["own"] is True for f in capture())
+
+
+if __name__ == "__main__":
+    test_thread_stacks_name_where_each_thread_is_without_the_caller_or_tensorquill_s_own()
