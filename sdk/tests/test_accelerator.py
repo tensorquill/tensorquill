@@ -942,3 +942,137 @@ def test_failed_backward_clears_the_previous_microbatch():
             opt.zero_grad()
     for row in fresh.records:
         assert "training_loss" not in row and "train/loss" not in row.get("scalars", {})
+
+
+def test_unscale_failure_leaves_the_accelerator_parameter_generator_untouched():
+    acc = Accelerator(cpu=True)
+    model = nn.Linear(1, 1)
+    failure = RuntimeError("already unscaled")
+
+    def already_unscaled():
+        raise failure
+
+    acc.unscale_gradients = already_unscaled
+    parameters = model.parameters()
+    with tensorquill.init(model, sink=tensorquill.MemorySink()) as session:
+        watch_accelerator(session, loss_name=None, data_wait=False)
+        with pytest.raises(RuntimeError) as raised:
+            acc.clip_grad_norm_(parameters, 1.)
+        assert raised.value is failure
+        assert next(parameters) is model.weight
+
+
+def test_accelerate_iterates_after_unscale_and_records_the_return_once():
+    acc = Accelerator(cpu=True)
+    model = nn.Linear(1, 1, bias=False)
+    sink = tensorquill.MemorySink()
+    events = []
+
+    def unscale():
+        events.append("unscale")
+        model.weight.grad.div_(2)
+
+    def parameters():
+        events.append("parameters")
+        yield model.weight
+
+    acc.unscale_gradients = unscale
+    with tensorquill.init(model, sink=sink, auto_step=False) as session:
+        watch_accelerator(session, loss_name=None, data_wait=False)
+        model.weight.grad = torch.tensor([[4.]])
+        assert acc.clip_grad_norm_(parameters(), 1.).item() == 2.
+        session.step()
+    assert events == ["unscale", "parameters"]
+    row, = sink.records
+    assert row["clip_grad_norm"] == 2. and "clip_calls" not in row
+
+
+def test_accelerate_empty_list_iterator_is_not_an_empty_generator():
+    import warnings
+
+    acc = Accelerator(cpu=True)
+    model = nn.Linear(1, 1)
+    with tensorquill.init(model, sink=tensorquill.MemorySink()) as session:
+        watch_accelerator(session, loss_name=None, data_wait=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert acc.clip_grad_norm_(iter([]), 1.).item() == 0.
+
+
+def test_accelerate_preserves_ordinary_parameter_sources():
+    from collections import deque
+
+    model = nn.Linear(1, 1, bias=False)
+    acc = Accelerator(cpu=True)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, layers=()) as session:
+        watch_accelerator(session, accelerator=acc, data_wait=False)
+        for parameters in (dict(model.named_parameters()).values(), nn.ParameterList(model.parameters()),
+                           deque(model.parameters()), iter(dict(model.named_parameters()).values())):
+            session.record_grad_norm(3.)
+            model.weight.grad = torch.tensor([[4.]])
+            assert acc.clip_grad_norm_(parameters, 1.).item() == 4.
+            session.step()
+    assert [(row["clip_grad_norm"], row["clip_calls"]) for row in sink.records] == [(5., 2)] * 4
+
+
+def test_accelerate_enters_the_parameter_iterator_once_in_the_original_order():
+    def train(enabled):
+        acc = Accelerator(cpu=True)
+        model = nn.Linear(1, 1, bias=False)
+        model.weight.grad = torch.tensor([[4.]])
+        events = []
+
+        class Parameters:
+            yielded = False
+
+            def __iter__(self):
+                events.append(("iter", torch.is_grad_enabled()))
+                return self
+
+            def __length_hint__(self):
+                events.append(("hint", torch.is_grad_enabled()))
+                return 1
+
+            def __next__(self):
+                events.append(("next", torch.is_grad_enabled()))
+                if self.yielded:
+                    raise StopIteration
+                self.yielded = True
+                return model.weight
+
+        acc.unscale_gradients = lambda: events.append("unscale")
+        sink = tensorquill.MemorySink()
+        with tensorquill.init(model, enabled=enabled, auto_step=False, sink=sink) as session:
+            watch_accelerator(session, accelerator=acc, loss_name=None, data_wait=False)
+            norm = acc.clip_grad_norm_(Parameters(), 1.)
+            session.step()
+        if enabled:
+            assert sink.records[0]["clip_grad_norm"] == 4.
+        return events, norm.item(), model.weight.grad.item()
+
+    assert train(True) == train(False)
+
+
+def test_an_unobservable_accelerator_source_withholds_a_partial_aggregate(monkeypatch):
+    class Opaque:
+        def __iter__(self):
+            raise AssertionError("the getter does not read the source")
+
+    source = Opaque()
+
+    def getter(self, parameters, max_norm):
+        assert parameters is source
+        return torch.tensor(4.)
+
+    monkeypatch.setattr(Accelerator, "clip_grad_norm_", getter)
+    acc = Accelerator(cpu=True)
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, sink=sink) as session:
+        watch_accelerator(session, loss_name=None, data_wait=False)
+        session.record_grad_norm(3.)
+        assert acc.clip_grad_norm_(source, 1.).item() == 4.
+        with pytest.warns(RuntimeWarning, match="clipping parameters"):
+            session.step()
+    assert "clip_grad_norm" not in sink.records[0]

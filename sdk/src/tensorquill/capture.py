@@ -763,13 +763,41 @@ class _ClipCall:
     __slots__ = ()
 
 
+class _ClipParameters:
+    """Observe ownership during the caller's single pass without retaining parameters."""
+
+    def __init__(self, session):
+        self.owner = weakref.ref(session)
+        self.step = session._step_ends
+        self.seen = False
+        self.matches = False
+        self.incomplete = False
+
+    def add(self, parameter: Any) -> None:
+        """Observe a parameter as the clipping function consumes it."""
+        session = self.owner()
+        if session is None or session.closed or self.step != session._step_ends or not session._clip_watched:
+            return
+        try:
+            if not issubclass(type(parameter), torch.Tensor):
+                self.incomplete = True
+                return
+            self.seen = True
+            if not self.matches:
+                self.matches = id(parameter) in session._param_ids or (
+                    id(parameter) in session._frozen_ids and parameter.requires_grad
+                    and _clips_unfrozen(session, (parameter,)))
+        except Exception:
+            self.incomplete = True
+
+
 class _ClipMarker:
     """What `Session.before_clip` returns: `record(norm)` records the norm once, through `record_grad_norm`, when
     the checks made at `before_clip` passed and no clip was recorded for the session since the marker was made."""
 
     __slots__ = ("_session", "_calls", "_unknown")
 
-    def __init__(self, session: "Session | None", calls: "int | _ClipCall" = 0, *, unknown: bool = False) -> None:
+    def __init__(self, session: "Session | None", calls: "int | _ClipCall" = 0, *, unknown: str | None = None) -> None:
         self._unknown = unknown
         self._session = session
         self._calls = calls
@@ -785,7 +813,7 @@ class _ClipMarker:
                 session.record_grad_norm(norm)
             elif not session._closed_call("before_clip()"):
                 session._clip_calls = _ClipCall()
-                session._clip_unread = _UNKNOWN_CLIP_ORDER
+                session._clip_unread = self._unknown
                 if torch.compiler.is_compiling():
                     session._clip_compiled = True
                 elif session._clip_details is not None and session._not_a_step is None:
@@ -2855,6 +2883,15 @@ class Session:
         self._updates_handed = "held" if held else "unheld"
         self._step_account.take_reader_skipped(optimizer)
 
+    def clip_parameters(self) -> _ClipParameters:
+        """Observe an iterable during the clipping function's own pass over its inputs.
+
+        Call add(parameter) on the result for each parameter as it is consumed, then
+        pass the collection to before_clip on this session and step. An empty
+        collection cannot establish ownership. No parameter is retained.
+        """
+        return _ClipParameters(self)
+
     def before_clip(self, parameters: Any, *, norm_type: Any = 2.0) -> _ClipMarker:
         """Call before a clipping function of your own runs, and give the norm it returns to the marker's
         `record(norm)`: `marker = session.before_clip(params, norm_type=2.0)`, `norm = my_clip(params, 1.0)`,
@@ -2878,7 +2915,16 @@ class Session:
         for markers created inside `not_a_step()`."""
         if self._not_a_step is not None or self._closed_call("before_clip()"):
             return _ClipMarker(None)
-        if not isinstance(parameters, torch.Tensor):
+        streamed = type(parameters) is _ClipParameters
+        if streamed:
+            if parameters.owner() is not self or parameters.step != self._step_ends or not self._clip_watched:
+                return _ClipMarker(None)
+            if not parameters.seen or parameters.incomplete:
+                if _clip_is_l2((), {"norm_type": _clip_order(norm_type)}) is False:
+                    return _ClipMarker(None)
+                self._clip_expiry = _ClipCall()
+                return _ClipMarker(self, self._clip_calls, unknown=_UNKNOWN_CLIP_PARAMETERS)
+        elif not isinstance(parameters, torch.Tensor):
             try:
                 unread = ("an iterator, which would be used up before the clipping function reads it"
                           if iter(parameters) is parameters else None)
@@ -2896,9 +2942,9 @@ class Session:
                 return _ClipMarker(None)
         if self._clip_watched:
             l2 = _clip_is_l2((), {"norm_type": _clip_order(norm_type)})
-            if l2 is not False and _clips_session(self, parameters):
+            if l2 is not False and (parameters.matches if streamed else _clips_session(self, parameters)):
                 self._clip_expiry = _ClipCall()
-                return _ClipMarker(self, self._clip_calls, unknown=l2 is None)
+                return _ClipMarker(self, self._clip_calls, unknown=_UNKNOWN_CLIP_ORDER if l2 is None else None)
         return _ClipMarker(None)
 
     def record_grad_norm(self, norm: torch.Tensor | float, *, whole: bool = False) -> None:

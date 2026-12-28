@@ -180,7 +180,7 @@ PUBLIC_NAMES = [
     "rr.Layout.owner", "rr.Layout.path", "rr.Layout.router", "rr.REGISTRY", "rr.Resolution", "rr.chosen_line",
     "rr.is_registered", "rr.is_registered.router_readers", "rr.lookup", "rr.lookup.router_readers", "rr.qualified",
     "rr.register", "rr.register.entries", "rr.resolve", "rr.resolve.router_readers", "s.attempt", "s.auto_step",
-    "s.before_clip", "s.checkpoint", "s.checkpoint_files", "s.checkpoint_manifest", "s.close", "s.closed",
+    "s.before_clip", "s.checkpoint", "s.checkpoint_files", "s.checkpoint_manifest", "s.clip_parameters", "s.close", "s.closed",
     "s.current_phase", "s.data", "s.device", "s.every", "s.flush", "s.frozen_change", "s.grad_every",
     "s.is_follower", "s.launch", "s.launch_read_seconds", "s.layer_names", "s.loader_pass", "s.log",
     "s.log_after_step", "s.manifest", "s.next_step", "s.not_a_step", "s.param_names", "s.phase", "s.pinned_flush",

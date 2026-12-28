@@ -6511,7 +6511,9 @@
     "tests/test_clipping_records.py::test_mixed_device_clipping_never_moves_norms_or_reports_a_partial_sum[True-True]",
     "tests/test_clipping_records.py::test_watched_clipping_preserves_generator_mode_and_exhaustion[False]",
     "tests/test_clipping_records.py::test_watched_clipping_preserves_generator_mode_and_exhaustion[True]",
-    "tests/test_clipping_records.py::test_watching_a_torch_call_does_not_read_its_scalar_arguments_again"
+    "tests/test_clipping_records.py::test_watching_a_torch_call_does_not_read_its_scalar_arguments_again",
+    "tests/test_clip_marker_and_unwatch_loaders.py::test_streamed_clip_parameters_belong_to_one_session_and_step",
+    "tests/test_clip_marker_and_unwatch_loaders.py::test_streamed_frozen_inputs_do_not_rescan_the_model_before_the_first_match"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -6722,7 +6724,13 @@
     "tests/test_mcp_skill.py::test_the_sdks_skills_client_finds_one_skill_whose_twelve_files_are_the_packaged_guide",
     "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2025-06-18]",
     "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2025-11-25]",
-    "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2026-07-28]"
+    "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2026-07-28]",
+    "tests/test_accelerator.py::test_accelerate_empty_list_iterator_is_not_an_empty_generator",
+    "tests/test_accelerator.py::test_accelerate_enters_the_parameter_iterator_once_in_the_original_order",
+    "tests/test_accelerator.py::test_accelerate_iterates_after_unscale_and_records_the_return_once",
+    "tests/test_accelerator.py::test_accelerate_preserves_ordinary_parameter_sources",
+    "tests/test_accelerator.py::test_an_unobservable_accelerator_source_withholds_a_partial_aggregate",
+    "tests/test_accelerator.py::test_unscale_failure_leaves_the_accelerator_parameter_generator_untouched"
   ],
   "frameworks": [
     "tests/test_trl_sft_lora.py::test_published_trl_recipe",

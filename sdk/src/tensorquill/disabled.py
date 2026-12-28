@@ -51,6 +51,11 @@ class _NoMarker:
         return None
 
 
+class _NoClipParameters:
+    def add(self, parameter: Any) -> None:
+        return None
+
+
 class _NoClipMarker:
     """What `DisabledSession.before_clip()` returns: `record(norm)` does nothing."""
 
@@ -109,6 +114,10 @@ class DisabledSession:
 
     def record_updates(self, optimizer: Any) -> None:
         return None
+
+    def clip_parameters(self) -> _NoClipParameters:
+        """A collection whose add(parameter) does nothing."""
+        return _NoClipParameters()
 
     def before_clip(self, parameters: Any, *, norm_type: Any = 2.0) -> _NoClipMarker:
         """A marker whose `record(norm)` does nothing."""

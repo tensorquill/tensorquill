@@ -8,10 +8,12 @@ Accelerate is imported only by this module, so the core SDK keeps no dependency 
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Mapping
 from contextlib import contextmanager
 from functools import wraps
 from threading import RLock, get_ident
+from types import GeneratorType
 from typing import Any
 
 import torch
@@ -23,6 +25,7 @@ from ._progress import read_progress, save_progress
 from ..disabled import DisabledSession
 from ..tracker import warn_safely
 
+_ordinary_clip = getattr(Accelerator, "clip_grad_norm_", None)
 _ordinary_backward = Accelerator.backward
 _registry_lock = RLock()
 
@@ -258,19 +261,70 @@ def _restore_if_unused() -> None:
             _patches.clear()
 
 
+class _ClipIterable:
+    """Let Accelerate or torch request the original iterator and its length hint in order."""
+
+    def __init__(self, source, observe):
+        self.source = source
+        self.observe = observe
+
+    def __iter__(self):
+        return self.observe(iter(self.source))
+
+    def __length_hint__(self):
+        return operator.length_hint(self.source)
+
+
 def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwargs: Any) -> Any:
     if isinstance(parameters, torch.Tensor):
         norm = original(self, parameters, *args, **kwargs)
         _restore_if_unused()
         return norm
-    parameters = list(parameters)
-    norm_type = args[1] if len(args) > 1 else kwargs.get("norm_type", 2.0)
-    sessions = dict.fromkeys(w.session for w in _live() if w._accelerator is None or w._accelerator is self)
-    markers = [session.before_clip(parameters, norm_type=norm_type) for session in sessions]
-    norm = original(self, parameters, *args, **kwargs)
+    sessions = {w.session: w.session.next_step for w in _live() if w._accelerator is None or w._accelerator is self}
+    if not sessions:
+        return original(self, parameters, *args, **kwargs)
+    ordinary = original is _ordinary_clip
+    order = args[1] if len(args) > 1 else kwargs.get("norm_type", 2.0)
+    markers = []
+
+    def begin(items, seen=None):
+        for session, step in sessions.items():
+            try:
+                if not session.closed and session.next_step == step:
+                    observed = seen[id(session)] if seen is not None else items
+                    markers.append(session.before_clip(observed, norm_type=order))
+            except Exception:
+                continue
+
+    def observed(params):
+        seen = {id(session): session.clip_parameters() for session in sessions}
+        empty = True
+        while True:
+            try:
+                param = next(params)
+            except StopIteration:
+                break
+            empty = False
+            for group in seen.values():
+                group.add(param)
+            yield param
+        begin((), None if empty else seen)
+
+    if type(parameters) in (tuple, list):
+        begin(parameters)
+    elif type(parameters) is GeneratorType:
+        parameters = observed(parameters)
+    elif ordinary:
+        parameters = _ClipIterable(parameters, observed)
+    try:
+        norm = original(self, parameters, *args, **kwargs)
+        if not markers:
+            begin(None, {id(session): session.clip_parameters() for session in sessions})
+    finally:
+        sessions.clear()
+        _restore_if_unused()
     for marker in markers:
         marker.record(norm)
-    _restore_if_unused()
     return norm
 
 

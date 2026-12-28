@@ -1156,3 +1156,58 @@ def test_closing_the_session_and_the_watch_in_either_order_takes_the_timer_off_o
     session.close()
     assert session not in datawait._watching
     assert _BaseDataLoaderIter.__dict__["__next__"] is original
+
+
+def test_streamed_clip_parameters_belong_to_one_session_and_step():
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    other = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False) as session, tensorquill.init(
+            model, sink=other, auto_step=False) as second:
+        params = session.clip_parameters()
+        params.add(model.weight)
+        second.before_clip(params).record(7)
+        second.step()
+        session.before_clip(params).record(3)
+        session.step()
+        params.add(model.bias)
+        session.before_clip(params).record(4)
+        session.step()
+    assert [row.get("clip_grad_norm") for row in sink.records] == [3., None]
+    assert "clip_grad_norm" not in other.records[0]
+    params.add(model.weight)
+    session.clip_parameters().add(model.bias)
+    with tensorquill.init(model, enabled=False) as disabled:
+        params = disabled.clip_parameters()
+        params.add(model.weight)
+        disabled.before_clip(params).record(3)
+
+
+def test_streamed_frozen_inputs_do_not_rescan_the_model_before_the_first_match():
+    class Counted(nn.Parameter):
+        visits = 0
+
+        @property
+        def requires_grad(self):
+            type(self).visits += 1
+            return super().requires_grad
+
+    width = 64
+    frozen = [Counted(torch.ones(1), requires_grad=False) for _ in range(width)]
+    model = nn.ParameterList([*frozen, nn.Parameter(torch.ones(1))])
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, layers=(), weights=False, grads=False) as session:
+        Counted.visits = 0
+        params = session.clip_parameters()
+        for parameter in model.parameters():
+            params.add(parameter)
+        session.before_clip(params).record(3.)
+        assert Counted.visits <= 2 * width
+        session.step()
+        frozen[-1].requires_grad_(True)
+        params = session.clip_parameters()
+        for parameter in frozen:
+            params.add(parameter)
+        session.before_clip(params).record(4.)
+        session.step()
+    assert [r["clip_grad_norm"] for r in sink.records] == [3., 4.]
