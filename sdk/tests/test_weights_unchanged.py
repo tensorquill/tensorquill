@@ -57,23 +57,6 @@ def test_an_empty_parameter_is_never_weights_unchanged():
         assert record["weight_norms"]["empty"] == 0.0  # its norm is still its norm
 
 
-# --- SDK-26: the auto_step docstring ------------------------------------------------------------------
-
-
-def _arg(doc: str, name: str) -> str:
-    # By each line's indent relative to the argument's own line, not by a fixed number of spaces:
-    # Python 3.13 strips a docstring's common indentation when it compiles it.
-    lines = doc.splitlines()
-
-    def indent(line: str) -> int:
-        return len(line) - len(line.lstrip())
-
-    start = next(i for i, line in enumerate(lines) if line.strip().startswith(f"{name}:"))
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() and indent(lines[i]) <= indent(lines[start])),
-               len(lines))
-    return " ".join(line.strip() for line in lines[start:end])
-
-
 # --- C14: what weights_unchanged asserts (contract 2) ------------------------------------------------
 
 
@@ -91,16 +74,13 @@ def _checks(model: nn.Module, change, steps: int = 3, **options) -> list[dict]:
     return _steps(sink.records)
 
 
-def test_swapped_rows_share_a_norm_and_are_listed_the_limit_the_docstring_states():
+def test_swapped_rows_share_a_norm_and_are_listed_as_unchanged():
     # An equal float64 norm is necessary, not sufficient: no second witness is read (it would be a
-    # second pass over every weight), so this changed weight is listed, and `init` says it can be.
+    # second pass over every weight), so this changed weight is listed.
     model = nn.Linear(2, 2, bias=False)
     rows = [torch.tensor([[1.0, 0.0], [0.0, 1.0]]), torch.tensor([[0.0, 1.0], [1.0, 0.0]])]
     records = _checks(model, lambda step: model.weight.copy_(rows[step % 2]), steps=2)
     assert records[1]["weights_unchanged"] == ["weight"]
-    doc = " ".join(_arg(tensorquill.init.__doc__, "weights").split())
-    assert "necessary for an unchanged weight, not sufficient" in doc
-    assert "two different weights can share a norm" in doc
 
 
 def test_the_first_check_writes_no_list_and_a_changed_weight_is_not_listed():

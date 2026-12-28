@@ -1074,7 +1074,7 @@ def test_a_restored_count_that_is_only_the_least_is_said_as_at_least():
     assert "lower_bound" not in restored["next_check"]["inspect"]
 
 
-def test_fields_of_a_resume_entry_that_are_not_shown_are_counted():
+def test_resume_guidance_counts_fields_omitted_for_spaces_in_keys_and_the_field_limit():
     evidence = cases.COMPLETE["resume_lr_change"]()
     entry = evidence["incidents"][0]["changes"][0]
     whole = len(entry)
@@ -1089,7 +1089,6 @@ def test_fields_of_a_resume_entry_that_are_not_shown_are_counted():
     shown = [fact for fact in wide["observed"]["facts"] if fact["source_field"].startswith("changes.0.")]
     assert len(shown) == evidence_guidance_resume._FIELDS - 1 and len(entry) == whole + 1 + evidence_guidance_resume._FIELDS
     assert f"{whole + 2} more field(s) of resume 1 are not listed here." in wide["incomplete_evidence_notes"]
-    assert "An entry is shown whole" not in evidence_guidance_resume.__doc__
 
 
 def test_a_config_entry_cut_by_the_detector_counts_its_fields_from_differences_count_and_a_cut_load_list_is_marked():

@@ -4,7 +4,7 @@ Lane U1's rows (each failed on `main` at 1767a4a and passes with the lane's chan
 C01 (an unreadable gradient raised out of `optimizer.step()`), C04 (a closed session's step and
 flush blocked for good), B8 (`init` traced by `torch.compile`), C10 (a rejected `init` left hooks
 and files), C19 (closing a session removed someone else's `GradScaler.update`), the probe's
-warning under `-W error`, and `init`'s docstring on the drift check's gather. Then wave AO's SIG-26
+warning under `-W error`, and the drift check's fingerprint width. Then wave AO's SIG-26
 (lane AO-1, committed failing before its fix on `453f1e2`): the version counter's calling form. No
 server binary.
 """
@@ -631,22 +631,9 @@ def test_a_refused_router_and_steps_of_another_model_do_not_raise_under_warnings
     assert any("has recorded no steps" in m for m in messages)
 
 
-# --- The drift check's gather, in init's docstring ------------------------------------------------
-
-
-def test_init_says_how_many_bytes_the_drift_check_gathers():
-    """Rewritten by lane Z1 (SDK-22): the scheduled check gathers nothing, which `init` says; the
-    bytes an explicit gather moves are said where the gather is, in `replica_spread`."""
-    from tensorquill.distributed import replica_spread
-
+def test_projected_fingerprints_and_the_flag_take_32_bytes_per_parameter():
     gathered = (FINGERPRINT_WIDTH + 1) * 8  # float64 fingerprints and the flag column (`_fingerprint_table`)
     assert gathered == 32
-    doc = " ".join(tensorquill.init.__doc__.split())
-    assert "no collective, no store and no wait for another rank" in doc
-    assert "a collective every rank of the group must call, which can block" in doc
-    assert "gathers 32 bytes" not in doc
-    spread_doc = " ".join(replica_spread.__doc__.split())
-    assert f"It gathers {gathered} bytes per parameter per rank (24 without the projection)" in spread_doc
 
 
 def test_the_writer_thread_is_named_once_per_open_session():

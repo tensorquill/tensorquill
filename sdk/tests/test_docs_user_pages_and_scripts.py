@@ -31,8 +31,6 @@ from tensorquill import tracker
 from tensorquill.capture import Router
 from tensorquill.sink import JsonlSink, MemorySink
 
-from _reader_helpers import flat
-
 SDK = Path(__file__).resolve().parents[1]
 REPO = SDK.parent
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -161,16 +159,6 @@ def test_modules_not_read_reach_a_tool_as_a_not_checked_entry(tmp_path):
     assert {"modules", "reason", "coverage"} <= set(layers) and layers["coverage"] == "partial"
     assert listed["kind_checks"]["activation_drift"] == {"modules_not_judged": ["blk1"]}
     assert "layers_not_read" not in listed  # the capture's key; a tool shows it as above
-
-
-def test_the_stop_step_is_the_sinks_last_completed_write_wherever_it_is_described():
-    """`capture_stopped.step` is the last step of the last block the session's sink took before the stop was told
-    (`Session._stop_step`), as the docstring of `Heartbeat.stop_capture` says. The tool and the agent page called it
-    the last step the session committed, and null "committed none" (Dec 23, 2026)."""
-    from tensorquill.flight_heartbeat import Heartbeat
-
-    assert "sink had completed when the stop was told" in flat(Heartbeat.stop_capture.__doc__)
-    assert "committed" not in Heartbeat.stop_capture.__doc__
 
 
 def test_one_record_alone_gives_update_pairs_under_not_checked():

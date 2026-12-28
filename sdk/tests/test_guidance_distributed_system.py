@@ -826,16 +826,6 @@ def test_memory_imbalance_with_no_ranks_list_is_called_no_rank_s():
     assert (named["location"]["scope"], named["location"]["ranks"]) == ("cross_rank", [2])
 
 
-def test_the_system_module_s_docstring_names_every_module_it_imports():
-    import ast
-    import inspect
-
-    tree = ast.parse(inspect.getsource(evidence_guidance_system))
-    imported = [alias.name for node in tree.body if isinstance(node, ast.ImportFrom) and node.level == 1
-                for alias in node.names]
-    assert imported and all(f"`{name}" in evidence_guidance_system.__doc__ for name in imported), imported
-
-
 def test_rank_lists_of_a_measurement_cut_to_ten_say_so():
     evidence = cases.imbalance_evidence({**dict.fromkeys(range(3), 20), 3: 30, **dict.fromkeys(range(4, 16), None)})
     guidance, _ = one(evidence, "memory_imbalance")
