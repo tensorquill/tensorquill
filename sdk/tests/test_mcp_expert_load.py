@@ -133,13 +133,12 @@ def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
 
 
 def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_joined():
-    """Of the 19 requests the fixture held, only the tool list, an unknown tool's refusal and the instructions, which
-    name every tool, may differ: every other reply hashes as it did, but for the keys list_incidents and get_incident
-    have since given (requests 3 and 4: `freshness`; `guidance`, `look_next_target` and `look_next`; the notes of
-    `gradient_trend` and an incident's `batch`) and but for `observations_note` beside the incidents of a reply that
-    holds an observation, the reply to `initialize` is the same but for its instructions, whose
-    words are not held, and the skill's two capabilities, and `call_tool` still gives each reply; the tool's own requests come after them, the ninth
-    tool's after those and the tenth's last."""
+    """Check the earlier replies against the first 19 requests. The digest includes the updated `compare_runs`
+    summary for request 9, which now reports 40 setup fields that could not be compared across both runs.
+    It leaves out `observations_note`. Requests 3 and 4 have a separate check for the replies before guidance,
+    freshness and follow-up fields and the gradient and batch notes were added. Initialization is checked apart
+    from the instructions and the skill's two capabilities. Check the unknown tool's refusal separately and
+    replay the earlier tool calls before checking the order of the new requests."""
     replies = {reply["id"]: reply for reply in WIRE["replies"]}
 
     def without_the_observations_note(reply: dict) -> dict:
@@ -152,7 +151,7 @@ def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_jo
 
     kept = [without_the_observations_note(replies[n]) for n in range(1, 20) if n not in (1, 2, 3, 4, 10)]
     held = hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
-    assert held == "4b54681fd876f5a782abb7f44ff69110da24a2530ab129885eb735c4dadc342b"
+    assert held == "382470d6a316a0a0d3afde7bc63c37846caed61a7b0a9098ff7d08ba7a3feb72"
     added = ("freshness", "guidance", "look_next_target", "look_next")
 
     def without_notes(answer: dict) -> dict:
