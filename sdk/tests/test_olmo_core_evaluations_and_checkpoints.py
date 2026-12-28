@@ -536,6 +536,370 @@ def _late(step, seconds="0.2"):
             f"asynchronous checkpoint save of step {step}; it is not on the records."]
 
 
+def _pending_saves(tmp_path, monkeypatch, *, same_folder=False, immediate=False):
+    """Real Trainer.save_checkpoint_async and its report callback, with writes released by the test."""
+    trainer = _fit(tmp_path, every=8, heartbeat_seconds=None, system=False)
+    monkeypatch.setattr("tensorquill.integrations.olmo_core._REPORT_SECONDS", 0)
+    if same_folder:
+        monkeypatch.setattr(type(trainer.checkpointer), "CHECKPOINT_DIR", "latest")
+
+    def save(*args, **kwargs):
+        future = Future()
+        if immediate and trainer.global_step == 2:
+            future.set_result(None)
+        return future
+
+    monkeypatch.setattr(trainer.checkpointer, "save_async", save)
+    ours = trainer.callbacks["tensorquill"]
+    ours.pre_train()
+    ours.pre_epoch()
+    writes = []
+    for step in (1, 2):
+        trainer.global_step = step
+        ours.session.step(step=step)
+        _, future = trainer.save_checkpoint_async()
+        writes.append(future)
+    return ours, writes
+
+
+def _first_save(tmp_path, monkeypatch, write, *callbacks, same_folder=False):
+    trainer = _fit(tmp_path, *callbacks, every=8, heartbeat_seconds=None, system=False)
+    monkeypatch.setattr("tensorquill.integrations.olmo_core._REPORT_SECONDS", 0)
+    if same_folder:
+        monkeypatch.setattr(type(trainer.checkpointer), "CHECKPOINT_DIR", "latest")
+    monkeypatch.setattr(trainer.checkpointer, "save_async", lambda *args, **kwargs: write)
+    ours = trainer.callbacks["tensorquill"]
+    ours.pre_train()
+    ours.pre_epoch()
+    trainer.global_step = 1
+    ours.session.step(step=1)
+    path, returned = trainer.save_checkpoint_async()
+    assert returned is write
+    return trainer, ours, path
+
+
+@pytest.mark.parametrize("registration, before", [(1, False), (2, False), (1, True)])
+def test_a_worker_finishing_while_the_trainer_or_callback_registers_its_report(
+        tmp_path, out, monkeypatch, registration, before):
+    """The trainer registers first, TensorQuill second. The write is done before that registration returns,
+    while another trainer callback is still holding the report before or after TensorQuill."""
+    import warnings
+
+    hold = _HoldsTheReport(1, 101 if before else -20)
+
+    class Write(Future):
+        added = 0
+
+        def add_done_callback(self, fn):
+            super().add_done_callback(fn)
+            self.added += 1
+            if self.added == registration:
+                worker.start()
+                hold.reached.wait(10)
+
+    write = Write()
+    worker = threading.Thread(target=write.set_result, args=(None,))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            _, ours, _ = _first_save(tmp_path, monkeypatch, write, ("hold", hold))
+            assert hold.reached.is_set()
+            ours.close()
+        finally:
+            hold.release.set()
+            worker.join(10)
+    assert not worker.is_alive()
+    assert _all_saves(_rows(out)) == ([] if before else [1])
+    assert [str(w.message) for w in caught if "TensorQuill" in str(w.message)] == (_late(1, "0") if before else [])
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_write_already_failed_or_cancelled_needs_no_report(tmp_path, out, monkeypatch, cancelled):
+    import warnings
+    from concurrent.futures import CancelledError
+
+    write = Future()
+    if cancelled:
+        write.cancel()
+    else:
+        write.set_exception(OSError("write failed"))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _, ours, _ = _first_save(tmp_path, monkeypatch, write)
+        with pytest.raises(CancelledError if cancelled else OSError):
+            write.result()
+        ours.close()
+    assert _all_saves(_rows(out)) == []
+    assert not [w for w in caught if "TensorQuill" in str(w.message)]
+
+
+def test_a_synchronous_save_of_the_same_folder_cannot_answer_for_an_earlier_async_save(
+        tmp_path, out, monkeypatch):
+    class HoldWorker(Callback):
+        priority = 101
+
+        def post_checkpoint_saved(self, path):
+            if threading.current_thread() is worker:
+                reached.set()
+                release.wait(10)
+
+    reached, release = threading.Event(), threading.Event()
+    write = Future()
+    trainer, ours, path = _first_save(tmp_path, monkeypatch, write, ("hold", HoldWorker()), same_folder=True)
+    monkeypatch.setattr(trainer.checkpointer, "save", lambda *args, **kwargs: None)
+    worker = threading.Thread(target=write.set_result, args=(None,))
+    with pytest.warns() as caught:
+        worker.start()
+        try:
+            assert reached.wait(10)
+            write.result()
+            trainer.global_step = 2
+            ours.session.step(step=2)
+            saved = trainer.save_checkpoint()
+            assert saved == path and saved is not path
+            ours.close()
+        finally:
+            release.set()
+            worker.join(10)
+    assert not worker.is_alive()
+    assert _all_saves(_rows(out)) == [2]
+    assert [str(w.message) for w in caught if "TensorQuill" in str(w.message)] == _late(2, "0")
+
+
+@pytest.mark.parametrize("pause", ["handoff", "listing"])
+def test_a_nameless_save_still_in_progress_names_the_step_seen_at_handoff(tmp_path, out, monkeypatch, pause):
+    import tensorquill.capture as capture
+
+    write = Future()
+    trainer, ours, _ = _first_save(tmp_path, monkeypatch, write, same_folder=True)
+    reached, release = threading.Event(), threading.Event()
+    obj, name = (ours.session, "checkpoint_files") if pause == "handoff" else (capture, "list_folder")
+    original = getattr(obj, name)
+
+    def held(*args, **kwargs):
+        reached.set()
+        release.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(obj, name, held)
+    worker = threading.Thread(target=write.set_result, args=(None,))
+    with pytest.warns() as caught:
+        worker.start()
+        try:
+            assert reached.wait(10)
+            trainer.global_step = 2
+            ours.session.step(step=2)
+            ours.close()
+        finally:
+            release.set()
+            worker.join(10)
+    assert not worker.is_alive()
+    assert _all_saves(_rows(out)) == []
+    pending, refused = [str(w.message) for w in caught if "TensorQuill" in str(w.message)]
+    assert "Recording the save of step 1 was still in progress at the deadline." in pending
+    assert "a checkpoint save after step 1 was handed over" in refused
+
+
+@pytest.mark.parametrize("start, pause, late, copies", [
+    (1, "listing", True, 1), (1, "listing", False, 1),
+    (17, "listing", True, 1), (17, "listing", False, 1),
+    (1, "handoff", True, 1), (1, "handoff", False, 1),
+    (17, "handoff", True, 1), (17, "handoff", False, 1),
+    (1, "listing", True, 2), (1, "named", True, 1),
+])
+def test_a_save_before_training_keeps_its_place_while_the_first_step_finishes(
+        tmp_path, out, monkeypatch, start, pause, late, copies):
+    """A fresh fit saves before the first update. Session sees the update if the report
+    pauses on its way in, but not if it is already listing the folder when the update ends."""
+    import warnings
+
+    import tensorquill.capture as capture
+
+    options = {} if start == 1 else {"start_step": start}
+    trainer = _fit(tmp_path, every=8, heartbeat_seconds=None, system=False, **options)
+    monkeypatch.setattr("tensorquill.integrations.olmo_core._REPORT_SECONDS", 0)
+    if pause != "named":
+        monkeypatch.setattr(type(trainer.checkpointer), "CHECKPOINT_DIR", "latest")
+    monkeypatch.setattr(trainer.checkpointer, "save_async", lambda *args, **kwargs: Future())
+    ours = trainer.callbacks["tensorquill"]
+    ours.pre_train()
+    reached, release = threading.Event(), threading.Event()
+    obj, name = (ours.session, "checkpoint_files") if pause == "handoff" else (capture, "list_folder")
+    original = getattr(obj, name)
+
+    def held(*args, **kwargs):
+        reached.set()
+        release.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(obj, name, held)
+    workers = []
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            for _ in range(copies):
+                reached.clear()
+                _, write = trainer.save_checkpoint_async()
+                worker = threading.Thread(target=write.set_result, args=(None,))
+                workers.append(worker)
+                worker.start()
+                assert reached.wait(10)
+            ours.pre_epoch()
+            trainer.global_step = 1
+            ours.session.step(step=start)
+            if not late:
+                release.set()
+                for worker in workers:
+                    worker.join(10)
+            ours.close()
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(10)
+    assert not any(worker.is_alive() for worker in workers)
+    said = [str(w.message) for w in caught if "TensorQuill" in str(w.message)]
+    after = start if pause == "handoff" else None
+    assert _all_saves(_rows(out)) == ([] if late else [after])
+    if late:
+        pending, refused = said
+        saves = "save" if copies == 1 else "2 saves"
+        which = "save of step 0" if pause == "named" else f"{saves} reported before step {start}"
+        assert f"Recording the {which} was still in progress at the deadline." in pending
+        step = start - 1 if after is None else after
+        assert f"a checkpoint save after step {step} was handed over" in refused
+    else:
+        assert said == []
+
+
+def test_a_report_completed_between_two_expired_waits_is_not_named_as_missing(tmp_path, out, monkeypatch):
+    from types import SimpleNamespace
+
+    ours, (first, second) = _pending_saves(tmp_path, monkeypatch)
+    ticks = 0
+
+    def clock():
+        nonlocal ticks
+        ticks += 1
+        if ticks == 3:  # deadline, wait for step 1, then wait for step 2
+            worker = threading.Thread(target=first.set_result, args=(None,))
+            worker.start()
+            worker.join(10)
+        return 0
+
+    monkeypatch.setattr("tensorquill.integrations.olmo_core.time", SimpleNamespace(monotonic=clock))
+    with pytest.warns() as caught:
+        ours.close()
+        second.set_result(None)
+    assert _all_saves(_rows(out)) == [1]
+    assert [str(w.message) for w in caught if "TensorQuill" in str(w.message)] == _late(2, "0")
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_close_does_not_wait_past_the_bound_or_guess_the_result_of_a_save_being_recorded(
+        tmp_path, out, monkeypatch, published):
+    ours, (first, second) = _pending_saves(tmp_path, monkeypatch)
+    second.set_result(None)
+    checkpoint = ours.session.checkpoint_files
+    reached, release = threading.Event(), threading.Event()
+
+    def held(*args, **kwargs):
+        if published:
+            checkpoint(*args, **kwargs)
+        reached.set()
+        if not release.wait(10):
+            raise TimeoutError("close waited for the report")
+        if not published:
+            checkpoint(*args, **kwargs)
+
+    monkeypatch.setattr(ours.session, "checkpoint_files", held)
+    with pytest.warns() as caught:
+        worker = threading.Thread(target=first.set_result, args=(None,))
+        worker.start()
+        try:
+            assert reached.wait(10)
+            ours.close()
+            assert worker.is_alive()
+        finally:
+            release.set()
+            worker.join(10)
+    assert not worker.is_alive()
+    assert _all_saves(_rows(out)) == ([1, 2] if published else [2])
+    said = [str(w.message) for w in caught]
+    assert "Recording the save of step 1 was still in progress at the deadline. Check the run for the result." in said[0]
+    assert len(said) == (1 if published else 2)
+    if not published:
+        assert "handed over from another thread after close() began" in said[1]
+
+
+def test_one_save_times_out_while_another_of_the_same_folder_reaches_the_session(tmp_path, out, monkeypatch):
+    ours, (first, second) = _pending_saves(tmp_path, monkeypatch, same_folder=True)
+    reached, release = threading.Event(), threading.Event()
+    checkpoint, close = ours.session.checkpoint_files, ours.session.close
+
+    def held(*args, **kwargs):
+        reached.set()
+        if not release.wait(10):
+            raise TimeoutError("close waited for the report")
+        checkpoint(*args, **kwargs)
+
+    def closing():
+        release.set()
+        worker.join(10)
+        close()
+
+    worker = threading.Thread(target=second.set_result, args=(None,))
+    monkeypatch.setattr(ours.session, "checkpoint_files", held)
+    monkeypatch.setattr(ours.session, "close", closing)
+    with pytest.warns() as caught:
+        worker.start()
+        try:
+            assert reached.wait(10)
+            ours.close()
+            first.set_result(None)
+        finally:
+            release.set()
+            worker.join(10)
+    assert _all_saves(_rows(out)) == [2]
+    missed, pending = [str(w.message) for w in caught]
+    assert [missed] == _late(2, "0")
+    assert "Recording the save of step 2 was still in progress at the deadline." in pending
+
+
+@pytest.mark.parametrize("received, immediate", [(0, False), (1, False), (2, False), (1, True)])
+def test_two_saves_of_one_folder_are_counted_separately_even_if_the_second_finishes_first(
+        tmp_path, out, monkeypatch, caplog, received, immediate):
+    import warnings
+    from concurrent.futures import ThreadPoolExecutor
+
+    ours, writes = _pending_saves(tmp_path, monkeypatch, same_folder=True, immediate=immediate)
+    writes.reverse()
+    with warnings.catch_warnings(record=True) as caught, ThreadPoolExecutor(2) as pool:
+        warnings.simplefilter("always")
+        for write in writes[:received]:
+            if not write.done():
+                pool.submit(write.set_result, None).result(10)
+        ours.close()
+        late = writes[received:]
+        start = threading.Barrier(len(late) + 1)
+
+        def finish(write):
+            start.wait(10)
+            write.set_result(None)
+
+        jobs = [pool.submit(finish, write) for write in late]
+        start.wait(10)
+        for job in jobs:
+            job.result(10)
+        ours.close()
+    assert "exception calling callback" not in caplog.text
+    assert _all_saves(_rows(out)) == [2] * received
+    expected = _late(2, "0") if late else []
+    if len(late) == 2:
+        expected = ["TensorQuill's OLMo-core callback waited 0 s at the end of training for OLMo-core to report "
+                    "its 2 asynchronous checkpoint saves of step 2; they are not on the records."]
+    assert [str(w.message) for w in caught if "TensorQuill" in str(w.message)] == expected
+
+
 @pytest.mark.parametrize("where", ["after", "after-during-the-wait", "before"])
 def test_a_report_held_past_the_bound_is_said_only_when_tensorquill_has_not_taken_the_save(tmp_path, out,
                                                                                          monkeypatch, where):

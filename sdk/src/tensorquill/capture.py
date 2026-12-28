@@ -1288,6 +1288,7 @@ class Session:
         self._each_snapshot: dict[int, int | None] | None = None
         self._each_lead_steps = 0
         self._tensor_serials: Any = ({}, itertools.count(1))
+        self._start_step = start_step
         self._next_step = start_step
         self._resume_position: dict[str, Any] | None = None
         self._batch_plan: SessionPlan | None = None
@@ -3855,7 +3856,7 @@ class Session:
             said, self._late_save_said = self._late_save_said, True
         if said:
             return
-        step = self._next_step - 1 if after_step is None else after_step
+        step = self._start_step - 1 if after_step is None else after_step
         _warn(f"TensorQuill: a checkpoint save after step {step} was handed over from another thread after close() "
               "began, so it is not on the records.", stacklevel=3)
 

@@ -78,6 +78,32 @@ def _splits_its_batch(train_batch: Any) -> bool:
     return getattr(train_batch, "__func__", None) is TransformerTrainModule.train_batch
 
 
+class _SaveReport:
+    def __init__(self) -> None:
+        self.path: Any = None
+        self.owner = threading.get_ident()
+        self.done = threading.Event()
+        self.recording_step: int | None = None
+        self.before_first = False
+        self.expired = False
+
+    def watch(self, future: Any) -> None:
+        """A queued callback runs after the trainer's report loop. An inline callback on a future
+        already finished proves only the write, so wait for the report unless the write failed."""
+        registering = True
+
+        def finished(write: Any) -> None:
+            if (not registering or threading.get_ident() != self.owner
+                    or write.cancelled() or write.exception() is not None):
+                self.done.set()
+
+        try:
+            future.add_done_callback(finished)
+        except Exception:  # no usable future
+            self.done.set()
+        registering = False
+
+
 class TensorQuillCallback(Callback):
     """Record an OLMo-core training run with TensorQuill, through the same calls a plain PyTorch loop makes.
 
@@ -246,8 +272,9 @@ class TensorQuillCallback(Callback):
         self._split: tuple[int, list[int] | None] | None = None
         self._raised_at: int | None = None
         self._undo: list[Callable[[], None]] = []
-        self._reports: list[tuple[Any, threading.Event]] = []
-        self._given_up: list[Any] = []
+        self._reports: list[_SaveReport] = []
+        self._report_lock = threading.Lock()
+        self._starting: _SaveReport | None = None
         self._skipped: set[int] = set()
         self._skipped_before: int | None = None
         self._attempted: Any = None
@@ -329,7 +356,8 @@ class TensorQuillCallback(Callback):
         if self.session.next_step is None:
             self._loaded = []
             return
-        self._offset = self.session.next_step - (completed + 1)
+        self._first_step = self.session.next_step
+        self._offset = self._first_step - (completed + 1)
         if planned and not isinstance(kwargs["completed_updates"], str):  # `init` takes no text but "unknown"
             self._skipped_before = completed - int(kwargs["completed_updates"])
             self._stepped_at = completed  # the count holds here, before this fit's first step
@@ -625,22 +653,36 @@ class TensorQuillCallback(Callback):
             self._reported[key] = heard + 1
             if heard % self._copies:
                 return
-        if event == "save" and path in self._given_up:
-            self._given_up.remove(path)
-            return
+        report = None
         try:
             step = self._save_step(path) if event == "save" else _saved_step(self.trainer, path)
+            if event == "save" and (self._starting is not None or self._reports):
+                newest = self.session.next_step - 1 if step is None else step
+                with self._report_lock:
+                    # The trainer returns the same path object it reports. Another save may name the same folder.
+                    report = next((item for item in self._reports if item.path is path and not item.done.is_set()
+                                   and item.recording_step is None), None)
+                    starting = self._starting
+                    if report is None and starting is not None and starting.path is None:
+                        report = starting
+                        report.path = path
+                    if report is not None:
+                        if report.expired:
+                            return
+                        report.recording_step = newest
+                        report.before_first = step is None and newest < self._first_step
+                if (report is not None and step is None and newest >= self._first_step
+                        and threading.get_ident() != report.owner):
+                    step = newest
             self.session.checkpoint_files(path, event=event, after_step=step, record_folder=self.record_folder)
         except Exception as error:  # noqa: BLE001  nothing here may reach OLMo-core, on any thread
             if not self._said_checkpoint:
                 self._said_checkpoint = True
                 warn_safely(f"TensorQuill's OLMo-core callback could not record a checkpoint {event} ({brief_error(error)}); "
                      "capture goes on.", stacklevel=3)
-        if event == "save":
-            for saved, reported in self._reports:
-                if saved == path and not reported.is_set():
-                    reported.set()
-                    break
+        finally:
+            if report is not None:
+                report.done.set()
 
     def _save_step(self, path: Any) -> int | None:
         """The step a save of `path` is recorded after: the step in its folder's name in the session's numbering, or
@@ -765,14 +807,9 @@ class TensorQuillCallback(Callback):
         self._close("close", lambda: self.session.close())
 
     def _watch_async_saves(self) -> None:
-        """Put a pass-through on the trainer's `save_checkpoint_async` that keeps, for the path and future it returns,
-        an event `_close` waits for. It is set by the first of two things: this callback's report of a save of that
-        path (`post_checkpoint_saved`) has been taken by the session; or a done callback added to the future after the
-        trainer's own has run, by when the trainer's callback, which reports the save to every callback in turn on the
-        save's thread and reports none of a save that failed, is over. A call that returns no future, or raises, is
-        passed through as it is, and nothing is waited for. A save completed before the call returned runs the done
-        callback at once, while the trainer's report may still be under way on the save's thread: one that reaches the
-        session after `close()` began is not recorded, and the session says so."""
+        """A worker may report even before the save returns its path and future. Keep one
+        provisional receipt during that call and publish it before registering the done callback.
+        A save without a usable future or one that raises adds nothing to the wait."""
         trainer = self.trainer
         save = getattr(trainer, "save_checkpoint_async", None)
         if not callable(save):
@@ -780,42 +817,77 @@ class TensorQuillCallback(Callback):
 
         @functools.wraps(save)
         def save_checkpoint_async(*args: Any, **kwargs: Any) -> Any:
-            given, reported = save(*args, **kwargs), threading.Event()
+            report = self._starting = _SaveReport()
             try:
-                path, future = given
-                self._reports = [report for report in self._reports if not report[1].is_set()] + [(path, reported)]
-                future.add_done_callback(lambda _: reported.set())
-            except Exception:  # noqa: BLE001  no future: nothing to wait for
-                reported.set()
+                given = save(*args, **kwargs)
+                try:
+                    path, future = given
+                except Exception:  # no path and future
+                    return given
+                with self._report_lock:
+                    if report.path is not None and report.path is not path:
+                        report = _SaveReport()
+                    report.path = path
+                    self._reports = [item for item in self._reports if not item.done.is_set()] + [report]
+            finally:
+                self._starting = None
+            report.watch(future)
             return given
 
         self._put(trainer, "save_checkpoint_async", save_checkpoint_async)
 
-    def _await_reports(self, outstanding: list[tuple[Any, threading.Event]]) -> None:
-        """Wait at the end of the fit for OLMo-core to report the asynchronous saves in `outstanding`, which it does on
-        the save's thread and nothing in OLMo-core 2.6.0 waits for, under one bound for all of them
-        (`_REPORT_SECONDS`): each this callback has heard of in time is on the records. When the bound passes first,
-        say so once, naming every save not heard of by then by the step the records give a save (`_save_step`); for a
-        folder whose name holds no step, the session's newest step, since the step a save with no step in its name
-        follows on the records is set only when its report comes. Those saves are kept (`_given_up`), and a report of
-        one that comes later is not handed to the session, which would say it again."""
+    def _await_reports(self, outstanding: list[_SaveReport]) -> None:
+        """Allow one bound for all reports. At expiry refuse untouched saves and distinguish calls
+        still inside checkpoint_files: the session may already have taken one before the call returns.
+        Neither recording nor a warning holds the lock that decides which reports can still start."""
         deadline = time.monotonic() + _REPORT_SECONDS
-        missed = [path for path, reported in outstanding if not reported.wait(max(0.0, deadline - time.monotonic()))]
+        for report in outstanding:
+            report.done.wait(max(0.0, deadline - time.monotonic()))
+        missed, recording = [], []
+        before_first = 0
+        with self._report_lock:
+            for report in outstanding:
+                if not report.done.is_set():
+                    if report.before_first:
+                        before_first += 1
+                    elif report.recording_step is not None:
+                        recording.append(report.recording_step)
+                    else:
+                        report.expired = True
+                        missed.append(report.path)
         if missed:
-            self._given_up = missed
-            steps = list(dict.fromkeys(self.session.next_step - 1 if step is None else step
-                                       for step in map(self._save_step, missed)))
-            named = (f"save of step {steps[0]}; it is" if len(steps) == 1 else
-                     f"saves of steps {', '.join(map(str, steps[:-1]))} and {steps[-1]}; they are")
+            saves = self._save_names([self.session.next_step - 1 if step is None else step
+                                      for step in map(self._save_step, missed)])
+            verb = "it is" if len(missed) == 1 else "they are"
             warn_safely(f"TensorQuill's OLMo-core callback waited {_REPORT_SECONDS:g} s at the end of training for "
-                        f"OLMo-core to report its asynchronous checkpoint {named} not on the records.", stacklevel=4)
+                        f"OLMo-core to report its {saves}; {verb} not on the records.", stacklevel=4)
+        if recording or before_first:
+            names = [self._save_names(recording, asynchronous=False)] if recording else []
+            if before_first:
+                # The first update may finish before the session reads the implicit step.
+                count = "save" if before_first == 1 else f"{before_first} saves"
+                names.append(f"{count} reported before step {self._first_step}")
+            saves = " and the ".join(names)
+            warn_safely(f"TensorQuill's OLMo-core callback waited {_REPORT_SECONDS:g} s at the end of training. "
+                        f"Recording the {saves} was still in progress at the deadline. Check the run for the result.",
+                        stacklevel=4)
+
+    @staticmethod
+    def _save_names(at: list[int], *, asynchronous: bool = True) -> str:
+        steps = list(dict.fromkeys(at))
+        count = f"{len(at)} " if len(at) != len(steps) else ""
+        kind = "asynchronous checkpoint " if asynchronous else ""
+        saves = "save" if len(at) == 1 else "saves"
+        where = (f"step {steps[0]}" if len(steps) == 1 else
+                 f"steps {', '.join(map(str, steps[:-1]))} and {steps[-1]}")
+        return f"{count}{kind}{saves} of {where}"
 
     def _close(self, where: str, call: Callable[[], Any]) -> None:
         if self.session is not None:
-            outstanding = [report for report in self._reports if not report[1].is_set()]
+            outstanding = [report for report in self._reports if not report.expired and not report.done.is_set()]
             if outstanding:
                 self._guarded("waiting for its asynchronous saves", lambda: self._await_reports(outstanding))
-            self._reports = []
+            self._reports = [report for report in self._reports if report.expired and not report.done.is_set()]
             if self._restore_forward is not None:
                 restore, self._restore_forward = self._restore_forward, None
                 self._guarded("restoring model_forward", restore)

@@ -481,8 +481,8 @@ class FlightSender:
         offset file, so a later sender or `send_file` of the same file returns False too, until the file is
         sent from its first byte to another store, run or rank, which is said); if not, says where the local
         file is. Where the rank's end is still to be sent and the stream opened again has had no answer, it returns
-        False with the line of a file not confirmed, though the bytes may all be held, because the end is not known to
-        have been taken. A refusal for good this sender met was said once when it came, so the close adds no line
+        False. If the server already confirmed every byte, the message names the unconfirmed end alone.
+        A refusal for good this sender met was said once when it came, so the close adds no line
         for it; one an earlier sender met is said here, once. Call after the local file's writer has been
         closed. Up to 50 ms of the timeout (at most five percent) is reserved for the worker
         to unwind. After the deadline no new batches or retries are started. The process exit hook
@@ -522,16 +522,16 @@ class FlightSender:
                 f"known ({self.last_error or 'the file is missing'})."
             ))
             return False
-        if not left and self._kept_unanswered and self._sends_end and not (self._end_unknown and self._rank_end is None):
-            left = self._acked
-        if left:
+        end_pending = self._kept_unanswered and self._sends_end and not (self._end_unknown and self._rank_end is None)
+        if left or end_pending:
             reason = f" ({self.last_error})" if self.last_error is not None else ""
             through = self._through_proxy() if self.last_error is not None else ""
             if self.last_error is not None:
                 through += _unsendable_token_words(self._token, self._token_named)
             _say_line(lambda: (
-                f"tensorquill: {left} bytes of {self.path} were not confirmed by "
-                f"{self.endpoint}{reason}. The local file is complete; streaming resumes from "
+                (f"tensorquill: {left} bytes of {self.path} were not confirmed by " if left else
+                 "tensorquill: the end of the rank was not confirmed by ")
+                + f"{self.endpoint}{reason}. The local file is complete; streaming resumes from "
                 f"{self.offset_path.name} the next time this run ID streams.{through}"
             ))
         left_out = self._left_out_acked
@@ -573,7 +573,7 @@ class FlightSender:
                 f"were acknowledged of {self.path}, so the file is not known to be whole there. The local file has "
                 "them."
             ))
-        return left == 0 and left_out == 0 and refused == 0 and not unproven and unaccounted == 0
+        return left == 0 and not end_pending and left_out == 0 and refused == 0 and not unproven and unaccounted == 0
 
     def _end_unsaid(self) -> None:
         """End this sender, a close under way included, with no line of its own: the deadline is now, so its thread

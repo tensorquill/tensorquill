@@ -8,7 +8,7 @@ nothing confirmed, though the store had confirmed most of the file on the stream
 the new stream's first answer says where the store stands, and only while the offset file still names those bytes of
 this file: an answer that names another store, a file whose bytes are not the ones confirmed and an offset file that
 says something else (another offset, run, store or count) each give the lower value, never the kept one. Where every
-byte had been confirmed and the rank's end is still to be sent, the close says what it said before: the end is not
+byte had been confirmed and the rank's end is still to be sent, the close says only the end is not
 known to have been taken. Once the same store answers the stream opened again, the close sends the end there and
 returns True.
 
@@ -220,28 +220,39 @@ def test_a_file_cut_shorter_than_the_kept_bytes_is_said_as_shorter(server, tmp_p
     assert "were not confirmed" not in err
 
 
-@pytest.mark.parametrize("sends_end", [True, False], ids=["the rank's end to send", "no end to send"])
-def test_a_close_after_every_byte_was_confirmed_and_the_stream_opened_again_has_no_answer(server, tmp_path, capfd,
-                                                                                          sends_end):
+@pytest.mark.parametrize("sends_end, unknown, explicit", [
+    pytest.param(True, False, False, id="the rank's end to send"),
+    pytest.param(False, False, False, id="no end to send"),
+    pytest.param(False, True, False, id="unknown end"),
+    pytest.param(False, True, True, id="unknown end supplied at close"),
+])
+def test_a_close_after_every_byte_was_confirmed_and_the_stream_opened_again_has_no_answer(
+        server, tmp_path, capfd, sends_end, unknown, explicit):
     path = tmp_path / "r.rank0.jsonl"
     path.write_bytes(_lines(range(4)))
     sender = flight.FlightSender(path, server.endpoint, RUN, 0, batch_seconds=0.05, poll_seconds=0.02,
-                                 backoff_base=0.01, backoff_cap=0.05, keepalive_seconds=1, sends_end=sends_end)
+                                 backoff_base=0.01, backoff_cap=0.05, keepalive_seconds=1, sends_end=sends_end,
+                                 end_unknown=unknown)
     size = path.stat().st_size
     _wait(lambda: sender.acked_offset == size and sender.unaccounted_records == 0, "the store never confirmed the file")
     with server.lock:
         server.answer_keepalive = "none"  # the quiet stream is taken as dead and opened again
         server.quiet_from = server.calls + 1
     assert server.quieted.wait(30), "the sender never opened the stream again"
+    if explicit:
+        sender.rank_end = flight.CLOSED_END
     confirmed = _close(sender)
-    assert sender.acked_offset == size
+    assert sender.acked_offset == size and sender.unacked_bytes() == 0
     err = capfd.readouterr().err
-    if sends_end:  # the end is not known to have been taken (it goes on a stream the store answers): as before
+    message = f"tensorquill: the end of the rank was not confirmed by {server.endpoint}"
+    if sends_end or explicit:
         assert confirmed is False
-        assert f"tensorquill: {size} bytes of {path} were not confirmed by {server.endpoint}" in err
-    else:  # before the change: False, every byte said not confirmed
+        assert err.count(message) == 1
+        assert f"streaming resumes from {sender.offset_path.name}" in err
+    else:
         assert confirmed is True
-        assert "were not confirmed" not in err
+        assert message not in err
+    assert "were not confirmed" not in err
 
 
 def test_a_close_with_the_ranks_end_after_the_same_store_answered_the_stream_opened_again_is_true(server, tmp_path,
@@ -261,6 +272,6 @@ def test_a_close_with_the_ranks_end_after_the_same_store_answered_the_stream_ope
     assert sender.close(timeout=10.0) is True  # with the answer not taken as one: False, every byte said not confirmed
     sender._thread.join(10)
     assert _readings(sender) == confirmed
-    assert "were not confirmed" not in capfd.readouterr().err
+    assert "not confirmed" not in capfd.readouterr().err
     ends = [metadata for metadata, _ in server.batches if "rank_end" in metadata]
     assert ends and ends[-1]["rank_end"] == {"state": "closed", "outcome": "closed"}
