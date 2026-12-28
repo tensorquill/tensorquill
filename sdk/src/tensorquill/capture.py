@@ -5532,7 +5532,11 @@ class Session:
         elif not held:
             notes_said = ("_grad_why_written",) if self._pinned_mode else _NOTES_SAID
             for name, value in zip(_RING_STATE + notes_said, saved + said):
-                setattr(self, name, value)
+                if name == "_scalar_records" and value is not self._scalar_records:
+                    # A concurrent logger may already hold or have appended to the new list.
+                    self._scalar_records[:0] = value
+                else:
+                    setattr(self, name, value)
             try:
                 if self._update_moved and self._update_spare is not None:
                     self._ring_update[0].copy_(self._update_spare)

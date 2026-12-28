@@ -20772,7 +20772,13 @@
       "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[full-False]",
       "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[full-True]",
       "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[routers-False]",
-      "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[routers-True]"
+      "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[routers-True]",
+      "tests/test_scalar_handoff.py::test_an_interrupted_offer_restores_the_prefix_before_concurrent_scalar_reports[False-True-False]",
+      "tests/test_scalar_handoff.py::test_an_interrupted_offer_restores_the_prefix_before_concurrent_scalar_reports[False-True-True]",
+      "tests/test_scalar_handoff.py::test_an_interrupted_offer_restores_the_prefix_before_concurrent_scalar_reports[True-False-False]",
+      "tests/test_scalar_handoff.py::test_an_interrupted_offer_restores_the_prefix_before_concurrent_scalar_reports[True-False-True]",
+      "tests/test_scalar_handoff.py::test_an_interrupted_offer_restores_the_prefix_before_concurrent_scalar_reports[True-True-False]",
+      "tests/test_scalar_handoff.py::test_an_interrupted_offer_restores_the_prefix_before_concurrent_scalar_reports[True-True-True]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
