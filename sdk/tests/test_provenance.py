@@ -3,7 +3,26 @@
 import json
 
 import tensorquill as tq
-from test_runs_compare import local_run
+from test_runs_compare import cli, local_run
+
+
+def test_setup_summary_counts_fields_that_could_not_be_compared_once_across_runs(tmp_path):
+    local_run(tmp_path, "old", config={})
+    local_run(tmp_path, "partial", hardware={"accelerator": {"not_read": "CUDA is not initialized"}},
+              capture={"layers": ["/home/PRIVATE"], "every": 2})
+    local_run(tmp_path, "new", hardware={"accelerator": {"value": "H100"}}, capture={"every": 3})
+    for names, differences in ((("old", "partial"), "0 differences"), (("old", "partial", "new"), "1 difference")):
+        result = tq.compare_runs(*names, source=tmp_path)
+        gaps = result["setup"]["not_comparable"]
+        assert gaps["hardware.accelerator"] == {"A": "not_recorded_older_sdk", "B": "cuda_uninitialized"}
+        assert gaps["capture.layers"]["B"] == "redacted_private_path"
+        assert gaps["capture.every"] == {"A": "not_recorded_older_sdk"}
+        line = f"1. Setup: {differences}, {len(gaps)} fields not comparable across all runs"
+        assert line in result["summary"].splitlines()
+        printed = cli("compare", *names, "--source", str(tmp_path), cwd=tmp_path)
+        assert printed.returncode == 0, printed.stderr
+        assert line in printed.stdout.splitlines()
+        assert "PRIVATE" not in result["summary"] + printed.stdout + printed.stderr
 
 
 def test_missing_and_legacy_manifests_never_borrow_the_reader_host(tmp_path, monkeypatch):

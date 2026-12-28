@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from . import manifest as _manifest
-from .data_checks import empty_step_fields
+from .data_checks import _stall_counts, empty_step_fields
 from .identity import MAX_EXPECTED_RANKS
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
@@ -188,6 +188,8 @@ def _incident_identity(incident: Mapping[str, Any]) -> str:
         parts = []
     elif kind == "data_stalled":
         parts = [incident.get("reason")]
+        if _stall_counts(incident):
+            parts.append("mixed")
     elif kind == "epoch_order_repeated":
         parts = [incident.get("epoch")]
     elif kind == "loss_mask_empty":

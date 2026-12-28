@@ -147,6 +147,42 @@ def test_a_stalled_loader_is_dated_at_its_first_stuck_record_and_its_reason_deci
     assert "drawn one record earlier" not in bare["timing"]["interval_note"]
 
 
+def test_all_ranks_separate_mixed_stalls_from_uniform_stalls_with_the_same_first_reason():
+    from tensorquill.evidence_summary import incident_summary
+
+    def stall(rank, draws):
+        return build_evidence([cases.drew(4, rank=rank), *(
+            cases.drew(step, base.digest(4), rank=rank, batches=draw)
+            for step, draw in enumerate(draws, 5))])
+
+    for first in (1, 0):
+        uniform = (first, first, first)
+        mixed = (first, 1 - first, first)
+        for draws in ((uniform, mixed), (mixed, uniform)):
+            evidence = combine_rank_evidence({rank: stall(rank, row) for rank, row in enumerate(draws)})
+            groups = [g for g in evidence["incident_groups"] if g["kind"] == "data_stalled"]
+            assert [g["ranks"] for g in groups] == [[0], [1]]
+            summary = incident_summary({**evidence, "view": "all_ranks"})
+            for rank, row in enumerate(draws):
+                why = "the same batch again" if row == (1, 1, 1) else "no new batch"
+                assert f"rank {rank} only: No data progress from step 5: steps advanced to 7 but each drew {why}" in summary
+                assert groups[rank]["incident"].get("by_reason") == (
+                    {"no_batch": row.count(0), "same_batch": row.count(1)} if row == mixed else None)
+
+        other = (first, 1 - first, 1 - first)
+        evidence = combine_rank_evidence({0: stall(0, mixed), 1: stall(1, other)})
+        guidance, _ = one(evidence, "data_stalled")
+        assert guidance["location"]["ranks"] == [0, 1]
+        assert facts(guidance)["by_reason"] == {"no_batch": mixed.count(0), "same_batch": mixed.count(1)}
+        assert "(rank 0's numbers)" in incident_summary({**evidence, "view": "all_ranks"})
+
+        malformed = stall(1, uniform)
+        hit, = [i for i in malformed["incidents"] if i["kind"] == "data_stalled"]
+        hit["by_reason"] = {"no_batch": 3, "same_batch": 1}
+        evidence = combine_rank_evidence({0: stall(0, uniform), 1: malformed})
+        assert one(evidence, "data_stalled")[0]["location"]["ranks"] == [0, 1]
+
+
 def test_a_stall_that_mixes_no_batch_with_the_same_batch_says_how_many_records_did_each():
     last, digest = cases.STALL_FROM + data_checks.DATA_STALL_STEPS - 1, base.digest(cases.STALL_FROM - 1)
     own = [cases.drew(step) for step in range(cases.STALL_FROM)]
@@ -487,6 +523,21 @@ def test_units_across_ranks_are_summed_for_the_job_and_a_refused_update_is_liste
     missing = cases.job_evidence(cases.job_records(), ranks=(0,), unknown={1: "no records were found for this rank"})
     assert missing["batch_plan"]["categories"]["units"]["state"] == "pending"
     assert incidents(missing) == [] and plain(missing) == []
+
+
+def test_an_update_refused_for_shared_samples_names_both_ranks_but_counts_the_update_once():
+    records = cases.job_records()
+    for record in records:
+        if record["step"] == 3:
+            record["data"]["batch_hash"] = base.digest(3)
+    evidence = cases.job_evidence(records)
+    guidance, incident = one(evidence, PLAN, "units")
+    assert incident["affected_updates"] == 3
+    (gap,) = guidance["coverage_limits"]["not_checked_reasons"]
+    assert (gap["ranks"], gap["records"], gap["first_step"]) == ([0, 1], 1, 3)
+    assert ("Not checked on rank(s) 0, 1 (batch_units_unknown), 1 record(s) in total from step 3: "
+            "ranks read the same batch, so adding up theirs would count its rows more than once"
+            in guidance["incomplete_evidence_notes"])
 
 
 def test_plan_inconsistent_has_one_shape_on_a_rank_and_another_across_ranks():

@@ -293,6 +293,25 @@ def test_a_group_on_several_ranks_says_the_not_checked_entries_that_name_a_rank_
         assert contract_problems(found) == [] and wording_problems(found) == []
 
 
+def test_a_run_refusal_keeps_its_own_ranks_apart_from_the_rank_showing_the_incident():
+    import _guidance_data_cases as data_cases
+
+    evidence = data_cases.VARIANTS["loss_mask_empty of an update on every rank"]()
+    gap = {"check": "gap", "kinds": ["loss_mask_empty"], "reason": "not read", "records": 2, "step": 2}
+    evidence["not_checked_by_rank"] = [{"rank": 0, "not_checked": [gap]}]
+    for count in (10, 11):
+        ranks = list(range(1, count + 1))
+        evidence["not_checked"] = [{**gap, "ranks": [False, -1, "0", *ranks, 1]}]
+        found = of_kind(evidence, "loss_mask_empty")
+        local, run = found["coverage_limits"]["not_checked_reasons"]
+        assert (local["ranks"], run["ranks"]) == ([0], ranks)
+        notes = found["incomplete_evidence_notes"]
+        assert "Not checked on rank(s) 0 (gap), 2 record(s) from step 2: not read" in notes
+        shown = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10" + (" and 1 more" if count == 11 else "")
+        assert f"Not checked on rank(s) {shown} (gap), 2 record(s) in total from step 2: not read" in notes
+        assert "Ranks 0, 1 show this incident; the values and the batch shown are rank 0's." in notes
+
+
 def test_a_reason_the_sanitizer_replaces_whole_is_not_said_to_be_cut():
     evidence = cases.COMPLETE["grad_spike"]()
     evidence["not_checked"] = [{"check": "refused", "kinds": ["grad_spike"], "records": 1, "step": 2,

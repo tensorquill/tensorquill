@@ -355,7 +355,7 @@ def _coverage(look: _Look, known: bool, scope_limit: str, cadence: str | None,
             "records": _whole(entry.get("records")),
             "first_step": _whole(entry.get("step")) if "step" in entry else _whole(entry.get("first_step")),
             "parameters": [look.text(name) for name in (names if isinstance(names, list) else [])[:_LIST_LIMIT]],
-            "ranks": list(ranks),
+            "ranks": list(ranks) if ranks else sorted(set(_wholes(entry.get("ranks")))),
         })
     return {
         "proven_tier": (_kind_support._incident_proven(look.incident) if known else None) or "unknown",
@@ -399,9 +399,11 @@ def _shared_notes(look: _Look, known: bool, microbatch: Mapping[str, Any], cover
                      + ("the run's kind_checks" if look.all_ranks else "kind_checks")
                      + (look.say(" ({why})", why=why) if why else "")
                      + "; steps that were not checked are not covered by this incident.")
-    for index, ((entry, ranks), reason) in enumerate(zip(entries, coverage["not_checked_reasons"])):
+    for index, ((entry, reporting), reason) in enumerate(zip(entries, coverage["not_checked_reasons"])):
+        ranks = reason["ranks"]
+        scope = (" on each" if reporting else " in total") if len(ranks) > 1 else ""
         counted = (", no count of records given" if reason["records"] is None else
-                   look.say(", {records} record(s)", records=reason["records"]) + (" on each" if len(ranks) > 1 else ""))
+                   look.say(", {records} record(s)", records=reason["records"]) + scope)
         since = (", no first step given" if reason["first_step"] is None else
                  ("," if reason["records"] is None else "") + look.say(" from step {first}", first=reason["first_step"]))
         notes.append((look.say("Not checked on rank(s) {ranks} (", ranks=ranks) if ranks else "Not checked (")
@@ -417,9 +419,10 @@ def _shared_notes(look: _Look, known: bool, microbatch: Mapping[str, Any], cover
         notes.append(look.say("The evidence of ranks {ranks} each carries this ", ranks=look.ranks)
                      + ("report." if look.scope == "external" else "reading of the server's status."))
     elif len(look.ranks) > 1:
+        named = [reason["ranks"] for reason in coverage["not_checked_reasons"] if reason["ranks"]]
         notes.append(look.say("Ranks {ranks} show this incident; the values and the batch shown are rank {rank}'s",
                               ranks=look.ranks, rank=rank)
-                     + (", and so are the not_checked entries that name a rank" if any(ranks for _, ranks in entries)
+                     + (", and so are the not_checked entries that name a rank" if named and all(ns == [rank] for ns in named)
                         else "")
                      + (", and the other ranks' numbers differ." if look.numbers_differ else "."))
     if coverage["missing_ranks"]:

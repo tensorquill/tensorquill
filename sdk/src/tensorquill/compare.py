@@ -2058,6 +2058,8 @@ def summary_text(result: Mapping[str, Any]) -> str:
 
     setup = result["setup"]
     lines.append(f"1. Setup: {len(setup['differs'])} difference{'s' if len(setup['differs']) != 1 else ''}")
+    if gaps_count := len(setup["not_comparable"]):
+        lines[-1] += f", {gaps_count} field{'s' if gaps_count != 1 else ''} not comparable across all runs"
     partial_config = set()
     for item in setup["differs"]:
         field = item["field"]
