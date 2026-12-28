@@ -2,7 +2,9 @@
 
 ## Judged, unknown and clean ranks
 
-`get_all_ranks_status` answers for a run folder in a tensorquill-server store, or an all-ranks evidence file: the run state, how many ranks are judged, unknown, clean and with incidents, each report state with its reason, the incidents grouped across ranks and those of the run as a whole (a stall, a silent rank), and the server's progress status. `rank` gives one rank's entry in full. On one rank's capture or evidence file it answers with an error that says so.
+`get_all_ranks_status` answers for a run folder in a tensorquill-server store, or an all-ranks evidence file: the run state, how many ranks are judged, unknown, clean and with incidents, each report state with its reason, the incidents grouped across ranks and those of the run as a whole (a stall, a silent rank), and the server's progress status. `rank` selects one rank's entry. On one rank's capture or evidence file it answers with an error that says so.
+
+When the incidents span several replies, follow `pagination.next_call` until it is null. The cursor keeps your rank selection. Each list present has its own `offset`, `returned`, `total` and `remaining` in `pagination`, under `incidents`, `rank.incidents` or `rank.last_report.incidents`. A list may be empty on a page while another continues. Keep the last report separate from current incidents. If the source or incidents change, start again without the cursor.
 
 A rank whose report is not current is unknown. Say which ranks are unknown, with the reason each report state gives.
 

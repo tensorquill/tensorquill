@@ -136,11 +136,14 @@ TOOLS: tuple[dict[str, Any], ...] = (
             " `kinds.checked` alone, and `kinds.differs_by_rank` names ranks by value; with no `kinds`,"
             " `kinds_not_stated` says why."
             f" `per_rank[].kinds` counts each rank's own {len(SERVER_KINDS)} kinds. An observation claims no failure."
-            " Topic: ranks."
+            " Follow pagination.next_call for more incidents. Topic: ranks."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"rank": {"type": "integer", "minimum": 0, "description": "This rank's entry in full."}},
+            "properties": {
+                "rank": {"type": "integer", "minimum": 0, "description": "This rank's entry."},
+                "cursor": {"type": "string", "description": "`pagination.next_cursor` of the page before, as given."},
+            },
             "additionalProperties": False,
         },
         "annotations": {"title": "Get the all-ranks status", **_READ_ONLY},

@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 import importlib
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -801,6 +802,225 @@ def test_one_ranks_own_lists_follow_the_order_and_count_what_was_left_out(tmp_pa
     assert "incidents[].where: 3 of 12 names of a list shown" in answer["truncated"]
 
 
+@pytest.mark.parametrize("already_omitted", [0, 4])
+def test_a_cut_last_report_counts_the_onsets_no_longer_shown(tmp_path, already_omitted):
+    path = all_ranks(tmp_path, incidents=0, ranks=1)
+    document = json.loads(path.read_text())
+    onsets = [{"step": i, "parameters": [hostile(i)]} for i in range(10)]
+    stalled = {**incident(40, layers=240), "onsets": onsets, "onsets_omitted": already_omitted}
+    document["ranks"][0].update(detection={"judged": False, "state": "stale"}, last_report={"incidents": [stalled]})
+    path.write_text(json.dumps(document))
+    source = mcp_server.Source(path)
+    for _ in range(2):
+        reply, answer = ask(source, "get_all_ranks_status", {"rank": 0}, margin=512)
+        assert wire(reply, 512) <= CAP
+        shown, = answer["rank"]["last_report"]["incidents"]
+        assert shown["onsets"] == onsets[:3] and shown["onsets_count"] == 10
+        assert shown["onsets_omitted"] == 7 + already_omitted
+
+
+def _status_pages(folder, state, groups=104):
+    path = all_ranks(folder, incidents=groups, ranks=2, layers=1)
+    document = json.loads(path.read_text())
+    if groups > 50:
+        document["incident_groups"][50] = document["incident_groups"][0]
+    row = document["ranks"][0]
+    records = [{"kind": "non_finite", "step": 100 + i // 2, "attempt": 7, "layers": [SIGNED],
+                "details": hostile(i, 900)} for i in range(117)]
+    if state == "stale":
+        row.update(detection={"judged": False, "state": state},
+                   last_report={"attempt": 7, "last_step": 200, "incidents": records})
+        document.update(unknown_ranks=[0], judged_ranks=[1], ranks_with_incidents=[1])
+        for group in document["incident_groups"]:
+            group.update(ranks=[1], incident_rank=1)
+    elif state == "current":
+        row["incidents"] = records
+    else:
+        for group in document["incident_groups"]:
+            group["incident"]["layer"] = hostile(7, 1300)
+    path.write_text(json.dumps(document))
+    return path
+
+
+@pytest.mark.parametrize("state", ["overall", "current", "stale"])
+@pytest.mark.parametrize("margin", MARGINS)
+def test_status_next_call_walks_each_present_list_once_in_order(tmp_path, margin, state):
+    source = mcp_server.Source(_status_pages(tmp_path, state))
+    tool = "get_all_ranks_status"
+    call = {"tool": tool, "arguments": {} if state == "overall" else {"rank": 0}}
+    ids = [record[0] for record in expected(104)]
+    ids[50] = "non_finite@100#2"
+    remaining = {"incidents": len(ids)}
+    nested = "rank.last_report.incidents" if state == "stale" else "rank.incidents"
+    if state != "overall":
+        remaining[nested] = 117
+    total = remaining.copy()
+    while any(remaining.values()):
+        reply, answer = ask(source, call["tool"], call["arguments"], request_id=hostile(5), margin=margin)
+        assert wire(reply, margin) <= CAP and answer is not None
+        assert not any(leak in json.dumps(reply) for leak in LEAKS)
+        assert answer["freshness"] and answer["not_checked"]
+        page = answer["pagination"]
+        assert page.keys() == remaining.keys() | {"has_more", "next_call", "next_cursor"}
+        holders = {"incidents": answer}
+        if state != "overall":
+            row = answer["rank"]
+            assert row["rank"] == 0 and row["detection"]["state"] == state
+            if state == "stale":
+                assert "incidents" not in row and row["last_report"]["attempt"] == 7
+            holders[nested] = row["last_report"] if state == "stale" else row
+        for key, holder in holders.items():
+            offset = total[key] - remaining[key]
+            listed = holder["incidents"]
+            count = len(listed)
+            if state == "overall" and not offset:
+                assert count < 50
+            assert int(remaining[key] > 0) <= count <= remaining[key]
+            remaining[key] -= count
+            assert page[key] == {"offset": offset, "returned": count, "total": total[key], "remaining": remaining[key]}
+            assert holder.get("incidents_omitted", 0) == total[key] - count
+            if key == "incidents":
+                assert [record["id"] for record in listed] == ids[offset:offset + count]
+            else:
+                assert [(i["step"], i["details"]) for i in listed] == [
+                    (100 + n // 2, hostile(n, 900)) for n in range(offset, offset + count)]
+        call = page["next_call"]
+        assert page["has_more"] is any(remaining.values())
+        if page["has_more"]:
+            assert page["next_cursor"] and call == {"tool": tool, "arguments": {"cursor": page["next_cursor"]}}
+        else:
+            assert call is None and page["next_cursor"] is None
+
+
+def test_status_cursor_rejects_another_selection_source_or_same_length_change(tmp_path):
+    path = _status_pages(tmp_path, "stale", groups=2)
+    source = mcp_server.Source(path)
+    tool = "get_all_ranks_status"
+    _, uncut = ask(source, tool, {})
+    assert "pagination" not in uncut and len(uncut["incidents"]) == 2
+    _, answer = ask(source, tool, {"rank": 0})
+    cursor = answer["pagination"]["next_cursor"]
+    assert cursor and answer["pagination"]["incidents"]["remaining"] == 0
+    _, first = ask(source, "list_incidents", {"limit": 1})
+    for args in ({"cursor": cursor, "rank": 1}, {"cursor": SIGNED}, {"cursor": first["pagination"]["next_cursor"]}):
+        reply, refused = ask(source, tool, args)
+        assert refused is None and reply["result"]["content"][0]["text"] == (
+            "Invalid get_all_ranks_status cursor or rank. Pass pagination.next_cursor unchanged or omit cursor to restart.")
+    other = tmp_path / "other.evidence.json"
+    other.write_bytes(path.read_bytes())
+    before = path.stat()
+    document = json.loads(path.read_text())
+    document["ranks"][0]["last_report"]["incidents"][-1]["attempt"] = 8
+    path.write_text(json.dumps(document))
+    assert path.stat().st_size == before.st_size
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    for changed in (mcp_server.Source(other), source):
+        reply, refused = ask(changed, tool, {"cursor": cursor})
+        assert refused is None and reply["result"]["content"][0]["text"] == (
+            "The status incidents or source changed. Omit cursor to restart get_all_ranks_status.")
+
+
+def test_status_never_returns_a_stuck_cursor_for_an_unshowable_last_report(tmp_path):
+    path = _status_pages(tmp_path, "stale", groups=0)
+    document = json.loads(path.read_text())
+    document["ranks"][0]["last_report"]["incidents"][0]["kind"] = "x" * CAP
+    path.write_text(json.dumps(document))
+    reply, answer = ask(mcp_server.Source(path), "get_all_ranks_status", {"rank": 0}, margin=512)
+    assert answer is None and SHORT_ERROR in reply["result"]["content"][0]["text"]
+    assert wire(reply, 512) <= CAP
+
+
+def test_status_lists_that_fit_only_on_separate_pages_both_make_progress(tmp_path):
+    path = _status_pages(tmp_path, "stale", groups=1)
+    document = json.loads(path.read_text())
+    document["incident_groups"][0]["incident"]["layer"] = "x" * 26_000
+    document["ranks"][0]["last_report"]["incidents"] = [
+        {"kind": "non_finite", "step": step, "details": "y" * 27_000} for step in (17, 18)]
+    path.write_text(json.dumps(document))
+    source = mcp_server.Source(path)
+    call = {"tool": "get_all_ranks_status", "arguments": {"rank": 0}}
+    seen = []
+    for _ in range(3):
+        reply, answer = ask(source, call["tool"], call["arguments"], margin=512)
+        assert answer is not None and wire(reply, 512) <= CAP
+        row = answer["rank"]
+        assert row["detection"]["judged"] is False and row["last_report"]["attempt"] == 7
+        if not seen and not row["last_report"]["incidents"]:
+            assert "rank.last_report.incidents: 0 of 2 items shown" in answer["truncated"]
+            assert row["last_report"]["incidents_omitted"] == 2
+        shown, = answer["incidents"] + row["last_report"]["incidents"]
+        seen.append(shown["step"])
+        call = answer["pagination"]["next_call"]
+    assert sorted(seen) == [17, 18, 100] and call is None
+
+
+def test_status_cursor_requests_restart_when_the_selected_rank_disappears(tmp_path):
+    path = _status_pages(tmp_path, "current")
+    _, first = ask(mcp_server.Source(path), "get_all_ranks_status", {"rank": 0})
+    call = first["pagination"]["next_call"]
+    document = json.loads(path.read_text())
+    document.update(ranks=document["ranks"][1:], incident_groups=[], rank_count=1, judged_ranks=[1], ranks_with_incidents=[1])
+    path.write_text(json.dumps(document))
+    reply, refused = ask(mcp_server.Source(path), call["tool"], call["arguments"])
+    assert refused is None and reply["result"]["content"][0]["text"] == (
+        "The status incidents or source changed. Omit cursor to restart get_all_ranks_status.")
+
+
+def test_status_cursor_can_resume_a_rank_with_350_digits(tmp_path):
+    path = _status_pages(tmp_path, "stale", groups=0)
+    document = json.loads(path.read_text())
+    rank = 10**349
+    document["ranks"][0]["rank"] = rank
+    document["unknown_ranks"] = [rank]
+    path.write_text(json.dumps(document))
+    source = mcp_server.Source(path)
+    call = {"tool": "get_all_ranks_status", "arguments": {"rank": rank}}
+    seen = []
+    while call is not None:
+        reply, answer = ask(source, call["tool"], call["arguments"], margin=512)
+        assert answer is not None and wire(reply, 512) <= CAP
+        assert answer["rank"]["rank"] == rank
+        listed = answer["rank"]["last_report"]["incidents"]
+        assert listed
+        seen.extend(item["step"] for item in listed)
+        assert len(seen) <= 117
+        call = answer["pagination"]["next_call"]
+    assert seen == [100 + n // 2 for n in range(117)]
+
+
+def test_status_omitted_incidents_leave_no_batch_notes_on_the_page(tmp_path):
+    path = _status_pages(tmp_path, "stale", groups=0)
+    document = json.loads(path.read_text())
+    report = document["ranks"][0]["last_report"]
+    report["last_step"] = 1000
+    report["incidents"] = [
+        {"kind": "non_finite", "step": step, "batch": {
+            "rank": 0, "attempt": 7, "step": step, "step_skipped": False, "microbatches": 1, "train_batches": 1,
+            "batch_hash": "v2:3a7a1b66b1ea160a", "references": [{"mb": 0, "ref": {"indices": [10]}}],
+            "incomplete": []}} for step in range(1, 1001)]
+    path.write_text(json.dumps(document))
+    source = mcp_server.Source(path)
+    call = {"tool": "get_all_ranks_status", "arguments": {"rank": 0}}
+    seen = []
+    while call is not None:
+        reply, answer = ask(source, call["tool"], call["arguments"], margin=512)
+        assert answer is not None and wire(reply, 512) <= CAP
+        last = answer["rank"]["last_report"]
+        listed = last["incidents"]
+        assert listed and last["incidents_omitted"] == 1000 - len(listed)
+        assert answer["pagination"]["rank.last_report.incidents"] == {
+            "offset": len(seen), "returned": len(listed), "total": 1000, "remaining": 1000 - len(seen) - len(listed)}
+        seen.extend(item["step"] for item in listed)
+        assert len(seen) <= 1000
+        notes = [note for note in answer.get("truncated", ()) if ".batch.references:" in note]
+        assert notes == [f"rank.last_report.incidents[{index}].batch.references: 0 of 1 items shown"
+                         for index, item in enumerate(listed) if not item["batch"]["references"]]
+        if len(seen) < 1000:
+            assert len(notes) == len(listed)
+        call = answer["pagination"]["next_call"]
+    assert seen == list(range(1, 1001))
+
+
 # --- Reading only -------------------------------------------------------------------------------
 
 
@@ -895,6 +1115,73 @@ def test_importing_the_package_adds_no_audit_hook_and_the_first_tool_call_adds_t
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=child_env(), timeout=300)
     assert done.returncode == 0 and done.stdout.strip() == "one hook", done.stderr[-2000:]
+
+
+def test_a_vetoed_or_reentrant_guard_installation_never_runs_a_tool(tmp_path):
+    """A real audit hook can silently prevent installation. Retry after the veto ends."""
+    subprocess.run([sys.executable, "-B", "-c", """
+import sys
+from tensorquill import mcp_server
+
+ran, nested = [], []
+mcp_server._HANDLERS["list_runs"] = lambda *_: ran.append(True) or {}
+def call():
+    return mcp_server.call_tool(None, 1, {"name": "list_runs"})["result"]
+
+def veto(event, args):
+    if event == "sys.addaudithook" and refusing:
+        if not nested:
+            nested.append(None)
+            nested[0] = call()
+        raise RuntimeError("private reason")
+
+refusing = True
+sys.addaudithook(veto)
+for result in [call(), *nested, call()]:
+    assert result["isError"] and result["content"][0]["text"] == (
+        "The read-only audit hook could not be installed. No tool ran.")
+assert nested and not ran
+refusing = False
+assert not call()["isError"] and ran == [True]
+"""], env=child_env(), cwd=tmp_path, check=True, timeout=30)
+
+
+def test_concurrent_first_calls_install_one_guard_and_both_refuse_writes(tmp_path):
+    subprocess.run([sys.executable, "-B", "-c", """
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tensorquill import mcp_server
+
+first, second = threading.Event(), threading.Event()
+attempts = []
+def pause(event, args):
+    if event == "sys.addaudithook":
+        attempts.append(event)
+        if not first.is_set():
+            first.set()
+            second.wait(0.5)
+        else:
+            second.set()
+
+def writing(*args):
+    Path("forbidden").write_text("x")
+    return {}
+
+mcp_server._HANDLERS["list_runs"] = writing
+with ThreadPoolExecutor(max_workers=2) as pool:
+    sys.addaudithook(pause)
+    def call():
+        return mcp_server.call_tool(None, 1, {"name": "list_runs"})["result"]
+    a = pool.submit(call)
+    assert first.wait(10)
+    b = pool.submit(call)
+    for result in (a.result(), b.result()):
+        assert result["isError"] and "PermissionError" in result["content"][0]["text"]
+assert not Path("forbidden").exists()
+assert len(attempts) == 1, attempts
+"""], env=child_env(), cwd=tmp_path, check=True, timeout=30)
 
 
 @pytest.mark.parametrize("tool", [tool["name"] for tool in mcp_server.TOOLS])

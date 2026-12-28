@@ -34,6 +34,7 @@ from .mcp_render import incident_notes, with_notes
 from .mcp_context import get_step_context
 from .mcp_expert_load import get_expert_load
 from .mcp_summary import get_run_summary
+from .mcp_status import get_all_ranks_status
 
 
 MAX_ANSWER_BYTES = 50_000
@@ -145,7 +146,8 @@ def _largest(value: Any, path: str, found: list[tuple[int, str, Any, Any]], pare
 
 
 def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
-        turn: Callable[[int], dict[str, Any]] | None = None) -> dict[str, Any]:
+        turn: Callable[[int], dict[str, Any]] | None = None, *,
+        status: Callable[[dict[str, Any]], dict[str, Any]] | None = None) -> dict[str, Any]:
     """`payload`, cut until `fits` accepts it, and `truncated` says what is shown of each part cut. The original is
     not changed. What goes first is what matters least, in this order, and the cutting stops as soon as the answer
     fits:
@@ -167,6 +169,7 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
     `turn`, for an answer that is one page of a list (`list_incidents`), gives the answer's `pagination` for a page
     of so many incidents: in step 8, each length tried for the answer's own list is measured with the `pagination` of
     that length in place, so the page kept is the longest that fits together with what says how to go on from it.
+    For all-ranks status, `status` updates the continuation of all three lists together when any loses an incident.
 
     An incident's id, kind, class and step, the calls of `look_next`, an answer's `pagination`, `observations_note` and
     `incidents_note` (each set again from the incidents kept, `mcp_render.incident_notes`) and the entries kept of
@@ -180,21 +183,32 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
     cut: dict[str, tuple[int, int, str]] = {}
     before = list(payload.get("truncated") or ())
 
-    def noted() -> dict[str, Any]:
-        return incident_notes({**payload, "truncated": before + [f"{path}: {shown} of {total} {unit} shown"
-                                                                 for path, (shown, total, unit) in cut.items()]})
+    batch_notes: dict[str, tuple[dict[str, Any], int]] = {}
 
-    entries = [("incident", payload.get("incident"))]
+    def noted() -> dict[str, Any]:
+        notes = before.copy()
+        for path, (shown, total, unit) in cut.items():
+            if path in batch_notes:
+                parent, index = batch_notes[path]
+                if index >= len(parent["incidents"]):
+                    continue
+            notes.append(f"{path}: {shown} of {total} {unit} shown")
+        return incident_notes({**payload, "truncated": notes})
+
+    entries = [("incident", payload.get("incident"), None, 0)]
     rank = payload.get("rank")
     previous = rank.get("last_report") if isinstance(rank, dict) else None
     for prefix, parent in (("", payload), ("rank.", rank), ("rank.last_report.", previous)):
         if isinstance(parent, dict) and isinstance(parent.get("incidents"), list):
-            entries.extend((f"{prefix}incidents[{i}]", item) for i, item in enumerate(parent["incidents"]))
-    for path, item in entries:
+            entries.extend((f"{prefix}incidents[{i}]", item, parent, i) for i, item in enumerate(parent["incidents"]))
+    for path, item, parent, index in entries:
         if isinstance(item, dict) and item.get("kind") in _ev_common._BATCH_KINDS:
             batch = item.get("batch")
             if isinstance(batch, dict) and batch.get("references"):
-                cut[path + ".batch.references"] = (0, len(batch["references"]), "items")
+                note = path + ".batch.references"
+                cut[note] = (0, len(batch["references"]), "items")
+                if status is not None and parent is not None:
+                    batch_notes[note] = parent, index
                 item["batch"] = _ev_common._without_batch_references(batch)
     # A comparison already carries the differences and gaps. Keep them ahead of
     # duplicate setup details. Cutting a fact in half can lose its state or its source.
@@ -217,6 +231,9 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
     if "incidents" in payload and isinstance(payload.get("summary"), str) and (cut or len(payload["summary"]) > 256):
         cut["summary"] = (0, len(payload.pop("summary")), "characters")
     incidents, limits, whole, fixed = _held(payload)
+    if status is not None:
+        whole.update(id(item) for item in (rank, previous) if isinstance(item, dict))
+        fixed.update((id(item), key) for item in (payload, rank) for key in ("freshness", "detection"))
 
     def shorten(take: str, loose: bool = False) -> bool:
         """Cut the largest part the general rule may cut, again and again, until the answer fits or none is left."""
@@ -255,9 +272,11 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
             whole.add(id(parent[key]))
             if key == "incidents" or f"{key}_omitted" in parent:
                 parent[f"{key}_omitted"] = before + len(items) - count
-            cut[path] = (count, len(items), "items")
+            cut[path] = (count, cut[path][1] if path in cut else len(items), "items")
             if turn is not None and parent is payload and key == "incidents":
                 payload["pagination"] = turn(count)
+            if status is not None and key == "incidents":
+                payload["pagination"] = status(payload)
             return fits(noted())
 
         low, high = least, len(items) - 1
@@ -290,6 +309,9 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
         for key, names in list(where.items()):
             if isinstance(names, list) and len(names) > _NAMES_KEPT:
                 where.setdefault(f"{key}_count", len(names))
+                omitted = where.get(f"{key}_omitted")
+                if type(omitted) is int:
+                    where[f"{key}_omitted"] = omitted + len(names) - _NAMES_KEPT
                 where[key] = names[:_NAMES_KEPT]
                 cut[note] = (_NAMES_KEPT, max(cut[note][1] if note in cut else 0, len(names)), "names of a list")
     if fits(noted()):
@@ -318,6 +340,12 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
     for path, parent in largest_first(incidents, "incidents"):
         if from_the_end(path, parent, "incidents", 1):
             return noted()
+    if status is not None:
+        # One from each list may be too much together. Keep at least one incident on the page.
+        active = [entry for entry in incidents if entry[1]["incidents"]]
+        for path, parent in largest_first(active, "incidents")[:-1]:
+            if from_the_end(path, parent, "incidents", 0):
+                return noted()
     if shorten("all", loose=True):
         return noted()
     notes = noted()["truncated"]
@@ -329,7 +357,9 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
 
 _ERROR_READ = 20_000
 _IN_A_CALL = threading.local()
-_GUARD: list[bool] = []
+_GUARD = False
+_GUARD_LOCK = threading.Lock()
+_GUARD_PROBE = "tensorquill.mcp_guard"  # Internal, no arguments or OS action.
 _CHANGES = ("os.remove", "os.rename", "os.mkdir", "os.rmdir", "os.chmod", "os.chown", "os.truncate", "os.symlink",
             "os.link", "os.utime", "os.mkfifo", "os.mknod", "os.setxattr", "os.removexattr", "shutil.rmtree",
             "shutil.move", "shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.copytree", "shutil.chown",
@@ -343,6 +373,9 @@ def _refuse_changes(event: str, args: tuple[Any, ...]) -> None:
     """The audit hook that holds a tool call to reading: on the thread that is answering one, opening a file to write,
     changing or removing one, starting a process and opening a connection raise PermissionError. It does nothing on
     any other thread or outside a call. Python cannot remove an audit hook, so it is added once, at the first call."""
+    if event == _GUARD_PROBE and getattr(_IN_A_CALL, "installing", False):
+        _IN_A_CALL.seen = True
+        return
     if not getattr(_IN_A_CALL, "on", False):
         return
     if event == "open":
@@ -352,6 +385,32 @@ def _refuse_changes(event: str, args: tuple[Any, ...]) -> None:
     elif event not in _CHANGES:
         return
     raise PermissionError(f"the MCP server is read-only: a tool call may not {event} ({str(args[:1])[:200]})")
+
+
+def _guard_ready() -> bool:
+    """Verify installation on this interpreter. A RuntimeError in an older hook can silently
+    veto addaudithook. Probe before retrying in case installation succeeded but the probe failed.
+    A hook calling back into the server during installation cannot run a tool or wait for itself."""
+    global _GUARD
+    if _GUARD:
+        return True
+    if getattr(_IN_A_CALL, "installing", False):
+        return False
+    _IN_A_CALL.installing = True
+    try:
+        with _GUARD_LOCK:
+            if not _GUARD:
+                _IN_A_CALL.seen = False
+                sys.audit(_GUARD_PROBE)
+                if not _IN_A_CALL.seen:
+                    sys.addaudithook(_refuse_changes)
+                    sys.audit(_GUARD_PROBE)
+                _GUARD = _IN_A_CALL.seen
+            return _GUARD
+    except (Exception, SystemExit):
+        return False
+    finally:
+        _IN_A_CALL.installing = False
 
 
 def call_tool(source: Source, request_id: Any, params: Mapping[str, Any], margin: int = 0) -> dict[str, Any]:
@@ -367,9 +426,8 @@ def call_tool(source: Source, request_id: Any, params: Mapping[str, Any], margin
     of them, read from the first `_ERROR_READ` without the word that limit may have split, and writes on standard
     error its frames and then its type with those same words, never the words as raised nor those of an error chained
     to it. While it answers, this thread can only read (`_refuse_changes`)."""
-    if not _GUARD:
-        sys.addaudithook(_refuse_changes)
-        _GUARD.append(True)
+    if not _guard_ready():
+        return _tool_error(request_id, "The read-only audit hook could not be installed. No tool ran.", margin)
     before = getattr(_IN_A_CALL, "on", False), getattr(_CALL, "paths", None), getattr(_CALL, "evidence", None)
     _IN_A_CALL.on, _CALL.paths, _CALL.evidence = True, set(), []
     try:
@@ -413,14 +471,16 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
             raise ToolError(f"{name} takes no argument named {', '.join(map(repr, unknown))}. It takes: {', '.join(allowed) or 'none'}.")
         handler = _HANDLERS[name]
 
-        def fitted(answer: dict[str, Any], turn: Callable[[int], dict[str, Any]] | None = None) -> dict[str, Any]:
+        def fitted(answer: dict[str, Any], turn: Callable[[int], dict[str, Any]] | None = None, *,
+                   status: Callable[[dict[str, Any]], dict[str, Any]] | None = None) -> dict[str, Any]:
             """`answer` as it is sent: strict, cleaned, then cut to fit. What `turn` gives is cleaned the same way."""
             made.append(answer)
             own = _own_paths(source)
             return fit(_private(_strict(with_notes(answer)), own, names), fits,
-                       None if turn is None else lambda count: _private(_strict(with_notes(turn(count))), own, names))
+                       None if turn is None else lambda count: _private(_strict(with_notes(turn(count))), own, names),
+                       status=None if status is None else lambda shown: _private(status(shown), own, names))
 
-        if handler is list_incidents:
+        if handler is list_incidents or handler is get_all_ranks_status:
             return _tool_reply(request_id, _text(handler(source, arguments, fitted)), False)
         if handler is get_step_context or handler is get_incident:
             return _tool_reply(request_id, _text(fitted(handler(source, arguments, fits))), False)
