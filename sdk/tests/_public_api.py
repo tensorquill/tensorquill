@@ -347,7 +347,12 @@ def interfaces(package, read=None):
                            ("resume_config", "build_config"), ("manifest", "sanitize_text"),
                            ("manifest", "sanitize_url"), ("measurements", "read_measurements"),
                            ("capture_phases", "PhaseRecorder"), ("evidence_phases", "read_phases"),
-                           ("evidence_phases", "PhaseEvidence")):
+                           ("evidence_phases", "PhaseEvidence"),
+                           ("evidence_host", "read_host"),
+                           ("capture_host", "HostMonitor"), ("capture_host", "HostSubscription"),
+                           ("capture_host", "HostTicks"), ("capture_host", "ProcessTicks"),
+                           ("capture_host", "Filesystem"), ("capture_host", "DeviceTicks"),
+                           ("capture_host", "LinuxHostSource")):
         file, node = _resolve(read, symbol, Path(module + ".py"))
         key = f"tq.{module}.{symbol}"
         result[key] = Definition("helper", file, symbol, node.lineno)
