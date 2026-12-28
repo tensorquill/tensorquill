@@ -288,6 +288,11 @@ def _differ(one: Any, other: Any) -> bool:
         return True
 
 
+def _check_after_step(after_step: int | None) -> None:
+    if after_step is not None and (type(after_step) is not int or after_step < 0):
+        raise TypeError(f"after_step= takes the step a checkpoint followed, a whole number from 0, not {after_step!r}")
+
+
 def _after_load_beside(kept: Any, newer: Mapping[str, Any]) -> bool:
     """Preserve both reported folders at one step. Also keep both saves when the newer one was made
     after a load still waiting for its record (`after_load`) and the kept one before it, which that load may repeat."""
@@ -3501,7 +3506,11 @@ class Session:
                 and isinstance(indices, Iterable)
                 and not isinstance(indices, (str, bytes, bytearray, memoryview, torch.Tensor))
             ):
-                indices = [index for index in indices]
+                # On Python 3.13 a comprehension asks an iterator for __iter__ twice.
+                items = []
+                for index in indices:
+                    items.append(index)
+                indices = items
             identity = _identity(indices)
         except Exception as error:  # noqa: BLE001 - an object's own iteration may raise anything
             if _from_signal_handler(error):
@@ -3637,7 +3646,7 @@ class Session:
         return LoaderPass(self, loader)
 
     def checkpoint(self, state: Mapping[str, Any], *, event: str = "save", model_state: Any = None,
-                   path: str | Path | None = None, folder: str | Path | None = None,
+                   after_step: int | None = None, path: str | Path | None = None, folder: str | Path | None = None,
                    resume_config: Any = None, resume_allowed: Any = ()) -> None:
         """Record what a checkpoint holds: call it with the dict passed to `torch.save`
         (`event="save"`) or the one loaded to resume (`event="load"`, before the first step, or
@@ -3648,8 +3657,9 @@ class Session:
         `last_epoch`, the loss scale. Such a number held on a device (the step counter of a fused Adam, or of state
         loaded with `map_location` to the device) is copied there by the call, which reads nothing on the host, and
         read by the writer, in the pinned transfer when possible. A save names the last step taken at the start of the call
-        (`after_step`, null before the first step). A load goes on the next step. The detectors
-        then say what a resume did not restore, for a load inside an attempt too, compared at the
+        (`after_step`, null before the first step). A load goes on the next step. On a load only,
+        `after_step=n` records the step the save followed as `saved_after_step`. Omit it when unknown.
+        The detectors say what a resume did not restore, for a load inside an attempt too, compared at the
         step it resumes at (`data_checks.ResumeState._loaded_inside`).
 
         At a load the checkpoint's tensors are also compared with the model given to `init`, by
@@ -3678,7 +3688,10 @@ class Session:
             self._refuse_late_save(event, self._checkpoint_step())
             return
         waiting = self._load_waiting
-        after_step = self._checkpoint_step()
+        current_step = self._checkpoint_step()
+        _check_after_step(after_step)
+        if after_step is not None and event == "save":
+            raise ValueError('after_step= on checkpoint() names the save to load. Pass event="load".')
         try:
             with _keeping_device_numbers():
                 manifest = (load_manifest(state, self._model, model_state=model_state,
@@ -3697,9 +3710,11 @@ class Session:
             manifest["shares_live"] = live
         if identity:
             manifest["state_id"] = identity
+        if event == "load" and after_step is not None:
+            manifest["saved_after_step"] = after_step
         if resume_config is not None:
-            self._resume_config(manifest, event, resume_config, path, resume_allowed, after_step)
-        self._record_manifest(manifest, event, after_step, waiting=waiting, folder=folder, located=path is not None)
+            self._resume_config(manifest, event, resume_config, path, resume_allowed, current_step)
+        self._record_manifest(manifest, event, current_step, waiting=waiting, folder=folder, located=path is not None)
 
     def _live_optimizers(self) -> list[Any]:
         """The lead optimizer and those seen stepping since it last did: the ones whose state a checkpoint dict may hold."""
@@ -3756,8 +3771,7 @@ class Session:
             return
         waiting = self._load_waiting
         saved_at = self._checkpoint_step() if after_step is None else after_step
-        if after_step is not None and (type(after_step) is not int or after_step < 0):
-            raise TypeError(f"after_step= takes the step a checkpoint followed, a whole number from 0, not {after_step!r}")
+        _check_after_step(after_step)
         text = os.fspath(folder)
         text = text.decode(errors="replace") if isinstance(text, bytes) else text
         names, why = list_folder(text)

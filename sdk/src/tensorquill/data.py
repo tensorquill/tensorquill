@@ -127,7 +127,7 @@ def _identity(values: Any) -> tuple[bytes | None, bool]:
     whether the batch is mixed (`_mixed`)."""
     if values is None:
         return None, False
-    if isinstance(values, list) and values and set(map(type, values)) == {int}:
+    if type(values) is list and values and set(map(type, values)) == {int}:
         fast = _int_bytes(values)
         if fast is not None:
             return fast, False
@@ -136,7 +136,11 @@ def _identity(values: Any) -> tuple[bytes | None, bool]:
     elif isinstance(values, (str, bytes, bytearray, memoryview)) or not isinstance(values, Iterable):
         values = [values]
     else:
-        values = [v.item() if isinstance(v, torch.Tensor) and v.numel() == 1 else v for v in values]
+        # A comprehension can ask for a second draw on Python 3.13.
+        items = []
+        for v in values:
+            items.append(v.item() if isinstance(v, torch.Tensor) and v.numel() == 1 else v)
+        values = items
     if not values or any(v is None for v in values):
         return None, False
     if all(isinstance(v, numbers.Integral) and not isinstance(v, bool) for v in values):

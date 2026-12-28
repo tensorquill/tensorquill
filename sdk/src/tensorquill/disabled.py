@@ -180,7 +180,7 @@ class DisabledSession:
         return _NoPass(self)
 
     def checkpoint(self, state: Mapping[str, Any], *, event: str = "save", model_state: Any = None,
-                   path: str | Path | None = None, folder: str | Path | None = None,
+                   after_step: int | None = None, path: str | Path | None = None, folder: str | Path | None = None,
                    resume_config: Any = None, resume_allowed: Any = ()) -> None:
         return None
 

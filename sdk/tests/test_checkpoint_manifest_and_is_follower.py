@@ -559,6 +559,72 @@ def test_a_resume_from_the_newest_save_is_judged_as_without_a_save_before_the_fi
         assert found == []
 
 
+@pytest.mark.parametrize("saved", [0, 12475, None])
+def test_a_mapping_load_reports_the_step_of_the_save_only_when_given(tmp_path, saved):
+    from test_rank_file_report import _report
+
+    path = tmp_path / "resume.rank0.jsonl"
+    model = nn.Linear(2, 1)
+    state = {"model": model.state_dict(), "step": 12476}
+    with tensorquill.init(model, run_id="resume", sink=tensorquill.JsonlSink(path),
+                          start_step=12475, auto_step=False) as session:
+        session.step()
+        session.checkpoint(state)
+    with tensorquill.init(model, run_id="resume", sink=tensorquill.JsonlSink(path),
+                          start_step=12476, auto_step=False) as session:
+        session.checkpoint(state, event="load", after_step=saved)
+        session.step()
+    _, record = tensorquill.load_records(path)
+    load = record["checkpoint"]["load"]
+    assert record["step"] == 12476 and "after_step" not in load
+    assert ("saved_after_step" in load) == (saved is not None)
+    assert load.get("saved_after_step") == saved
+    report = _report(path)
+    _, attempt = report["attempts"]
+    assert attempt["resume_source"] == "not_recorded"
+    assert attempt["resumed_from_saved_after_step"] == saved
+    save, event = report["provenance"]["checkpoints"]["value"]
+    assert (save["event"], save["saved_after_step"]) == ("save", 12475)
+    assert (event["event"], event["step"], event.get("saved_after_step")) == ("load", 12476, saved)
+
+
+def test_the_step_of_a_loaded_mapping_is_separate_from_the_step_that_loads_it():
+    model, optimizer, session, sink = _session()
+    state = {"model": model.state_dict()}
+    with session:
+        _step(model, optimizer)
+        _step(model, optimizer)
+        session.checkpoint(state, event="load", after_step=0)
+        session.checkpoint(state)
+        _step(model, optimizer)
+        _step(model, optimizer)
+        session.checkpoint(state, event="load", after_step=1)
+    save = sink.records[1]["checkpoint"]["save"]
+    assert save["after_step"] == 1 and save["after_load"] is True and "saved_after_step" not in save
+    assert sink.records[2]["checkpoint"]["load"]["saved_after_step"] == 0
+    final = sink.records[3]["checkpoint"]["load"]
+    assert (final["saved_after_step"], final["after_step"]) == (1, 3)
+
+
+def test_only_a_mapping_load_accepts_a_save_step_and_it_must_be_a_nonnegative_integer():
+    model, optimizer, session, sink = _session()
+    state = {"model": model.state_dict()}
+    with session:
+        for bad in (False, -1, 2.0):
+            with pytest.raises(TypeError) as error:
+                session.checkpoint(state, event="load", after_step=bad)
+            assert str(error.value) == (f"after_step= takes the step a checkpoint followed, a whole number from 0, "
+                                        f"not {bad!r}")
+        with pytest.raises(ValueError) as error:
+            session.checkpoint(state, after_step=0)
+        assert str(error.value) == 'after_step= on checkpoint() names the save to load. Pass event="load".'
+        _step(model, optimizer)
+    assert "checkpoint" not in sink.records[0]
+    assert session.checkpoint(state, event="load", after_step=-1) is None
+    off = tensorquill.init(model, enabled=False)
+    assert off.checkpoint(state, event="load", after_step=-1) is None
+
+
 def test_mapping_checkpoint_folder_keeps_identity():
     model = nn.Linear(2, 1)
     optimizer = torch.optim.Adam(model.parameters())

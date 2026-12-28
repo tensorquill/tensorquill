@@ -20177,7 +20177,18 @@
       "tests/test_frozen_weights_evidence.py::test_partial_refusals_keep_detected_changes_and_a_whole_failure_keeps_its_reason",
       "tests/test_nf4_lora.py::test_a_packed_weight_with_a_supported_norm_stays_readable_beside_a_refused_peer",
       "tests/test_nf4_lora.py::test_an_unsupported_trainable_base_is_not_probed_again_on_each_step[stand-in]",
-      "tests/test_weight_norm_refusal.py::test_a_cached_refusal_does_not_turn_an_upload_into_a_blocking_copy"
+      "tests/test_weight_norm_refusal.py::test_a_cached_refusal_does_not_turn_an_upload_into_a_blocking_copy",
+      "tests/test_batch_plan_capture.py::test_a_batch_that_draws_its_indices_in_iter_draws_only_once[hash-pass]",
+      "tests/test_batch_plan_capture.py::test_a_batch_that_draws_its_indices_in_iter_draws_only_once[hash-session]",
+      "tests/test_batch_plan_capture.py::test_a_batch_that_draws_its_indices_in_iter_draws_only_once[plan-pass]",
+      "tests/test_batch_plan_capture.py::test_a_batch_that_draws_its_indices_in_iter_draws_only_once[plan-session]",
+      "tests/test_batch_plan_capture.py::test_a_batch_that_draws_its_indices_in_iter_draws_only_once[reference-pass]",
+      "tests/test_batch_plan_capture.py::test_a_batch_that_draws_its_indices_in_iter_draws_only_once[reference-session]",
+      "tests/test_checkpoint_manifest_and_is_follower.py::test_a_mapping_load_reports_the_step_of_the_save_only_when_given[0]",
+      "tests/test_checkpoint_manifest_and_is_follower.py::test_a_mapping_load_reports_the_step_of_the_save_only_when_given[12475]",
+      "tests/test_checkpoint_manifest_and_is_follower.py::test_a_mapping_load_reports_the_step_of_the_save_only_when_given[None]",
+      "tests/test_checkpoint_manifest_and_is_follower.py::test_only_a_mapping_load_accepts_a_save_step_and_it_must_be_a_nonnegative_integer",
+      "tests/test_checkpoint_manifest_and_is_follower.py::test_the_step_of_a_loaded_mapping_is_separate_from_the_step_that_loads_it"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

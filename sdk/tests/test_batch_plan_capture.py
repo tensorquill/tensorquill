@@ -931,6 +931,42 @@ def test_indices_that_can_be_read_once_count_as_the_list_they_hold(once):
     assert all(indices.reads == 1 for indices in drawn if isinstance(indices, Shrinking))
 
 
+@pytest.mark.parametrize("loader", [False, True], ids=["session", "pass"])
+@pytest.mark.parametrize("plan, ref", [({"rows": 2}, False), (None, True), (None, False)],
+                         ids=["plan", "reference", "hash"])
+def test_a_batch_that_draws_its_indices_in_iter_draws_only_once(loader, plan, ref):
+    class Draw:
+        draws = 0
+
+        def __iter__(self):
+            self.draws += 1
+            self.items = iter([7, 9] if self.draws == 1 else [2, 4])
+            return self
+
+        def __next__(self):
+            return next(self.items)
+
+    class DrawList(Draw, list):
+        pass
+
+    _, session = start(plan)
+    source = session.loader_pass(DataLoader(Points(), batch_size=2)) if loader else session
+    batches = [Draw(), DrawList([1, 3])]
+    for batch in batches:
+        source.data(batch, batch_ref=ref, batch_units={"rows": 2})
+        session.step()
+    records = steps(session)
+    assert [batch.draws for batch in batches] == [1, 1]
+    assert [r["data"]["batch_hash"] for r in records] == [tq.batch_hash([7, 9])] * 2
+    for record in records:
+        if plan:
+            assert record["batch_units"]["groups"][0]["indices"] == 2
+        if ref:
+            assert record["data"]["microbatches"][0]["ref"]["indices"] == [7, 9]
+        else:
+            assert "microbatches" not in record["data"]
+
+
 def test_a_loader_found_empty_after_the_flush_ends_its_pass_on_the_next_record():
     model, session = start()
     for _ in range(2):
