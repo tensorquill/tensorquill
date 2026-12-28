@@ -111,7 +111,7 @@ BUILD_HINT = (f"cargo build --release --manifest-path server/Cargo.toml and set 
 PROTOCOL = 8
 # Reserve two values per revision. The second tells a report sent without its batches to fit the receiver's cap
 # from a report that lost them later. A change in judgment must advance both marks together.
-_JUDGE_REVISION = 7
+_JUDGE_REVISION = 9
 _WITHOUT_BATCHES = _JUDGE_REVISION + 1
 _PROTOCOL_TIMEOUT = 10.0
 _answers: dict[tuple[str, int, int, str], tuple[int, str] | str] = {}
