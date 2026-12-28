@@ -345,9 +345,16 @@ def interfaces(package, read=None):
             result[f"tq.UpdateRounding.{name}"] = Definition("method", file, method.name, method.lineno)
     for module, symbol in (("data", "dataset_info"), ("reply_endings", "reply_endings_for"),
                            ("resume_config", "build_config"), ("manifest", "sanitize_text"),
-                           ("manifest", "sanitize_url"), ("measurements", "read_measurements")):
+                           ("manifest", "sanitize_url"), ("measurements", "read_measurements"),
+                           ("capture_phases", "PhaseRecorder"), ("evidence_phases", "read_phases"),
+                           ("evidence_phases", "PhaseEvidence")):
         file, node = _resolve(read, symbol, Path(module + ".py"))
-        result[f"tq.{module}.{symbol}"] = Definition("helper", file, symbol, node.lineno)
+        key = f"tq.{module}.{symbol}"
+        result[key] = Definition("helper", file, symbol, node.lineno)
+        if isinstance(node, ast.ClassDef):
+            for name, method in _definitions(node):
+                if not name.startswith("_") and isinstance(method, FUNCTION):
+                    result[f"{key}.{name}"] = Definition("method", file, name, method.lineno)
     return result
 
 

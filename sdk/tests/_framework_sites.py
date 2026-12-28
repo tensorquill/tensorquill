@@ -5,6 +5,10 @@ the enclosing condition. Keep framework vocabulary independent of these selectio
 """
 
 ALLOWED = [
+    ('Leave phase and loader observations out of a compiled graph without importing PyTorch.', [
+        ('capture_phases.py', '_compiling', 'torch = sys.modules.get("torch")', 1),
+        ('capture_phases.py', '_compiling', 'return torch is not None and hasattr(torch, "compiler") and torch.compiler.is_dynamo_compiling()', 1),
+    ]),
     ('Bind paired samples to the storage and versions of one parameter and its optional master.', [
         ('_update_rounding.py', '_whole_storage', 'return t.untyped_storage().nbytes() == t.numel() * t.element_size()', 1),
         ('_update_rounding.py', '_layout', 'return (t.untyped_storage().data_ptr(), t.storage_offset(), t.shape, t.stride(), t.dtype, t.device)', 1),
