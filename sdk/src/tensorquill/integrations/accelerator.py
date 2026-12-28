@@ -276,6 +276,8 @@ class _ClipIterable:
 
 
 def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwargs: Any) -> Any:
+    if torch.compiler.is_compiling():
+        return original(self, parameters, *args, **kwargs)
     if isinstance(parameters, torch.Tensor):
         norm = original(self, parameters, *args, **kwargs)
         _restore_if_unused()

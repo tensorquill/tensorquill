@@ -1076,3 +1076,35 @@ def test_an_unobservable_accelerator_source_withholds_a_partial_aggregate(monkey
         with pytest.warns(RuntimeWarning, match="clipping parameters"):
             session.step()
     assert "clip_grad_norm" not in sink.records[0]
+
+
+def test_compiled_accelerator_clipping_matches_the_unwatched_graph():
+    def run(enabled):
+        torch._dynamo.reset()
+        model = nn.Linear(1, 1, bias=False)
+        acc = Accelerator(cpu=True)
+        graphs = []
+        sink = tensorquill.MemorySink()
+
+        def compile_graph(graph, inputs):
+            graphs.append(graph)
+            return graph.forward
+
+        with tensorquill.init(model, enabled=enabled, auto_step=False, sink=sink, layers=()) as session:
+            watch_accelerator(session, accelerator=acc, data_wait=False)
+
+            @torch.compile(backend=compile_graph, fullgraph=True)
+            def clip(parameter):
+                return acc.clip_grad_norm_([parameter], 1.)
+
+            for _ in range(3):
+                model.weight.grad = torch.tensor([[2.]])
+                assert clip(model.weight).item() == 2.
+                assert model.weight.grad.item() == pytest.approx(1., abs=1.e-6)
+                session.step()
+        return len(graphs)
+
+    try:
+        assert run(False) == run(True) == 1
+    finally:
+        torch._dynamo.reset()

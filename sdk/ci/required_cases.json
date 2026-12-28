@@ -6730,7 +6730,8 @@
     "tests/test_accelerator.py::test_accelerate_iterates_after_unscale_and_records_the_return_once",
     "tests/test_accelerator.py::test_accelerate_preserves_ordinary_parameter_sources",
     "tests/test_accelerator.py::test_an_unobservable_accelerator_source_withholds_a_partial_aggregate",
-    "tests/test_accelerator.py::test_unscale_failure_leaves_the_accelerator_parameter_generator_untouched"
+    "tests/test_accelerator.py::test_unscale_failure_leaves_the_accelerator_parameter_generator_untouched",
+    "tests/test_accelerator.py::test_compiled_accelerator_clipping_matches_the_unwatched_graph"
   ],
   "frameworks": [
     "tests/test_trl_sft_lora.py::test_published_trl_recipe",
