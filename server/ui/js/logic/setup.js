@@ -85,6 +85,10 @@ export function setupView(manifest, stale, now) {
     const times = [created ? (restarted ? "the run first started at " : "the run started at ") + created : null,
       read ? "the numerical settings shown were first read at " + read : null].filter(Boolean);
     lines.push("As the run's manifest gives it" + (times.length ? " (" + times.join("; ") + ")" : "") + ":");
+    const omitted = manifest.omissions_and_redactions?.counts?.setup_fields_omitted;
+    if (Number.isSafeInteger(omitted) && omitted > 0) {
+      lines.push("The manifest omitted " + plural(omitted, "setup entry", "setup entries") + ". Lists may be incomplete.");
+    }
     for (const key of SETUP_KEYS) if (Object.prototype.hasOwnProperty.call(manifest, key)) flatten(key, manifest[key], lines);
     const absent = SETUP_KEYS.filter((key) => !Object.prototype.hasOwnProperty.call(manifest, key));
     if (absent.length) lines.push("Not recorded: " + absent.join(", ") + ".");

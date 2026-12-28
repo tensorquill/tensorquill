@@ -361,6 +361,7 @@ def _stopped_store(base: Path) -> Path:
     stopped: the folder of the run."""
     import _store_server as server_of
     from tensorquill import evidence as ev
+    from tensorquill import judge as jd
 
     store = base / "store"
     with server_of.Server(store, base / "state", judge=True) as server:
@@ -369,6 +370,7 @@ def _stopped_store(base: Path) -> Path:
         assert server_of.until(lambda: all(server_of.stored(store, "r", rank) == list(range(10)) for rank in (0, 1)))
         for rank in (0, 1):
             report = {**server_of.report("r", rank, 1, 9), "checked": list(ev.SERVER_KINDS),
+                      "thresholds": jd.report_thresholds({}),
                       "kind_checks": ev.kind_checks(dict.fromkeys(ev.INPUT_NEEDS, 10), [])}
             assert server_of.judge_put(server, "r", rank, report) == 204
         folder = store / "runs" / "r"

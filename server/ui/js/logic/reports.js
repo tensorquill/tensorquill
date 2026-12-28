@@ -10,17 +10,37 @@ export function omittedRanks(summary, status) {
   return Math.min(omitted, size - next + (status.ranks || []).filter((entry) => entry.rank >= size).length);
 }
 
-// A rank's report is current when it is of the rank's attempt and its capture did not stop; on the run view not while the
-// current reports were judged under thresholds that differ (`otherThresholds`, marked by `judgedRanks` of checked.js).
+// A matching attempt is not enough when capture stopped or threshold evidence is unusable.
 export function hasCurrentReport(rank) {
-  return reportMatchesAttempt(rank) && rank.entry?.capture_stopped == null && rank.otherThresholds !== true;
+  return reportMatchesAttempt(rank) && rank.entry?.capture_stopped == null && !rank.thresholdIssue;
 }
 
 export const OTHER_THRESHOLDS = "the ranks' reports were not judged under the same thresholds";
+const MISSING_THRESHOLDS = "the report thresholds are missing or unusable";
 
-// Whether the ranks' reports, current by attempt and step, are not current for their thresholds (`judgedRanks`).
-export function otherThresholds(ranks) {
-  return (ranks || []).some((rank) => rank && rank.otherThresholds === true);
+export function thresholdIssue(ranks) {
+  return (ranks || []).find((rank) => rank?.thresholdIssue)?.thresholdIssue;
+}
+
+export function markThresholds(ranks, invalid, disagree) {
+  if (!invalid.size && !disagree) return ranks;
+  return ranks.map((rank) => hasCurrentReport(rank) && (disagree || invalid.has(rank.rank))
+    ? { ...rank, thresholdIssue: invalid.has(rank.rank) ? MISSING_THRESHOLDS : OTHER_THRESHOLDS } : rank);
+}
+
+// A group names the first listed rank with the same thresholds in this response alone.
+export function summaryRanks(ranks, incomplete, verified) {
+  if (incomplete) return ranks.map((rank) => hasCurrentReport(rank) ? { ...rank, thresholdIssue: READS_PENDING } : rank);
+  const groups = new Set();
+  const invalid = new Set();
+  for (const rank of ranks.filter(hasCurrentReport)) {
+    const group = rank.report.threshold_group;
+    // A server without the group field still has full reports on the run page.
+    if (group === undefined && verified?.has(rank.rank)) continue;
+    if (!Number.isSafeInteger(group) || group < 0 || group > rank.rank) invalid.add(rank.rank);
+    else if (upToDate(rank)) groups.add(group);
+  }
+  return markThresholds(ranks, invalid, groups.size > 1);
 }
 
 // A stop limits coverage even if the report belongs to the current attempt.
@@ -69,7 +89,10 @@ function omittedWords(omitted) {
   return plural(omitted, "rank", "ranks") + " of the run not read";
 }
 
-export function judgedThrough(ranks, last, first) {
+export function judgedThrough(ranks, last, first, reading) {
+  // An intentionally summary-only view asks for zero reports. A requested full read
+  // that is still missing cannot establish the last step judged for the run.
+  if (readingWhy(reading)) return null;
   const judged = (ranks || []).filter(hasCurrentReport);
   if (!judged.length) return null;
   if (unreportedRanks(ranks).length) return (typeof first === "number" ? first : 0) - 1;

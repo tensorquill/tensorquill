@@ -114,7 +114,7 @@ function fakeServer(options) {
     if (parts[3] === "status") {
       const ranks = options.ranks();
       const covers = Object.fromEntries(ranks.map(({ rank, report }) => [rank, [report.attempt, report.last_step]]));
-      return answer(200, { run_state: { state: "healthy", reasons: [] }, replica: { covers },
+      return answer(200, { summary: "finished", run_state: { state: "healthy", reasons: [] }, replica: { covers },
         ranks: ranks.map((rank) => ({ rank: rank.rank, attempt: rank.attempt, state: rank.state, last_step: rank.last_step })) });
     }
     if (parts[3] === "incidents") return options.incidents ? options.incidents(answer) : answer(200, { incidents: [] });
@@ -130,8 +130,8 @@ function fakeServer(options) {
 }
 
 const summaryRanks = (count, attempt) => Array.from({ length: count }, (_, rank) => ({ rank, attempt: attempt || 1, state: "finished", last_step: 9,
-  report: { attempt: attempt || 1, last_step: 9 } }));
-const reportOf = (rank, value) => ({ rank, attempt: 1, last_step: 9, kind_checks: { grad_spike: { value: value || "checked" } } });
+  report: { attempt: attempt || 1, last_step: 9, threshold_group: 0 } }));
+const reportOf = (rank, value) => ({ rank, attempt: 1, last_step: 9, thresholds: { spike_sustain: 3 }, kind_checks: { grad_spike: { value: value || "checked" } } });
 
 async function until(test, what) {
   for (let at = 0; at < 400; at += 1) {
@@ -269,7 +269,7 @@ export const tests = {
       try {
         const first = await data.loadRun("r", { wait: 2000 });
         equal([first.reading.read, first.reading.earlier, standing(first).whole], [2, [], true], "both read and current");
-        ranks = ranks.map((rank) => Object.assign({}, rank, { last_step: 12, report: { attempt: 1, last_step: 12 } }));
+        ranks = ranks.map((rank) => Object.assign({}, rank, { last_step: 12, report: { attempt: 1, last_step: 12, threshold_group: 0 } }));
         let release = null;
         gate = new Promise((resolve) => { release = resolve; });
         const moved = await data.loadRun("r", { wait: 0 });
@@ -305,7 +305,7 @@ export const tests = {
         equal([current.reading.read, current.reading.pending, current.reading.failed, current.reading.earlier], [2, 0, [], []], "the matching answer");
         equal(current.reports.map((report) => report.kind_checks.grad_spike.value), ["insufficient", "insufficient"]);
         equal(L.checkedParts(current.reports, []).clear, [], "the kind that turned insufficient is not clear");
-        ranks = ranks.map((rank) => Object.assign({}, rank, { attempt: 2, report: { attempt: 2, last_step: 12 } }));
+        ranks = ranks.map((rank) => Object.assign({}, rank, { attempt: 2, report: { attempt: 2, last_step: 12, threshold_group: 0 } }));
         gate = new Promise((resolve) => { release = resolve; });
         const resumed = await data.loadRun("r", { wait: 0 });
         equal([resumed.reading.pending, resumed.reading.earlier, resumed.reports.length], [2, [], 0], "a report of another attempt is not shown for this one");
@@ -324,7 +324,7 @@ export const tests = {
     const now = Date.UTC(2026, 11, 11, 12, 0, 0);
     await atFixedClock(now, async () => {
       data.forgetReaders();
-      let ranks = summaryRanks(1).map((rank) => Object.assign({}, rank, { last_step: 12, report: { attempt: 1, last_step: 12 } }));
+      let ranks = summaryRanks(1).map((rank) => Object.assign({}, rank, { last_step: 12, report: { attempt: 1, last_step: 12, threshold_group: 0 } }));
       const server = fakeServer({ ranks: () => ranks, reports: (rank) => reportOf(rank), delay: 1 });
       const reader = data.readerFor("r");
       const stop = reader.listen(() => {});

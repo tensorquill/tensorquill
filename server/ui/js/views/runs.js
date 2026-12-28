@@ -1,8 +1,8 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
-  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, listingChanged, LISTING_MS, mergeIncidents, moreFailedText, movedAt, readStatus, reportsAsked, roundingLines, routeHash, rowView,
-  reportMatches, retryDelay, rowChanged, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow, stepsChanged,
+  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, listingChanged, LISTING_MS, mergeIncidents, moreFailedText, movedAt, displayStatus, reportsAsked, roundingLines, routeHash, rowView,
+  reportMatches, retryDelay, rowChanged, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow, stepsChanged, thresholdsChanged,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { firstRows, statusOld } from "../run-data.js";
@@ -96,7 +96,7 @@ async function fill(target, ctx, again, listed, opening = false, slow = false) {
   const shown = rows.map(({ run, state, view }) => [run.run_id, state, run.last_step, run.ranks, run.incidents, view, pages.token, pages.changed]);
   const failures = runs.filter((run) => details.get(run.run_id) && details.get(run.run_id).failed).map((run) => run.run_id + ":" + details.get(run.run_id).failed.at);
   if (!unchanged(target, "runs", [shown, failures, pages.readsOn]) || !again) draw(target, ctx, runs, null);
-  else redrawAgesIn(target, new Map(rows.map((row) => [row.run.run_id, row.moved])));
+  else redrawAgesIn(target, new Map(rows.map((row) => [row.run.run_id, row.moved])), details);
   ctx.read(pages.readsOn, LISTING_MS);
 }
 
@@ -152,7 +152,7 @@ async function readRun(run) {
     read(apiPath("runs", id, "status"), { missing: true }),
     read(apiPath("runs", id, "incidents")),
   ]);
-  const { status, notRead } = readStatus(answered);
+  const { status, notRead } = displayStatus(answered);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
     (summary.ranks || []).map((rank) => ({ ...rank.report, rank: rank.rank })));
   // A first row that cannot be read fails the run's read, as on the run's own page: its first step is never made up.
@@ -183,8 +183,10 @@ async function readRun(run) {
     reports.push({ rank, ...report });
     if (checkedParts(reports.slice(-1), [], status).outdated) break;
   }
+  const changed = thresholdsChanged(ranks, reports);
   const evidence = incidentEvidence(listed, summary, status, reports);
-  return { ...kept, incidents: evidence.incidents, pending: pending || evidence.pending, parts: checkedParts(reports, evidence.incidents, status) };
+  return { ...kept, incidents: evidence.incidents, pending: pending || evidence.pending || changed,
+    stepsChanged: kept.stepsChanged || changed, parts: checkedParts(reports, evidence.incidents, status) };
 }
 
 function rowOf(run, stale, reads) {
@@ -330,6 +332,8 @@ function rowElement(row, known) {
       h("a", { href, class: "code" }, breakable(run.run_id)),
       h("span", { class: "sub" }, liveDot(known, row.live),
         (row.live ? " live" : state ? String(state).replace(/_/g, " ") : "") + (sub ? (state ? ", " : "") + sub : "")),
+      view.standing && row.kept.at != null ? h("span", { class: "sub" }, "Details read ",
+        drawAge(h("span", { class: "details-age" }), run.run_id, row.kept.at)) : null,
       failure),
     h("td", { class: "ribbon-cell" }, view.standing ? miniRibbon({ first: view.first, last: view.last, judged: view.judged, incidents: view.incidents }) : null),
     h("td", { "data-label": "Incidents" }, countCell),

@@ -5,7 +5,7 @@
 //! It uses serde's streaming deserializer, `Json` of its sibling `json`, the parent's `StoreReader` and `ReadError`,
 //! and `object_store`'s gets.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use bytes::Bytes;
@@ -113,6 +113,8 @@ impl<'de> Visitor<'de> for Digest {
             }
             let value = if key == "incidents" {
                 map.next_value_seed(FirstOfEachCategory)?
+            } else if key == "thresholds" {
+                map.next_value_seed(Threshold(0))?
             } else {
                 map.next_value::<Json>()?
             };
@@ -147,6 +149,111 @@ impl<'de> Visitor<'de> for Digest {
     fn visit_unit<E>(self) -> Result<Json, E> {
         Ok(Json::Null)
     }
+}
+
+/// A response-local key, never sent or stored. The judge lists numbers, short strings and
+/// a short string list. Keep at most 128 names, 128 bytes per string and 16 entries per list.
+/// An unsupported shape consumes the input but supplies no key.
+struct Threshold(u8);
+
+impl<'de> DeserializeSeed<'de> for Threshold {
+    type Value = Json;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Json, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Threshold {
+    type Value = Json;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("report thresholds")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+        let mut settings = BTreeMap::new();
+        let mut valid = self.0 == 0;
+        while let Some(name) = map.next_key_seed(Threshold(2))? {
+            if !valid || settings.len() >= 128 || name.is_null() {
+                valid = false;
+                map.next_value_seed(Skip)?;
+                continue;
+            }
+            let value = map.next_value_seed(Threshold(1))?;
+            let name = name.as_str().unwrap_or_default();
+            // The SDK groups adjustable thresholds by their JSON number type. A floating
+            // window is not an integer count, even when it has no fractional part.
+            let value = match name {
+                "starve_window" | "update_window" | "starve_ratio" | "overload_threshold" | "drift_tolerance" => value,
+                _ => value.as_i64().map_or(value, Json::Int),
+            };
+            valid = !value.is_null()
+                && !name.is_empty()
+                && (value.as_array().is_some() == (name == "throttle_reported"))
+                && settings.insert(name.to_owned(), value).is_none();
+        }
+        if !valid || settings.get("spike_sustain").and_then(Json::as_i64) != Some(3) {
+            return Ok(Json::Null);
+        }
+        Ok(Json::Str(Json::Obj(settings.into_iter().collect()).text()))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+        let mut values = Vec::new();
+        if self.0 == 1 {
+            while let Some(value) = seq.next_element_seed(Threshold(2))? {
+                if values.len() >= 16 || value.as_str().is_none() {
+                    while seq.next_element_seed(Skip)?.is_some() {}
+                    return Ok(Json::Null);
+                }
+                values.push(value);
+            }
+            return Ok(Json::Arr(values));
+        }
+        while seq.next_element_seed(Skip)?.is_some() {}
+        Ok(Json::Null)
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<Json, E> {
+        Ok(if self.0 != 0 && text.len() <= 128 {
+            Json::Str(text.to_owned())
+        } else {
+            Json::Null
+        })
+    }
+
+    fn visit_unit<E>(self) -> Result<Json, E> {
+        Ok(Json::Null)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Json, E> {
+        Ok(Json::Null)
+    }
+
+    fn visit_u64<E>(self, n: u64) -> Result<Json, E> {
+        Ok(Json::UInt(n))
+    }
+
+    fn visit_i64<E>(self, n: i64) -> Result<Json, E> {
+        Ok(Json::Int(n))
+    }
+
+    fn visit_f64<E>(self, n: f64) -> Result<Json, E> {
+        // serde_json also delivers overflowing integer tokens here. At these boundaries
+        // distinct integers can have rounded to the same float, so equality is unknown.
+        if n <= i64::MIN as f64 || n >= u64::MAX as f64 {
+            return Ok(Json::Null);
+        }
+        Ok(Json::Float(n))
+    }
+}
+
+pub(crate) fn catalog_thresholds(bytes: &[u8]) -> Option<String> {
+    let mut input = serde_json::Deserializer::from_slice(bytes);
+    let report = Digest(&["thresholds"]).deserialize(&mut input).ok()?;
+    input.end().ok()?;
+    Some(report.get("thresholds")?.as_str()?.to_owned())
 }
 
 /// A value read and dropped, checked as `Json` reads it (a string's UTF-8, a number's range), holding
@@ -381,6 +488,20 @@ impl StoreReader {
     /// A run's `run.json`, to the keys a listing reads.
     pub(super) async fn manifest_digest(&self, run_id: &str) -> Result<Option<Json>, ReadError> {
         self.digest(&self.run_dir(run_id).join("run.json"), MANIFEST_KEYS).await
+    }
+
+    pub(super) async fn detail_report(&self, run_id: &str, rank: i32) -> Result<Option<Json>, ReadError> {
+        let keys = &[
+            "attempt",
+            "last_step",
+            "steps",
+            "rebuilds",
+            "kind_checks",
+            "incidents",
+            "thresholds",
+        ];
+        self.digest(&self.rank_dir(run_id, rank).join("incidents.json"), keys)
+            .await
     }
 
     /// A rank's `incidents.json`, to the keys a summary reads and the first incident of each kind and category.

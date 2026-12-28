@@ -92,7 +92,7 @@ export const tests = {
   "the ranks' headline names a stopped rank past the listed ones, and counts the ranks as more are listed": onOpenPage(async (page) => {
     const rank = (n) => ({ rank: n, attempt: 1, state: n === 1130 ? "capture_stopped" : "finished", last_step: 19, report: null });
     const all = Array.from({ length: 1150 }, (_, n) => rank(n));
-    let status = { summary: "capture_stopped", run_state: { state: "unknown", reasons: [] }, incidents: [], ranks: all, written_at_ms: 1 };
+    let status = { summary: "capture_stopped", server_running: false, refresh_seconds: 30, run_state: { state: "unknown", reasons: [] }, incidents: [], ranks: all, written_at_ms: 1 };
     page.serve((path) => {
       if (path.includes("/ranks?")) return path.includes("page_token=") ? { ranks: all.slice(1000) } : { ranks: all.slice(0, 1000), next_page_token: "more" };
       return status;
@@ -722,7 +722,7 @@ export const tests = {
     let through = 8;
     const listed = (run_id, state) => ({ run_id, state, last_step: 9, ranks: 1, status_written_ms: 1 });
     const asked = page.serve((path) => {
-      if (path.startsWith("./v1/runs?")) return { runs: [listed(run, "finished"), listed("still-live", "active")] };
+      if (path.startsWith("./v1/runs?")) return { runs: [listed(run, "finished"), { ...listed("still-live", "active"), status_written_ms: Date.now() }] };
       if (path.startsWith("./v1/runs/still-live")) return runAnswers("still-live")(path);
       return runAnswers(run, { state: "finished", status: { replica: { covers: { 0: [1, through] } } } })(path);
     });
@@ -1053,7 +1053,7 @@ export const tests = {
       if (down) throw new TypeError("no answer");
       const run = path.split("/")[3];
       if (path.startsWith("./v1/runs?")) return { runs: [row("aged-clear"), row("aged-look")] };
-      return broken.includes(run) ? BUSY : runAnswers(run, run === "aged-look" ? { incidents: [NAN], runState: "unhealthy" } : {})(path);
+      return broken.includes(run) ? BUSY : runAnswers(run, { status: { refresh_seconds: 300 }, ...(run === "aged-look" ? { incidents: [NAN], runState: "unhealthy" } : {}) })(path);
     });
     let opened;
     const at = (seconds, body) => atFixedClock(NOW + seconds * 1000, body);
@@ -1242,9 +1242,9 @@ export const tests = {
         return answer(path, options);
       };
       let opened;
-      const drawn = (rows, what) => {
+      const drawn = (rows, what, read = rows) => {
         const cells = Array.from(opened.main.querySelectorAll(".run-cell"));
-        equal(cells.length + " rows, " + cells.filter((cell) => cell.querySelector(".live-dot")).length + " live", rows + " rows, " + (state === "active" ? rows : 0) + " live", name + " " + what);
+        equal(cells.length + " rows, " + cells.filter((cell) => cell.querySelector(".live-dot")).length + " live", rows + " rows, " + (state === "active" ? read : 0) + " live", name + " " + what);
       };
       await atFixedClock(NOW + 3600 * 1000, async () => { opened = await page.open({ view: "runs" }, { polls: false }); });
       drawn(100, "as opened");
@@ -1255,10 +1255,10 @@ export const tests = {
         await page.until(() => held.length === 1, () => "the poll does not read the runs again");
         const pressed = opened.main.querySelector(".more").listeners.click[0]();
         await page.until(() => asked.includes("./v1/runs/" + name + "149/ranks/0/report"), () => "the added runs are not read");
-        drawn(150, "once the press was answered");
+        drawn(150, "once the press was answered", 100);
         held[0]();
         await polled;
-        drawn(150, "once the poll is drawn");
+        drawn(150, "once the poll is drawn", 100);
         held[1]();
         await pressed;
         drawn(150, "once the added runs are read");
@@ -2039,7 +2039,7 @@ export const tests = {
       page.serve((path) => {
         if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1 }] };
         const answer = runAnswers(run, { state: "finished", report: current ? facts : { ...facts, ...change } })(path);
-        if (path.endsWith("/" + run)) answer.ranks[0].report = facts;
+        if (path.endsWith("/" + run)) answer.ranks[0].report = { ...facts, threshold_group: 0 };
         return answer;
       });
       const { shell, text } = await page.open({ view: "runs" }, { polls: false });

@@ -25,14 +25,14 @@ globalThis.fetch = async (path) => {
 };
 
 function serveRun() {
-  const status = { run_state: { state: "healthy", reasons: [] }, incidents: [], ranks: [{ rank: 0, attempt: 1, state: "active", last_step: 9 }] };
+  const status = { summary: "active", server_running: true, written_at_ms: Date.now(), refresh_seconds: 30, run_state: { state: "healthy", reasons: [] }, incidents: [], ranks: [{ rank: 0, attempt: 1, state: "active", last_step: 9 }] };
   server.bodies = {
     "./v1/runs/r/status": status,
     "./v1/runs/r/incidents": { incidents: [{ rank: 0, kind: "grad_spike", class: "observation", step: 4, parameters: [{ name: "w" }], proven: "gpu" }] },
     "./v1/runs/r/ranks/0/report": { rank: 0, kind_checks: { grad_spike: { value: "checked" }, stalled_weights: { value: "checked" } } },
     "./v1/runs/r/ranks/0/rows": { rows: [{ step: 0, scalars: {} }] },
     "./v1/runs/r/ranks/0/series": { points: [[0, 1], [4, 9], [9, 1]], downsampled: false, of: 3 },
-    "./v1/runs/r": { run_id: "r", state: "active", last_step: 9, world_size: null, ranks: [{ rank: 0, attempt: 1, state: "active", last_step: 9, report: { attempt: 1, last_step: 9 } }] },
+    "./v1/runs/r": { run_id: "r", state: "active", last_step: 9, world_size: null, ranks: [{ rank: 0, attempt: 1, state: "active", last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] },
   };
 }
 
@@ -70,7 +70,8 @@ function check(ok, what) {
 
 // A run's data as loadRun gives it, from its summary ranks and status.
 function runData(summaryRanks, status, last, state) {
-  const ranksJoined = L.joinRanks(summaryRanks, status);
+  const ranksJoined = L.joinRanks(summaryRanks.map((rank) => ({ ...rank,
+    report: rank.report && { ...rank.report, threshold_group: 0 } })), status);
   const current = ranksJoined.filter(L.hasCurrentReport);
   return {
     runId: "r", summary: { state: state || "finished", last_step: last, ranks: summaryRanks, world_size: null },
@@ -165,7 +166,7 @@ export const tests = {
       check(rowLabel && rowLabel.textContent === L.PROVEN_LABELS.gpu, "the row's proven label while last known");
 
       const listing = [{ run_id: "r", state: "active", last_step: 9, ranks: 1, incidents: {}, status_written_ms: 1 }];
-      const reads = new Map([["r", { summary: { ranks: [{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } }] },
+      const reads = new Map([["r", { summary: { ranks: [{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] },
         status: HEALTHY, incidents: [], first: 0, last: 9, at: NOW - 1000, failed: null, written: 1 }]]);
       target = element("div");
       runs.draw(target, { current: () => true }, listing, stale, reads);
@@ -555,9 +556,10 @@ export const tests = {
       check(older.caption.startsWith("No step judged for the ranks' latest attempts"), older.caption);
       check(older.text.includes("not judged: no rank has a current report"), "the judged fact for an earlier attempt's report");
       check(!older.text.includes(L.NOT_YET_TAKEN), "the server's line is true here");
-      check(older.dots === 1, "a live run shows its dot");
+      check(older.dots === 0, "an earlier attempt cannot establish live coverage");
 
       const live = runData([{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } }], HEALTHY, 9, "active");
+      check(drawRun(live).dots === 1, "a live run shows its dot");
       const failed = drawRun(live, { lastGood: NOW - 40000 });
       check(failed.lead === "Last known, read 40 s ago: Nothing fired in 1 kind checked over steps 0 to 9.", failed.lead);
       check(failed.caption === "Last known: Every stored step judged.", failed.caption);
@@ -605,7 +607,7 @@ export const tests = {
   async "the runs list and the ranks view draw no live dot and no check while the latest read failed"() {
     await atFixedClock(NOW, async () => {
       const listing = [{ run_id: "r", state: "active", last_step: 9, ranks: 1, incidents: {}, status_written_ms: 1 }];
-      const reads = new Map([["r", { summary: { ranks: [{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } }] },
+      const reads = new Map([["r", { summary: { ranks: [{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] },
         status: HEALTHY, incidents: [], first: 0, last: 9, at: NOW - 1000, failed: null, written: 1 }]]);
       const ctx = { current: () => true };
       let target = element("div");

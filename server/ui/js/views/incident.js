@@ -1,7 +1,7 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  bandDrawn, batchDisplay, coverageNow, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
+  bandDrawn, batchDisplay, coverageNow, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, liveCoverage, locate,
   locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText, unopenedAddress,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
@@ -84,7 +84,7 @@ export async function render(target, route, ctx, again) {
   }
   if (!ctx.current()) return;
   kept.stale = null;
-  const live = lastKnown(null, 0).live(isLive(data.summary.state), data.pending);
+  const live = liveCoverage(data);
   data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   const seen = unchanged(target, "incident/" + route.run + "/" + route.key, signature(data));
   if (again && seen) {

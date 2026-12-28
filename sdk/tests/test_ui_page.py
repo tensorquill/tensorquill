@@ -170,7 +170,7 @@ READS = {
     "/v1/runs?limit=100": ["runs.[].run_id", "runs.[].state", "runs.[].last_step", "runs.[].ranks", "runs.[].incidents",
                            "runs.[].kind_checks", "runs.[].status_written_ms"],
     f"/v1/runs/{RUN}": ["state", "last_step", "world_size", "ranks.[].rank", "ranks.[].attempt", "ranks.[].state",
-                        "ranks.[].report.last_step"],
+                        "ranks.[].report.last_step", "ranks.[].report.threshold_group"],
     f"/v1/runs/{RUN}/status": ["run_state.state", "run_state.reasons", "written_at_ms", "ranks.[].seconds_since_progress",
                                "ranks.[].state", "incidents"],
     f"/v1/runs/{RUN}/incidents": ["incidents.[].kind", "incidents.[].class", "incidents.[].step", "incidents.[].rank"],
@@ -181,7 +181,7 @@ READS = {
                                                               "stored_through.step"],
     f"/v1/runs/{RUN}/ranks/0/rows?page_size=1&from_step=5": ["rows.[].attempt", "rows.[].step"],
     f"/v1/runs/{RUN}/ranks/0/rows?page_size=1&attempts=all&from_step=5&to_step=160": ["rows.[].attempt", "rows.[].step"],
-    f"/v1/runs/{RUN}/ranks/0/report": ["kind_checks.grad_spike.value", "not_checked", "rank"],
+    f"/v1/runs/{RUN}/ranks/0/report": ["kind_checks.grad_spike.value", "not_checked", "rank", "thresholds.spike_sustain"],
     f"/v1/runs/{RUN}/ranks/0/series?kind=grad_norm&points=1000": ["points.[]", "downsampled", "of"],
     f"/v1/runs/{RUN}/ranks/0/rows?columns=scalars&page_size=1&from_step=120&to_step=121": ["rows.[].step"],
     # js/heatmap.js and logic.js's heatmap functions; the series of the records' own fields (logic.seriesFor).
@@ -209,10 +209,13 @@ def test_serve_with_ui_serves_the_page_and_every_read_of_its_first_views(tmp_pat
             assert status == 200, (path, status, body)
             missing = [key for key in keys if not _has(body, key)]
             assert not missing, (path, missing, body)
+            if path == f"/v1/runs/{RUN}":
+                assert body["ranks"][0]["report"]["threshold_group"] == 0
         status, body = served.get(f"/v1/runs/{RUN}/incidents")
         assert [incident["kind"] for incident in body["incidents"]] == ["grad_spike"], body
         assert body["incidents"][0]["step"] == 120
         status, body = served.get(f"/v1/runs/{quote(RUN)}/ranks/0/report")
         assert body["kind_checks"]["grad_spike"]["value"] == "checked"
+        assert body["thresholds"]["spike_sustain"] == jd.report_thresholds({})["spike_sustain"] == 3
     finally:
         served.stop()

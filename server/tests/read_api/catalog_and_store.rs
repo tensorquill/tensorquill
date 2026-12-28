@@ -137,6 +137,109 @@ const PATHS: [&str; 8] = [
 ];
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_run_detail_groups_the_listed_reports_by_thresholds_on_both_read_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    put(&root, "store.json", &json!({"store_id": "0123abcd"}));
+    for (rank, thresholds) in [
+        (2, json!({"spike_sustain": 3, "starve_ratio": 0.4})),
+        (3, json!({"spike_sustain": 3, "starve_ratio": 0.5})),
+        (6, json!({"spike_sustain": "3"})),
+        (7, json!({"spike_sustain": 2})),
+        (8, json!({"starve_ratio": 0.4})),
+        (9, json!(["invalid"])),
+        (
+            11,
+            json!({"spike_sustain": 3, "below_precision": "shown", "overload_threshold": 0.35,
+            "drift_tolerance": 1e-6, "starve_window": 50, "starve_ratio": 0.1, "update_window": 100,
+            "throttle_reported": ["sw_thermal", "hw_thermal", "hw_slowdown", "hw_power_brake"]}),
+        ),
+        (12, json!({"spike_sustain": 3, "throttle_reported": vec!["x"; 10_000]})),
+        (13, json!({"spike_sustain": 3, "other": {"nested": vec![0; 10_000]}})),
+        // A floating window is unlisted to the SDK. Shares preserve their JSON number type.
+        (14, json!({"spike_sustain": 3, "starve_window": 20})),
+        (15, json!({"spike_sustain": 3, "starve_window": 20.0})),
+        (16, json!({"spike_sustain": 3, "starve_ratio": 1})),
+        (17, json!({"spike_sustain": 3, "starve_ratio": 1.0})),
+    ] {
+        put(
+            &root,
+            &format!("runs/r/rank={rank}/incidents.json"),
+            &json!({"rank": rank, "run_id": "r", "attempt": 1, "last_step": 5, "incidents": [], "thresholds": thresholds}),
+        );
+    }
+    // Write the original number tokens. A JSON value built in the test could already
+    // have rounded the neighbouring integers beyond u64::MAX or below i64::MIN.
+    for (rank, ratio) in [
+        (18, "18446744073709551615"),
+        (19, "18446744073709551616"),
+        (20, "18446744073709551617"),
+        (21, "-9223372036854775809"),
+        (22, "-9223372036854775810"),
+        (23, "1e19"),
+    ] {
+        let path = root.join(format!("runs/r/rank={rank}/incidents.json"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let body = format!(
+            r#"{{"rank":{rank},"run_id":"r","attempt":1,"last_step":5,"incidents":[],"thresholds":{{"spike_sustain":3,"starve_ratio":{ratio}}}}}"#
+        );
+        std::fs::write(path, body).unwrap();
+    }
+    // Change both key order and number representation without changing either value.
+    let reversed = root.join("runs/r/rank=5/incidents.json");
+    std::fs::create_dir_all(reversed.parent().unwrap()).unwrap();
+    std::fs::write(
+        reversed,
+        br#"{"rank":5,"run_id":"r","attempt":1,"last_step":5,"incidents":[],"thresholds":{"starve_ratio":0.4,"spike_sustain":3.0}}"#,
+    )
+    .unwrap();
+    put(
+        &root,
+        "runs/r/rank=10/incidents.json",
+        &json!({"rank": 10, "run_id": "r", "attempt": 1, "last_step": 5, "incidents": []}),
+    );
+    let store: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&root).unwrap());
+    let settings = CatalogConfig {
+        setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
+        ..CatalogConfig::default()
+    };
+    let (_events, inbox) = catalog::channel(settings.queue);
+    let storage = Storage::new(store.clone(), "".into());
+    let CatalogStart::On(catalog) = Catalog::start(&settings, inbox, storage, "0123abcd", Some(&root))
+        .await
+        .unwrap()
+    else {
+        panic!("the catalog is off")
+    };
+    level(&catalog).await;
+    let plain = listen(Api::new(config(), store.clone(), "".into())).await;
+    let indexed =
+        listen(Api::new(config(), store, "".into()).with_index(Arc::new(CatalogIndex::new(catalog.reader())))).await;
+    for address in [plain, indexed] {
+        let (code, detail) = get(address, "/v1/runs/r").await;
+        assert_eq!(code, 200);
+        let groups: Vec<_> = detail["ranks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rank| rank["report"].get("threshold_group").cloned())
+            .collect();
+        assert_eq!(
+            json!(groups),
+            json!([
+                2, 3, 2, null, null, null, null, null, 11, null, null, 14, 15, 16, 17, 18, null, null, null, null, 23
+            ])
+        );
+        assert!(groups.iter().all(Option::is_some));
+        assert!(!detail.to_string().contains("starve_ratio"));
+        let (code, page) = get(address, "/v1/runs/r/ranks?limit=1").await;
+        assert_eq!(code, 200);
+        assert!(page["ranks"][0]["report"].get("threshold_group").is_none());
+    }
+    catalog.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn run_detail_preserves_wide_manifest_integers() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("store");

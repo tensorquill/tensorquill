@@ -13,8 +13,8 @@
 import { capital, formatStep, moreText, plural, rankList } from "./words.js";
 import { lastKnown } from "./freshness.js";
 import { LIVENESS_KINDS } from "./incidents.js";
-import { atLastStatus, attemptWords, heardAt, neverConnected, rankStateText, unwatched } from "./ranks.js";
-import { reportMatchesAttempt } from "./reports.js";
+import { atLastStatus, attemptWords, heardAt, neverConnected, rankStateText, unknownFreshness, unwatched, validTime } from "./ranks.js";
+import { READS_PENDING, reportMatchesAttempt } from "./reports.js";
 
 export const GUIDANCE_HEADINGS = ["Observed", "Supporting measurements", "Location and batch", "Timing", "Coverage limits",
   "Possible explanations", "Next check", "Cannot conclude", "Incomplete evidence"];
@@ -186,8 +186,9 @@ export function coverageNow(options) {
   const { incident, ranks, status, omitted, old, stale, now } = options;
   const known = lastKnown(stale, typeof now === "number" ? now : Date.now());
   const lines = [];
-  const written = status && Number.isFinite(status.written_at_ms) ? serverTime(status.written_at_ms) : null;
+  const written = status && validTime(status.written_at_ms) ? serverTime(status.written_at_ms) : null;
   if (!status) lines.push("No status of the run is written, so no report can be called current.");
+  else if (old && unknownFreshness(status)) lines.push("The freshness of this run's status is unknown.");
   else if (old) lines.push("The server's status stopped coming: it was last written at " + (written || "a time it does not give") + ", and what follows is as of then.");
   else lines.push(written ? "As the server's status written at " + written + " gives it:" : "As the server's status gives it (it gives no time it was written):");
   const listed = Array.isArray(ranks) ? ranks : [];
@@ -261,6 +262,8 @@ function rankNow(number, rank, status, past, now) {
     return who + "report is behind what is stored: judged through step " + formatStep(report.last_step) + " of " + attemptWords(report.attempt) +
       ", stored through step " + formatStep(rank.last_step) + ".";
   }
+  if (rank.thresholdIssue === READS_PENDING) return who + "report cannot be called current. " + READS_PENDING;
+  if (rank.thresholdIssue) return who + "report cannot be called current because " + rank.thresholdIssue + ".";
   return who + "report " + (past ? "was current at the server's last status" : "is current") + ": judged through step " + formatStep(report.last_step) +
     " of " + attemptWords(report.attempt) + ".";
 }

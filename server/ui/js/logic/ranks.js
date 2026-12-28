@@ -41,7 +41,17 @@ export function unwatched(status, old) {
   return Boolean(old) || Boolean(status && status.summary === "server_stopped");
 }
 
+export function validTime(ms) {
+  return Number.isFinite(ms) && Number.isFinite(new Date(ms).getTime());
+}
+
+export function unknownFreshness(status) {
+  return status && status.summary !== "finished" && status.summary !== "server_stopped" && !status.abandoned &&
+    (typeof status.server_running !== "boolean" || !validTime(status.written_at_ms) || !Number.isFinite(status.refresh_seconds) || !(status.refresh_seconds > 0));
+}
+
 export function unwatchedLine(status, old) {
+  if (old && unknownFreshness(status)) return "The freshness of this run's status is unknown.";
   if (!unwatched(status, old)) return null;
   const at = new Date(typeof status.written_at_ms === "number" ? status.written_at_ms : NaN);
   const written = Number.isNaN(at.getTime()) ? "" : "last written " + utcText(at.getTime());
@@ -74,7 +84,9 @@ export function leftOut(rank, named, status) {
 
 export function heardAt(watched, status) {
   const ages = [watched?.seconds_since_progress, watched?.heartbeat_age_seconds].filter((age) => Number.isFinite(age) && age >= 0);
-  return ages.length && Number.isFinite(status?.written_at_ms) ? status.written_at_ms - Math.min(...ages) * 1000 : null;
+  if (!ages.length || !validTime(status?.written_at_ms)) return null;
+  const heard = status.written_at_ms - Math.min(...ages) * 1000;
+  return validTime(heard) ? heard : null;
 }
 
 // An attempt as the ranks view gives it: a start time in ms (past 1e11) by the time it started, in UTC, a small number as

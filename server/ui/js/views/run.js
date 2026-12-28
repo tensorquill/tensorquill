@@ -1,7 +1,7 @@
 import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
   batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
-  incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
+  incidentSpan, liveCoverage, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
   setupView, stepText, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { drawRibbon } from "../ribbon.js";
@@ -54,7 +54,7 @@ function follow(target, route, ctx) {
 
 export function draw(target, data, route, stale) {
   const known = lastKnown(stale, Date.now());
-  const live = known.live(isLive(data.summary.state), data.pending);
+  const live = known.live(liveCoverage(data));
   const expanded = new Set();
   for (const fold of target.querySelectorAll("details.related")) {
     if (fold.open) expanded.add(disclosureKeys.get(fold));
@@ -84,6 +84,7 @@ export function signature(data) {
   const state = data.status && data.status.run_state;
   return [data.summary.state, data.first, data.last, data.storedRank, data.judged, data.incidents, state, data.reports.map((report) => report && [report.kind_checks, report.thresholds]),
     data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading,
+    data.status?.missing_ranks, data.status?.missing_ranks_omitted,
     data.readsOn, data.pending, data.stepsChanged, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old), data.notRead];
 }
 

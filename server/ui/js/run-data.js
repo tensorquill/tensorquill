@@ -1,8 +1,8 @@
 import { apiPath, limited, read } from "./api.js";
 import { reporter } from "./dom.js";
 import {
-  comparisonChanged, failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedRanks, judgedThrough, mergeIncidents, omittedRanks, readStatus, reportMatches,
-  stateNow, statusLook, stepsChanged,
+  comparisonChanged, failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedRanks, judgedThrough, mergeIncidents, omittedRanks, displayStatus, reportMatches,
+  stateNow, statusLook, stepsChanged, summaryRanks, thresholdsChanged,
 } from "./logic.js";
 
 export const PAGE_RANKS = 16;
@@ -33,10 +33,12 @@ export async function loadRun(runId, options) {
     read(apiPath("runs", runId, "status"), { missing: true }),
     read(apiPath("runs", runId, "incidents")),
   ]);
-  const { status, notRead } = readStatus(answered);
+  const { status, notRead } = displayStatus(answered);
   const old = statusOld(runId, status, summary.state);
   const held = Array.isArray(summary.ranks) ? summary.ranks : [];
-  const ranks = joinRanks(held, status);
+  const joined = joinRanks(held, status);
+  const changed = stepsChanged(summary, status, joined);
+  const ranks = withReports ? joined : summaryRanks(joined, changed || omittedRanks(summary, status));
   const judgedRanks = ranks.filter(hasCurrentReport);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
     held.map((rank) => ({ ...rank.report, rank: rank.rank })));
@@ -51,7 +53,7 @@ export async function loadRun(runId, options) {
     notRead,
     old,
     ranks,
-    stepsChanged: stepsChanged(summary, status, ranks),
+    stepsChanged: changed,
     listed,
     incidents,
     starts,
@@ -65,7 +67,9 @@ export async function loadRun(runId, options) {
   if (withReports || withAttempts) {
     const reader = readerFor(runId);
     // A report kept from an earlier read that the incident list just read contradicts is asked for again, once for this read of the run.
-    const disputed = withReports ? incidentEvidence(listed, summary, status, reader.reportsNow(ranks).reports).disputed : [];
+    const seen = withReports ? reader.reportsNow(ranks).reports : [];
+    const disputed = thresholdsChanged(ranks, seen) ? seen.map((report) => report.rank)
+      : withReports ? incidentEvidence(listed, summary, status, seen).disputed : [];
     await reader.want(ranks, { reports: withReports, attempts: withAttempts, disputed, wait: options && typeof options.wait === "number" ? options.wait : WAIT_MS });
     return withReads(base, reader);
   }
@@ -100,9 +104,10 @@ export function withReads(data, given) {
   const evidence = incidentEvidence(data.listed, data.summary, data.status, reports.reports);
   return Object.assign({}, data, {
     incidents: evidence.incidents,
-    pending: data.stepsChanged || evidence.pending || comparisonChanged(data.summary, data.status, data.ranks),
+    pending: data.stepsChanged || evidence.pending || comparisonChanged(data.summary, data.status, data.ranks) ||
+      thresholdsChanged(data.ranks, reports.reports),
     first,
-    judged: judgedThrough(judgedRanks(data.ranks, reports.reports), data.last, first),
+    judged: judgedThrough(judgedRanks(data.ranks, reports.reports), data.last, first, reports.reading),
     reports: reports.reports,
     reading: Object.assign({ omitted }, reports.reading),
     attempts: attempts.attempts,
@@ -181,6 +186,15 @@ class RunReader {
   }
 
   want(ranks, options) {
+    // A changed group can mean the representative's report changed while its own group
+    // number, attempt and step stayed the same. Retire the whole comparison together.
+    if (options.reports) {
+      const groups = JSON.stringify(ranks.map(({ rank, report }) => [rank, report?.threshold_group]));
+      if (groups !== this.groups) {
+        this.groups = groups;
+        this.reports = new Map();
+      }
+    }
     this.wanted.reports = options.reports
       ? ranks.filter(hasCurrentReport).map((rank) => ({ rank: rank.rank, key: reportKey(rank), attempt: reportAttempt(rank), summary: rank.report,
         disputed: options.disputed.includes(rank.rank) }))
@@ -245,10 +259,11 @@ class RunReader {
   page(now) {
     const pending = (held, want) => !held || held.key !== want.key || (held.failed && held.tries <= RETRIES && now - held.at >= RETRY_MS);
     const reports = [];
+    const cache = this.reports;
     for (const want of this.wanted.reports) {
       if (reports.length >= PAGE_RANKS) break;
       const held = this.reports.get(want.rank);
-      if (pending(held, want) || (want.disputed && held.current)) reports.push(() => this.readReport(want, held));
+      if (pending(held, want) || (want.disputed && held.current)) reports.push(() => this.readReport(want, held, cache));
     }
     const attempts = [];
     for (const want of this.wanted.attempts) {
@@ -260,7 +275,8 @@ class RunReader {
     return [...reports.slice(0, PAGE_RANKS - kept), ...attempts.slice(0, kept)];
   }
 
-  async readReport(want, held) {
+  async readReport(want, held, cache) {
+    if (cache !== this.reports) return;
     // A report that was read and is asked for again (`disputed`) is asked for once, and a failure of that read is its first.
     const tries = held && held.key === want.key && !held.current ? held.tries + 1 : 1;
     const kept = held && held.report && held.attempt === want.attempt ? held.report : null;
@@ -272,11 +288,11 @@ class RunReader {
       entry = reportMatches(report, want.summary, want.rank) ? { report: { rank: want.rank, ...report }, current: true, failed: null, unmatched: false }
         : { report: kept, current: false, failed: new Error("the report read is not the one the run's summary names"), unmatched: true };
       // The thresholds of the first report of each rank read while the reader lives, never replaced by a newer report's.
-      if (entry.current && !this.firsts.has(want.rank)) this.firsts.set(want.rank, { thresholds: report.thresholds, at: Date.now() });
+      if (cache === this.reports && entry.current && !this.firsts.has(want.rank)) this.firsts.set(want.rank, { thresholds: report.thresholds, at: Date.now() });
     } catch (error) {
       entry = { report: kept, current: false, failed: error, unmatched: false };
     }
-    this.reports.set(want.rank, Object.assign({ key: want.key, attempt: want.attempt, tries, at: Date.now() }, entry));
+    cache.set(want.rank, Object.assign({ key: want.key, attempt: want.attempt, tries, at: Date.now() }, entry));
   }
 
   async readAttempts(want, held) {

@@ -1,9 +1,10 @@
 import { capital, formatStep, plural, rankList, utcText } from "./words.js";
 import { visibleText } from "./guidance.js";
 import { lastKnown } from "./freshness.js";
+import { isLive, neverConnected } from "./ranks.js";
 import { CLASSES, classOf, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
 import {
-  currentPlan, currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, OTHER_THRESHOLDS, otherThresholds, READS_PENDING, reportMatches, unreportedRanks,
+  currentPlan, currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, markThresholds, OTHER_THRESHOLDS, summaryRanks, thresholdIssue, READS_PENDING, reportMatches, unreportedRanks,
   upToDate, withEarlier,
 } from "./reports.js";
 
@@ -22,8 +23,9 @@ export function clearStanding(options) {
   const judged = judgedThrough(ranks, last, first);
   const failed = reading && Array.isArray(reading.failed) ? reading.failed : [];
   const count = typeof options.count === "number" ? options.count : 0;
-  if (otherThresholds(ranks)) {
-    return { whole: false, fill: "fill-none", mark: "unknown", legend: count + " not judged whole: " + OTHER_THRESHOLDS, heading: "Not judged whole: " + OTHER_THRESHOLDS };
+  const issue = thresholdIssue(ranks);
+  if (issue) {
+    return { whole: false, fill: "fill-none", mark: "unknown", legend: count + " not judged whole: " + issue, heading: "Not judged whole: " + issue };
   }
   let qualifier = "";
   if (!reported) qualifier = ", but no rank has a current report";
@@ -378,17 +380,42 @@ function thresholdGroups(read) {
   return groups;
 }
 
-// The ranks as the run view judges them, from the reports it read (`reports`). When the reports of the ranks whose report
-// reaches their last stored step (`upToDate`), each the report the run's summary names, were not all judged under the
-// same thresholds (`thresholdGroups`), no rank's report is current, as the SDK's store readers hold (`other_thresholds`):
-// each rank with a report current by attempt and step is marked `otherThresholds`, a group that agrees with itself too.
-// Otherwise the ranks given, the same array. A report behind its rank's stored step, of a capture that stopped or of
-// an earlier attempt is not compared, as the SDK compares only reports that cover every stored step.
+// Use the SDK reader's threshold marker on each matching report. Only reports that cover
+// the rank's stored steps can establish disagreement among usable reports.
 export function judgedRanks(ranks, reports) {
-  const fresh = new Map((ranks || []).filter((rank) => rank && upToDate(rank)).map((rank) => [rank.rank, rank]));
-  const compared = rankedReports(reports).filter((report) => fresh.has(report.rank) && reportMatches(report, fresh.get(report.rank).report, report.rank));
-  if (thresholdGroups(compared).length < 2) return ranks;
-  return ranks.map((rank) => (rank && hasCurrentReport(rank) ? Object.assign({}, rank, { otherThresholds: true }) : rank));
+  const eligible = new Map((ranks || []).filter(hasCurrentReport).map((rank) => [rank.rank, rank]));
+  const invalid = new Set();
+  const compared = [];
+  const verified = new Set();
+  for (const report of rankedReports(reports)) {
+    const rank = eligible.get(report.rank);
+    if (!rank || !reportMatches(report, rank.report, report.rank)) continue;
+    if (report.thresholds?.spike_sustain !== 3) invalid.add(report.rank);
+    else {
+      verified.add(report.rank);
+      if (upToDate(rank)) compared.push(report);
+    }
+  }
+  // The server can distinguish integer and floating JSON thresholds that a JS Number cannot.
+  const checked = markThresholds(ranks, invalid, thresholdGroups(compared).length > 1);
+  return summaryRanks(checked, false, verified);
+}
+
+export function coversStoredSteps(ranks, status) {
+  return Boolean(ranks?.length) && !neverConnected(status, ranks).count &&
+    ranks.every((rank) => Number.isFinite(rank.last_step) && upToDate(rank));
+}
+
+// Refresh schedules use the server's state independently of whether the latest evidence supports a live dot.
+export function liveCoverage(data) {
+  return isLive(data.summary.state) && !data.pending && !data.old && !data.summary.ranks_omitted &&
+    !data.reading?.pending && !data.reading?.failed?.length && coversStoredSteps(judgedRanks(data.ranks, data.reports), data.status);
+}
+
+// The run list samples reports only after their summary groups agree. A contradiction
+// can mean a same-step replacement between those reads.
+export function thresholdsChanged(ranks, reports) {
+  return reports.length > 0 && !thresholdIssue(summaryRanks(ranks)) && Boolean(thresholdIssue(judgedRanks(ranks, reports)));
 }
 
 // What the run view says of the thresholds the ranks' reports were judged under (each report's `thresholds`; the status

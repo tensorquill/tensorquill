@@ -24,7 +24,7 @@ const DATED = "As the server's status written at 2026-12-25 09:00:00 UTC gives i
 const SPIKE = { rank: 1, attempt: 2, kind: "grad_spike", class: "anomaly", step: 40, sentence: "Gradient spike at step 40." };
 
 // Rank 1 as the summary lists it and the status names it, with `over` laid on the summary's rank and `entry` on its status entry.
-function ranksWith(over = {}, entry = {}, status = { written_at_ms: WRITTEN }) {
+function ranksWith(over = {}, entry = {}, status = { server_running: true, refresh_seconds: 30, written_at_ms: WRITTEN }) {
   const statusEntry = { rank: 1, attempt: 2, state: "active", last_step: 50, ...entry };
   const full = { ...status, ranks: [{ rank: 0, attempt: 2, state: "active", last_step: 50 }, statusEntry] };
   const summary = [{ rank: 0, attempt: 2, last_step: 50, report: { attempt: 2, last_step: 50 } },
@@ -130,7 +130,7 @@ export const tests = {
   "a silence over a status that stopped coming says the rank's state at the server's last status, in the ranks view's words"() {
     // Rank 0 is silent by the incident; the server's last status, which stopped coming, has it active.
     const silent = { kind: "rank_silent", class: "observation", step: 9, ranks: [{ rank: 0, last_step: 9, state: "silent" }] };
-    const status = { written_at_ms: WRITTEN, ranks: [{ rank: 0, attempt: 2, state: "active", last_step: 50, seconds_since_progress: 30 }] };
+    const status = { server_running: true, refresh_seconds: 30, written_at_ms: WRITTEN, ranks: [{ rank: 0, attempt: 2, state: "active", last_step: 50, seconds_since_progress: 30 }] };
     const ranks = L.joinRanks([{ rank: 0, attempt: 2, last_step: 50, report: { attempt: 2, last_step: 50 } }], status);
     const said = L.coverageNow({ incident: silent, ranks, status, omitted: 0, old: true });
     equal(said.heading, "Coverage at the server's last status");
@@ -143,7 +143,7 @@ export const tests = {
 
   "a stall over a status that stopped coming says each rank's state at the server's last status, never now"() {
     const stall = { kind: "job_stalled", class: "observation", step: 9, ranks: [{ rank: 0, last_step: 9, state: "silent" }, { rank: 1, last_step: 9, state: "silent" }] };
-    const status = { written_at_ms: WRITTEN, ranks: [{ rank: 0, attempt: 2, state: "silent", last_step: 9, seconds_since_progress: 30 }, { rank: 1, attempt: 2, state: "active", last_step: 50 }] };
+    const status = { server_running: true, refresh_seconds: 30, written_at_ms: WRITTEN, ranks: [{ rank: 0, attempt: 2, state: "silent", last_step: 9, seconds_since_progress: 30 }, { rank: 1, attempt: 2, state: "active", last_step: 50 }] };
     const ranks = L.joinRanks([{ rank: 0, attempt: 2, last_step: 9, report: null }, { rank: 1, attempt: 2, last_step: 50, report: null }], status);
     const said = L.coverageNow({ incident: stall, ranks, status, omitted: 0, old: true });
     equal(said.lines.slice(1), ["Rank 0: Silent at the last status, last heard at 2026-12-25 08:59:30 UTC.", "Rank 1: Live at the last status."]);
@@ -165,7 +165,7 @@ export const tests = {
       "Rank 1's capture stopped: its report covers its stored steps, and the rank is unknown from the stop on.",
       "At the server's last status: Capture stopped on rank 1."], "stopped");
     equal(old(ranksWith({}, {}, { written_at_ms: WRITTEN, missing_ranks: [3] })).slice(2), ["At the server's last status: Rank 3 never connected."], "never connected");
-    equal(old({ ranks: [], status: { written_at_ms: WRITTEN, ranks: [] } }), [STOPPED, "Rank 1's report is unavailable: the run's summary does not list the rank."], "not listed");
+    equal(old({ ranks: [], status: { server_running: true, refresh_seconds: 30, written_at_ms: WRITTEN, ranks: [] } }), [STOPPED, "Rank 1's report is unavailable: the run's summary does not list the rank."], "not listed");
     // A server that stopped writes its status no more either: said the same way, also when the status is not yet old.
     const stopped = ranksWith({}, {}, { written_at_ms: WRITTEN, summary: "server_stopped" });
     equal(now(SPIKE, stopped).slice(1), ["Rank 1's report was current at the server's last status: judged through step 50 of attempt 2."], "server stopped");

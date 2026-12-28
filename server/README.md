@@ -449,7 +449,7 @@ intake:
 | `/healthz` | health; `503 store_unavailable` when the store does not answer or its `store.json` is gone |
 | `/v1/status` | the server's version, its protocol, the store's ID, the catalog's state, whether the judge's intake is on, and with `--records` the folder reader's progress |
 | `/v1/runs` | the runs (`project`, `state`, `limit` from 1 to 1,000, `page_token`) |
-| `/v1/runs/{run_id}` | one run |
+| `/v1/runs/{run_id}` | one run. For each listed rank with a report, `report.threshold_group` is the lowest listed rank with matching thresholds, or `null` if the thresholds cannot be used. Compare groups within this response only. |
 | `/v1/runs/{run_id}/ranks` | its ranks (`limit` from 1 to 10,000, `page_token`) |
 | `/v1/runs/{run_id}/incidents` | the first incident of each kind and category on each rank |
 | `/v1/runs/{run_id}/status` | the run's `watchdog.json` |

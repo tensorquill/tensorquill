@@ -91,6 +91,24 @@ export function readStatus(answer) {
   return { status, notRead: [...named].sort() };
 }
 
+// As in evidence_checks._status_kinds_not_read, a dropped liveness input invalidates
+// the status's stall and silence incidents. The raw typed fields stay independently readable.
+const LIVENESS_INPUTS = ["summary", "ranks[]", "ranks[].rank", "ranks[].state", "ranks[].severity", "ranks[].last_step",
+  "missing_ranks", "missing_ranks_omitted", "world_size", "incidents"];
+
+export function unreadLiveness(notRead, status) {
+  // One malformed item also adds "incidents" to the page's list. Python still reads its valid siblings.
+  return notRead?.some((name) => LIVENESS_INPUTS.includes(name) && (name !== "incidents" || !status?.incidents));
+}
+
+export function displayStatus(answer) {
+  const { status, notRead } = readStatus(answer);
+  if (status?.incidents && unreadLiveness(notRead, status)) {
+    status.incidents = status.incidents.filter(({ kind }) => kind !== "job_stalled" && kind !== "rank_silent");
+  }
+  return { status, notRead };
+}
+
 // What the page says of a status whose fields `notRead` names (`readStatus`), or null when it names none.
 export function statusNotReadSentence(notRead) {
   if (!Array.isArray(notRead) || !notRead.length) return null;

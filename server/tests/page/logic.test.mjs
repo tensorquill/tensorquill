@@ -920,8 +920,11 @@ export const tests = {
       [[true, true], [false, false], [false, false], [true, true]]);
     equal([600, 601].map((ms) => often(at, at + 10000 + ms, early).byClock), [true, false]);
     // A status that is not written again says so of nobody.
-    for (const more of [{ summary: "finished" }, { abandoned: true }, { server_running: false }, { refresh_seconds: undefined }, { refresh_seconds: 0 }, { written_at_ms: null }]) {
+    for (const more of [{ summary: "finished" }, { abandoned: true }, { server_running: false }]) {
       equal(look(more, undefined, at + 1e9), null, JSON.stringify(more));
+    }
+    for (const more of [{ refresh_seconds: undefined }, { refresh_seconds: 0 }, { written_at_ms: null }]) {
+      equal(look(more, undefined, at + 1e9).old, true);
     }
     equal(L.statusLook(undefined, null, at), null);
     equal([["active", true], ["degraded", true], ["unknown", false], ["active", false], ["finished", false]].map(([state, old]) => L.stateNow(state, status, old)),
@@ -1027,7 +1030,7 @@ export const tests = {
   "a row whose latest read failed shows what was last known and never the check"() {
     const now = 10_000_000;
     const healthy = { run_state: { state: "healthy", reasons: [] }, ranks: [{ rank: 0, attempt: 1 }] };
-    const kept = { summary: { ranks: [{ rank: 0, last_step: 9, report: { attempt: 1, last_step: 9 } }] }, status: healthy, incidents: [], first: 0, at: now - 30000, failed: null };
+    const kept = { summary: { ranks: [{ rank: 0, last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] }, status: healthy, incidents: [], first: 0, at: now - 30000, failed: null };
     const run = { run_id: "r", last_step: 9, incidents: {} };
     let view = L.rowView({ run, kept, now });
     equal([view.category, view.mark, view.words], ["fine", "clear", "Judged, nothing fired"]);
@@ -1182,7 +1185,7 @@ export const tests = {
   "a row whose kept read holds no incident where the listing counts some is not read yet, never the check"() {
     const now = 1_000_000;
     const healthy = { run_state: { state: "healthy", reasons: [] }, ranks: [{ rank: 0, attempt: 1 }] };
-    const kept = { summary: { ranks: [{ rank: 0, last_step: 100, report: { attempt: 1, last_step: 100 } }] }, status: healthy, incidents: [], first: 0, last: 100,
+    const kept = { summary: { ranks: [{ rank: 0, last_step: 100, report: { attempt: 1, last_step: 100, threshold_group: 0 } }] }, status: healthy, incidents: [], first: 0, last: 100,
       at: now - 30000, written: 1 };
     // The judge reported two incidents since the row was read; the status and the last step did not move.
     const view = L.rowView({ run: { run_id: "r", last_step: 100, status_written_ms: 1, incidents: { invariant: 2 } }, kept, now });
@@ -1201,7 +1204,7 @@ export const tests = {
   "a row kept from before that does not reach the listing is not read yet, and a stale view has no dot or check"() {
     const now = 1_000_000;
     const healthy = { run_state: { state: "healthy", reasons: [] }, ranks: [{ rank: 0, attempt: 1 }] };
-    const kept = { summary: { ranks: [{ rank: 0, last_step: 100, report: { attempt: 1, last_step: 100 } }] }, status: healthy, incidents: [], first: 0, last: 100, at: now - 1000 };
+    const kept = { summary: { ranks: [{ rank: 0, last_step: 100, report: { attempt: 1, last_step: 100, threshold_group: 0 } }] }, status: healthy, incidents: [], first: 0, last: 100, at: now - 1000 };
     equal(L.rowView({ run: { run_id: "r", last_step: 100 }, kept, now }).mark, "clear");
     const later = L.rowView({ run: { run_id: "r", last_step: 160 }, kept, now });
     equal([later.category, later.mark], ["unread", "unknown"]);

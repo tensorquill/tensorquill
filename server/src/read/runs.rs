@@ -315,9 +315,22 @@ impl StoreReader {
     }
 
     /// Every rank's report of a run, for the ranks given.
-    async fn reports(&self, run_id: &str, ranks: impl IntoIterator<Item = i32>) -> Result<Vec<(i32, Json)>, ReadError> {
+    async fn reports(
+        &self,
+        run_id: &str,
+        ranks: impl IntoIterator<Item = i32>,
+        detail: bool,
+    ) -> Result<Vec<(i32, Json)>, ReadError> {
         let found: Vec<(i32, Option<Json>)> = futures::stream::iter(ranks)
-            .map(|rank| async move { self.rank_report(run_id, rank).await.map(|report| (rank, report)) })
+            .enumerate()
+            .map(|(index, rank)| async move {
+                let report = if detail && index < LISTED_RANKS {
+                    self.detail_report(run_id, rank).await
+                } else {
+                    self.rank_report(run_id, rank).await
+                };
+                report.map(|report| (rank, report))
+            })
             .buffered(DIGESTS_AT_ONCE)
             .try_collect()
             .await?;
@@ -390,7 +403,7 @@ impl StoreReader {
                         None => self.manifest_digest(&run_id).await?,
                     };
                     let ranks = self.ranks_of(&run_id, &status).await?.unwrap_or_default();
-                    let reports = self.reports(&run_id, ranks.iter().copied()).await?;
+                    let reports = self.reports(&run_id, ranks.iter().copied(), false).await?;
                     Ok::<_, ReadError>(run_json(&run_summary(
                         &run_id,
                         manifest.as_ref(),
@@ -418,7 +431,7 @@ impl StoreReader {
             return Ok(None);
         };
         let manifest = self.manifest(run_id).await?;
-        let reports = self.reports(run_id, ranks.iter().copied()).await?;
+        let reports = self.reports(run_id, ranks.iter().copied(), true).await?;
         let entries = status_ranks(status.as_ref());
         let by_rank: BTreeMap<i32, &Json> = reports.iter().map(|(rank, report)| (*rank, report)).collect();
         let listed: Vec<RankSummary> = ranks
@@ -427,7 +440,15 @@ impl StoreReader {
             .map(|rank| rank_summary(*rank, entries.get(rank).copied(), by_rank.get(rank).copied()))
             .collect();
         let omitted = ranks.len().saturating_sub(listed.len());
+        let mut groups = BTreeMap::new();
+        let mut threshold_groups = BTreeMap::new();
+        for (rank, report) in &reports {
+            if let Some(key) = report.get("thresholds").and_then(Json::as_str) {
+                threshold_groups.insert(*rank, *groups.entry(key).or_insert(*rank));
+            }
+        }
         Ok(Some(RunDetail {
+            threshold_groups,
             summary: run_summary(run_id, manifest.as_ref(), line, ranks.len(), &reports),
             run_id_source: string_of(manifest.as_ref(), "run_id_source"),
             world_size: integer_of(status.as_ref(), "world_size")
@@ -457,7 +478,7 @@ impl StoreReader {
             .collect();
         let more = left.len() > limit;
         left.truncate(limit);
-        let reports = self.reports(run_id, left.iter().copied()).await?;
+        let reports = self.reports(run_id, left.iter().copied(), false).await?;
         let by_rank: BTreeMap<i32, &Json> = reports.iter().map(|(rank, report)| (*rank, report)).collect();
         let summaries: Vec<RankSummary> = left
             .iter()
@@ -473,7 +494,7 @@ impl StoreReader {
         let Some(ranks) = self.ranks_of(run_id, &status).await? else {
             return Ok(None);
         };
-        let reports = self.reports(run_id, ranks).await?;
+        let reports = self.reports(run_id, ranks, false).await?;
         let mut entries: Vec<_> = reports
             .iter()
             .flat_map(|(rank, report)| incident_rows(report).iter().map(move |entry| (*rank, entry)))

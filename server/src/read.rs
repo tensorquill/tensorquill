@@ -58,6 +58,7 @@ mod stream;
 pub use bodies::{detail_json, incidents_json, rank_json, run_json};
 pub use buckets::downsample;
 pub use catalog_index::{ranks_token, CatalogIndex};
+pub(crate) use digest::catalog_thresholds;
 pub use digest::{text_off_the_workers, DIGESTS_AT_ONCE, DIGESTS_AT_ONCE_BYTES};
 pub use error::ReadError;
 pub use hold::{RowsPrepared, SeriesPrepared, SortHold, KEEP_BYTES, POINT_BYTES, SMALL_PART, SORTED_POINT_BYTES};

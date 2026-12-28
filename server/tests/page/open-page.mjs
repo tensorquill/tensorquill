@@ -94,9 +94,9 @@ export function runAnswers(run, options = {}) {
   const report = judged === null ? null : { attempt, last_step: judged };
   const entries = ranks.map((rank) => ({ rank, attempt, state: rankState, last_step: last, ...options.entry }));
   const listed = entries.map((entry) => ({ rank: entry.rank, attempt: known ? attempt : null, state: known ? entry.state : null,
-    last_step: known ? last : null, report }));
+    last_step: known ? last : null, report: report && { ...report, threshold_group: ranks[0] } }));
   const compared = report && { replica: { covers: Object.fromEntries(ranks.map((rank) => [rank, [attempt, judged]])) } };
-  const status = { summary: state, run_state: { state: runState, reasons }, incidents: [], ranks: entries, written_at_ms: Date.now(), ...compared, ...options.status };
+  const status = { summary: state, run_state: { state: runState, reasons }, incidents: [], ranks: entries, server_running: true, refresh_seconds: 30, written_at_ms: Date.now(), ...compared, ...options.status };
   const checks = { non_finite: { value: "checked" }, grad_spike: { value: "checked" } };
   return (path) => {
     const at = path.replace("./v1/runs/" + run, "");
@@ -106,7 +106,7 @@ export function runAnswers(run, options = {}) {
     if (at.startsWith("/ranks?")) return { ranks: listed };
     if (at.endsWith("/report")) {
       const rank = Number(at.split("/")[2]);
-      return { rank, ...report, incidents, not_checked: [], kind_checks: checks, ...(typeof options.report === "function" ? options.report(rank) : options.report) };
+      return { rank, ...report, thresholds: { spike_sustain: 3 }, incidents, not_checked: [], kind_checks: checks, ...(typeof options.report === "function" ? options.report(rank) : options.report) };
     }
     if (at.includes("/rows")) return { rows: [{ step: 0, attempt, scalars: {} }], stored_through: { attempt, step: last } };
     if (at.includes("/series")) return { points: [[0, 1], [last, 1]], downsampled: false, of: 2 };

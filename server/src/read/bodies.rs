@@ -80,6 +80,14 @@ fn report_summary_json(report: &ReportSummary) -> Json {
 /// A rank's state, from its entry of the run's status, and its report in brief: `incidents` counts the
 /// kinds with an incident (one a kind, as the catalog keeps them).
 pub fn rank_json(rank: &RankSummary) -> Json {
+    rank_body(rank, None)
+}
+
+fn rank_body(rank: &RankSummary, groups: Option<&BTreeMap<i32, i32>>) -> Json {
+    let mut report = rank.report.as_ref().map_or(Json::Null, report_summary_json);
+    if let Some(groups) = groups {
+        report.push("threshold_group", groups.get(&rank.rank).copied());
+    }
     Json::obj()
         .with("rank", rank.rank)
         .with("state", rank.state.clone())
@@ -88,7 +96,7 @@ pub fn rank_json(rank: &RankSummary) -> Json {
         .with("last_step", rank.last_step)
         .with("end_state", rank.end_state.clone())
         .with("host", rank.host.clone())
-        .with("report", rank.report.as_ref().map_or(Json::Null, report_summary_json))
+        .with("report", report)
 }
 
 /// `GET /v1/runs/{run_id}`: the run as listed, `run.json`, and its lowest ranks.
@@ -111,7 +119,11 @@ pub fn detail_json(detail: &RunDetail) -> Json {
         "manifest",
         clean.and_then(|text| Json::parse_manifest(text.as_bytes()).ok()),
     );
-    run.push("ranks", Json::Arr(detail.ranks.iter().map(rank_json).collect()));
+    let ranks = detail
+        .ranks
+        .iter()
+        .map(|rank| rank_body(rank, Some(&detail.threshold_groups)));
+    run.push("ranks", Json::Arr(ranks.collect()));
     if let Some(omitted) = detail.ranks_omitted {
         run.push("ranks_omitted", Json::UInt(omitted));
     }

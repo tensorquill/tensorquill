@@ -171,6 +171,8 @@ pub struct RunDetail {
     pub manifest_json: Option<String>,
     /// At most [`RUN_RANKS_LISTED`], the lowest.
     pub ranks: Vec<RankSummary>,
+    /// Lowest listed rank with the same reported thresholds. Absent for unusable evidence.
+    pub threshold_groups: BTreeMap<i32, i32>,
     /// The ranks left out, only when some are.
     pub ranks_omitted: Option<u64>,
 }
@@ -425,7 +427,25 @@ impl CatalogReader {
             let total = summary.ranks;
             let listed: Vec<RankSummary> = ranks.into_iter().take(RUN_RANKS_LISTED).collect();
             let ranks_omitted = (total > listed.len() as u64).then(|| total - listed.len() as u64);
+            let mut groups = BTreeMap::new();
+            let mut threshold_groups = BTreeMap::new();
+            if let Some(last) = listed.last() {
+                let mut statement = transaction.prepare_cached(
+                    "SELECT rank, document_json FROM reports WHERE run_id = ?1 AND rank <= ?2 ORDER BY rank",
+                )?;
+                let mut rows = statement.query(params![run_id, last.rank])?;
+                while let Some(row) = rows.next()? {
+                    let rank: i32 = row.get(0)?;
+                    let rusqlite::types::ValueRef::Text(bytes) = row.get_ref(1)? else {
+                        continue;
+                    };
+                    if let Some(key) = crate::read::catalog_thresholds(bytes) {
+                        threshold_groups.insert(rank, *groups.entry(key).or_insert(rank));
+                    }
+                }
+            }
             Ok(Some(RunDetail {
+                threshold_groups,
                 summary,
                 run_id_source,
                 world_size,

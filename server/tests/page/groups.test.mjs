@@ -29,7 +29,7 @@ function rows(...items) {
 
 function draw(target, items, entry = {}, stale = null) {
   const status = { ranks: [{ rank: 0, attempt: 101, state: "finished", last_step: 12, ...entry }] };
-  const ranks = L.joinRanks([{ rank: 0, attempt: 101, last_step: 12, report: { attempt: 101, last_step: 12 } },
+  const ranks = L.joinRanks([{ rank: 0, attempt: 101, last_step: 12, report: { attempt: 101, last_step: 12, threshold_group: 0 } },
     { rank: 1, last_step: null, report: null }], status);
   run.draw(target, { runId: "run", summary: { state: "finished", ranks }, status, ranks, reports: [],
     incidents: L.mergeIncidents(items), first: 0, last: 12, judged: -1, hasJudge: true }, { view: "run", run: "run" }, stale);

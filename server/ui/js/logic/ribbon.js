@@ -1,7 +1,7 @@
 import { formatStep, joinWords, plural, rankList, stepText } from "./words.js";
 import { CLASSES, classOf } from "./kinds.js";
 import { incidentSpan } from "./incidents.js";
-import { earlierReports, hasCurrentReport, omittedWords, OTHER_THRESHOLDS, otherThresholds, reportMatchesAttempt, unreportedRanks } from "./reports.js";
+import { earlierReports, hasCurrentReport, omittedWords, READS_PENDING, thresholdIssue, reportMatchesAttempt, unreportedRanks } from "./reports.js";
 
 export function niceTicks(first, last, count) {
   if (!(last > first) || count < 1) return [first];
@@ -71,15 +71,18 @@ export function ribbonCaptionText(options) {
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
   const unreported = unreportedRanks(ranks);
   let text;
-  if (otherThresholds(ranks)) text = "No step is judged for every rank: " + OTHER_THRESHOLDS + " (the dashed outline).";
+  const issue = thresholdIssue(ranks);
+  if (issue === READS_PENDING) text = issue;
+  else if (issue) text = "No step is judged for every rank: " + issue + " (the dashed outline).";
   else if (!(ranks || []).some(hasCurrentReport)) text = (ranks || []).some(reportMatchesAttempt)
     ? "Capture stopped. No current report covers the dashed outline."
     : earlierReports(ranks).length
     ? "No step judged for the ranks' latest attempts (the dashed outline)." : "No step judged yet (the dashed outline).";
   else if (unreported.length) text = "No step is judged for every rank: " + rankList(unreported) + " " + (unreported.length === 1 ? "has" : "have") +
     " no current report (the dashed outline).";
-  else if (judged !== null && judged < last) text = "Judged through step " + formatStep(judged) + "; the dashed outline is not judged yet.";
-  else if (omitted) text = "Judged through step " + formatStep(judged === null ? last : judged) + " on the ranks read; " + omittedWords(omitted) + ".";
+  else if (judged === null) text = READS_PENDING;
+  else if (judged < last) text = "Judged through step " + formatStep(judged) + "; the dashed outline is not judged yet.";
+  else if (omitted) text = "Judged through step " + formatStep(judged) + " on the ranks read; " + omittedWords(omitted) + ".";
   else if (options.stepsChanged) text = "The reads do not yet agree on the steps judged.";
   else text = "Every stored step judged.";
   const resumes = options.resumes ? resumeCaption(options.resumes.notches, options.resumes.reading) : "";

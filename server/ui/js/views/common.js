@@ -68,10 +68,10 @@ function retimeAge(element, now) {
   if (text !== element.textContent) element.textContent = text;
 }
 
-export function redrawAgesIn(target, times) {
+export function redrawAgesIn(target, times, details) {
   for (const element of target.querySelectorAll("[data-age-of]")) {
     const key = element.getAttribute("data-age-of");
-    drawAge(element, key, times.get(key));
+    drawAge(element, key, element.classList.contains("details-age") ? details.get(key)?.at : times.get(key));
   }
 }
 

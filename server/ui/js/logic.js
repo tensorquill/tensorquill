@@ -17,7 +17,7 @@ export {
 export { bandDrawn, seriesFor, seriesQuery, tickLabels, chartData, markedPoints } from "./logic/series.js";
 export {
   earlierReports, earlierWords, firstStepRank, firstStored, hasCurrentReport, judgedThrough, judgeHint, omittedRanks, readingSentence, readingWhy,
-  reportMatches, reportsReadNote, unreportedRanks,
+  reportMatches, reportsReadNote, summaryRanks, unreportedRanks,
 } from "./logic/reports.js";
 export {
   niceTicks, notchLabel, notchMarks, notchWords, resumeCaption, resumeNotches, ribbonCaptionText, ribbonJudged,
@@ -27,7 +27,7 @@ export {
   incidentsNote, joinRanks, JUDGE_WAIT_MS, judgedFact, judgeOwes, judgeProgress, NOT_YET_TAKEN, runStanding, serverLines, serverStateSentence, stepsChanged, storedFact, verdictLines,
   verdictSentence, waitsForJudge,
 } from "./logic/verdict.js";
-export { checkedParts, checkedShapes, clearStanding, groupNotChecked, judgedRanks, KNOWN_VALUES, notCheckedSections, partialReason, thresholdLines } from "./logic/checked.js";
+export { checkedParts, checkedShapes, clearStanding, groupNotChecked, judgedRanks, KNOWN_VALUES, liveCoverage, notCheckedSections, partialReason, thresholdsChanged, thresholdLines } from "./logic/checked.js";
 export {
   captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, LISTING_MS, moreFailedText, partRetryDelay,
   needsRunState, retimeLastKnown, retryDelay, stateNow, statusLook, troubleText,
@@ -44,4 +44,4 @@ export {
 } from "./logic/heatmap.js";
 export { coverageNow, GUIDANCE_NONE, GUIDANCE_UNREAD, guidanceView, visibleText } from "./logic/guidance.js";
 export { SETUP_KEYS, SETUP_LINES_SHOWN, setupView } from "./logic/setup.js";
-export { readStatus, statusNotReadSentence } from "./logic/status-read.js";
+export { displayStatus, readStatus, statusNotReadSentence } from "./logic/status-read.js";

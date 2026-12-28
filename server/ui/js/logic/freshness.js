@@ -1,5 +1,5 @@
 import { ago, capital } from "./words.js";
-import { isLive, stateWords } from "./ranks.js";
+import { isLive, stateWords, unknownFreshness, validTime } from "./ranks.js";
 
 // How long the runs list waits before it lists the runs again while none of them is read on.
 export const LISTING_MS = 30000;
@@ -58,9 +58,9 @@ export function failureReport(where, error) {
 // polls is never longer, as a status can be written more often than the page reads. Old `byClock` is what a clock alone says so far:
 // it may be wrong, so the run is read on (`readsAgain`) until a status comes or the page has waited as long itself.
 export function statusLook(before, status, now, state) {
+  if (unknownFreshness(status)) return { old: true, byClock: true };
   if (!status || status.server_running !== true || status.summary === "finished" || status.abandoned) return null;
   const { written_at_ms: written, refresh_seconds: refresh } = status;
-  if (typeof written !== "number" || !(refresh > 0)) return null;
   const wait = 2000 * refresh;
   const look = before && before.written === written ? before : { written, since: now, moved: Boolean(before) && now - before.seen <= Math.max(wait, 10000) };
   const late = state === "unknown" || (state !== "active" && now - written > wait);
@@ -71,7 +71,7 @@ export function statusLook(before, status, now, state) {
 
 // Only the run summary applies the server's expiry to an active status.
 export function needsRunState(status) {
-  return status?.summary === "active" && status.server_running === true && status.refresh_seconds > 0 && Number.isFinite(status.written_at_ms);
+  return status?.summary === "active" && status.server_running === true && status.refresh_seconds > 0 && validTime(status.written_at_ms);
 }
 
 // The state to show of a run whose status is `old`, or whose state the read API could not know by its clock and the page can.

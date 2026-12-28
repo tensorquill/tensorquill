@@ -1,5 +1,6 @@
 import { ago, formatStep, joinWords, plural } from "./words.js";
-import { coversReport, hasCurrentReport, omittedRanks } from "./reports.js";
+import { coversStoredSteps } from "./checked.js";
+import { coversReport, hasCurrentReport, omittedRanks, summaryRanks } from "./reports.js";
 import { joinRanks, runStanding } from "./verdict.js";
 import { lastKnown } from "./freshness.js";
 
@@ -15,7 +16,7 @@ export function sortRuns(rows) {
 }
 
 export function listedStatus(run, status) {
-  return { ...status, written_at_ms: run.status_written_ms, summary: run.state === "unknown" ? status.summary : run.state };
+  return { ...status, written_at_ms: Number.isFinite(status.written_at_ms) ? run.status_written_ms : null, summary: run.state === "unknown" ? status.summary : run.state };
 }
 
 export function movedAt(run, status) {
@@ -46,8 +47,10 @@ export function rowView(options) {
   const read = kept && kept.summary;
   const incidents = kept && kept.incidents ? kept.incidents : [];
   const first = kept && typeof kept.first === "number" ? Math.min(kept.first, last) : 0;
-  const standing = read ? runStanding({ incidents, ranks: joinRanks(Array.isArray(kept.summary.ranks) ? kept.summary.ranks : [], kept.status),
-    status: kept.status, notRead: kept.notRead, first, last, omitted: omittedRanks(kept.summary, kept.status), parts: kept.parts, pending: kept.pending, old: options.old }) : null;
+  const omitted = read && omittedRanks(read, kept.status);
+  const ranks = read && summaryRanks(joinRanks(Array.isArray(read.ranks) ? read.ranks : [], kept.status), omitted);
+  const standing = read ? runStanding({ incidents, ranks,
+    status: kept.status, notRead: kept.notRead, first, last, omitted, parts: kept.parts, pending: kept.pending, old: options.old }) : null;
   const failed = Boolean(kept && kept.failed);
   const look = listed > 0 || Boolean(standing && standing.look);
   let category = "fine";
@@ -75,7 +78,7 @@ export function rowView(options) {
     else if (look) words = lastKnown({ lastGood: kept.at }, now).lead(words);
   }
   return { category, look, mark, words, counts, note, standing, judged: standing && standing.judged !== null && !kept.stepsChanged ? standing.judged : first - 1, first, last, incidents,
-    live: known.live(Boolean(options.live), failed || kept?.pending) };
+    live: known.live(Boolean(options.live) && coversStoredSteps(ranks, kept?.status), failed || kept?.pending) };
 }
 
 // The ranks whose reports the runs list reads of a run that would read clear, for `kept.parts`: only a report tells that the judge
