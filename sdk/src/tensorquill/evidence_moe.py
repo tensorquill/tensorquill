@@ -1156,7 +1156,7 @@ def _load_counts(value: Any) -> list[int] | None:
 
 class _LoadWindow:
     __slots__ = ("counts", "first", "last", "steps", "without", "top_k", "sizes", "unassigned", "unassigned_steps",
-                 "left_out", "left_out_steps")
+                 "left_out", "left_out_steps", "invalid")
 
     def __init__(self) -> None:
         self.counts: list[int] | None = None
@@ -1166,6 +1166,7 @@ class _LoadWindow:
         self.top_k: set[Any] = set()
         self.sizes: set[int] = set()
         self.left_out: list[int] | None = None
+        self.invalid: set[str] = set()
 
 
 class _ExpertLoad:
@@ -1179,12 +1180,10 @@ class _ExpertLoad:
     last step of the records read, the steps with counts (`steps`) and those without (`steps_without_counts`: the
     record held no counts for the router, as when the capture refused it or left it out); `complete` is true only
     when every step held counts, every step gave one `top_k`, the router kept its size, and no step in the window was
-    written more than once (`repeated_steps` names such steps) in the rows read, or by an attempt that started the
-    numbering again (the window then starts in it, and the earlier attempt's rows of the step are not read); a step
-    written twice only in rows a resume replaced leaves it complete. It speaks of the steps recorded: a step with no
-    record between the first and the last (records lost before a resume, or a loop that numbers its own steps, which
-    `Session.step(step=n)` takes without asking that they follow one another) is not seen, and only `steps` below
-    `last_step - first_step + 1` shows it. `counts` is the sum per expert. `max_vio` and
+    read twice or reported repeated in the attempt where the window starts. A resume may replace even a repeated
+    step with one new row. Skipping a previously written step between the first and last steps leaves the window
+    incomplete. A number no attempt recorded need not be a missing step: a loop can choose its own numbers with
+    `Session.step(step=n)`. `counts` is the sum per expert. `max_vio` and
     `min_over_median` are `_load_ratios` of that sum, not given where the size or `top_k` changed in the window or
     `top_k` was not recorded on every step (`not_computed`: `experts_differ`, `top_k_differs`, and `not_recorded` or
     `partial` for `top_k` recorded on no step or on some). Where the size changed, `counts` sums the steps of the
@@ -1193,9 +1192,9 @@ class _ExpertLoad:
     `unassigned` sums `moe_unassigned` (expert ids below 0: no assignment, not counted) and `left_out` sums
     `moe_left_out` per expert (routing-map entries whose paired weight is exactly 0, not counted). Neither is a
     capacity drop. Each is given only when every step with counts recorded it, an explicit 0 included; else it is null,
-    with `not_recorded` (no step recorded it: the check did not apply), `partial` (some did) or `experts_differ` (every
-    step did, but the router changed its size, so `counts` is not the whole window), and `unassigned_steps` and
-    `left_out_steps` count the steps that recorded it. An id at or above the router's experts refuses the router at
+    with `invalid` (a malformed value), `not_recorded` (no step recorded it), `partial` (some did) or `experts_differ`
+    (every step did, but the router changed its size, so `counts` is not the whole window). `unassigned_steps` and
+    `left_out_steps` count steps with a valid value. An id at or above the router's experts refuses the router at
     capture, so it has no counts and no entry here.
 
     Fed the records that count in step order, any number of times, as `RankJudge` feeds its states."""
@@ -1207,8 +1206,6 @@ class _ExpertLoad:
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "_ExpertLoad":
         for record in records:
-            if record.get("seq") is not None:
-                continue
             step = int(record["step"])
             if self.routers:
                 if step in self.read:
@@ -1238,17 +1235,27 @@ class _ExpertLoad:
                 if isinstance(missed, int) and not isinstance(missed, bool) and missed >= 0:
                     window.unassigned += missed if same else 0
                     window.unassigned_steps += 1
+                elif name in unassigned:
+                    window.invalid.add("unassigned")
                 out = _load_counts(left_out.get(name))
                 if out is not None and len(out) == len(counts):
                     if same:
                         window.left_out = [a + b for a, b in zip(window.left_out or [0] * len(out), out)]
                     window.left_out_steps += 1
+                elif name in left_out:
+                    window.invalid.add("left_out")
         return self
 
-    def block(self, repeated: Iterable[int] = ()) -> dict[str, Any] | None:
+    def block(self, repeated: Iterable[int], attempts: Mapping[Any, set[int]]) -> dict[str, Any] | None:
         """The block, or None when no router held counts. `repeated` are the rank's steps written more than once
         (`_RepeatedSteps.steps`): a window that holds one read more than once, or read in the attempt the window
-        starts in, is not complete."""
+        starts in, is not complete. `attempts` includes the steps a resume replaced."""
+        skipped = False
+        if self.read and len(attempts) > 1:
+            first, last = next(iter(self.read)), next(reversed(self.read))
+            if len(self.read) < last - first + 1:
+                skipped = any(first < step < last and step not in self.read
+                              for steps in attempts.values() for step in steps)
         starts_in = next(iter(self.read.values()), None)
         written_again = sorted(step for step in repeated
                                if step in self.twice or (step in self.read and self.read[step] == starts_in))
@@ -1272,7 +1279,7 @@ class _ExpertLoad:
                 "router": name,
                 "window": {"first_step": window.first, "last_step": window.last, "steps": window.steps,
                            "steps_without_counts": window.without},
-                "complete": window.without == 0 and one_top_k and one_size and not again,
+                "complete": window.without == 0 and one_top_k and one_size and not again and not skipped,
                 "top_k": next(iter(window.top_k)) if one_top_k else None,
                 "counts": list(window.counts),
                 **found,
@@ -1282,7 +1289,9 @@ class _ExpertLoad:
                 whole = steps == window.steps and one_size
                 entry[key] = (list(total) if isinstance(total, list) else total) if whole else None
                 entry[f"{key}_steps"] = steps
-                if not whole:
+                if key in window.invalid:
+                    missing[key] = "invalid"
+                elif not whole:
                     missing[key] = "not_recorded" if steps == 0 else "partial" if steps != window.steps else "experts_differ"
             if missing:
                 entry["not_computed"] = missing
@@ -1293,18 +1302,29 @@ class _ExpertLoad:
 MISSING_RANKS_LISTED = 16
 
 
+def _known_load_steps(window: Any) -> bool:
+    """Whether the first step, last step and count identify every step of a complete window."""
+    if not isinstance(window, Mapping):
+        return False
+    first, last, steps = window.get("first_step"), window.get("last_step"), window.get("steps")
+    if not all(type(n) is int for n in (first, last, steps)) or first > last:
+        return False
+    return steps == last - first + 1 or (steps == 2 and first < last)
+
+
 def _group_load(by_rank: Mapping[int, Any], ranks: Iterable[int], world: Any = None) -> dict[str, Any] | None:
     """The all-ranks view's `expert_load`: for each router some rank's block holds, the ranks' counts summed per
     expert before `_load_ratios`, only when every rank of `ranks` gives a complete window (`_ExpertLoad`) with the
-    same first step, last step and number of steps (the steps between are not compared), experts and `top_k`. Else
-    no counts and no ratio, and `not_computed` says why (`group`: `rank_missing`, `rank_incomplete`,
+    same steps, experts and `top_k`. Equal summaries on several ranks establish the same steps only when consecutive
+    or when the endpoints are the only two steps. An uncertain match gives `rank_incomplete`. Routers that cannot
+    be pooled give no counts or ratio, and `not_computed` says why (`group`: `rank_missing`, `rank_incomplete`,
     `experts_differ`, `top_k_differs`, `windows_differ`); each rank's own entry stays as it is, in
     `expert_load_by_rank`. A rank whose capture stopped is the exception: the all-ranks view gives its blocks
     neither to `_rank_blocks` nor here, so it has no entry in `expert_load_by_rank`, it is in `ranks` without a
     block, no router is pooled (`rank_missing`), and when every rank stopped the view has no `expert_load`. A rank
     ratio is never averaged. `unassigned` and `left_out` are summed only when every rank
-    gave them, else null with `rank_missing_counter` (`not_recorded` when no rank gave them). None when no rank has a
-    block.
+    gave them, else null with `invalid` if any rank reported that, `rank_missing_counter` if some ranks gave them,
+    or `not_recorded` when no rank gave them. None when no rank has a block.
 
     `world`, the world size a status or manifest gives, counts the ranks `ranks` leaves out (above the ranks a reader
     lists): while any is left out, no router is pooled (`rank_missing`). A rank whose records are all absent and that
@@ -1335,6 +1355,7 @@ def _group_load(by_rank: Mapping[int, Any], ranks: Iterable[int], world: Any = N
                else "experts_differ" if len({e.get("experts") for e in got}) != 1
                else "top_k_differs" if len({e.get("top_k") for e in got}) != 1
                else "windows_differ" if len({repr(e.get("window")) for e in got}) != 1
+               else "rank_incomplete" if len(got) > 1 and not _known_load_steps(got[0].get("window"))
                else None)
         entry: dict[str, Any] = {"router": name, "ranks": sorted(held)}
         if why is not None:
@@ -1352,7 +1373,10 @@ def _group_load(by_rank: Mapping[int, Any], ranks: Iterable[int], world: Any = N
             values = [e.get(key) for e in got]
             if any(value is None for value in values):
                 entry[key] = None
-                missing[key] = "not_recorded" if all(value is None for value in values) else "rank_missing_counter"
+                invalid = any(isinstance(reasons := e.get("not_computed"), Mapping) and reasons.get(key) == "invalid"
+                              for e in got)
+                missing[key] = ("invalid" if invalid else "not_recorded" if all(value is None for value in values)
+                                else "rank_missing_counter")
             else:
                 entry[key] = sum(values) if key == "unassigned" else [sum(column) for column in zip(*values)]
         if missing:

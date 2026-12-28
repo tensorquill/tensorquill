@@ -139,6 +139,27 @@ def test_one_missing_counter_is_not_summed_as_if_whole_and_leaves_the_ratios():
     assert entry["max_vio"] == 0.0 and entry["complete"] is True  # the counts are whole
 
 
+@pytest.mark.parametrize(("key", "bad"), [
+    ("unassigned", -3), ("unassigned", 2.0), ("unassigned", False), ("left_out", [1]), ("left_out", [0, -1]),
+])
+def test_an_invalid_counter_leaves_the_other_counter_and_the_load_intact(key, bad):
+    row = _row(0, [1, 1], unassigned=0, left_out=[0, 0])
+    row["moe_" + key]["r"] = bad
+    other, zero = ("left_out", [0, 0]) if key == "unassigned" else ("unassigned", 0)
+    rows = [row, _row(1, [1, 1], unassigned=0, left_out=[0, 0])]
+    for size in (1, 2):
+        own = ev.build_evidence(rows[:size])
+        rank = own["expert_load"]["routers"]["r"]
+        assert rank[key + "_steps"] == size - 1 and rank[other + "_steps"] == size
+        peer = ev.build_evidence([_row(s, [1, 1], rank=1, unassigned=0, left_out=[0, 0]) for s in range(size)])
+        group = ev.combine_rank_evidence({0: own, 1: peer})["expert_load"]["routers"]["r"]
+        for entry, count in ((rank, size), (group, 2 * size)):
+            assert entry["not_computed"] == {key: "invalid"}
+            assert entry[key] is None and entry[other] == zero
+            assert entry["complete"] is True and entry["counts"] == [count, count]
+            assert entry["max_vio"] == 0.0 and entry["min_over_median"] == 1.0
+
+
 def test_left_out_is_summed_per_expert_and_kept_apart_from_the_counts():
     entry = _load([_row(0, [1, 2, 0, 1], left_out=[1, 0, 2, 0]), _row(1, [1, 2, 0, 1], left_out=[0, 0, 1, 0])])
     assert entry["counts"] == [2, 4, 0, 2] and entry["left_out"] == [1, 0, 3, 0] and entry["left_out_steps"] == 2
@@ -203,7 +224,7 @@ def test_the_block_changes_no_run_state_no_check_and_no_incident(monkeypatch):
     rows = [_row(0, [0, 0, 0, 0], unassigned=4), _row(1), _row(2, [0, 0, 0, 0], unassigned=4)]
     with_block = ev.build_evidence(rows)
     assert with_block["expert_load"]["routers"]["r"]["complete"] is False
-    monkeypatch.setattr(_ev_moe._ExpertLoad, "block", lambda self, repeated=(): None)
+    monkeypatch.setattr(_ev_moe._ExpertLoad, "block", lambda self, repeated, attempts: None)
     without = ev.build_evidence(rows)
     assert "expert_load" not in without
     for key in ("run_state", "not_checked", "kind_checks", "incidents"):
@@ -246,6 +267,8 @@ def test_a_resume_from_a_checkpoint_keeps_the_newer_rows_and_reads_complete():
     # Attempt 1 ran steps 0 to 5; attempt 2 resumed at step 3 and ran to 7: steps 0 to 2 of attempt 1 ([1, 1] three
     # times) and 3 to 7 of attempt 2 ([2, 2] five times) = [13, 13] over 8 steps.
     rows = [_row(s, [1, 1], attempt=1) for s in range(6)] + [_row(s, [2, 2], attempt=2) for s in range(3, 8)]
+    rows[1]["seq"] = 5  # A schema 1 training row can have this extra key.
+    rows.append({**_row(8, attempt=2), "schema_version": 2, "record": "scalars", "seq": 6, "scalars": {"x": 1}})
     evidence = ev.build_evidence(rows)
     entry = evidence["expert_load"]["routers"]["r"]
     assert entry["counts"] == [13, 13] and entry["complete"] is True
@@ -266,6 +289,21 @@ def test_a_step_written_twice_only_in_rows_a_resume_replaced_leaves_the_window_c
     judge = ev.RankJudge()
     assert judge.feed(rows) == "ok"
     assert judge.evidence()["expert_load"] == evidence["expert_load"]
+
+
+@pytest.mark.parametrize("previous", [(3,), (3, 3), ()], ids=["once", "twice", "never"])
+def test_a_resume_skipping_a_previously_recorded_step_leaves_the_window_incomplete(previous):
+    # Step 6 is outside the new window. A scalar logged at 3 is no training row.
+    rows = [_row(s, [1, 1]) for s in (0, 1, 2, *previous, 4, 5, 6)]
+    rows.append({**_row(3), "schema_version": 2, "record": "scalars", "seq": 0, "scalars": {"x": 1}})
+    rows += [_row(s, [2, 2], attempt=2) for s in (2, 4, 5)]
+    entry = _load(rows)
+    assert entry["window"] == {"first_step": 0, "last_step": 5, "steps": 5, "steps_without_counts": 0}
+    assert entry["counts"] == [8, 8] and entry["max_vio"] == 0.0 and entry["min_over_median"] == 1.0
+    assert entry["complete"] is (not previous)
+    judge = ev.RankJudge(samples=False)
+    assert judge.feed_all(lambda: (rows[:-3], rows[-3:])) == "ok"
+    assert judge.evidence()["expert_load"]["routers"]["r"] == entry
 
 
 # --- one code path: the judge, fed whole and in parts -------------------------------------------------------------
@@ -388,6 +426,29 @@ def test_an_incomplete_rank_window_leaves_the_group_unavailable():
     by_rank[1] = ev.build_evidence([_row(0, [1, 1], rank=1), _row(1, rank=1)])
     group = ev.combine_rank_evidence(by_rank)["expert_load"]["routers"]["r"]
     assert "max_vio" not in group and group["not_computed"] == {"group": "rank_incomplete"}
+
+
+def test_equal_window_summaries_cannot_prove_which_middle_steps_were_counted():
+    by_rank = {}
+    for rank, steps in enumerate(((0, 1, 3), (0, 2, 3))):
+        rows = [_row(s, [1, 1], rank=rank) for s in steps]
+        rows[1]["seq"] = 5  # Dropping this training row would make both windows look like just their endpoints.
+        by_rank[rank] = ev.build_evidence(rows)
+    for ranks in (by_rank, {r: json.loads(json.dumps(e)) for r, e in by_rank.items()}):
+        view = ev.combine_rank_evidence(ranks)
+        group = view["expert_load"]["routers"]["r"]
+        assert group == {"router": "r", "ranks": [0, 1], "missing_ranks": [],
+                         "not_computed": {"group": "rank_incomplete"}}
+        for rank in view["expert_load_by_rank"]:
+            entry = rank["expert_load"]["routers"]["r"]
+            assert entry["complete"] is True and entry["counts"] == [3, 3]
+            assert entry["window"] == {"first_step": 0, "last_step": 3, "steps": 3, "steps_without_counts": 0}
+
+
+def test_sparse_steps_still_pool_for_one_rank_or_when_the_endpoints_are_all_the_steps():
+    for ranks in (_ranks([1, 1], steps=range(0, 6, 2)), _ranks([1, 1], [2, 2], steps=range(0, 6, 3))):
+        group = ev.combine_rank_evidence(ranks)["expert_load"]["routers"]["r"]
+        assert group["complete"] is True and group["counts"] == [3 * len(ranks)] * 2
 
 
 def test_ranks_with_other_windows_sizes_or_top_k_are_not_pooled():

@@ -922,6 +922,7 @@ class RankJudge:
     def _parts(self) -> dict[str, Any]:
         """The rest of the evidence that is read from the records besides the rules' incidents: the last step,
         the replica observations, the scalar context, the trends, memory, the measurements and the like."""
+        attempts = next(iter(self.repeated.attempts.values()), {})
         return {
             "last_step": self.max_step,
             "newest_ts": lambda: self.newest_ts,
@@ -947,7 +948,7 @@ class RankJudge:
             "superseded": self.superseded.late,
             "resume_config": self.resume_config.block(),
             "measurements": {**self.measurements.blocks(), **({"expert_load": load} if (
-                load := self.expert_load.block(self.repeated.steps())) else {})},
+                load := self.expert_load.block(self.repeated.steps(), attempts)) else {})},
             "steps_judged": bool(self.count),
             "attempt": next(reversed(self.step_attempts), None),
         }
