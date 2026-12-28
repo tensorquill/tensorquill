@@ -423,8 +423,13 @@ class _InputCounts:
             if isinstance(system, dict):
                 counts["cuda"] += isinstance(system.get("cuda"), dict)
                 nvml = system.get("nvml")
-                # A delayed activity pair can follow its counters on a separate flush.
-                counts["nvml"] += isinstance(nvml, dict) and nvml.keys() != {"activity"}
+                # An activity result or its timeout can follow the counters on another flush.
+                if isinstance(nvml, dict) and nvml.keys() != {"activity"}:
+                    activity = nvml.get("activity")
+                    timeout = (nvml.keys() == {"activity", "unavailable"}
+                               and isinstance(nvml["unavailable"], str) and isinstance(activity, dict)
+                               and type(activity.get("version")) is int and activity["version"] == 1)
+                    counts["nvml"] += not timeout
             wait, took = _finite_number(record.get("data_wait")), _finite_number(record.get("step_time"))
             counts["data_wait"] += wait is not None and took is not None and took > 0 and wait >= 0
         return self

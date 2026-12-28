@@ -20638,7 +20638,8 @@
       "tests/test_clipping_outcomes.py::test_operation_rounding_preserves_unit_and_reduced_factors[float64-0.0-0.0-0.0]",
       "tests/test_clipping_outcomes.py::test_operation_rounding_preserves_unit_and_reduced_factors[float64-1.0-1.0-0.9999990000010001]",
       "tests/test_clipping_outcomes.py::test_real_plain_loop_keeps_completed_and_failed_calls_and_explicit_overflow",
-      "tests/test_clipping_outcomes.py::test_resolved_attempt_transitions_require_forward_progress_even_when_an_earlier_row_returns"
+      "tests/test_clipping_outcomes.py::test_resolved_attempt_transitions_require_forward_progress_even_when_an_earlier_row_returns",
+      "tests/test_evidence_system.py::test_an_activity_timeout_after_delivery_adds_no_hardware_observation"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

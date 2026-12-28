@@ -357,3 +357,30 @@ def test_activity_only_delivery_adds_no_counter_history_to_the_rank():
     stopped = build_evidence(nvml_run(counters, refused | {"unavailable": "worker stopped"}))
     for kind in ("hardware_errors", "gpu_throttled"):
         assert stopped["kind_checks"][kind]["value"] == "unavailable"
+
+
+def test_an_activity_timeout_after_delivery_adds_no_hardware_observation():
+    from tensorquill.evidence import RankJudge, build_evidence, input_counts
+
+    counters = nvml(ecc=0)
+    outage = {"unavailable": "worker stopped"}
+    timed_out = outage | {"activity": {"version": 1, "unavailable": {"gpu_busy_pct": "timeout"}}}
+    for parts, expected in (
+        ([counters, timed_out], 1),
+        ([timed_out], 0),
+        ([counters | timed_out], 1),
+        ([counters, outage], 2),
+        ([counters, outage | {"activity": {}}], 2),
+        ([counters, outage | {"activity": {"version": 2}}], 2),
+    ):
+        records = nvml_run(*parts)
+        judge = RankJudge()
+        for row in records:
+            assert judge.feed([row]) == "ok"
+        evidence = judge.evidence()
+        assert evidence["kind_checks"] == build_evidence(records)["kind_checks"]
+        assert input_counts(records)["nvml"] == expected
+        for kind, minimum in (("hardware_errors", 2), ("gpu_throttled", 1)):
+            check = evidence["kind_checks"][kind]
+            assert check["value"] == "unavailable" and check["reason"] == "worker stopped"
+            assert check["records"] == expected and check["enough_history"] is (expected >= minimum)
