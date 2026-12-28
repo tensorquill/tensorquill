@@ -386,11 +386,15 @@ def test_batch_continuity_on_two_cpu_ranks(tmp_path, case, fault):
     for package in HF_PACKAGES[case]:
         pytest.importorskip(package)
     out = tmp_path / case
+    env = _env()
+    if case == "trainer":
+        # Older Trainers pass the device to torch.load, which accepts cpu but not cpu:0.
+        env["ACCELERATE_TORCH_DEVICE"] = "cpu"
     done = run_with_a_port(
         lambda port: [sys.executable, "-m", "torch.distributed.run", "--nproc-per-node", "2", "--master-addr",
                       "127.0.0.1", "--master-port", str(port), str(EXAMPLES / "framework_check.py"), "--case", case,
                       "--device", "cpu", "--overlap", "--fault", fault, "--out", str(out)],
-        cwd=tmp_path, env=_env(), timeout=300, folders=[tmp_path])
+        cwd=tmp_path, env=env, timeout=300, folders=[tmp_path])
     assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-4000:]
     seen = []
     for rank in (0, 1):

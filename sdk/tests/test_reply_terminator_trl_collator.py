@@ -84,10 +84,14 @@ def test_completion_only_sequences_under_the_sequence_end_policy():
 
 
 def test_packed_targets_use_the_collator_input_lengths(tmp_path):
+    from inspect import signature
+
     from transformers import DataCollatorWithFlattening
     from test_packed_targets import POSITION, hits, gaps, record
     import tensorquill as tq
 
+    if "return_flash_attn_kwargs" not in signature(DataCollatorWithFlattening).parameters:
+        pytest.skip("This Transformers collator cannot return cumulative sequence lengths")
     examples = [{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5]}]
     lengths = [len(row["input_ids"]) for row in examples]
     flat = DataCollatorWithFlattening(return_flash_attn_kwargs=True)(examples)

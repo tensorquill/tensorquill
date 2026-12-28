@@ -17,12 +17,12 @@ Python 3.11 or later and PyTorch 2.6 or later. CI runs the tests on CPU builds: 
 | --- | --- | --- | --- |
 | `torch` | PyTorch, for capture. Without it the package installs the readers alone, and `tensorquill.init` says in one line what to install | `torch` 2.6 | - |
 | `lightning` | Lightning, for its callback | `lightning` 2.4 | `lightning` 2.6.6 |
-| `huggingface` | `transformers` and `accelerate`, for the `Trainer` callback and the Accelerate integration | `transformers` 4.46, `accelerate` 1.0 | `transformers` 5.27.1, `accelerate` 1.16.0 |
+| `huggingface` | `transformers` and `accelerate`, for the `Trainer` callback and the Accelerate integration | `transformers` 4.47.0, `accelerate` 1.1.0 | `transformers` 5.27.1, `accelerate` 1.16.0 |
 | `nvml` | NVML readings for `init(..., system=True)` | - | - |
 | `mcp` | the MCP server and its skill, with mcp's own `skills` extra (PyYAML) | `mcp` 2.4.0, below 2.5 | - |
 | `dev` | pytest | - | - |
 
-The `flight` extra still names `pyarrow` and adds nothing. At every gate CI's framework job runs its cases with the pinned versions above and TRL 1.20.0, Datasets 5.2.0 and PEFT 0.22.0, pinned in the same file, and the extras job runs the whole suite with the pinned versions above and PEFT 0.22.0; every night the framework cases run a second time with Lightning, Transformers and Accelerate at the lowest versions accepted.
+The `flight` extra still names `pyarrow` and adds nothing. At every gate CI's framework job runs its cases with the pinned versions above and TRL 1.20.0, Datasets 5.2.0 and PEFT 0.22.0, pinned in the same file, and the extras job runs the whole suite with the pinned versions above and PEFT 0.22.0. Every night CI reruns the framework cases at the lowest accepted versions of Lightning, Transformers and Accelerate, omitting cases that require TRL or PEFT.
 
 ## Quick start
 
@@ -143,6 +143,8 @@ A checkpoint's folder is recorded only with `record_folder=True`, on the callbac
 ### Hugging Face Trainer
 
 `from tensorquill.integrations.huggingface import TensorQuillCallback`, then `Trainer(..., callbacks=[TensorQuillCallback()])`. It opens the session when training begins and closes it when training ends. Over a plain loop it adds the loss handed to backward, the norm before clipping, the data wait, evaluation and checkpoint phases, the writer's confirmed saves with their progress file, and automatic routers on registered MoE classes; `metrics=True` forwards the trainer's logs. Its keyword arguments go to `tensorquill.init`.
+
+For multi-process CPU training with Transformers before 5.18.0, set `ACCELERATE_TORCH_DEVICE=cpu` before launching the workers. Otherwise, Accelerate can select `cpu:0`, which PyTorch rejects when `Trainer` restores the optimizer from a checkpoint.
 
 **Support.** Run on a GPU: `trainer-fp16`, `trainer-bf16` and `trainer-fp32` exited 0 at `87dbd39` (Dec 3, 2026), one process on one A100; under DDP, the [VERIFICATION.md](VERIFICATION.md) row of that name.
 

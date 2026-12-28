@@ -2,6 +2,7 @@
 
 import sys
 from contextlib import ExitStack
+from importlib.metadata import version
 from pathlib import Path
 
 import torch
@@ -48,8 +49,17 @@ def optimizer(model):
     return torch.optim.SGD(model.parameters(), lr=0.01)
 
 
+def trainer_release():
+    from packaging.version import Version
+
+    return Version(version("transformers")).release
+
+
 def plain_loop(path, name, extra=None, make=optimizer, **options):
     record_batches = name == "trainer"
+    trainer = trainer_release() if record_batches else None
+    # Trainer 4.47.0 divides the logged loss for these batches. Scaling before backward starts in 4.48.
+    unscaled = record_batches and trainer < (4, 48)
     model = Model()
     optim = make(model)
     with ExitStack() as stack, tensorquill.init(model, data_wait=True, **capture(path, **options)) as session:
@@ -91,7 +101,8 @@ def plain_loop(path, name, extra=None, make=optimizer, **options):
                 session.data(tap.pop_indices(), epoch=0, sampler_epoch=0, shuffle=shuffle, data_rank=rank,
                              batch_index=index, batch_ref=True, batch=batch, shift_labels=False)
             short = extra and record_batches and index == 4
-            loss = model(**batch)["loss"] / (1 if short else 2)
+            # From 4.55 the divisor is the actual number of microbatches in the last window.
+            loss = model(**batch)["loss"] / (1 if unscaled or (short and trainer >= (4, 55)) else 2)
             loss.backward()
             session.record_training_loss(loss, log=name != "lightning")
             total += loss.detach()
@@ -106,7 +117,10 @@ def plain_loop(path, name, extra=None, make=optimizer, **options):
                 optim.step()
                 optim.zero_grad()
                 if extra and record_batches:
-                    session.log({"trainer/loss": total.item(), "trainer/grad_norm": norm.item(),
+                    reported = total.item() / 2 if trainer < (4, 47, 1) else total.item()
+                    if trainer < (5, 0):
+                        reported = round(reported, 4)
+                    session.log({"trainer/loss": reported, "trainer/grad_norm": norm.item(),
                                  "trainer/learning_rate": 0.01}, step=index // 2)
                     if index == 4:
                         evaluate("eval", 2)
@@ -242,9 +256,11 @@ def hugging_face(actual, extra=None, make=optimizer, **options):
     from tensorquill.integrations.huggingface import TensorQuillCallback
 
     model = Model()
-    args = TrainingArguments(output_dir=str(extra or actual.parent), num_train_epochs=1, per_device_train_batch_size=2,
+    # Three updates include the short last window, which 4.47.0 omits from its epoch budget.
+    # Saving by step avoids 4.47.0 saving twice at the end of the epoch.
+    args = TrainingArguments(output_dir=str(extra or actual.parent), max_steps=3, per_device_train_batch_size=2,
                              gradient_accumulation_steps=2, lr_scheduler_type="constant", max_grad_norm=0.05,
-                             seed=42, data_seed=42, use_cpu=True, save_strategy="epoch" if extra else "no",
+                             seed=42, data_seed=42, use_cpu=True, save_strategy="steps" if extra else "no", save_steps=3,
                              disable_tqdm=True, logging_steps=1 if extra else 500, eval_on_start=bool(extra),
                              eval_strategy="epoch" if extra else "no", report_to="none")
     callback = TensorQuillCallback(batch_refs=True, batch_stats=True, shift_labels=False,
@@ -306,8 +322,9 @@ def resumed_update(name, actual, plain, folder):
                                             folder=folder, record_folder=True)
     with tensorquill.init(model, data_wait=True, resume_state=progress, **capture(plain)) as session:
         loader = DataLoader([examples()[0]] * 4, batch_size=2) if trainer else batches()
+        unscaled = trainer and trainer_release() < (4, 48)
         for batch in list(loader)[:2]:
-            loss = model(**batch)["loss"] / 2
+            loss = model(**batch)["loss"] / (1 if unscaled else 2)
             loss.backward()
             session.record_training_loss(loss, log=True)
         session.record_microbatches(2)
