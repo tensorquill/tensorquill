@@ -249,10 +249,10 @@
       "tests/test_recovery_six_surfaces.py judge.wait_for(lambda: judged(store, RUN, {0: LAST, 1: LAST}), \"the first attempt judged\", 240)",
       "tests/test_recovery_six_surfaces.py _finish(_start(FIX / \"make_recovery.py\", \"rollback\", folder, bare.endpoint, \"2\", cwd=folder.parent))",
       "known_update_fixture.py LAST_STEP = 12482",
-      "src/tensorquill/evidence_report_store.py compared whole (`evidence_status._same_place`): equal step numbers of two attempts are never",
+      "src/tensorquill/evidence_report_store.py same = _ev_status._same_place((judged[\"attempt\"], judged[\"step\"]), (stored[\"attempt\"], stored[\"step\"]))",
       "../server/ui/js/logic/verdict.js \"No rank has a current report from the judge (\" + rankList(stored)",
       "../server/ui/js/logic/verdict.js \" of an earlier attempt), so nothing here says whether the run is healthy.\"",
-      "src/tensorquill/evidence_status.py - `behind`: the report stops before the newest stored part.",
+      "src/tensorquill/evidence_status.py if (_ev_records._attempt_place(order, reported[0]), reported[1]) <= (_ev_records._attempt_place(order, stored[0]), stored[1]):",
       "src/tensorquill/evidence_status.py return result(\"behind\", f\"the server's report stops at {where} and the store holds step {stored[1]} of\""
     ],
     "drift.machines": [

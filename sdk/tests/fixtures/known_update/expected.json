@@ -725,9 +725,11 @@
    "src/tensorquill/capture.py A save names the last step taken at the start of the call"
   ],
   "attempt_rows.resume_keys": [
-   "src/tensorquill/evidence_report.py attempt has neither key. `resume_source` and `resumed_from_saved_after_step` say only what an attempt's",
-   "src/tensorquill/evidence_report.py an attempt that is not the first to appear and recorded no resume reads `resume_source` \"not_recorded\"",
-   "src/tensorquill/evidence_report.py (it resumed, from where is not recorded); the first to appear with neither has no such key.",
+   "src/tensorquill/evidence_report.py _NOT_RECORDED = \"not_recorded\"",
+   "src/tensorquill/evidence_report.py keys.setdefault(\"resume_source\", _NOT_RECORDED)",
+   "src/tensorquill/evidence_report.py saved = load.get(\"saved_after_step\")",
+   "src/tensorquill/evidence_report.py keys[\"resumed_from_saved_after_step\"] = saved if _whole(saved) is not None else None",
+   "src/tensorquill/evidence_report.py if not keys and not first:",
    "known_update_fixture.py start = FIRST_STEP if session == 1 else SAVED_AFTER + 1",
    "known_update_fixture.py s.checkpoint(saved, event=\"load\", model_state=saved[\"model\"])"
   ],
