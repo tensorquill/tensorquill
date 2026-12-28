@@ -39,7 +39,7 @@ class _Block:
     counts: torch.Tensor | None = None
     spreads: torch.Tensor | None = None
     clips: torch.Tensor | None = None
-    clip_seen: list[bool] | None = None
+    clip_seen: list[Any] | None = None
     grad_seen: list[bool] | None = None
     weight_seen: list[Any] | None = None
     spread_seen: list[bool] | None = None

@@ -34,6 +34,7 @@ import warnings
 import weakref
 from dataclasses import dataclass, replace as _replace
 from pathlib import Path
+from types import FunctionType, GeneratorType
 from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 import torch
@@ -404,6 +405,9 @@ _clip_sessions: list["Session"] = []
 # At most two wrappers: the one around the first function ever watched, and the latest around another.
 _clip_wrappers: list[Callable[..., Any]] = []
 _clip_watching: Callable[..., Any] | None = None
+_UNKNOWN_CLIP_PARAMETERS = "the clipping parameters could not be observed without changing the call"
+_LIST_ITERATOR = type(iter([]))
+_UNKNOWN_CLIP_ORDER = "the norm type could not be checked without another conversion"
 
 
 def _queue_rings(every: int) -> int:
@@ -579,18 +583,164 @@ def _clip_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
     earlier wrapper (one a library put around it while a session was open) never comes back to this one. Only the
     wrapper in place now (`_clip_watching`) records, so a call that passes through two of them is recorded once."""
 
+    known = (type(original) is FunctionType and original.__module__ == "torch.nn.utils.clip_grad"
+             and original.__name__ == "clip_grad_norm_" and original.__code__.co_filename == torch.nn.utils.clip_grad.__file__)
+
     def wrapper(parameters: Any, *args: Any, **kwargs: Any) -> Any:
+        sessions = list(_clip_sessions) if _clip_watching is wrapper else []
+        if not torch.compiler.is_compiling():
+            return _eager_clip(original, known, parameters, args, kwargs, sessions)
         if not isinstance(parameters, torch.Tensor):
-            parameters = list(parameters)
+            if known:
+                with torch.no_grad():
+                    items = list(parameters)
+                if not items and isinstance(parameters, GeneratorType):
+                    return original(parameters, *args, **kwargs)
+                parameters = items
+            elif _clip_iterator(parameters) or type(parameters) is GeneratorType:
+                parameters = list(parameters)
+            elif type(parameters) is not list and type(parameters) is not tuple:
+                for session in sessions:
+                    session._clip_calls = _ClipCall()
+                    session._clip_compiled = True
+                    session._clip_unread = _UNKNOWN_CLIP_PARAMETERS
+                    if session._clip_details is not None and session._not_a_step is None:
+                        session._clip_details.unobserved_parameters()
+                return original(parameters, *args, **kwargs)
+        watching = [s for s in sessions if _clips_session(s, parameters)]
         total_norm = original(parameters, *args, **kwargs)
-        if _clip_watching is wrapper and _clip_is_l2(args, kwargs):
-            for session in list(_clip_sessions):
-                if _clips_session(session, parameters):
-                    session.record_grad_norm(total_norm)
+        for session in watching:
+            session._clip_calls = _ClipCall()
+            session._clip_compiled = True
+            l2 = _clip_is_l2(args, kwargs)
+            if l2 is None:
+                session._clip_unread = _UNKNOWN_CLIP_ORDER
+            elif l2:
+                session.record_grad_norm(total_norm)
         return total_norm
 
     wrapper.original = original  # type: ignore[attr-defined]
     return wrapper
+
+
+def _begin_clip(watching, sessions, parameters, known, args, kwargs, *, partial=False):
+    for session, step, details in sessions:
+        try:
+            if (session._step_ends != step or session._clip_details is not details
+                    or session._closed_call("clip_grad_norm_()") or not _clips_session(session, parameters)):
+                continue
+        except Exception:
+            continue
+        call = None
+        if details is not None and session._not_a_step is None:
+            try:
+                call = details.begin(parameters, session._param_index, known,
+                                     args[0] if args else kwargs.get("max_norm"),
+                                     args[1] if len(args) > 1 else kwargs.get("norm_type", 2.0))
+                if partial:
+                    call.facts.pop("parameters", None)
+                    call.facts.pop("gradients", None)
+            except Exception:
+                details.unobserved()
+        watching.append((session, step, details, call))
+
+
+class _ClipOrder:
+    """Keep torch's one conversion of a plain CPU scalar, at the point where torch requests it."""
+
+    def __init__(self, order: torch.Tensor):
+        self.order = order
+        self.value = None
+
+    def __float__(self) -> float:
+        self.value = float(self.order)
+        return self.value
+
+
+def _clip_iterator(parameters: Any) -> bool:
+    return type(parameters) is _LIST_ITERATOR or type(parameters) is itertools.chain
+
+
+def _eager_clip(original, known, parameters, args, kwargs, sessions):
+    """Keep watchers at entry. Let the caller consume generators in its own grad mode."""
+    if not sessions:
+        return original(parameters, *args, **kwargs)
+    sessions = [(s, s._step_ends, s._clip_details) for s in sessions]
+    order = args[1] if len(args) > 1 else kwargs.get("norm_type", 2.0)
+    observed_order = None
+    if (known and type(order) is torch.Tensor and order.device.type == "cpu" and order.layout == torch.strided
+            and not order.is_nested and not order.is_complex() and not order.is_quantized and order.numel() == 1):
+        observed_order = _ClipOrder(order)
+        if len(args) > 1:
+            args = (args[0], observed_order, *args[2:])
+        else:
+            kwargs = {**kwargs, "norm_type": observed_order}
+    watching = []
+    seen = []
+
+    def observed(source):
+        for param in source:
+            seen.append(param)
+            yield param
+        _begin_clip(watching, sessions, seen, known, args, kwargs)
+        seen.clear()
+
+    try:
+        if issubclass(type(parameters), torch.Tensor) or type(parameters) is tuple or type(parameters) is list:
+            _begin_clip(watching, sessions, parameters, known, args, kwargs)
+        elif type(parameters) is GeneratorType:
+            parameters = observed(parameters)
+        elif known:
+            with torch.no_grad():
+                seen.extend(parameters)
+            parameters, seen = seen, []
+            _begin_clip(watching, sessions, parameters, known, args, kwargs)
+        elif _clip_iterator(parameters):
+            parameters = itertools.chain(observed(parameters))
+        else:
+            for session, step, details in sessions:
+                if (session._step_ends == step and session._clip_details is details
+                        and not session._closed_call("clip_grad_norm_()")):
+                    session._clip_calls = _ClipCall()
+                    session._clip_unread = _UNKNOWN_CLIP_PARAMETERS
+                    if details is not None and session._not_a_step is None:
+                        details.unobserved_parameters()
+            return original(parameters, *args, **kwargs)
+        total_norm = original(parameters, *args, **kwargs)
+    except BaseException:
+        if seen:
+            _begin_clip(watching, sessions, seen, known, args, kwargs, partial=True)
+        for _, _, _, call in watching:
+            if call is not None:
+                with contextlib.suppress(Exception):
+                    call.failed()
+        raise
+    if seen:
+        _begin_clip(watching, sessions, seen, known, args, kwargs, partial=True)
+    if observed_order is not None:
+        order = observed_order.value
+    else:
+        order = _clip_order(order)
+    l2 = _clip_is_l2((), {"norm_type": order})
+    for session, step, details, call in watching:
+        try:
+            if session._clip_details is not details or session._closed_call("clip_grad_norm_()"):
+                continue
+            if call is not None:
+                with contextlib.suppress(Exception):
+                    if known and type(order) is float and call.facts:
+                        call.facts = {**call.facts, "norm_type": order}
+                    call.finish(total_norm)
+            if session._step_ends != step or session._clip_details is not details:
+                continue
+            session._clip_calls = _ClipCall()
+            if l2 is None:
+                session._clip_unread = _UNKNOWN_CLIP_ORDER
+            elif l2:
+                session._record_grad_norm(total_norm, whole=False)
+        except Exception:
+            continue
+    return total_norm
 
 
 def _clip_wrapper_for(original: Callable[..., Any]) -> Callable[..., Any]:
@@ -607,9 +757,8 @@ def _clip_wrapper_for(original: Callable[..., Any]) -> Callable[..., Any]:
 
 
 class _ClipCall:
-    """What `record_grad_norm` writes as `Session._clip_calls` under `torch.compile`: a new object at each
-    call, unequal to any count, so a wrapper that compares the count before and after sees the call. A clip recorded
-    outside a compiled region writes a count above every one the session held before, never one a marker read."""
+    """Invalidate earlier markers on return, even when the norm cannot enter the L2 total.
+    An eager aggregate replaces this token with a count above every previous count."""
 
     __slots__ = ()
 
@@ -618,9 +767,10 @@ class _ClipMarker:
     """What `Session.before_clip` returns: `record(norm)` records the norm once, through `record_grad_norm`, when
     the checks made at `before_clip` passed and no clip was recorded for the session since the marker was made."""
 
-    __slots__ = ("_session", "_calls")
+    __slots__ = ("_session", "_calls", "_unknown")
 
-    def __init__(self, session: "Session | None", calls: "int | _ClipCall" = 0) -> None:
+    def __init__(self, session: "Session | None", calls: "int | _ClipCall" = 0, *, unknown: bool = False) -> None:
+        self._unknown = unknown
         self._session = session
         self._calls = calls
 
@@ -631,18 +781,37 @@ class _ClipMarker:
         `before_clip` it records nothing."""
         session, self._session = self._session, None
         if session is not None and norm is not None and session._clip_calls == self._calls:
-            session.record_grad_norm(norm)
+            if not self._unknown:
+                session.record_grad_norm(norm)
+            elif not session._closed_call("before_clip()"):
+                session._clip_calls = _ClipCall()
+                session._clip_unread = _UNKNOWN_CLIP_ORDER
+                if torch.compiler.is_compiling():
+                    session._clip_compiled = True
+                elif session._clip_details is not None and session._not_a_step is None:
+                    session._clip_details.unobserved()
 
 
-def _clip_is_l2(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+def _clip_order(order: Any) -> Any:
+    """Normalize only a native float subclass whose conversion cannot invoke a caller override."""
+    if type(type(order)) is type and issubclass(type(order), float) and type(order).__float__ is float.__float__:
+        return float.__float__(order)
+    return order
+
+
+def _clip_is_l2(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool | None:
     """Whether a `clip_grad_norm_(parameters, max_norm, norm_type=2.0, ...)` call computes an
     L2 norm, the only kind recorded. Torch's and Accelerate's both take `norm_type` after
     `max_norm`, and torch reads it with `float()`, so `2`, `2.0` and `"2"` are L2. Another
     norm is not recorded: `record_grad_norm` adds up the squares of a step's norms into one
     L2 total, which means nothing for an L1 or max norm."""
     norm_type = args[1] if len(args) > 1 else kwargs.get("norm_type", 2.0)
+    if type(norm_type) not in (int, float, str):
+        return None
     try:
         return float(norm_type) == 2.0
+    except OverflowError:
+        return None
     except (TypeError, ValueError):
         return False
 
@@ -966,6 +1135,7 @@ class Session:
         replica_group: Any = None,
         start_step: int = 0,
         clip_norm: bool = True,
+        clip_details: bool = False,
         replica_every: int = WEIGHT_EVERY,
         replica_projection: bool = True,
         probe: Any = None,
@@ -1121,17 +1291,24 @@ class Session:
         self._ring_grad_seen: list[bool] = []
         self._ring_weight_seen: list[Any] = []
         self._clip = torch.zeros(2, **f32)
+        self._clip_writers = 0
         self._ring_clip = torch.zeros(every, 2, **f32)
         self._clip_recorded = False
+        self._clip_compiled = False
+        self._clip_details = None
+        if clip_details:
+            from .capture_clipping import ClipDetails
+            self._clip_details = ClipDetails()
         self._clip_unread: str | None = None
         self._clip_unread_said = False
         self._clip_unreadable_said = False
         self._foreign_steps = 0
         self._clip_calls: int | _ClipCall = 0
+        self._clip_expiry: _ClipCall | None = None
         self._clip_calls_most = 0
         self._clip_step_calls = 0
         self._clip_whole: bool | None = None
-        self._ring_clip_seen: list[bool] = []
+        self._ring_clip_seen: list[Any] = []
         self.updates = bool(updates)
         self._update = torch.zeros(n_params if self.updates else 0, 2, **f32)
         self._ring_update = torch.zeros(every, *self._update.shape, **f32)
@@ -2685,6 +2862,9 @@ class Session:
         checks `torch.nn.utils.clip_grad_norm_` is watched under pass: `parameters` (a list, or one tensor) holds one
         of the session's trainable parameters, or one frozen at `init` and trainable now; `norm_type` reads as 2 (an
         L1 or max norm is not added to a step's L2 total); and clipping is watched (not `init(..., clip_norm=False)`).
+        An opaque norm type is never converted a second time. Receiving its norm without an inner
+        observation withholds the step total, since that contribution could also be L2.
+        A marker expires when its step ends.
         When the function clipped through `torch.nn.utils.clip_grad_norm_`, whose own call was recorded, `record`
         records nothing, so the norm is on the step once; so too inside a compiled region. Nothing is read from a
         tensor: the checks compare object ids on the host.
@@ -2714,11 +2894,13 @@ class Session:
                         "torch.nn.utils.clip_grad_norm_ is still recorded. Said once per session."
                     )
                 return _ClipMarker(None)
-        if self._clip_watched and _clip_is_l2((), {"norm_type": norm_type}) and _clips_session(self, parameters):
-            return _ClipMarker(self, self._clip_calls)
+        if self._clip_watched:
+            l2 = _clip_is_l2((), {"norm_type": _clip_order(norm_type)})
+            if l2 is not False and _clips_session(self, parameters):
+                self._clip_expiry = _ClipCall()
+                return _ClipMarker(self, self._clip_calls, unknown=l2 is None)
         return _ClipMarker(None)
 
-    @torch.no_grad()
     def record_grad_norm(self, norm: torch.Tensor | float, *, whole: bool = False) -> None:
         """Record the total gradient norm (L2, before clipping) computed this step.
 
@@ -2740,38 +2922,109 @@ class Session:
         total and is recorded without the mark. One with a `Partial` placement holds only this rank's addend of the
         norm and is not recorded; the session says why once.
         """
+        if torch.compiler.is_compiling():
+            self._clip_compiled = True
+        elif self._clip_details is not None and self._not_a_step is None and not self._closed_call("record_grad_norm()"):
+            details = self._clip_details
+            try:
+                details.manual(norm, whole)
+            except Exception:
+                details.unobserved()
+            if details is not self._clip_details:
+                return
+        self._record_grad_norm(norm, whole=whole)
+
+    def _refuse_clip(self, step: int | None, reason: str) -> None:
+        if step is None or (step == self._step_ends and not self._closed_call("record_grad_norm()")):
+            self._clip_calls = _ClipCall()
+            self._clip_unread = reason
+
+    @torch.no_grad()
+    def _record_grad_norm(self, norm: torch.Tensor | float, *, whole: bool) -> None:
         if self._closed_call("record_grad_norm()"):
             return
+        compiled = torch.compiler.is_compiling()
+        step = None if compiled else self._step_ends
         if isinstance(norm, torch.Tensor):
             value = norm.detach()
             if type(value) is not torch.Tensor:
                 if _DTensor is not None and isinstance(value, _DTensor):
                     if any(p.is_partial() for p in value.placements):
-                        self._clip_unread = ("it is a DTensor with a Partial placement, which holds only this rank's"
-                                             " addend of the norm, not the total (record_grad_norm(norm.full_tensor(),"
-                                             " whole=True) records the total)")
+                        self._refuse_clip(step, "it is a DTensor with a Partial placement, which holds only this rank's"
+                                          " addend of the norm, not the total (record_grad_norm(norm.full_tensor(),"
+                                          " whole=True) records the total)")
                         return
                     whole = whole or (all(p.is_replicate() for p in value.placements)
                                       and _mesh_is_the_jobs(value.device_mesh))
                 value = unwrap_local(value)
             unread = _value_unread(value)
             if unread is not None:
-                self._clip_unread = unread
+                self._refuse_clip(step, unread)
                 return
             if value.numel() != 1:
                 return
-            _add_square(self._clip, value.reshape(()))
+            if value.device != self._clip.device:
+                self._refuse_clip(step, "the norm and capture buffer are on different devices")
+                return
+            value = value.reshape(())
         else:
-            _add_square(self._clip, float(norm))
-        self._clip_recorded = True
-        if torch.compiler.is_compiling():
+            value = float(norm)
+        if compiled:
+            _add_square(self._clip, value)
+            self._clip_recorded = True
             self._clip_calls = _ClipCall()
             self._clip_whole = False
-        else:
-            self._clip_whole = bool(whole) and self._clip_whole is not False
-            self._clip_calls_most += 1
-            self._clip_calls = self._clip_calls_most
-            self._clip_step_calls += 1
+        elif step == self._step_ends:
+            target = self._clip
+            self._clip_writers += 1
+            try:
+                _add_square(target, value)
+                if target is not self._clip:
+                    return
+                self._clip_recorded = True
+                self._clip_whole = bool(whole) and self._clip_whole is not False
+                self._clip_calls_most += 1
+                self._clip_calls = self._clip_calls_most
+                self._clip_step_calls += 1
+            finally:
+                if target is self._clip:
+                    self._clip_writers -= 1
+
+    def _cut_clip_sum(self) -> None:
+        """Retire an incomplete sum if an eager write is still running at the step boundary."""
+        if self._clip_writers:
+            self._clip = torch.zeros_like(self._clip)
+            self._clip_writers = 0
+            self._clip_recorded = False
+
+    def record_clip_call(
+        self, norm: Any = None, *, algorithm: str = "custom", outcome: str = "completed",
+        limit: float | None = None, norm_type: float | None = None, gradients: str | None = None,
+        scope: str | None = None, unscale: str | None = None, optimizer: int | None = None,
+        group: int | None = None, coefficient: Any = None, changed: Any = None, comparison: str | None = None,
+    ) -> None:
+        """With clip_details=True, report one eager clipping call without adding to clip_grad_norm.
+
+        For example, after clipping an optimizer group with torch, pass its returned norm tensor to
+        session.record_clip_call(norm, optimizer=0, group=1, unscale="after"). Only that same live tensor
+        from the most recent watched call annotates it. Otherwise this adds a separate call. Use nonnegative
+        integer slots for optimizer and group. Omit unknown facts.
+
+        Algorithm is norm, value or custom. Outcome is attempted, failed, completed or norm_only.
+        Supply the pre-clip norm, limit, norm_type, gradients (present or none), scope (rank or whole)
+        and unscale stage (before, after or not_scaled) when known. Report a coefficient only when directly
+        observed. Report changed only after comparing the stored gradients (comparison="all" or "sample").
+        Scalar tensors are copied on device. Neither invocation nor the coefficient proves a stored change.
+        """
+        if torch.compiler.is_compiling():
+            self._clip_compiled = True
+        elif self._clip_details is not None and self._not_a_step is None and not self._closed_call("record_clip_call()"):
+            details = self._clip_details
+            try:
+                details.explicit(norm, algorithm, outcome, limit, norm_type, gradients, scope,
+                                 unscale, optimizer, group, coefficient, changed, comparison)
+            except Exception:
+                details.unobserved()
 
     def log(self, values: Mapping[str, Any] | None = None, *, step: Any = None, whole: bool = False,
             **named: Any) -> None:
@@ -4705,6 +4958,7 @@ class Session:
                 )
                 # The next weight check compares with the last one recorded, not with the one lost here.
                 self._prev_weight, self._weights_not_exact = baseline
+            self._cut_clip_sum()
             self._grads_recorded = self._clip_recorded = self._update_recorded = False
             on_take_back()
             self._grads_partial = self._read_all = self._by_hand = False
@@ -4712,6 +4966,9 @@ class Session:
             self._clip_unread = None
             self._spread_recorded, self._spread_scope, self._clip_step_calls = 0, None, 0
             self._clip_whole = None
+            self._clip_compiled = False
+            if self._clip_details is not None:
+                self._clip_details = self._clip_details.next_step()
             self._reader_skipped = None
             self._optimizers_stepped = frozenset()
             self._updates_handed = None
@@ -6460,6 +6717,30 @@ class Session:
             "own files (nothing was deleted)", "disk_reserve")
         return True
 
+    def _write_block(self, block: _Block) -> None:
+        """Attach clipping observations only after all block-wide decisions, one bounded write at a time."""
+        records = self._names.records(self._decode(block), self._checkpoint_names)
+        if not block.steps or self._clip_details is None:
+            self._sink.write(records)
+            return
+        seen = block.clip_seen
+        n = len(block.steps)
+        batch = []
+        calls = 0
+        for i, record in enumerate(records):
+            count = len(seen[i].rows) if i < n else 0
+            if len(batch) == 64 or calls + count > 128:
+                self._sink.write(batch)
+                self._written_step = block.steps[min(i, n) - 1]
+                batch = []
+                calls = 0
+            if i < n:
+                record = {**record, "clipping": seen[i].record(_finite_or_text)}
+                seen[i] = bool(seen[i])
+                calls += count
+            batch.append(record)
+        self._sink.write(batch)
+
     def _drain(self) -> None:
         """The writer thread. It never raises and never stops training: a sink that raises is kept
         as `_error`, which the training thread turns into a stop at its next step (`_commit`); the
@@ -6507,7 +6788,7 @@ class Session:
                         except Exception:  # noqa: BLE001
                             pass
                     try:
-                        self._sink.write(self._names.records(self._decode(block), self._checkpoint_names))
+                        self._write_block(block)
                         cleaned = self._checkpoint_names.cleaned
                         said = self._names.news(cleaned) if self._names.cleaned or cleaned else None
                         if said:
@@ -7229,6 +7510,7 @@ def init(
     start_step: int = _OMITTED,  # type: ignore[assignment]
     resume_state: Mapping[str, Any] | RestoredProgress | None = _OMITTED,  # type: ignore[assignment]
     clip_norm: bool = True,
+    clip_details: bool = False,
     replica_every: int = WEIGHT_EVERY,
     replica_projection: bool = True,
     heartbeat_seconds: float | None = 15.0,
@@ -7569,11 +7851,25 @@ def init(
             returns for this model's parameters, as `clip_grad_norm`, in any capture mode.
             A call counts when any parameter it is given is one of the model's trainable
             ones. Only an L2 norm (`norm_type` 2, the default) is recorded: a call with
-            another norm type records nothing. Free when you clip anyway, and enough for
+            another norm type contributes nothing to the total. Enough for
             gradient-spike detection. A step on which more than one such call ran also says
             how many (`clip_calls`): the total is right, but it was not made by one clipping
             factor, so it cannot be split by parameter. An absent key means one call, or a count
             that is not known: under `torch.compile` the calls are not counted.
+            If a replacement clipping function takes a parameter source the watch cannot
+            inspect safely, the source passes through unchanged and the total is withheld.
+        clip_details: when True, keep up to 32 ordered clipping observations per step, in
+            clipping, with an omitted count when known. An unobserved call marks
+            incomplete="unobserved". If parameter ownership is unknown, the count is absent.
+            The buffer holds at most 2,048 pending calls.
+            When the buffer omits every call, up to 256 different pending counts and
+            aggregate-presence flags share storage. Additional combinations keep
+            incomplete="buffer" without a count until space is available.
+            A training block reaches sink.write in batches of at most 64 records and
+            128 clipping calls, preserving record order and the requested flush cadence.
+            Watches eager norm clipping when clip_norm is on, including non-L2 calls. Also
+            accepts record_grad_norm and record_clip_call. Compiled calls lack details.
+            Parameter slots refer to session.param_names, when all are known and at most 64.
         system: at each flush, add the CUDA caching allocator's counters (allocated,
             reserved and peak bytes, allocation retries and OOMs; host-side, no sync) and
             the latest completed NVML reading to the block's last record as `system`.
@@ -7753,6 +8049,8 @@ def init(
         completed_updates = _explicit_step(completed_updates, 'completed_updates, unless "unknown",')
     if pinned_flush is not _OMITTED and not isinstance(pinned_flush, bool):
         raise ValueError(f"pinned_flush must be True or False, not {pinned_flush!r}")
+    if not isinstance(clip_details, bool):
+        raise ValueError("clip_details must be True or False")
     if isinstance(routers, str) and routers != "auto":
         raise ValueError(f'routers must be "auto", or a mapping of router module names to their expert count or a '
                          f"Router, not the string {routers!r}")
@@ -7890,6 +8188,8 @@ def init(
                 "pinned_flush_requested": "default" if pinned_flush is _OMITTED else pinned_flush,
                 "pinned_flush_resolved": run_manifest["pinned_flush"],
             }
+            if clip_details:
+                run_manifest["capture"]["clip_details"] = True
             # The rank agreement is the last operation in Session construction, after setup is sent.
             if plan.probe_ranks and plan.probe_fn is not None:
                 run_manifest["capture"].update(probe=None, probe_requested=True, probe_status="awaiting_rank_agreement")
@@ -7938,6 +8238,7 @@ def init(
             replica_group=replica_group,
             start_step=start_step,
             clip_norm=clip_norm,
+            clip_details=clip_details,
             replica_every=replica_every,
             replica_projection=replica_projection,
             probe=probe,

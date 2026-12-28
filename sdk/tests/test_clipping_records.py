@@ -483,3 +483,312 @@ def test_a_total_norm_that_is_a_dtensor_is_the_jobs_when_replicated_and_not_reco
     else:
         assert [r.get("clip_grad_norm") for r in sink.records] == [None, None]
         assert len(said) == 1 and "Partial" in said[0]
+
+
+def test_watching_a_torch_call_does_not_read_its_scalar_arguments_again(monkeypatch):
+    model = nn.Linear(1, 1)
+    p = model.weight
+    sink = MemorySink()
+    reads = []
+    norm_type = torch.tensor(2.0)
+    limit = torch.tensor(1.0)
+    original = torch.Tensor.__float__
+
+    def read(value):
+        if value is limit or value is norm_type:
+            reads.append(id(value))
+        return original(value)
+
+    monkeypatch.setattr(torch.Tensor, "__float__", read)
+    class NormType:
+        def __float__(self):
+            reads.append("custom")
+            return 2.0
+
+    p.grad = torch.ones_like(p)
+    torch.nn.utils.clip_grad_norm_(p, limit, norm_type)
+    torch.nn.utils.clip_grad_norm_(p, 1, NormType())
+    expected = reads.copy()
+    reads.clear()
+    with tensorquill.init(model, sink=sink, auto_step=False) as session:
+        p.grad.fill_(1)
+        torch.nn.utils.clip_grad_norm_(p, limit, norm_type)
+        torch.nn.utils.clip_grad_norm_(p, 1, NormType())
+        session.step()
+    assert reads == expected
+
+
+def test_compiled_clip_keeps_parameters_with_missing_gradients_out_of_the_norm():
+    from torch._dynamo.utils import counters
+
+    def run(watched):
+        torch._dynamo.reset()
+        model = nn.Linear(1, 1)
+        sink = MemorySink()
+
+        @torch.compile(backend="eager")
+        def clip():
+            return torch.nn.utils.clip_grad_norm_(model.parameters(), 1)
+
+        with tensorquill.init(model, sink=sink, enabled=watched, auto_step=False,
+                              grads=False, weights=False, quiet=True) as session:
+            results = []
+            graphs = []
+            counters.clear()
+            for _ in range(3):
+                model.weight.grad = torch.full_like(model.weight, 2)
+                total = clip()
+                results.append((total.item(), model.weight.grad.item(), model.bias.grad))
+                session.step()
+                graphs.append(counters["stats"]["unique_graphs"])
+        torch._dynamo.reset()
+        assert graphs == [graphs[0]] * 3
+        return results, [record["clip_grad_norm"] for record in sink.records]
+
+    control, _ = run(False)
+    actual, norms = run(True)
+    assert actual == control
+    assert norms == [2] * 3
+
+
+@pytest.mark.parametrize("details", [False, True])
+def test_watched_clipping_preserves_generator_mode_and_exhaustion(details, monkeypatch):
+    model = nn.Linear(1, 1)
+    model.weight.grad = torch.full_like(model.weight, 2)
+    modes = []
+
+    def parameters():
+        modes.append(torch.is_grad_enabled())
+        yield model.weight
+
+    def run():
+        it = parameters()
+        value = torch.nn.utils.clip_grad_norm_(it, 10)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            torch.nn.utils.clip_grad_norm_(it, 10)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            try:
+                torch.nn.utils.clip_grad_norm_(it, 10)
+            except Warning as error:
+                failure = type(error), str(error)
+            else:
+                failure = None
+        return value, [(w.category, str(w.message)) for w in caught], failure
+
+    control = run()
+    sink = MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=details) as session:
+        actual = run()
+        session.step()
+    assert actual == control
+    assert modes == [False, False]
+    assert sink.records[0]["clip_grad_norm"] == 2
+
+    events = []
+    result = torch.tensor(3.0)
+
+    def custom(params, limit):
+        events.append(("begin", torch.is_grad_enabled()))
+        with torch.no_grad():
+            events.append(("consumed", list(params)))
+        return result
+
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", custom)
+    with tensorquill.init(model, sink=MemorySink(), auto_step=False, clip_details=details) as session:
+        assert torch.nn.utils.clip_grad_norm_(parameters(), 1) is result
+        session.step()
+    assert events == [("begin", True), ("consumed", [model.weight])]
+    assert modes[-1] is False
+
+
+@pytest.mark.parametrize("details", [False, True])
+def test_known_orders_contribute_once_and_an_opaque_order_cannot_leave_a_partial_total(details):
+    class L2(float):
+        pass
+
+    class Opaque:
+        def __init__(self):
+            self.reads = 0
+
+        def __float__(self):
+            self.reads += 1
+            return 2.0
+
+    model = nn.Linear(1, 1)
+    sink = MemorySink()
+    opaque = Opaque()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with tensorquill.init(model, sink=sink, auto_step=False, clip_details=details) as session:
+            for order in (torch.tensor(2.), L2(2), opaque):
+                model.weight.grad = torch.full_like(model.weight, 3)
+                model.bias.grad = torch.full_like(model.bias, 4)
+                torch.nn.utils.clip_grad_norm_(model.weight, 1)
+                torch.nn.utils.clip_grad_norm_(model.bias, 1, order)
+                session.step()
+    one, two, unknown = sink.records
+    for row in (one, two):
+        assert row["clip_grad_norm"] == 5 and row["clip_calls"] == 2
+        if details:
+            assert row["clipping"]["calls"][1]["norm_type"] == 2
+    assert opaque.reads == 1
+    assert "clip_grad_norm" not in unknown and "clip_calls" not in unknown
+    assert any("norm type" in str(w.message) for w in caught)
+    if details:
+        first, second = unknown["clipping"]["calls"]
+        assert first["norm"] == 3 and second["norm"] == 4 and "norm_type" not in second
+
+
+@pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize("accelerator_first", [False, True])
+def test_mixed_device_clipping_never_moves_norms_or_reports_a_partial_sum(monkeypatch, manual, accelerator_first):
+    import threading
+
+    other = "mps" if torch.backends.mps.is_available() else "cpu"
+    devices = (other, "cpu") if accelerator_first else ("cpu", other)
+    model = nn.ParameterList([nn.Parameter(torch.ones(1, device=device)) for device in devices])
+    owner = threading.get_ident()
+    transfers = []
+    original = torch.Tensor.to
+
+    def watch(value, *args, **kwargs):
+        target = args[0] if args else kwargs.get("device")
+        if isinstance(target, torch.Tensor):
+            target = target.device
+        if isinstance(target, (str, torch.device)) and value.device.type != torch.device(target).type:
+            transfers.append(threading.get_ident())
+        return original(value, *args, **kwargs)
+
+    sink = MemorySink()
+    with tensorquill.init(model, sink=sink, layers=(), auto_step=False, grads=False,
+                          weights=False, clip_details=True, quiet=True) as session:
+        with monkeypatch.context() as patch:
+            patch.setattr(torch.Tensor, "to", watch)
+            for p, norm in zip(model, (3.0, 4.0)):
+                p.grad = torch.full_like(p, norm)
+                if manual:
+                    session.record_grad_norm(p.grad.norm())
+                else:
+                    torch.nn.utils.clip_grad_norm_(p, 1)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            session.step()
+    assert owner not in transfers
+    (record,) = sink.records
+    assert [c["norm"] for c in record["clipping"]["calls"]] == [3, 4]
+    if other == "cpu":
+        assert record["clip_grad_norm"] == 5 and record["clip_calls"] == 2
+    else:
+        assert "clip_grad_norm" not in record and "clip_calls" not in record
+        assert any("different devices" in str(w.message) for w in caught)
+
+
+def test_compiled_parameter_generator_runs_in_the_original_grad_mode():
+    model = nn.Linear(1, 1)
+
+    def run(enabled):
+        torch._dynamo.reset()
+        modes = []
+
+        def params():
+            modes.append(torch.is_grad_enabled())
+            yield model.weight
+
+        @torch.compile(backend="eager")
+        def clip():
+            return torch.nn.utils.clip_grad_norm_(params(), 1)
+
+        with tensorquill.init(model, enabled=enabled, sink=MemorySink(), quiet=True):
+            model.weight.grad = torch.full_like(model.weight, 2)
+            result = clip()
+        torch._dynamo.reset()
+        return result, modes
+
+    assert run(False) == run(True)
+
+
+def test_custom_clip_receives_opaque_arguments_unchanged(monkeypatch):
+    model = nn.Linear(1, 1)
+    arguments = []
+    result = torch.tensor(1.)
+
+    def custom(params, limit, norm_type):
+        arguments.append((params, limit, norm_type))
+        return result
+
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", custom)
+    params = list(model.parameters())
+    order = torch.tensor(2.)
+    huge = 10 ** 400
+    with tensorquill.init(model, sink=MemorySink(), quiet=True, clip_details=True):
+        assert torch.nn.utils.clip_grad_norm_(params, 1, order) is result
+        assert torch.nn.utils.clip_grad_norm_(params, 1, huge) is result
+    assert arguments[0][0] is params and arguments[0][2] is order
+    assert arguments[1][2] is huge
+
+
+@pytest.mark.parametrize("details", [False, True])
+@pytest.mark.parametrize("source", ["partial", "meta", "device"])
+def test_a_late_norm_refusal_cannot_erase_the_next_steps_total(monkeypatch, request, details, source):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    if source == "partial":
+        request.getfixturevalue("one_rank")
+        norm, reason = _norm_as("partial"), "Partial"
+    elif source == "meta":
+        norm, reason = torch.tensor(7., device="meta"), "meta"
+    elif torch.backends.mps.is_available():
+        norm, reason = torch.tensor(7., device="mps"), "different devices"
+    else:
+        norm, reason = torch.tensor([7.]).to_sparse(), "sparse"
+
+    model = nn.Linear(1, 1)
+    sink = MemorySink()
+    entered, release = threading.Event(), threading.Event()
+    detach = type(norm).detach
+
+    def pause(value):
+        if value is norm:
+            entered.set()
+            assert release.wait(5)
+        return detach(value)
+
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=details) as session:
+        aggregate = session._record_grad_norm
+
+        def delayed(value, *, whole):
+            if value is not norm:
+                return aggregate(value, whole=whole)
+            with monkeypatch.context() as patch:
+                patch.setattr(type(norm), "detach", pause)
+                return aggregate(value, whole=whole)
+
+        with monkeypatch.context() as patch, ThreadPoolExecutor(1) as pool:
+            patch.setattr(session, "_record_grad_norm", delayed)
+            pending = pool.submit(session.record_grad_norm, norm)
+            try:
+                assert entered.wait(5)
+                session.step()
+                session.record_grad_norm(3)
+            finally:
+                release.set()
+            pending.result(5)
+        session.step()
+        session.record_grad_norm(4)
+        marker = session.before_clip(model.weight, norm_type=object())
+        session.record_grad_norm(norm)
+        marker.record(norm)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            session.step()
+    first, second, current = sink.records
+    assert "clip_grad_norm" not in first and "clip_grad_norm" not in current
+    assert second["clip_grad_norm"] == 3 and "clip_calls" not in second
+    assert any(reason in str(w.message) for w in caught)
+    if details:
+        assert len(first["clipping"]["calls"]) == 1
+        assert [call["norm"] for call in second["clipping"]["calls"]] == [3]
+        assert len(current["clipping"]["calls"]) == 2 and current["clipping"]["omitted"] == 0

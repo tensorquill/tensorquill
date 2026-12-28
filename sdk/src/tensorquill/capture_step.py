@@ -378,7 +378,7 @@ NOT_A_STEP_PHASE = "not_a_step"
 _KEPT_BUFFERS = ("_grad", "_clip", "_update", "_spread")
 _KEPT_FLAGS = ("_grads_recorded", "_grads_partial", "_read_all", "_by_hand", "_clip_recorded", "_clip_unread",
                "_clip_calls",
-               "_clip_step_calls", "_clip_whole", "_update_recorded", "_updates_handed", "_reader_skipped", "_optimizers_stepped", "_spread_recorded", "_spread_scope",
+               "_clip_step_calls", "_clip_whole", "_clip_compiled", "_update_recorded", "_updates_handed", "_reader_skipped", "_optimizers_stepped", "_spread_recorded", "_spread_scope",
                "_pending_data_wait")
 
 
@@ -445,6 +445,7 @@ class NotAStep:
             buf.copy_(kept)
         if hooked:
             _restore_versions(hooked, versions)
+        s._cut_clip_sum()
         for name, buf, kept in self._others:
             current = getattr(s, name)
             if current is not buf:
@@ -1375,6 +1376,9 @@ class _StepAccount:
         (`Session._cadence_probe`), so a way of ending a step that does not come here puts this rank's probe out of
         step with its peers'. Never taken back."""
         s = self.session
+        # Expire open clip markers without guarding a compiled caller on the step number.
+        if s._clip_expiry is not None:
+            s._clip_calls, s._clip_expiry = s._clip_expiry, None
         s._step_ends += 1
         return s._step_ends - 1
 
@@ -1400,6 +1404,7 @@ class _StepAccount:
             s._not_a_step.cut_by_step(s._next_step if step is None else step, self._warn, 4 + self.wrapped)
         readers, s._reader_skipped = s._reader_skipped, None
         self.newest_stepped, s._optimizers_stepped = s._optimizers_stepped, frozenset()
+        s._cut_clip_sum()
         ticks = self.count_end()
         if s._said_later:
             s._say_later()
@@ -1496,11 +1501,16 @@ class _StepAccount:
         if s._clip_recorded:
             s._ring_clip[row].copy_(s._clip)
             s._clip.zero_()
-        s._ring_clip_seen.append(s._clip_recorded)
         if s._clip_step_calls > 1 and s._clip_recorded:
             self.pending_amp = {**self.pending_amp, _CLIP_CALLS: s._clip_step_calls}
         if s._clip_whole and s._clip_recorded:
             self.pending_amp = {**self.pending_amp, _CLIP_WHOLE: True}
+        if s._clip_details is not None:
+            s._ring_clip_seen.append(s._clip_details.seal(s._clip_compiled, s._clip_recorded))
+            s._clip_details = s._clip_details.next_step()
+        else:
+            s._ring_clip_seen.append(s._clip_recorded)
+        s._clip_compiled = False
         s._clip_step_calls = 0
         s._clip_whole = None
         s._clip_recorded = False

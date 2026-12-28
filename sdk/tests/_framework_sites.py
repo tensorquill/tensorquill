@@ -38,6 +38,8 @@ ALLOWED = [
     ]),
     ('Observe and restore both PyTorch clip bindings so automatic clipping records the pre-clip norm once.', [
         ('capture.py', '_watch_clipping', 'import torch.nn.utils as nn_utils', 1),
+        ('capture.py', '_clip_wrapper', 'known = (type(original) is FunctionType and original.__module__ == "torch.nn.utils.clip_grad" and original.__name__ == "clip_grad_norm_" and original.__code__.co_filename == torch.nn.utils.clip_grad.__file__)', 1),
+        ('capture_clipping.py', 'ClipDetails._inputs', 'version = torch.__version__.split("+", 1)[0]', 1),
         ('capture.py', '_watch_clipping', 'import torch.nn.utils.clip_grad as clip_module', 1),
         ('capture.py', '_watch_clipping', 'same = clip_module.clip_grad_norm_ is nn_utils.clip_grad_norm_', 1),
         ('capture.py', '_watch_clipping', '_clip_watching = _clip_wrapper_for(nn_utils.clip_grad_norm_)', 1),
@@ -627,13 +629,17 @@ ALLOWED = [
         ('capture_step.py', '_StepAccount.take_back_step', 'versions = [buf._version for buf in hooked]', 1),
     ]),
     ('Reject partial totals and mark replicated norms whole only across the job mesh.', [
-        ('capture.py', 'Session.record_grad_norm', 'if _DTensor is not None and isinstance(value, _DTensor):', 1),
-        ('capture.py', 'Session.record_grad_norm', 'if any(p.is_partial() for p in value.placements):', 1),
-        ('capture.py', 'Session.record_grad_norm', 'whole = whole or (all(p.is_replicate() for p in value.placements) and _mesh_is_the_jobs(value.device_mesh))', 1),
+        ('capture.py', 'Session._record_grad_norm', 'if _DTensor is not None and isinstance(value, _DTensor):', 1),
+        ('capture.py', 'Session._record_grad_norm', 'if any(p.is_partial() for p in value.placements):', 1),
+        ('capture.py', 'Session._record_grad_norm', 'whole = whole or (all(p.is_replicate() for p in value.placements) and _mesh_is_the_jobs(value.device_mesh))', 1),
         ('capture.py', '_mesh_is_the_jobs', 'return torch.distributed.is_initialized() and mesh.size() == torch.distributed.get_world_size()', 1),
     ]),
     ('Keep compiled clipping bookkeeping separate from eager marker counts.', [
         ('capture.py', 'Session.record_grad_norm', 'if torch.compiler.is_compiling():', 1),
+        ('capture.py', 'Session._record_grad_norm', 'compiled = torch.compiler.is_compiling()', 1),
+        ('capture.py', '_ClipMarker.record', 'if torch.compiler.is_compiling():', 1),
+        ('capture.py', 'Session.record_clip_call', 'if torch.compiler.is_compiling():', 1),
+        ('capture.py', '_clip_wrapper.wrapper', 'if not torch.compiler.is_compiling():', 1),
     ]),
     ('Keep an explicit scalar write outside tracing.', [
         ('capture.py', 'Session._log_at', '@torch.compiler.disable', 1),

@@ -117,6 +117,14 @@ class DisabledSession:
     def record_grad_norm(self, norm: Any, *, whole: bool = False) -> None:
         return None
 
+    def record_clip_call(
+        self, norm: Any = None, *, algorithm: str = "custom", outcome: str = "completed",
+        limit: float | None = None, norm_type: float | None = None, gradients: str | None = None,
+        scope: str | None = None, unscale: str | None = None, optimizer: int | None = None,
+        group: int | None = None, coefficient: Any = None, changed: Any = None, comparison: str | None = None,
+    ) -> None:
+        return None
+
     def log(self, values: Mapping[str, Any] | None = None, *, step: Any = None, whole: bool = False,
             **named: Any) -> None:
         return None
