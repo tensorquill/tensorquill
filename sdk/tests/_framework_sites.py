@@ -1013,6 +1013,9 @@ CONVENTIONS = [
         ('data.py', '_pad_tokens_from_attention_mask', 'return int((attention_mask < 0).sum().item()), False', 1),
         ('data.py', '_pad_tokens_from_attention_mask', 'raw_add = (attention_mask < 0).sum().to(torch.int64)', 1),
     ]),
+    ('Explicit host facts about the loss mask, independent of the batch representation.', [
+        ('evidence_inputs.py', '_FLAGS', '_FLAGS = {"consumed", "carried", "dropped", "pending", "packed", "boundaries", "shifted", "caller_shifted", "loss_mask"}', 1),
+    ]),
     ('Token batch mapping', [
         ('_batch_plan.py', 'rows_of', 'ids = batch["input_ids"] if isinstance(batch, Mapping) or hasattr(batch, "keys") else None', 1),
         ('_packed.py', '_eligibility', 'labels = batch.get("shift_labels") if "shift_labels" in batch else batch.get("labels")', 1),

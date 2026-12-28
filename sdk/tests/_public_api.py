@@ -346,6 +346,8 @@ def interfaces(package, read=None):
     for module, symbol in (("data", "dataset_info"), ("reply_endings", "reply_endings_for"),
                            ("resume_config", "build_config"), ("manifest", "sanitize_text"),
                            ("manifest", "sanitize_url"), ("measurements", "read_measurements"),
+                           ("capture_inputs", "TrainingInputs"), ("evidence_inputs", "InputEvidence"),
+                           ("evidence_inputs", "read_training_inputs"),
                            ("capture_phases", "PhaseRecorder"), ("evidence_phases", "read_phases"),
                            ("evidence_phases", "PhaseEvidence"),
                            ("evidence_host", "read_host"),
