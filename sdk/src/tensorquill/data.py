@@ -1600,7 +1600,11 @@ class WatchedLoader:
                 except Exception as error:  # noqa: BLE001 - bookkeeping never stops training
                     if not self._warned:
                         self._warned = True
-                        _report(f"TensorQuill could not note a batch: {error!r}")
+                        try:
+                            detail = repr(error)
+                        except Exception:  # noqa: BLE001
+                            detail = type(error).__name__
+                        _report(f"TensorQuill could not note a batch: {detail}")
             yield batch
             batch_index += 1
             try:

@@ -1341,7 +1341,8 @@ class Session:
             try:
                 self._copier = _pinned_backend(self.device)
             except Exception as error:  # noqa: BLE001  never into training: the blocking path, said once
-                self._say_pinned_off(error, now=True)
+                message = _message(error, format)
+                self._say_pinned_off(type(error).__name__ if message is None else message, now=True)
             else:
                 self._pinned_mode = self.pinned_flush = True
         self._system = SystemReadings(self.device) if system else None
@@ -1364,6 +1365,7 @@ class Session:
         self._hand_over_saved: tuple[int, list[Any], list[Any]] | None = None
         self._queue_ended = False
         self._close_owed = False
+        self._close_interrupt: BaseException | None = None
         self._closer: threading.Thread | None = None
         self._close_blocks: list[Any] | None = None
         self._launched: Any = None
@@ -4865,14 +4867,19 @@ class Session:
         its record says `declared`, and after it every watched tensor takes a new baseline (`rebaseline_frozen`).
         Nothing without the check (`frozen_check=`)."""
         watch = self._frozen_watch
-        recorded = self._recorded_name(str(reason), stacklevel=4) if watch is not None else None
-        if watch is not None:
-            watch.begin_declared(str(reason))
+        if watch is None:
+            yield
+            return
+        try:
+            text = str(reason)
+        except Exception:  # noqa: BLE001
+            text = type(reason).__name__
+        recorded = self._recorded_name(text, stacklevel=4)
+        watch.begin_declared(text)
         try:
             yield
         finally:
-            if watch is not None:
-                watch.end_declared(str(reason), recorded)
+            watch.end_declared(text, recorded)
 
     def flush(self) -> None:
         """Move the ring to the CPU and queue it for the sink, with the scalar-only records logged
@@ -5817,8 +5824,14 @@ class Session:
         except Exception:  # noqa: BLE001
             pass
         on_writer = cause is self._error
+        interrupt = None
         if what is None:
-            what = f"its sink raised {_short(cause)}" if on_writer else _message(cause)
+            try:
+                what = f"its sink raised {_short(cause)}" if on_writer else _message(cause)
+            except BaseException as error:
+                interrupt = error
+                kind = type(cause).__name__[:200]
+                what = f"its sink raised {kind}" if on_writer else kind
             if what is None:
                 what = type(cause).__name__
         if on_writer or reason == "sink_error":
@@ -5836,6 +5849,12 @@ class Session:
             + STOP_SAID,
             stacklevel=4,
         )
+
+        if interrupt is not None:
+            if not self._closed:
+                raise interrupt
+            if threading.current_thread() is not self._closer:
+                self._close_interrupt = interrupt
 
     def _count_stopped(self, step: int | None) -> None:
         """A step ended on a stopped session (`session.step()`, or a hook that ran before it was
@@ -6166,7 +6185,8 @@ class Session:
         a fork made while the parent's writer was in the middle of a write, whose unflushed part
         the child's interpreter may still write at its own exit (a `sink.py` matter).
 
-        It never raises and never waits without bound. A sink that fails here, or a writer that
+        A sink failure never raises into training. An interrupt while reading its message comes out
+        after cleanup unless training already raised. A sink that fails here, or a writer that
         has not finished within `CLOSE_SECONDS`, stops capture (`_stop`), as during training: one
         warning, `writer_error` set, and no end marker but a stop notice beside the file, with the
         stop's reason and step (`sink.write_stop_notice`, written from a thread of its own and waited
@@ -6272,7 +6292,10 @@ class Session:
             if abandon is not None:
                 self._step_account.commit_abandoned = abandon
             self._step_account.give_ring()
-            if self._close_blocks is not None:
+            deferred = self._close_blocks is not None
+            if deferred:
+                if self._close_interrupt is not None and self._beat_file is not None:
+                    self._beat_file.close(timeout=0.0)
                 self._closer = threading.Thread(target=self._finish_close, name="tensorquill-close", daemon=True,
                                                 args=(deadline, budget, _exception))
                 try:
@@ -6280,58 +6303,71 @@ class Session:
                 except RuntimeError:
                     self._closer = None
                     self._close_owed = True
-                return
         except BaseException:
             self._closed, self._close_owed, self._close_by = True, True, None
             _open_sessions.add(self)
             self._step_account.give_ring()
             raise
-        self._finish_close(deadline, budget, _exception)
+        if not deferred:
+            self._finish_close(deadline, budget, _exception)
+        interrupt, self._close_interrupt = self._close_interrupt, None
+        if interrupt is not None and _exception is None:
+            raise interrupt
 
     def _finish_close(self, deadline: float, budget: float, _exception: BaseException | None) -> None:
         """Only writer work moves off the training thread, after it has started any device copies."""
         blocks, self._close_blocks = self._close_blocks, None
-        for block in blocks or ():
+        try:
+            for block in blocks or ():
+                if not self._stopped:
+                    self._enqueue(block)
             if not self._stopped:
-                self._enqueue(block)
-        if not self._stopped:
-            done = self._queue.offer(None, max(deadline - time.monotonic(), 0.0))
-            self._queue_ended = True
-            if done == "locked":
-                self._queue_lost()
-            elif done == "full":
-                self._stop(RuntimeError(f"the writer had not taken what was left within {budget:g} s at close"),
+                done = self._queue.offer(None, max(deadline - time.monotonic(), 0.0))
+                self._queue_ended = True
+                if done == "locked":
+                    self._queue_lost()
+                elif done == "full":
+                    self._stop(RuntimeError(f"the writer had not taken what was left within {budget:g} s at close"),
+                               reason="close_timeout")
+            left = max(deadline - time.monotonic(), 0.0)
+            wait = min(STOPPED_CLOSE_SECONDS, left) if self._stopped else left
+            self._worker.join(wait)
+            self._say_later()
+            if self._worker.is_alive():
+                self._stop(RuntimeError(f"the writer had not finished within {round(wait, 2):g} s at close"),
                            reason="close_timeout")
-        left = max(deadline - time.monotonic(), 0.0)
-        wait = min(STOPPED_CLOSE_SECONDS, left) if self._stopped else left
-        self._worker.join(wait)
-        self._say_later()
-        if self._worker.is_alive():
-            self._stop(RuntimeError(f"the writer had not finished within {round(wait, 2):g} s at close"),
-                       reason="close_timeout")
-            try:
-                _close_stream(self._sink, end=self._end_state(_exception))
-            except Exception:  # noqa: BLE001
-                pass
-        else:
-            if self._error is not None:
-                self._stop(self._error)
-            _tell_end(self._sink, self._end_state(_exception))
-            try:
-                self._sink.close()
-            except Exception as error:  # noqa: BLE001
-                self._stop(error, reason="sink_error")
-        held, self._close_said = self._close_said, None
-        if held and not self._stopped:
-            _warn(held[0], stacklevel=3)
-        self._replica_group = None
-        if self._launch_parked and self._launch_read is not None:
-            self._launch_parked = False
-            self._launch_read.cancel()
-        if not self._worker.is_alive():
-            self._drop_launch_source()
-        if self._beat_file is not None:
-            self._beat_file.close(timeout=max(deadline - time.monotonic(), 0.0))
+                try:
+                    _close_stream(self._sink, end=self._end_state(_exception))
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                if self._error is not None:
+                    self._stop(self._error)
+                _tell_end(self._sink, self._end_state(_exception))
+                try:
+                    self._sink.close()
+                except Exception as error:  # noqa: BLE001
+                    self._stop(error, reason="sink_error")
+            held, self._close_said = self._close_said, None
+            if held and not self._stopped:
+                _warn(held[0], stacklevel=3)
+            self._replica_group = None
+            if self._launch_parked and self._launch_read is not None:
+                self._launch_parked = False
+                self._launch_read.cancel()
+            if not self._worker.is_alive():
+                self._drop_launch_source()
+        except (KeyboardInterrupt, SystemExit) as error:
+            if not self._stopped:
+                if _exception is None:
+                    raise
+                return
+            # Preserve the stop notice before letting the caller's interrupt out.
+            if threading.current_thread() is not self._closer:
+                self._close_interrupt = error
+        finally:
+            if self._beat_file is not None:
+                self._beat_file.close(timeout=max(deadline - time.monotonic(), 0.0))
         records_file = records_file_of(self._sink)
         if records_file is None:
             return

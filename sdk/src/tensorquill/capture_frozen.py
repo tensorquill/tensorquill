@@ -52,7 +52,7 @@ their counts; the rest are counted. Values and weights are never written: only c
 largest absolute difference at the sampled positions.
 
 Never raises into training: a failure turns the check off with one warning and writes `unavailable` with the reason on
-the step it happened. Imports torch, the standard library and `distributed.py` only.
+the step it happened.
 """
 
 from __future__ import annotations
@@ -65,6 +65,7 @@ from typing import Any, Callable, Iterable, Sequence
 import torch
 from torch import nn
 
+from .capture_stats import _message
 from .distributed import DTensor
 from .manifest import sanitize_text
 
@@ -214,7 +215,8 @@ def _said(error: BaseException) -> str:
     that only the whole text shows is not kept in part; a text the cleaner keeps as it is reads as before. The check's
     own error at a step end is kept by its type's name alone (`FrozenWatch.step_end`)."""
     kind = type(error).__name__
-    return sanitize_text(f"{kind}: {error}")[:len(kind) + 202]
+    message = _message(error, format)
+    return sanitize_text(kind if message is None else f"{kind}: {message}")[:len(kind) + 202]
 
 
 class _Entry:

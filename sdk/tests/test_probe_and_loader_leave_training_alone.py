@@ -514,3 +514,35 @@ def test_a_probe_leaves_pythons_and_numpys_random_state_as_it_found_them():
     seed()
     tq_probe.run_probe(Blocks(Attn()), fn, tq_probe.ProbeState(), CPU)
     assert draws() == expected
+
+
+def test_an_unprintable_batch_note_error_warns_once_and_yields_every_batch(capsys):
+    class IdError(ValueError):
+        def __repr__(self):
+            raise TypeError("no repr")
+
+    def ids(batch):
+        raise IdError
+
+    watched = WatchedLoader(FakeSession(), _loader(), ids=ids)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert [_indices(b) for b in watched] == [_indices(b) for b in _loader()]
+    assert capsys.readouterr().err.count("could not note a batch: IdError") == 1
+
+
+def test_a_watched_loader_propagates_the_loaders_own_failure():
+    failure = NotImplementedError()
+
+    def load(index):
+        raise failure
+
+    class Dataset:
+        __getitem__ = staticmethod(load)
+
+        def __len__(self):
+            return 1
+
+    with pytest.raises(NotImplementedError) as caught:
+        next(iter(WatchedLoader(FakeSession(), DataLoader(Dataset()))))
+    assert caught.value is failure

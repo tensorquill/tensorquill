@@ -246,13 +246,11 @@ def _stats_hook(
     return hook
 
 
-def _message(error: BaseException) -> str | None:
-    """The message of an error caught in a hook or on the optimizer step's path, read for a warning on the console
-    and never kept. None when asking for it raises an `Exception` (an error whose `__str__` raises), so the warning
-    names the type alone and nothing is raised into training. A `KeyboardInterrupt` raised while the text is made is
-    not caught: it comes out into training."""
+def _message(error: BaseException, render: Callable[[BaseException], str] = str) -> str | None:
+    """Read the console message on the step path or the formatted detail at setup. An ordinary failure
+    leaves the type name alone. An interrupt still propagates."""
     try:
-        return str(error)
+        return render(error)
     except Exception:  # noqa: BLE001
         return None
 
@@ -271,7 +269,9 @@ def _short_cleaned(error: BaseException) -> str:
     compare its probe options); an error caught in a hook or on the step's path is said by its type alone."""
     from .manifest import sanitize_text
 
-    text = sanitize_text(" ".join(f"{type(error).__name__}: {error}".split()).replace("; ", ", "))
+    message = _message(error, format)
+    kind = type(error).__name__
+    text = sanitize_text(" ".join((kind if message is None else f"{kind}: {message}").split()).replace("; ", ", "))
     return text if len(text) <= 200 else text[:199] + "…"
 
 

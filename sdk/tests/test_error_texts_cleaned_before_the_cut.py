@@ -168,3 +168,52 @@ def test_an_error_of_the_probes_fsdp2_units_at_init_is_cleaned_before_its_cut(mo
 def test_an_error_of_the_probes_fsdp2_units_at_init_the_cleaner_keeps_reads_as_before(monkeypatch, kept):
     said = _base_short_error(ValueError(_KEPT[kept]))
     assert _fsdp2_why(_KEPT[kept], monkeypatch) == f"reading its FSDP2 units raised {said}"
+
+
+@pytest.mark.parametrize("where", sorted(_AT_INIT))
+def test_an_unprintable_setup_error_disables_only_the_failed_check(monkeypatch, where):
+    class Unprintable:
+        def __str__(self):
+            raise TypeError("no text")
+
+    make, said, _ = _AT_INIT[where]
+    sink = tq.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert make(Unprintable(), monkeypatch, sink) == said("ValueError")
+    assert [row["step"] for row in sink.records] == [0]
+
+
+def test_a_pinned_backend_error_without_text_keeps_the_blocking_copy(monkeypatch):
+    from tensorquill import capture
+
+    class BackendError(RuntimeError):
+        def __str__(self):
+            raise TypeError("no text")
+
+    def fail(device):
+        raise BackendError
+
+    monkeypatch.setattr(capture, "_pinned_backend", fail)
+    sink = tq.MemorySink()
+    with pytest.warns(RuntimeWarning, match="BackendError") as shown:
+        with tq.init(nn.Linear(2, 1), sink=sink, auto_step=False, pinned_flush=True) as session:
+            session.step()
+    assert len(shown) == 1 and not session.pinned_flush
+    assert [row["step"] for row in sink.records] == [0]
+
+
+def test_a_pinned_backend_error_keeps_its_formatted_message(monkeypatch):
+    from tensorquill import capture
+
+    class BackendError(RuntimeError):
+        def __format__(self, spec):
+            return "formatted detail"
+
+    def fail(device):
+        raise BackendError("unformatted")
+
+    monkeypatch.setattr(capture, "_pinned_backend", fail)
+    with pytest.warns(RuntimeWarning, match="formatted detail"):
+        with tq.init(nn.Linear(2, 1), sink=tq.MemorySink(), pinned_flush=True):
+            pass

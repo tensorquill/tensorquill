@@ -15,6 +15,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import warnings
 from pathlib import Path
 
@@ -75,15 +77,14 @@ _MADE = []
 
 @pytest.fixture(autouse=True)
 def _no_beat_thread_is_left_running():
-    """An interrupt that comes out of `close()` leaves the session's beat file thread running, and a later test of
-    the same process would find it. Each session a test made has its beat file closed here, and a test whose
-    session's thread still runs after that fails."""
+    """Check for a leaked beat before cleaning up so a failed test cannot affect the next one."""
     _MADE.clear()
     yield
     beats = [session._beat_file for session in _MADE if session._beat_file is not None]
-    for beat in beats:
+    leaked = [beat for beat in beats if beat._thread.is_alive()]
+    for beat in leaked:
         beat.close()
-    assert not [beat for beat in beats if beat._thread.is_alive()], "a beat file's thread was left running"
+    assert not leaked, "a beat file's thread was left running"
 
 
 def _start(folder, auto_step=True, scaler=None):
@@ -302,16 +303,18 @@ def test_the_message_is_on_the_console_alone(site, monkeypatch, tmp_path):
 def test_an_interrupt_raised_while_the_text_is_read_comes_out_into_training(site, monkeypatch, tmp_path):
     """The interrupt is not swallowed. Where the text is read before capture stops (every site but the sink's own
     failure, whose text is read inside the stop), capture has not stopped and `close()` then closes the file as usual;
-    where the sink failed, capture has stopped when the interrupt comes out, with no warning given."""
+    where the sink failed, capture has stopped and warned once when the interrupt comes out."""
     with warnings.catch_warnings(record=True) as shown:
         warnings.simplefilter("always")
         with pytest.raises(KeyboardInterrupt):
             _SITES[site][0](InterruptingError, monkeypatch.setattr, tmp_path / "interrupted").close()
     [session] = _MADE
-    assert not [w for w in shown if "stopped capturing" in str(w.message)]
     if site in ("sink-close", "sink-write"):
         assert session._stopped is True
+        assert "InterruptingError" in _named([str(w.message) for w in shown], site)
+        session.close()
     else:
+        assert not [w for w in shown if "stopped capturing" in str(w.message)]
         assert session._stopped is False
         monkeypatch.undo()
         session.close()
@@ -352,3 +355,193 @@ def test_under_python_w_error_nothing_is_raised_and_capture_stops_as_for_a_print
         assert out[f"{site} PlantedError"] is True, (site, out, done.stderr[-3000:])
         assert out[f"{site} UnprintableError"] is True, (site, out, done.stderr[-3000:])
     assert "UnprintableError" in done.stderr and "cannot be made" not in done.stderr
+
+
+def _wait_for(done):
+    until = time.monotonic() + 5
+    while not done() and time.monotonic() < until:
+        time.sleep(0.005)
+    assert done()
+
+
+@pytest.mark.parametrize("where", ["step", "before-close", "last-write", "sink-close"])
+@pytest.mark.parametrize("primary", [False, True])
+def test_a_sink_interrupted_while_reporting_a_failure_keeps_the_stop_and_the_primary_exception(
+        tmp_path, monkeypatch, where, primary):
+    class SinkError(ValueError):
+        calls = 0
+
+        def __str__(self):
+            self.calls += 1
+            raise interrupted
+
+    interrupted = SystemExit(143)
+    failure = SinkError(_MESSAGE)
+    training = RuntimeError("training")
+    _, _, session = _start(tmp_path, auto_step=False)
+    beat = session._beat_file
+    session.step()
+    session.flush()
+
+    _wait_for(lambda: session._written_step == 0)
+    session.step()
+
+    def fail(*args):
+        raise failure
+
+    monkeypatch.setattr(tq.JsonlSink, "close" if where == "sink-close" else "write", fail)
+    if where in ("step", "before-close"):
+        session.flush()
+        _wait_for(lambda: session._error is failure)
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        with pytest.raises(BaseException) as caught:
+            with session:
+                if where == "step":
+                    with pytest.raises(SystemExit) as stop:
+                        session.step()
+                    assert stop.value is interrupted
+                    assert beat._thread.is_alive() and beat.capture_stopped == "sink_error"
+                    if not primary:
+                        raise stop.value
+                if primary:
+                    raise training
+        assert caught.value is (training if primary else interrupted)
+        assert session.closed and not beat._thread.is_alive()
+        assert session.writer_error is failure and failure.calls == 1
+        path = tmp_path / "said.rank0.stop.json"
+        doc = json.loads(path.read_text())
+        assert doc["reason"] == "sink_error" and doc["step"] == (1 if where == "sink-close" else 0)
+        assert not (tmp_path / "said.rank0.end.json").exists()
+        stamp = path.stat().st_mtime_ns
+        session.close()
+        assert path.stat().st_mtime_ns == stamp
+    [warning] = [str(w.message) for w in shown if "stopped capturing" in str(w.message)]
+    assert "SinkError" in warning and _MESSAGE not in warning
+
+
+@pytest.mark.parametrize("primary", [False, True])
+def test_an_interrupt_from_the_sink_itself_ends_the_beat_without_claiming_a_clean_end(
+        tmp_path, monkeypatch, primary):
+    _, _, session = _start(tmp_path)
+    interrupt = KeyboardInterrupt()
+    training = ValueError("training")
+
+    def interrupted(sink):
+        raise interrupt
+
+    monkeypatch.setattr(tq.JsonlSink, "close", interrupted)
+    with pytest.raises(BaseException) as caught:
+        with session:
+            if primary:
+                raise training
+    assert caught.value is (training if primary else interrupt)
+    assert not session._beat_file._thread.is_alive()
+    assert not (tmp_path / "said.rank0.end.json").exists()
+
+
+def test_a_deferred_close_reports_an_interrupted_sink_failure_without_losing_the_notice(
+        monkeypatch, tmp_path):
+    _, _, session = _start(tmp_path, auto_step=False)
+    session.step()
+    monkeypatch.setattr(tq.JsonlSink, "write", _raising(InterruptingError))
+    with pytest.warns(RuntimeWarning, match="its sink raised InterruptingError") as shown:
+        session._close_after_step(None, None)
+        session.close()
+    assert len(shown) == 1 and isinstance(session.writer_error, InterruptingError)
+    assert not session._beat_file._thread.is_alive()
+    assert json.loads((tmp_path / "said.rank0.stop.json").read_text())["reason"] == "sink_error"
+    assert not (tmp_path / "said.rank0.end.json").exists()
+
+
+def test_a_deferred_close_signals_beat_shutdown_before_rethrowing_without_waiting_for_the_sink(
+        monkeypatch, tmp_path):
+    interrupt = SystemExit(143)
+
+    class SinkError(ValueError):
+        def __str__(self):
+            raise interrupt
+
+    _, _, session = _start(tmp_path, auto_step=False)
+    beat = session._beat_file
+    entered, release = threading.Event(), threading.Event()
+    closed = []
+    close = tq.JsonlSink.close
+
+    def blocked(sink):
+        entered.set()
+        closed.append(release.wait(5))
+        close(sink)
+
+    monkeypatch.setattr(tq.JsonlSink, "close", blocked)
+    monkeypatch.setattr(tq.JsonlSink, "write", _raising(SinkError))
+    session.step()
+    session.flush()
+    _wait_for(lambda: session._error is not None)
+    try:
+        with pytest.warns(RuntimeWarning, match="its sink raised SinkError") as shown:
+            with pytest.raises(SystemExit) as caught:
+                session._close_after_step(None, None)
+        assert caught.value is interrupt and len(shown) == 1
+        assert beat._stopping.is_set()
+        assert entered.wait(5)
+        beat._thread.join(5)
+        assert not beat._thread.is_alive() and not closed
+    finally:
+        release.set()
+        session.close()
+    assert closed == [True]
+    assert json.loads((tmp_path / "said.rank0.stop.json").read_text())["reason"] == "sink_error"
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("primary", [False, True])
+def test_an_interrupted_sink_close_preserves_the_prior_stop_and_last_written_step(
+        tmp_path, monkeypatch, interrupt, primary):
+    _, _, session = _start(tmp_path, auto_step=False)
+    session.step()
+    session.flush()
+    _wait_for(lambda: session._written_step == 0)
+    session.step()
+    interrupted = interrupt()
+    training = ValueError("training")
+    failure = RuntimeError("stopping")
+    close = tq.JsonlSink.close
+
+    def cut(sink):
+        close(sink)
+        raise interrupted
+
+    monkeypatch.setattr(tq.JsonlSink, "close", cut)
+    with pytest.warns(RuntimeWarning, match="stopped capturing") as shown:
+        session.stop(failure)
+        with pytest.raises(BaseException) as caught:
+            with session:
+                if primary:
+                    raise training
+        assert caught.value is (training if primary else interrupted)
+        assert not session._beat_file._thread.is_alive()
+        notice = tmp_path / "said.rank0.stop.json"
+        doc = json.loads(notice.read_text())
+        assert doc["reason"] == "stopped" and doc["step"] == 0
+        stamp = notice.stat().st_mtime_ns
+        session.close()
+        assert notice.stat().st_mtime_ns == stamp
+    assert not (tmp_path / "said.rank0.end.json").exists()
+    assert session.writer_error is failure and len(shown) == 1
+
+
+def test_a_sink_error_reported_at_close_points_at_the_call(monkeypatch, tmp_path):
+    _, _, session = _start(tmp_path)
+    close = tq.JsonlSink.close
+
+    def fail(sink):
+        close(sink)
+        raise PlantedError
+
+    monkeypatch.setattr(tq.JsonlSink, "close", fail)
+    with pytest.warns(RuntimeWarning, match="stopped capturing") as shown:
+        line = sys._getframe().f_lineno + 1
+        session.close()
+    [warning] = shown
+    assert (Path(warning.filename), warning.lineno) == (Path(__file__), line)

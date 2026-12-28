@@ -856,3 +856,36 @@ def test_on_cuda_unchanged_frozen_matrices_of_real_size_keep_their_norms_bits(tm
     assert [f["changed"] for f in rows[1:]] == [0] * 5
     evidence = tensorquill.build_evidence(records)
     assert incident_of(evidence) is None and evidence["kind_checks"][KIND]["value"] == "checked"
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_a_frozen_change_converts_its_reason_once_and_restores_the_outer_scope(fails):
+    class Reason:
+        calls = 0
+
+        def __str__(self):
+            self.calls += 1
+            if fails:
+                raise TypeError("no text")
+            return f"merge {self.calls}"
+
+    reason = Reason()
+    model = nn.Linear(2, 1)
+    model.bias.requires_grad_(False)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, weights=1, auto_step=False, frozen_check=True) as session:
+        session.step()
+        with session.frozen_change("outer"):
+            with pytest.raises(RuntimeError, match="training"):
+                with session.frozen_change(reason):
+                    session.step()
+                    raise RuntimeError("training")
+            session.step()
+        session.step()
+        session.step()
+    assert reason.calls == 1
+    rows = [r["frozen_weights"] for r in frozen_rows(sink.records)]
+    assert rows[1]["declared"] == ("Reason" if fails else "merge 1")
+    assert rows[2]["declared"] == "outer"
+    assert rows[3]["baselined_why"] == {"declared: Reason" if fails else "declared: merge 1": 1}
+    assert rows[4]["compared"] == 1
