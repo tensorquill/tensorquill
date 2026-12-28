@@ -37,8 +37,9 @@ Held here, each in a process group of one over Gloo on the CPU unless said:
 Every test runs twice (`reader_on`): with the blocks calling `scaled_dot_product_attention`, and with a kernel of their
 own that an attention reader switches to it for the probe (`_attention_kernels.py`).
 
-FSDP2 on the CPU needs PyTorch 2.7 or later, so those rows skip on 2.6; the FSDP1, FSDP1-part, mesh-of-two and two-rank
-slice rows run no forward and run there (Python 3.11.18 and PyTorch 2.6.0 in a Linux container, Dec 16, 2026).
+FSDP2 on the CPU needs PyTorch 2.7 or later. Hybrid probes and probing after destroying the group need 2.10.
+The FSDP1, FSDP1-part, mesh-of-two and two-rank slice rows run no forward and run on 2.6 (Python 3.11.18 and
+PyTorch 2.6.0 in a Linux container, Dec 16, 2026).
 The probe on blocks compiled one by one is in `test_per_block_compile.py`, and both cases have their rows in
 `test_capture_leaves_the_run_unchanged.py`.
 
@@ -95,6 +96,12 @@ def _version() -> tuple[int, int]:
 
 
 needs_cpu_fsdp2 = pytest.mark.skipif(_version() < (2, 7), reason="FSDP2 on the CPU needs PyTorch 2.7 or later")
+
+needs_hybrid_probe = pytest.mark.skipif(
+    _version() < (2, 10),
+    reason="FSDP2 probes on a hybrid mesh require PyTorch 2.10 or later",
+)
+SHAPES = [pytest.param("one", marks=needs_cpu_fsdp2), pytest.param("hybrid", marks=needs_hybrid_probe)]
 
 
 @pytest.fixture
@@ -166,7 +173,7 @@ class Model(nn.Module):
         x = self.embed(ids)
         for block in self.blocks:
             x = block(x)
-        return self.lm_head(x)
+        return self.lm_head(x).clone()  # FSDP2 warns on a view returned by the root on PyTorch 2.13 and 2.14.
 
 
 def _mesh(shape: str):
@@ -211,19 +218,18 @@ def _train(model: nn.Module, *, probe=PROBE, steps: int = STEPS, **init):
     held = dict(model.named_parameters())
     with warnings.catch_warnings(record=True) as said:
         warnings.simplefilter("always")
-        session = tensorquill.init(model, **options)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2)
-        grads: list[dict[str, torch.Tensor]] = []
-        optimizer.register_step_pre_hook(
-            lambda *_: grads.append({name: _local(p.grad) for name, p in model.named_parameters()}))
-        data = torch.Generator().manual_seed(2)
-        for _ in range(steps):
-            optimizer.zero_grad()
-            ids = torch.randint(0, VOCAB, (2, 8), generator=data)
-            F.cross_entropy(model(ids).flatten(0, 1), ids.flatten()).backward()
-            optimizer.step()
-        records = getattr(session._sink, "records", None)
-        session.close()
+        with tensorquill.init(model, **options) as session:
+            optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2)
+            grads: list[dict[str, torch.Tensor]] = []
+            optimizer.register_step_pre_hook(
+                lambda *_: grads.append({name: _local(p.grad) for name, p in model.named_parameters()}))
+            data = torch.Generator().manual_seed(2)
+            for _ in range(steps):
+                optimizer.zero_grad()
+                ids = torch.randint(0, VOCAB, (2, 8), generator=data)
+                F.cross_entropy(model(ids).flatten(0, 1), ids.flatten()).backward()
+                optimizer.step()
+            records = getattr(session._sink, "records", None)
     own = all(p is held[name] for name, p in model.named_parameters())
     params = {name: _local(p) for name, p in model.named_parameters()}
     return {"records": records, "said": [str(w.message) for w in said], "grads": grads, "params": params,
@@ -235,9 +241,8 @@ def _model() -> Model:
     return Model()
 
 
-@needs_cpu_fsdp2
 @pytest.mark.parametrize("head", ["root", "own"])
-@pytest.mark.parametrize("shape", ["one", "hybrid"])
+@pytest.mark.parametrize("shape", SHAPES)
 def test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model(one_rank, shape, head):
     plain = _train(_model())
     sharded = _train(_shard(_model(), shape, head))
@@ -268,8 +273,7 @@ def _same(a: dict[str, torch.Tensor], b: dict[str, torch.Tensor]) -> list[str]:
     return [name for name in b if not torch.equal(a[name], b[name])]
 
 
-@needs_cpu_fsdp2
-@pytest.mark.parametrize("shape", ["one", "hybrid"])
+@pytest.mark.parametrize("shape", SHAPES)
 def test_after_a_probe_on_a_sharded_model_training_goes_on_as_without_the_probe(one_rank, shape):
     """The probe's forward is FSDP2's too: it gathers each unit's parameters, and FSDP2 leaves the root unit's
     gathered after a forward, expecting a backward. After the probe every unit is sharded again, so the model holds
@@ -812,6 +816,10 @@ def test_a_unit_gathered_before_the_probe_is_left_gathered(one_rank):
 
 
 @needs_cpu_fsdp2
+@pytest.mark.skipif(
+    _version() < (2, 10),
+    reason="FSDP2 probes after destroying the group require PyTorch 2.10 or later: 2.8 still resolves it in forward",
+)
 def test_with_no_process_group_left_the_mesh_still_decides(one_rank):
     """A model sharded on a mesh of one whose process group was destroyed before `init`: the mesh still reads one
     rank, the probe runs (FSDP2 on a mesh of one gathers nothing from another rank), and `init` starts no group."""

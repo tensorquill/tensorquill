@@ -22330,8 +22330,6 @@
         "tests/test_probe_on_a_model_sharded_across_ranks.py::test_a_store_that_fails_once_a_rank_gave_its_options_leaves_it_running_the_probe_on_them[sdpa]",
         "tests/test_probe_on_a_model_sharded_across_ranks.py::test_capture_that_stops_on_a_rank_while_its_probe_runs_leaves_every_rank_training[reader]",
         "tests/test_probe_on_a_model_sharded_across_ranks.py::test_capture_that_stops_on_a_rank_while_its_probe_runs_leaves_every_rank_training[sdpa]",
-        "tests/test_probe_on_a_model_sharded_across_ranks.py::test_each_ranks_probe_equals_a_one_rank_run_on_the_same_global_batch[reader]",
-        "tests/test_probe_on_a_model_sharded_across_ranks.py::test_each_ranks_probe_equals_a_one_rank_run_on_the_same_global_batch[sdpa]",
         "tests/test_probe_on_a_model_sharded_across_ranks.py::test_every_probe_step_is_announced_to_the_heartbeat_on_both_ranks_the_stopped_one_too[reader]",
         "tests/test_probe_on_a_model_sharded_across_ranks.py::test_every_probe_step_is_announced_to_the_heartbeat_on_both_ranks_the_stopped_one_too[sdpa]",
         "tests/test_probe_on_a_model_sharded_across_ranks.py::test_probe_options_that_differ_between_ranks_turn_the_probe_off_on_every_rank[reader-more0-probe_every=8]",
@@ -22370,16 +22368,10 @@
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_root_that_also_holds_a_parameter_fsdp2_does_not_manage_is_held_as_any_root[sdpa-True]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_unit_gathered_before_the_probe_is_left_gathered[reader]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_unit_gathered_before_the_probe_is_left_gathered[sdpa]",
-        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_after_a_probe_on_a_sharded_model_training_goes_on_as_without_the_probe[reader-hybrid]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_after_a_probe_on_a_sharded_model_training_goes_on_as_without_the_probe[reader-one]",
-        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_after_a_probe_on_a_sharded_model_training_goes_on_as_without_the_probe[sdpa-hybrid]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_after_a_probe_on_a_sharded_model_training_goes_on_as_without_the_probe[sdpa-one]",
-        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[reader-hybrid-own]",
-        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[reader-hybrid-root]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[reader-one-own]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[reader-one-root]",
-        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[sdpa-hybrid-own]",
-        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[sdpa-hybrid-root]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[sdpa-one-own]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[sdpa-one-root]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_right_after_a_probe_that_raised_the_unit_it_raised_in_is_sharded_again[reader]",
@@ -22392,15 +22384,8 @@
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_the_scan_due_on_the_step_a_probe_raised_holds_the_gathered_root_and_still_names_what_is_new[sdpa]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_the_writer_writes_while_a_probe_runs_on_a_sharded_model[reader]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_the_writer_writes_while_a_probe_runs_on_a_sharded_model[sdpa]",
-        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_with_no_process_group_left_the_mesh_still_decides[reader]",
-        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_with_no_process_group_left_the_mesh_still_decides[sdpa]",
-        "tests/test_ranks_on_separate_nodes_processes.py::test_clip_grad_norm_under_fsdp2_is_the_jobs_total_and_is_recorded_marked_so",
         "tests/test_ranks_on_separate_nodes_processes.py::test_one_rank_closes_while_the_other_still_writes_and_its_later_steps_are_not_checked",
         "tests/test_ranks_on_separate_nodes_processes.py::test_two_nodes_of_one_process_each_write_global_ranks_under_rank_0s_run_id_to_one_folder",
-        "tests/test_whole_norms_ranks.py::test_a_hybrid_mesh_combines_each_replica_group_and_never_sums_over_replicas",
-        "tests/test_whole_norms_ranks.py::test_a_partly_written_last_line_is_no_record_so_its_step_reads_not_yet",
-        "tests/test_whole_norms_ranks.py::test_a_rank_missing_from_the_fsdp2_run_leaves_every_whole_value_not_checked",
-        "tests/test_whole_norms_ranks.py::test_two_fsdp2_ranks_give_a_one_rank_runs_norms_for_every_step_and_parameter",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[reader-across]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[reader-credential]",
         "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_a_reshards_error_is_kept_by_its_type_alone[reader-cut]",
@@ -22416,6 +22401,56 @@
         "tests/test_fsdp2_uneven_and_dim1_slices.py::test_fsdp2_shards_each_parameter_on_its_dimension_and_unevenly_on_dimension_1_from_2_16",
         "tests/test_fsdp2_uneven_and_dim1_slices.py::test_the_combined_whole_norms_are_full_tensors_norms_and_each_ranks_is_its_own_chunks",
         "tests/test_fsdp2_uneven_and_dim1_slices.py::test_the_slices_local_counts_add_up_to_the_whole_and_count_no_padding"
+      ]
+    },
+    {
+      "cell": "cpu-3.11-2.6",
+      "status": "setup skipped",
+      "reason": "FSDP2 probe comparisons require PyTorch 2.10 or later: Gloo sums gradients instead of averaging on 2.7 and 2.8",
+      "ids": [
+        "tests/test_probe_on_a_model_sharded_across_ranks.py::test_each_ranks_probe_equals_a_one_rank_run_on_the_same_global_batch[reader]",
+        "tests/test_probe_on_a_model_sharded_across_ranks.py::test_each_ranks_probe_equals_a_one_rank_run_on_the_same_global_batch[sdpa]"
+      ]
+    },
+    {
+      "cell": "cpu-3.11-2.6",
+      "status": "setup skipped",
+      "reason": "FSDP2 probes after destroying the group require PyTorch 2.10 or later: 2.8 still resolves it in forward",
+      "ids": [
+        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_with_no_process_group_left_the_mesh_still_decides[reader]",
+        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_with_no_process_group_left_the_mesh_still_decides[sdpa]"
+      ]
+    },
+    {
+      "cell": "cpu-3.11-2.6",
+      "status": "setup skipped",
+      "reason": "FSDP2 probes on a hybrid mesh require PyTorch 2.10 or later",
+      "ids": [
+        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_after_a_probe_on_a_sharded_model_training_goes_on_as_without_the_probe[reader-hybrid]",
+        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_after_a_probe_on_a_sharded_model_training_goes_on_as_without_the_probe[sdpa-hybrid]",
+        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[reader-hybrid-own]",
+        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[reader-hybrid-root]",
+        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[sdpa-hybrid-own]",
+        "tests/test_probe_on_a_model_sharded_on_one_rank.py::test_on_one_rank_the_probe_runs_on_a_sharded_model_and_reads_as_the_unsharded_model[sdpa-hybrid-root]"
+      ]
+    },
+    {
+      "cell": "cpu-3.11-2.6",
+      "status": "setup skipped",
+      "reason": "FSDP2 whole norms require PyTorch 2.10 or later",
+      "ids": [
+        "tests/test_whole_norms_ranks.py::test_a_hybrid_mesh_combines_each_replica_group_and_never_sums_over_replicas",
+        "tests/test_whole_norms_ranks.py::test_a_partly_written_last_line_is_no_record_so_its_step_reads_not_yet",
+        "tests/test_whole_norms_ranks.py::test_a_rank_missing_from_the_fsdp2_run_leaves_every_whole_value_not_checked",
+        "tests/test_whole_norms_ranks.py::test_two_fsdp2_ranks_give_a_one_rank_runs_norms_for_every_step_and_parameter"
+      ]
+    },
+    {
+      "cell": "cpu-3.11-2.6",
+      "status": "setup skipped",
+      "reason": "The FSDP2 clip norm requires PyTorch 2.10 or later",
+      "ids": [
+        "tests/test_ranks_on_separate_nodes_processes.py::test_clip_grad_norm_under_fsdp2_is_the_jobs_total_and_is_recorded_marked_so"
       ]
     },
     {

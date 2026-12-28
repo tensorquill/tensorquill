@@ -1,8 +1,8 @@
 """Whole-parameter norms from real FSDP2 ranks on the CPU over Gloo: a two-rank run and a four-rank hybrid mesh against
 a run on one process from the same seed on the same global batch (`whole_norms_worker.py`). The ranks' records are
 read as the readers of records read them and combined by `whole_series`; neither pyarrow nor the server binary is
-needed. FSDP2 trains on the CPU from PyTorch 2.7 on, so these rows skip on the 2.6 floor; the arithmetic is held there
-by `test_whole_norms.py`'s built records.
+needed. These FSDP2 whole-norm comparisons require PyTorch 2.10 or later. On all versions, `test_whole_norms.py` checks
+the arithmetic on built records.
 
 Equality is within a relative tolerance of 1e-5, not bit for bit: the ranks sum in another order. Measured on macOS,
 Python 3.12, PyTorch 2.15.0 (Dec 16, 2026): the largest relative difference from the one-process run was 7.3e-8 on two
@@ -32,6 +32,12 @@ def _cpu_fsdp2_supported() -> bool:
 
 
 needs_cpu_fsdp2 = pytest.mark.skipif(not _cpu_fsdp2_supported(), reason="FSDP2 on the CPU needs PyTorch 2.7 or later")
+
+needs_whole_norms = pytest.mark.skipif(
+    tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 10),
+    reason="FSDP2 whole norms require PyTorch 2.10 or later",
+)
+pytestmark = [needs_whole_norms, needs_cpu_fsdp2]
 
 
 def _run(mode: str, out: Path) -> None:
@@ -69,7 +75,6 @@ def _check_group(group: dict, one: dict, own: dict, step: int, worst: list) -> N
             assert _close(group["params"][name]["weight_norm"]["whole"], value), (step, name)
 
 
-@needs_cpu_fsdp2
 def test_two_fsdp2_ranks_give_a_one_rank_runs_norms_for_every_step_and_parameter(runs):
     one = {r["step"]: r for r in _records("one", runs, 1)[0]}
     own = json.loads((runs / "fsdp2.0.own.json").read_text())
@@ -92,7 +97,6 @@ def test_two_fsdp2_ranks_give_a_one_rank_runs_norms_for_every_step_and_parameter
     print(f"largest relative difference from the one-rank run: {max(worst):.3g}")
 
 
-@needs_cpu_fsdp2
 def test_a_hybrid_mesh_combines_each_replica_group_and_never_sums_over_replicas(runs):
     one = {r["step"]: r for r in _records("one", runs, 1)[0]}
     own = json.loads((runs / "hybrid.0.own.json").read_text())
@@ -106,7 +110,6 @@ def test_a_hybrid_mesh_combines_each_replica_group_and_never_sums_over_replicas(
     print(f"largest relative difference from the one-rank run: {max(worst):.3g}")
 
 
-@needs_cpu_fsdp2
 def test_a_rank_missing_from_the_fsdp2_run_leaves_every_whole_value_not_checked(runs):
     records = _records("fsdp2", runs, 2)
     del records[1]
@@ -115,7 +118,6 @@ def test_a_rank_missing_from_the_fsdp2_run_leaves_every_whole_value_not_checked(
         assert [(e["why"], e["ranks"]) for e in entry["not_checked"]] == [("no_records", [1])]
 
 
-@needs_cpu_fsdp2
 def test_a_partly_written_last_line_is_no_record_so_its_step_reads_not_yet(runs, tmp_path):
     records = {0: ev.load_records(runs / "fsdp2.0.jsonl", all_attempts=True)}
     text = (runs / "fsdp2.1.jsonl").read_text().splitlines()

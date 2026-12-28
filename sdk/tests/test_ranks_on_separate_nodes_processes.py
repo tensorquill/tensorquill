@@ -150,6 +150,13 @@ def _whole_through(folder: Path, step: int):
 
 
 
+needs_fsdp2_clip_norm = pytest.mark.skipif(
+    tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 10),
+    reason="The FSDP2 clip norm requires PyTorch 2.10 or later",
+)
+
+
+@needs_fsdp2_clip_norm
 def test_clip_grad_norm_under_fsdp2_is_the_jobs_total_and_is_recorded_marked_so(tmp_path):
     """`torch.nn.utils.clip_grad_norm_` on FSDP2's gradients returns the job's total, a DTensor placed `Replicate`
     whose value is the same on every rank (read with PyTorch 2.11 and 2.15), while each rank's own `grad_norm` is
@@ -169,6 +176,7 @@ def test_clip_grad_norm_under_fsdp2_is_the_jobs_total_and_is_recorded_marked_so(
     assert "clip_grad_norm is the job's total" in ev.build_evidence(records[1])["slices"]["words"]
 
 
+@needs_fsdp2_clip_norm
 @pytest.mark.skipif(not HAS_PYARROW, reason="pyarrow is not installed")
 @pytest.mark.skipif(not HAS_BINARY, reason="tensorquill-server is not built")
 def test_two_nodes_writing_folders_of_their_own_and_sending_to_one_server_give_the_shared_folders_whole_values(

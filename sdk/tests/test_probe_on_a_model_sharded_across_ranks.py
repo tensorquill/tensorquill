@@ -321,6 +321,10 @@ def test_the_activation_compare_is_refused_by_name_on_a_model_sharded_across_ran
     assert check["value"] == "unavailable" and "sharded across ranks" in check["reason"], check
 
 
+@pytest.mark.skipif(
+    tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 10),
+    reason="FSDP2 probe comparisons require PyTorch 2.10 or later: Gloo sums gradients instead of averaging on 2.7 and 2.8",
+)
 def test_each_ranks_probe_equals_a_one_rank_run_on_the_same_global_batch(tmp_path: Path) -> None:
     """With the same probe batch on each rank, each rank's probe gives the histograms of the run on one process that
     trains the unsharded model on both ranks' batches at once (the same global batch): the same blocks, the same
