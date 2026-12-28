@@ -770,7 +770,7 @@ Each run has a versioned setup summary. A fact gives its source, scope and obser
 
 **Run state.** Every evidence file carries `run_state`; the worst reason wins, and each reason is listed with a stable `code`:
 
-- `healthy`: every expected source is current and no incident is listed.
+- `healthy` means the checks found no invariant violation or anomaly in the evidence judged. While `--watch` waits for a new report, the last verdict can remain `healthy` even when newer records exist. Check `freshness` for the last step judged and how far the records reach. An observation such as `grad_spike` can still appear in the incident list.
 - `degraded`: a kind is unavailable (anything in `not_checked`).
 - `unknown`: required evidence is stale or missing.
 - `unhealthy`: an invariant or anomaly is listed.
@@ -780,6 +780,8 @@ Each run has a versioned setup summary. A fact gives its source, scope and obser
 - `invariant`: should never happen, such as `non_finite` or `replica_drift`.
 - `anomaly`: judged against the run's own baseline, such as update and activation spikes, drift, collapse or attention.
 - `observation`: context that claims no failure. Observations are listed and never make the run state worse.
+
+Read the other reasons too. For example, `job_stalled` is an observation, but a `stalled` server status makes the verdict `unknown` when there is no stronger finding.
 
 **What was checked.** Every evidence file gives each of the 44 kinds one of three values, under `kind_checks`, so "no incidents" is never read as "nothing wrong":
 

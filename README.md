@@ -20,7 +20,11 @@ The package declares version 0.1.0 (`sdk/src/tensorquill/__init__.py`, `server/C
 python -m pip install -e './sdk[torch,flight]'
 ```
 
-`torch` is an extra: without it the package installs the readers alone, and `tensorquill.init` says in one line what to install. Other extras are listed in [sdk/README.md](sdk/README.md#install). An install for editing builds no program. A wheel built from the source (`pip install --no-binary tensorquill`, or `python -m build sdk`) compiles it and needs Rust: without `cargo` the build stops and says so, and `TENSORQUILL_BUILD_SKIP_SERVER=1` builds it without the program. The server, needed only to stream or to serve a store, is built with a Rust toolchain:
+`torch` is an extra: without it the package installs the readers alone, and `tensorquill.init` says in one line what to install. Other extras are listed in [sdk/README.md](sdk/README.md#install). An install for editing builds no program.
+
+To build a wheel from source, run `python -m build sdk` from the clone. Once the package is published, `pip install --no-binary tensorquill tensorquill` requests a source distribution. pip may reuse a locally cached wheel. Building either wheel from source compiles the server by default and requires Rust and `cargo`. Set `TENSORQUILL_BUILD_SKIP_SERVER=1` to build without the server.
+
+To build the server separately for streaming or serving a store, use a Rust toolchain.
 
 ```bash
 cargo build --release --manifest-path server/Cargo.toml

@@ -34,7 +34,9 @@ Each key is in an answer only where the evidence has it, and a rare block that a
 
 ## When a tool answers with an error about a record
 
-A record whose `step` is missing, or whose `rank`, `attempt` or `step` is not an integer of 0 or more that its column holds (at most `2**63 - 1` for `step` and `attempt`, `2**31 - 1` for `rank`), or whose `schema_version` is not 0 or 1, cannot be placed in a rank, an attempt and a step. A tool that reads records then answers with an error that names the field, the value and the place, such as `attempt is 1.0 at run.rank0.jsonl, line 4: tensorquill reads an integer of 0 or more` (for a value past its column's bound the reason ends "that Int64 holds", or "that Int32 holds" for `rank`), and nothing of that input is judged. Report it as written: the run was not judged, not found healthy. Do not try to read the rest of the file yourself, and do not change the file. `list_runs` still lists such a run, with no evidence.
+Every record needs a `step`. It and any `rank` or `attempt` given must be nonnegative integers within their column bounds (at most `2**63 - 1` for `step` and `attempt`, `2**31 - 1` for `rank`). Training steps use `schema_version` 0 or 1 or omit it. Version 2 is reserved for scalar-only records. It requires `"record": "scalars"` and a nonnegative signed 64-bit integer `seq` (0 through `2**63 - 1`). These points stay with their attempt and never advance the training step watermark.
+
+If a record breaks these rules, a tool that reads records answers with an error that names the field, the value and the place, such as `attempt is 1.0 at run.rank0.jsonl, line 4: tensorquill reads an integer of 0 or more` (for a value past its column's bound the reason ends "that Int64 holds", or "that Int32 holds" for `rank`). Nothing of that input is judged. Report the error as written. You have no health verdict for the run. Do not try to read the rest of the file yourself, and do not change the file. `list_runs` still lists such a run, with no evidence.
 
 ## With a W&B or MLflow MCP server beside TensorQuill
 

@@ -209,7 +209,7 @@ The run's `watchdog.json` says, for each rank, whether it is making progress:
 | `unresponsive` | its heartbeats stopped while its stream stayed open, as a frozen process's do |
 | `reconnecting` | its stream dropped without ending, for up to `--silent-seconds` |
 | `lost` | still gone after that |
-| `finished` | it ended cleanly |
+| `finished` | capture ended. Check `ended.outcome` to see whether the session reported an exception |
 | `capture_stopped` | capture stopped while training went on: neither a hang nor finished |
 
 **Severity.** A rank that is `silent`, `unresponsive` or `lost` has a `severity`: `warning`, and
@@ -236,7 +236,12 @@ afresh. After a restart of the server every unfinished rank gets a fresh window.
 **The end of a rank.** At its own close a sender sends the rank's end on an empty last batch. The
 end counts once the stream has ended without error and its rows are stored, and the server writes it
 in the rank's entry as `ended`, which the read API gives as JSON text in the rank's `end_state`. A
-closed end reads `finished`; a capture stopped reads `capture_stopped` with its reason and step.
+closed end reads `finished` even when training raised an exception. In the rank's status, look at
+`ended.outcome`. A value of `raised` means an exception closed the session. Its type, when recorded,
+is in `ended.exception`. A value of `closed` means the session closed without reporting an exception.
+If the outcome is `unknown` or absent, you cannot tell how training ended. The run's health verdict
+is separate and can be `healthy` even when the outcome is `raised`.
+A stopped capture reads `capture_stopped` with its reason and step.
 Either end can carry `pinned_flush_fallback: true` when that rank reported falling back from
 pinned transfers during that attempt. An absent field leaves the runtime transfer mode unknown.
 A stream that declared `end_version` but closed without a readable end counts as dropped
