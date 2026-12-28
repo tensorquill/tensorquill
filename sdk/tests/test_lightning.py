@@ -1742,3 +1742,169 @@ def test_lightning_rows_are_not_made_up_for_a_missing_input_ids(tmp_path):
     assert groups(sink.records) == [[(1, None, False)]]
     found = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
     assert (found["grouping"]["state"], found["units"]["state"]) == ("matched", "unavailable")
+
+
+@pytest.mark.parametrize("algorithm, limit", [("norm", 0.), ("norm", 0.01), ("value", 0.01)])
+def test_lightning_dispatch_preserves_the_observed_operation(tmp_path, algorithm, limit):
+    def train(enabled):
+        torch.manual_seed(18)
+        module = Module()
+        sink = tensorquill.MemorySink()
+        trainer = _trainer(
+            tmp_path, TensorQuillCallback(enabled=enabled, sink=sink, clip_details=True), logger=False,
+            gradient_clip_val=limit, gradient_clip_algorithm=algorithm, accumulate_grad_batches=2,
+        )
+        trainer.fit(module)
+        return module, sink.records
+
+    original = torch.nn.utils.clip_grad_value_
+    expected, _ = train(False)
+    actual, rows = train(True)
+    assert torch.nn.utils.clip_grad_value_ is original
+    assert expected.losses == actual.losses and len(rows) == 4
+    for p, q in zip(expected.parameters(), actual.parameters(), strict=True):
+        assert torch.equal(p, q)
+    for row in rows:
+        clipping = row["clipping"]
+        assert clipping["omitted"] == 0 and "clip_calls" not in row
+        if not limit:
+            assert clipping["calls"] == []
+            continue
+        call, = clipping["calls"]
+        assert (call["ordinal"], call["source"], call["source_version"], call["outcome"]) == (
+            1, "torch", torch.__version__.split("+")[0], "completed")
+        assert (call["algorithm"], call["limit"], call["parameters"]) == (algorithm, limit, [0, 1, 2, 3])
+        assert "coefficient" not in call and "changed" not in call
+        if algorithm == "value":
+            assert "norm" not in call and "norm_type" not in call and "clip_grad_norm" not in row
+        else:
+            assert call["norm"] == pytest.approx(row["clip_grad_norm"])
+
+
+def test_custom_lightning_clipping_without_a_public_norm_stays_unobserved(tmp_path):
+    from lightning.pytorch.plugins.precision import Precision
+
+    class Custom(Precision):
+        def clip_grad_by_norm(self, optimizer, clip_val):
+            for parameter in self.main_params(optimizer):
+                parameter.grad.clamp_(-clip_val, clip_val)
+
+    sink = tensorquill.MemorySink()
+    trainer = _trainer(tmp_path, TensorQuillCallback(sink=sink, clip_details=True), logger=False,
+                       gradient_clip_val=0.1, plugins=[Custom()])
+    trainer.fit(Module())
+    assert len(sink.records) == 4
+    for row in sink.records:
+        assert row["clipping"] == {"version": 1, "incomplete": "unobserved", "calls": []}
+        assert "clip_grad_norm" not in row
+
+
+def test_amp_clipping_precedes_a_skipped_lightning_update(tmp_path):
+    from lightning.pytorch.plugins.precision import MixedPrecision
+
+    class Overflow(Module):
+        def training_step(self, batch, batch_idx):
+            loss = super().training_step(batch, batch_idx)
+            return loss * float("inf") if batch_idx == 0 else loss
+
+    def train(enabled):
+        torch.manual_seed(7)
+        model = Overflow()
+        sink = tensorquill.MemorySink()
+        scaler = torch.amp.GradScaler("cpu", init_scale=128.)
+        trainer = _trainer(tmp_path, TensorQuillCallback(sink=sink, clip_details=True, enabled=enabled),
+                           logger=False, accumulate_grad_batches=2, gradient_clip_val=0.1,
+                           plugins=[MixedPrecision("16-mixed", "cpu", scaler=scaler)])
+        trainer.fit(model)
+        return model, scaler.state_dict(), sink.records
+
+    expected, scales, _ = train(False)
+    actual, observed, rows = train(True)
+    assert observed == scales
+    for p, q in zip(expected.parameters(), actual.parameters(), strict=True):
+        assert torch.equal(p, q)
+    assert [r["step_skipped"] for r in rows] == [True, False, False, False]
+    for row in rows:
+        call, = row["clipping"]["calls"]
+        assert call["source"] == "torch" and call["outcome"] == "completed"
+        assert "optimizer" not in call and "coefficient" not in call and "changed" not in call
+        if row["step_skipped"]:
+            assert call["norm"] in ("nan", "inf")
+        else:
+            assert call["norm"] == pytest.approx(row["clip_grad_norm"])
+
+
+@pytest.mark.parametrize("limit", [None, 0.])
+def test_lightning_custom_configuration_runs_even_with_a_disabled_limit(tmp_path, limit):
+    class Custom(Module):
+        calls = 0
+
+        def configure_gradient_clipping(self, optimizer, gradient_clip_val=None, gradient_clip_algorithm=None):
+            self.calls += 1
+            for parameter in self.parameters():
+                parameter.grad.clamp_(-0.01, 0.01)
+
+    module = Custom()
+    sink = tensorquill.MemorySink()
+    trainer = _trainer(tmp_path, TensorQuillCallback(sink=sink, clip_details=True), logger=False,
+                       gradient_clip_val=limit)
+    trainer.fit(module)
+    assert module.calls == len(sink.records) == 4
+    assert all(row["clipping"] == {"version": 1, "calls": [], "incomplete": "unobserved"}
+               for row in sink.records)
+
+
+def test_lightning_discarded_clip_returns_keep_the_plain_loop_details():
+    from lightning.pytorch.plugins.precision import Precision
+    from test_integration_twins import exact
+
+    def run(adapter):
+        model = nn.Linear(1, 1)
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+        sink = tensorquill.MemorySink()
+        with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+            for value in (False, True):
+                model.weight.grad = torch.tensor([[3.]])
+                model.bias.grad = torch.tensor([4.])
+                if adapter:
+                    precision = Precision()
+                    clip = precision.clip_grad_by_value if value else precision.clip_grad_by_norm
+                    assert clip(optimizer, 1.) is None
+                else:
+                    clip = torch.nn.utils.clip_grad_value_ if value else torch.nn.utils.clip_grad_norm_
+                    clip(model.parameters(), 1.)
+                session.step()
+        return [row["clipping"] for row in sink.records]
+
+    plain = run(False)
+    assert plain[0]["calls"][0]["norm"] == 5.
+    assert plain[1]["calls"][0]["algorithm"] == "value"
+    assert exact(run(True)) == exact(plain)
+
+
+@pytest.mark.parametrize("limit", [None, 0.])
+@pytest.mark.parametrize("plugin", [False, True])
+def test_disabled_limits_do_not_skip_custom_clipping_methods(tmp_path, limit, plugin):
+    from lightning.pytorch.plugins.precision import Precision
+
+    calls = []
+
+    def clip(self, optimizer, gradient_clip_val=None, gradient_clip_algorithm=None):
+        calls.append(gradient_clip_val)
+        for group in optimizer.param_groups:
+            for parameter in group["params"]:
+                parameter.grad.clamp_(-0.01, 0.01)
+
+    class CustomModule(Module):
+        clip_gradients = clip
+
+    class CustomPrecision(Precision):
+        clip_gradients = clip
+
+    sink = tensorquill.MemorySink()
+    trainer = _trainer(tmp_path, TensorQuillCallback(sink=sink, clip_details=True), logger=False,
+                       gradient_clip_val=limit, plugins=[CustomPrecision()] if plugin else [])
+    trainer.fit(Module() if plugin else CustomModule())
+    assert len(calls) == len(sink.records) == 4
+    assert all(row["clipping"] == {"version": 1, "calls": [], "incomplete": "unobserved"}
+               for row in sink.records)

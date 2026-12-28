@@ -8,6 +8,9 @@ library and no torch. A reader module imports no library either; it finds what i
 import re
 
 
+_CLIP_SOURCES = ("accelerate",)
+
+
 # Credential formats are recognized by their text alone, regardless of the active tracker.
 # `hf_` or `sk-` and 17 or more letters, digits, `_` and `-` is read as a key. A name of that shape (a module or
 # a run named so) is replaced too: a key chosen by hand or issued with a separator cannot be told from a name.

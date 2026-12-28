@@ -167,6 +167,7 @@ class TensorQuillCallback(L.Callback):
         self._observed: _ObservedStep | None = None
         self._rows_step: int | None = None  # The step the newest rows were recorded for.
         self._sanity: Any = None
+        self._missing_clip: Any = None
         self._saving: tuple[Any, Any] | None = None
         self._loaded: dict[str, Any] | None = None
         self._loaded_step: int | None = None
@@ -328,6 +329,18 @@ class TensorQuillCallback(L.Callback):
                                    and type(trainer.precision_plugin) in (Precision, MixedPrecision))
         except Exception:
             self._identify_loss = False
+        if kwargs.get("clip_details") is True:
+            try:
+                limit = trainer.gradient_clip_val
+                precision = type(trainer.precision_plugin)
+                unknown = (type(pl_module).configure_gradient_clipping is not L.LightningModule.configure_gradient_clipping
+                           or type(pl_module).clip_gradients is not L.LightningModule.clip_gradients
+                           or precision.clip_gradients not in (Precision.clip_gradients, MixedPrecision.clip_gradients)
+                           or type(limit) in (float, int) and limit > 0 and precision not in (Precision, MixedPrecision))
+            except Exception:
+                unknown = True
+            if unknown:
+                self._missing_clip = self.session.before_clip(None, algorithm="custom")
         self._watch_saves(trainer)
         if self._loaded is not None:
             loaded, self._loaded, self._loaded_step = self._loaded, None, 0
@@ -562,6 +575,9 @@ class TensorQuillCallback(L.Callback):
             except Exception:
                 pass
             self._loggers = None
+        if self._missing_clip is not None:
+            self._missing_clip.record(None)
+            self._missing_clip = None
         if self._saving is not None:
             (strategy, save), self._saving = self._saving, None
             try:

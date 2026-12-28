@@ -8,6 +8,8 @@ from typing import Any
 
 import torch
 
+from .readers import _CLIP_SOURCES
+
 
 _MAX_CALLS = 32
 _MAX_PENDING = 2048
@@ -73,14 +75,32 @@ class _Call:
     facts: dict[str, Any]
     returned: Any = None
 
-    def finish(self, norm: Any) -> None:
+    def finish(self, norm: Any, outcome: str = "completed") -> None:
         if self.facts:
-            self.facts = {**self.facts, "outcome": "completed", **_norm(norm)}
+            self.facts = {**self.facts, "outcome": outcome, **_norm(norm)}
         if type(norm) is torch.Tensor:
             self.returned = weakref.ref(norm)
 
+    def observed(self, norm, failed):
+        if failed is True:
+            self.failed()
+        elif norm is not None:
+            self.finish(norm, "norm_only")
+
     def failed(self) -> None:
         self.facts = {**self.facts, "outcome": "failed"}
+
+
+@dataclass(slots=True)
+class _Delegation:
+    """All enclosing markers share a single chance to report recovery of a failed attempt."""
+    attempt: _Call | None
+
+    def recover(self):
+        if self.attempt is None or self.attempt.facts.get("outcome") != "failed":
+            return False
+        self.attempt = None
+        return True
 
 
 class ClipDetails:
@@ -91,6 +111,10 @@ class ClipDetails:
         self.statuses = previous.statuses if previous is not None else weakref.WeakValueDictionary()
         self.calls: list[_Call] = []
         self.unknown_parameters = False
+        self.markers = {}
+        # Current and immediately preceding trace tokens, first slot and singleton proof.
+        self.compiled = (None, None, None, False)
+        self.unavailable = previous.unavailable if previous is not None else None
         self.omitted = 0
         self.incomplete = None
         self.latest = None
@@ -119,25 +143,73 @@ class ClipDetails:
         self.calls.append(call)
         return call
 
-    def begin(self, parameters, index, known, limit, norm_type) -> _Call:
+    def register(self, marker, group, algorithm, limit, order, source, version, unscale, *, l2, value):
+        """Reserve one bounded slot. Only a ready marker can receive a nested observation."""
+        active = self.markers
+
+        def pending():
+            return None
+
+        def release(ref):
+            if active.get(slot) is ref:
+                del active[slot]
+
+        for slot in range(_MAX_CALLS):
+            if active.setdefault(slot, pending) is pending:
+                try:
+                    call = self._outer(group, algorithm, limit, order, source, version, unscale,
+                                       defer=not value and l2 is None)
+                    marker._slot = slot
+                    marker._observation = (self, call, l2, value, self.compiled[0])
+                    active[slot] = weakref.ref(marker, release)
+                    return True
+                finally:
+                    release(pending)
+        return False
+
+    def _begin(self, source, parameters, index, *, defer=False):
+        """Reuse the innermost reservation once, then charge each new attempt separately."""
+        enclosing = [m for ref in tuple(self.markers.values())
+                     if (m := ref()) is not None and m._matches(parameters, index)] if self.markers else []
+        call = None
+        if enclosing and enclosing[-1]._delegated is None:
+            call = enclosing[-1]._observation[1]
+        if call is not None:
+            if call.facts:
+                facts = {"ordinal": call.facts["ordinal"], "source": source, "outcome": "attempted"}
+                if "unscale" in call.facts:
+                    facts["unscale"] = call.facts["unscale"]
+                call.facts = facts
+        elif not defer:
+            call = self._reserve(source, "attempted") or _Call({})
+        if enclosing:
+            delegation = _Delegation(call)
+            for marker in enclosing:
+                marker._delegated = delegation
+        self.latest = call
+        return call
+
+    def begin(self, parameters, index, known, limit, norm_type, *, streamed=False) -> _Call:
         """Reserve in entry order, including calls that raise. Never run a user's conversion twice."""
-        call = self._reserve("torch" if known else "custom", "attempted")
+        call = self._begin("torch" if known else "custom", parameters, index)
         # Even an omitted return can be annotated. Keep only its weak reference for that check.
-        self.latest = call if call is not None else _Call({})
-        if call is None:
-            return self.latest
+        if not call.facts:
+            return call
         call.facts["algorithm"] = "norm" if known else "custom"
         try:
-            call.facts = self._inputs(call, parameters, index, known, limit, norm_type)
+            call.facts = self._inputs(call, parameters, index, known, limit, norm_type, streamed)
         except Exception:
             pass  # the entry is already counted and can still be marked completed or failed
         return call
 
     @staticmethod
-    def _inputs(call, parameters, index, known, limit, norm_type):
+    def _inputs(call, parameters, index, known, limit, norm_type, streamed=False):
         params = (parameters,) if isinstance(parameters, torch.Tensor) else parameters
         facts = dict(call.facts)
-        if len(params) <= _MAX_PARAMETERS and all(id(p) in index for p in params):
+        if streamed:
+            if parameters.indices is not None:
+                facts["parameters"] = list(parameters.indices)
+        elif len(params) <= _MAX_PARAMETERS and all(id(p) in index for p in params):
             facts["parameters"] = [index[id(p)] for p in params]
         if known:
             version = torch.__version__.split("+", 1)[0]
@@ -145,10 +217,31 @@ class ClipDetails:
                 facts["source_version"] = version
             facts["norm_type"] = _number(norm_type)
             facts["limit"] = _number(limit)
-            if all(type(p) in (torch.Tensor, torch.nn.Parameter) and p.is_leaf for p in params):
+            if streamed:
+                if parameters.gradients is not None:
+                    facts["scope"] = "rank"
+                    facts["gradients"] = parameters.gradients
+            elif all(type(p) in (torch.Tensor, torch.nn.Parameter) and p.is_leaf for p in params):
                 facts["scope"] = "rank"
                 facts["gradients"] = "present" if any(p.grad is not None for p in params) else "none"
         return facts
+
+    def _outer(self, group, algorithm, limit, order, source, version, unscale, *, defer):
+        named = type(source) is str and source in _CLIP_SOURCES
+        call = self._begin(source if named else "custom", group, None, defer=defer)
+        if call is not None and call.facts:
+            facts = self._inputs(call, group, None, False, None, None, streamed=True)
+            if named and type(version) is str and len(version) <= 32 and version.isascii() and all(
+                    part.isdecimal() for part in version.split(".")):
+                facts["source_version"] = version
+            facts["algorithm"] = algorithm if type(algorithm) is str and algorithm in ("norm", "value") else "custom"
+            facts["limit"] = _number(limit)
+            if facts["algorithm"] != "value":
+                facts["norm_type"] = _number(order)
+            if type(unscale) is str and unscale in ("after", "before", "not_scaled"):
+                facts["unscale"] = unscale
+            call.facts = facts
+        return call
 
     def manual(self, norm, whole):
         call = self._reserve("manual", "norm_only")
@@ -199,6 +292,8 @@ class ClipDetails:
 
     def seal(self, compiled: bool, recorded: bool) -> _ClipRow:
         """Freeze observations on the same boundary as their aggregate."""
+        if self.unavailable:
+            self.unknown_parameters = True
         if self.unknown_parameters and not self.calls:
             return _UNOBSERVED[recorded, compiled]
         if self.calls:

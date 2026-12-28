@@ -50,9 +50,19 @@ def _trainer(tmp_path, model, callback, **kwargs):
 
 
 def test_callback_records_steps_clipping_and_loss(tmp_path, monkeypatch):
+    from packaging.version import Version
+
+    scales = []
+
+    class BackwardLoss(Model):
+        def forward(self, x, labels=None):
+            output = super().forward(x, labels)
+            output["loss"].register_hook(lambda grad: scales.append(grad.item()))
+            return output
+
     monkeypatch.setenv("MLFLOW_RUN_ID", "mlflow-run-9")
     sink = tensorquill.MemorySink()
-    model = Model()
+    model = BackwardLoss()
     callback = TensorQuillCallback(sink=sink, capture="full")
     trainer = _trainer(tmp_path, model, callback, max_grad_norm=0.05, gradient_accumulation_steps=2)
     originals = (Accelerator.clip_grad_norm_, Accelerator.backward)
@@ -66,8 +76,10 @@ def test_callback_records_steps_clipping_and_loss(tmp_path, monkeypatch):
     logged = [entry["grad_norm"] for entry in trainer.state.log_history if "grad_norm" in entry]
     assert [records[1]["clip_grad_norm"], records[3]["clip_grad_norm"]] == pytest.approx(logged, rel=1e-4)
     assert all(r["grad_norm"] == pytest.approx(0.05, rel=1e-3) for r in records)
-    # Each step's loss is the mean over its two accumulated microbatches.
-    expected = [(a + b) / 2 for a, b in zip(model.losses[::2], model.losses[1::2])]
+    # Trainer 4.47 scales this loss for reporting only. Check what actually reached backward.
+    scale = 1. if Version(transformers.__version__).release < (4, 48) else 0.5
+    assert scales == [scale] * 8
+    expected = [(a + b) * scale for a, b in zip(model.losses[::2], model.losses[1::2])]
     assert [r["scalars"]["train/loss"] for r in records] == pytest.approx(expected, rel=1e-5)
 
 
@@ -1329,3 +1341,178 @@ def test_training_loss_follows_real_groups(tmp_path):
 
 if __name__ == "__main__":
     _planned_twins(*map(Path, sys.argv[1:]))
+
+
+@pytest.mark.parametrize("limit", [0., 0.05])
+def test_trainer_clips_once_per_accumulated_update(tmp_path, limit):
+    import accelerate
+
+    def train(enabled):
+        torch.manual_seed(6)
+        model = Model()
+        sink = tensorquill.MemorySink()
+        callback = TensorQuillCallback(enabled=enabled, sink=sink, clip_details=True)
+        trainer = _trainer(tmp_path, model, callback, max_grad_norm=limit, gradient_accumulation_steps=2)
+        trainer.train()
+        return model, sink.records
+
+    original = Accelerator.clip_grad_norm_
+    expected, _ = train(False)
+    actual, rows = train(True)
+    assert Accelerator.clip_grad_norm_ is original
+    assert expected.losses == actual.losses and len(rows) == 4
+    for p, q in zip(expected.parameters(), actual.parameters(), strict=True):
+        assert torch.equal(p, q)
+    for row in rows:
+        assert "clip_calls" not in row and row["clipping"]["omitted"] == 0
+        calls = row["clipping"]["calls"]
+        if not limit and transformers.__version__ == "4.47.0":
+            assert not calls and "clip_grad_norm" not in row
+            continue
+        if not limit and not calls and transformers.__version__ != "5.27.1":
+            assert "clip_grad_norm" not in row
+            continue
+        call, = calls
+        assert call["limit"] == (limit or "inf")
+        assert call["norm"] == pytest.approx(row["clip_grad_norm"])
+        assert call["parameters"] == [0, 1, 2, 3]
+        assert "changed" not in call and "coefficient" not in call
+        if accelerate.__version__ == "1.1.0":
+            assert (call["source"], call["outcome"]) == ("torch", "completed")
+        elif accelerate.__version__ == "1.16.0" and torch.distributed.is_available():
+            assert (call["source"], call["outcome"]) == ("accelerate", "norm_only")
+
+
+@pytest.mark.parametrize("limit", [0., 0.05])
+def test_trainer_with_a_mixed_mesh_norm_bypasses_the_accelerator(tmp_path, monkeypatch, limit):
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, clip_details=True)
+    trainer = _trainer(tmp_path, Model(), callback, max_grad_norm=limit, gradient_accumulation_steps=2)
+    # Exercise the upstream mixed-mesh routing on CPU where supported.
+    mixed = hasattr(transformers.trainer, "has_mixed_dtensor")
+    if mixed:
+        monkeypatch.setattr(transformers.trainer, "has_mixed_dtensor", lambda tensors: True)
+    trainer.train()
+    assert len(sink.records) == 4
+    for row in sink.records:
+        if mixed:
+            assert row["clipping"] == {"version": 1, "calls": [], "incomplete": "unobserved"}
+            assert "clip_grad_norm" not in row
+            if limit:
+                assert row["grad_norm"] == pytest.approx(limit, rel=1.e-3)
+        elif limit:
+            assert len(row["clipping"]["calls"]) == 1
+        elif transformers.__version__.startswith("4.47."):
+            assert row["clipping"] == {"version": 1, "calls": [], "omitted": 0}
+
+
+@pytest.mark.parametrize("limit", [0., 0.05])
+def test_auxiliary_clips_do_not_hide_a_missing_trainer_boundary(tmp_path, monkeypatch, limit):
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, clip_details=True)
+    trainer = _trainer(tmp_path, Model(), callback, max_grad_norm=limit, gradient_accumulation_steps=2)
+    mixed = hasattr(transformers.trainer, "has_mixed_dtensor")
+    if mixed:
+        monkeypatch.setattr(transformers.trainer, "has_mixed_dtensor", lambda tensors: True)
+    aux = torch.nn.Linear(1, 1)
+    original = type(trainer).training_step
+    between = callback.on_substep_end
+    before = callback.on_pre_optimizer_step
+
+    def training_step(self, *args, **kwargs):
+        out = original(self, *args, **kwargs)
+        self.accelerator.clip_grad_norm_(self.model.parameters(), float("inf"))
+        return out
+
+    def substep(*args, **kwargs):
+        trainer.accelerator.clip_grad_norm_(trainer.model.parameters(), float("inf"))
+        return between(*args, **kwargs)
+
+    def pre_step(*args, **kwargs):
+        aux.weight.grad = torch.ones_like(aux.weight)
+        assert trainer.accelerator.clip_grad_norm_([aux.weight], 1.).item() == 1.
+        return before(*args, **kwargs)
+
+    monkeypatch.setattr(type(trainer), "training_step", training_step)
+    monkeypatch.setattr(callback, "on_substep_end", substep)
+    monkeypatch.setattr(callback, "on_pre_optimizer_step", pre_step)
+    trainer.train()
+    assert len(sink.records) == 4
+    for row in sink.records:
+        clipping = row["clipping"]
+        assert all(call["parameters"] == [0, 1, 2, 3] for call in clipping["calls"])
+        if mixed:
+            assert [call["limit"] for call in clipping["calls"]] == ["inf"] * 3
+            assert "omitted" not in clipping and clipping["incomplete"] == "unobserved"
+        elif transformers.__version__.startswith("4.47."):
+            assert clipping["omitted"] == 0 and len(clipping["calls"]) == (4 if limit else 3)
+
+
+@pytest.mark.parametrize("limit", [0., 0.05])
+def test_trainer_needs_a_compatible_post_backward_norm(tmp_path, monkeypatch, limit):
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, clip_details=True)
+    trainer = _trainer(tmp_path, Model(), callback, max_grad_norm=limit, gradient_accumulation_steps=2)
+    mixed = hasattr(transformers.trainer, "has_mixed_dtensor")
+    if mixed:
+        monkeypatch.setattr(transformers.trainer, "has_mixed_dtensor", lambda tensors: True)
+    before = callback.on_pre_optimizer_step
+    seen = []
+
+    def pre_step(*args, **kwargs):
+        params = list(trainer.model.parameters())
+        clip = trainer.accelerator.clip_grad_norm_
+        seen.append([clip(params[:1], float("inf")).item(), clip(params, 2.).item(),
+                     clip(params, limit or float("inf"), norm_type=1.).item()])
+        return before(*args, **kwargs)
+
+    monkeypatch.setattr(callback, "on_pre_optimizer_step", pre_step)
+    trainer.train()
+    assert len(sink.records) == len(seen) == 4
+    for row, norms in zip(sink.records, seen, strict=True):
+        clipping = row["clipping"]
+        calls = clipping["calls"]
+        assert [call["norm"] for call in calls[-3:]] == norms
+        assert [call["parameters"] for call in calls[-3:]] == [[0], [0, 1, 2, 3], [0, 1, 2, 3]]
+        assert [call["norm_type"] for call in calls[-3:]] == [2., 2., 1.]
+        if mixed:
+            assert len(calls) == 3
+            assert "omitted" not in clipping and clipping["incomplete"] == "unobserved"
+        else:
+            assert clipping["omitted"] == 0
+            if limit:
+                assert len(calls) == 4 and calls[0]["limit"] == limit
+
+
+@pytest.mark.parametrize("extra", ["duplicate", "foreign"])
+def test_trainer_scope_rejects_a_larger_observed_group(tmp_path, monkeypatch, extra):
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, clip_details=True)
+    trainer = _trainer(tmp_path, Model(), callback, max_grad_norm=0., gradient_accumulation_steps=2)
+    mixed = hasattr(transformers.trainer, "has_mixed_dtensor")
+    if mixed:
+        monkeypatch.setattr(transformers.trainer, "has_mixed_dtensor", lambda tensors: True)
+    before = callback.on_pre_optimizer_step
+    foreign = torch.nn.Parameter(torch.ones(1))
+    foreign.grad = torch.ones_like(foreign)
+    seen = []
+
+    def pre_step(*args, **kwargs):
+        params = list(trainer.model.parameters())
+        params.append(params[0] if extra == "duplicate" else foreign)
+        seen.append(trainer.accelerator.clip_grad_norm_(params, float("inf")).item())
+        return before(*args, **kwargs)
+
+    monkeypatch.setattr(callback, "on_pre_optimizer_step", pre_step)
+    trainer.train()
+    assert len(seen) == len(sink.records) == 4
+    for row, norm in zip(sink.records, seen, strict=True):
+        clipping = row["clipping"]
+        assert clipping["calls"][-1]["norm"] == norm
+        if mixed or transformers.__version__.startswith("4.47."):
+            assert len(clipping["calls"]) == 1
+            assert row["clip_grad_norm"] == pytest.approx(norm)
+        if mixed:
+            assert "omitted" not in clipping and clipping["incomplete"] == "unobserved"
+        else:
+            assert clipping["omitted"] == 0

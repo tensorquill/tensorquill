@@ -1158,6 +1158,167 @@ def test_closing_the_session_and_the_watch_in_either_order_takes_the_timer_off_o
     assert _BaseDataLoaderIter.__dict__["__next__"] is original
 
 
+def test_an_outer_norm_getter_cannot_prove_gradient_scaling():
+    model = nn.Linear(1, 1, bias=False)
+    model.weight.grad = torch.tensor([[2.]])
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+        for result, failed in ((torch.tensor(2.), False), (None, True), (None, False)):
+            marker = session.before_clip([model.weight], algorithm="norm", limit=1, source="accelerate",
+                                         source_version="1.16.0", unscale="after")
+            marker.record(result, failed=failed)
+            marker.record(9)
+        session.step()
+    row, = sink.records
+    assert row["clip_grad_norm"] == 2 and "clip_calls" not in row
+    first, failed, attempted = row["clipping"]["calls"]
+    assert first == {"ordinal": 1, "source": "accelerate", "source_version": "1.16.0", "algorithm": "norm",
+                     "outcome": "norm_only", "norm": 2., "dtype": "float32", "limit": 1., "norm_type": 2.,
+                     "parameters": [0], "unscale": "after"}
+    assert (failed["outcome"], attempted["outcome"]) == ("failed", "attempted")
+    assert "norm" not in failed and "norm" not in attempted
+    assert model.weight.grad.item() == 2
+
+
+def test_delegated_clips_count_once_before_the_budget():
+    model = nn.Linear(1, 1, bias=False)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+        for count in (33, 1):
+            for _ in range(count):
+                model.weight.grad = torch.tensor([[2.]])
+                marker = session.before_clip([model.weight], algorithm="norm", limit=1)
+                result = torch.nn.utils.clip_grad_norm_([model.weight], 1)
+                marker.record(result)
+            session.step()
+    for count, row in zip((33, 1), sink.records, strict=True):
+        assert row["clip_grad_norm"] == pytest.approx(2 * count ** 0.5)
+        assert row.get("clip_calls", 1) == count
+        clipping = row["clipping"]
+        assert clipping["omitted"] == count - len(clipping["calls"]) == max(0, count - 32)
+        for ordinal, call in enumerate(clipping["calls"], 1):
+            assert call == {"ordinal": ordinal, "source": "torch", "source_version": torch.__version__.split("+")[0],
+                            "algorithm": "norm", "outcome": "completed", "parameters": [0], "scope": "rank",
+                            "gradients": "present", "norm_type": 2., "limit": 1., "norm": 2., "dtype": "float32"}
+
+
+def test_marker_provenance_and_value_clips_never_mint_a_torch_norm():
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    params = list(model.parameters())
+    model.weight.grad = torch.tensor([[2.]])
+    original = torch.nn.utils.clip_grad_value_
+    with tensorquill.init(model, sink=sink, clip_details=True, auto_step=False) as session:
+        marker = session.before_clip(params, algorithm="value", source="torch", source_version="2.6", limit=1.)
+        marker.record(9)
+        marker = session.before_clip(params, algorithm="norm", limit=1., source="accelerate",
+                                     source_version="/private/project", unscale="after")
+        result = torch.nn.utils.clip_grad_norm_(params, 1.)
+        marker.record(result)
+        session.before_clip(params, algorithm="private", limit="private", source="private",
+                            source_version="private", unscale="private").record(None, failed=True)
+        session.step()
+    assert torch.nn.utils.clip_grad_value_ is original
+    row, = sink.records
+    assert row["clip_grad_norm"] == 2. and "clip_calls" not in row
+    first, inner, failed = row["clipping"]["calls"]
+    assert first == {"source": "custom", "algorithm": "value", "parameters": [0, 1],
+                     "ordinal": 1, "outcome": "attempted", "limit": 1.}
+    assert inner["source"] == "torch" and inner["norm"] == 2. and inner["unscale"] == "after"
+    assert failed == {"source": "custom", "algorithm": "custom", "parameters": [0, 1],
+                      "ordinal": 3, "outcome": "failed", "norm_type": 2.}
+    with tensorquill.init(model, enabled=False, clip_details=True) as session:
+        session.before_clip(params, algorithm="value", limit=1., source="torch",
+                            source_version="2.6", unscale="before").record(None, failed=True)
+        assert torch.nn.utils.clip_grad_value_ is original
+
+
+def test_compiled_marker_and_value_clipping_expose_coverage_without_recompiling():
+    from torch._dynamo.utils import counters
+
+    torch._dynamo.reset()
+    model = nn.Linear(1, 1, bias=False)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True, layers=()) as session:
+        @torch.compile(backend="eager")
+        def clip(value):
+            if value:
+                torch.nn.utils.clip_grad_value_([model.weight], 1.)
+            else:
+                marker = session.before_clip([model.weight], algorithm="norm", limit=1., norm_type=1.)
+                marker.record(model.weight.grad.abs().sum())
+
+        counters.clear()
+        for value in (False, True):
+            graphs = []
+            for _ in range(3):
+                model.weight.grad = torch.tensor([[2.]])
+                clip(value)
+                graphs.append(counters["stats"]["unique_graphs"])
+                assert model.weight.grad.item() == (1. if value else 2.)
+                session.step()
+            assert graphs == [graphs[0]] * 3
+    torch._dynamo.reset()
+    for row in sink.records:
+        assert row["clipping"]["calls"] == []
+        assert row["clipping"]["incomplete"] == "compiled"
+        assert "clip_grad_norm" not in row
+
+
+def test_propagated_inner_failure_and_a_recovered_norm_remain_distinct():
+    model = nn.Linear(1, 1, bias=False)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+        for recovered in (False, True):
+            model.weight.grad = torch.tensor([[float("inf")]])
+            marker = session.before_clip([model.weight], algorithm="custom", limit=1.)
+            with pytest.raises(RuntimeError, match="non-finite"):
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
+            marker.record(model.weight.grad.norm() if recovered else None, failed=not recovered)
+            session.step()
+    propagated, recovered = sink.records
+    assert "clip_grad_norm" not in propagated and recovered["clip_grad_norm"] == float("inf")
+    failed, = propagated["clipping"]["calls"]
+    inner, fallback = recovered["clipping"]["calls"]
+    assert inner == failed and failed["outcome"] == "failed" and failed["source"] == "torch"
+    assert fallback["outcome"] == "norm_only" and fallback["norm"] == "inf"
+
+
+def test_outer_marker_cannot_consume_a_different_parameter_group():
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+        model.bias.grad = torch.tensor([4.])
+        marker = session.before_clip([model.weight], algorithm="norm", limit=2., unscale="before")
+        torch.nn.utils.clip_grad_norm_([model.bias], 1.)
+        marker.record(torch.tensor(3.))
+        session.step()
+    row, = sink.records
+    first, second = row["clipping"]["calls"]
+    assert (first["parameters"], first["unscale"], first["outcome"]) == ([0], "before", "norm_only")
+    assert (second["parameters"], second["outcome"]) == ([1], "completed")
+    assert "unscale" not in second
+    assert row["clip_grad_norm"] == 5. and row["clip_calls"] == 2
+
+
+def test_uncheckable_marker_order_keeps_the_known_omission_and_skips_a_failed_norm():
+    class Order:
+        def __float__(self):
+            raise AssertionError("an observed order must not be converted again")
+
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+        session.before_clip(model.weight, norm_type=Order(), algorithm="norm", limit=2.).record(3.)
+        with pytest.warns(RuntimeWarning, match="norm type"):
+            session.step()
+        session.before_clip(model.weight).record(7., failed=True)
+        session.step()
+    unknown, failed = sink.records
+    assert unknown["clipping"] == {"version": 1, "calls": [], "omitted": 1, "incomplete": "unobserved"}
+    assert "clip_grad_norm" not in unknown and "clip_grad_norm" not in failed
+
+
 def test_streamed_clip_parameters_belong_to_one_session_and_step():
     model = nn.Linear(1, 1)
     sink = tensorquill.MemorySink()
@@ -1183,7 +1344,222 @@ def test_streamed_clip_parameters_belong_to_one_session_and_step():
         disabled.before_clip(params).record(3)
 
 
+def test_value_clipping_does_not_retain_temporary_parameters():
+    import weakref
+
+    def run(enabled):
+        model = nn.Linear(1, 1, bias=False)
+        model.weight.grad = torch.tensor([[2.]])
+        refs = []
+        retained = []
+
+        def parameters():
+            yield model.weight
+            for _ in range(4096):
+                p = nn.Parameter(torch.ones(1), requires_grad=False)
+                refs.append(weakref.ref(p))
+                yield p
+            retained.append(sum(ref() is not None for ref in refs))
+
+        sink = tensorquill.MemorySink()
+        with tensorquill.init(model, sink=sink, enabled=enabled, clip_details=True, auto_step=False) as session:
+            torch.nn.utils.clip_grad_value_(parameters(), 1.)
+            session.step()
+        if enabled:
+            call, = sink.records[0]["clipping"]["calls"]
+            assert call["algorithm"] == "value" and "parameters" not in call
+        return retained, model.weight.grad.item()
+
+    assert run(False) == run(True) == ([1], 1.)
+
+
+def test_unobservable_value_clipping_preserves_an_independent_l2_norm(monkeypatch):
+    def custom(parameters, limit):
+        for parameter in parameters:
+            parameter.grad.clamp_(-limit, limit)
+
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_value_", custom)
+    model = nn.Linear(1, 1, bias=False)
+    model.weight.grad = torch.tensor([[2.]])
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, clip_details=True, auto_step=False) as session:
+        session.record_grad_norm(3.)
+        torch.nn.utils.clip_grad_value_(dict(model.named_parameters()).values(), 1.)
+        session.step()
+    row, = sink.records
+    assert row["clip_grad_norm"] == 3. and model.weight.grad.item() == 1.
+    assert row["clipping"]["incomplete"] == "unobserved" and "omitted" not in row["clipping"]
+
+
+@pytest.mark.parametrize("before, fail_first", [(0, True), (0, False), (31, True), (31, False)])
+def test_overlapping_marker_construction_cannot_change_another_call(before, fail_first):
+    entered, release = threading.Event(), threading.Event()
+
+    class Pause(list):
+        def __iter__(self):
+            entered.set()
+            assert release.wait(10)
+            return super().__iter__()
+
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True) as session:
+        for _ in range(before):
+            session.record_clip_call(1.)
+        def observe(params, failed):
+            marker = session.before_clip(params, algorithm="norm")
+            marker.record(None if failed else torch.tensor(4.), failed=failed)
+
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(observe, Pause([model.bias]), not fail_first)
+            try:
+                assert entered.wait(10)
+                observe([model.weight], fail_first)
+            finally:
+                release.set()
+            first.result()
+        session.step()
+    row, = sink.records
+    assert row["clip_grad_norm"] == 4. and "clip_calls" not in row
+    clipping = row["clipping"]
+    assert clipping["omitted"] == int(before == 31)
+    for index, call in enumerate(clipping["calls"][before:]):
+        failed = fail_first if index == 0 else not fail_first
+        assert call["parameters"] == [index]
+        assert call["outcome"] == ("failed" if failed else "norm_only")
+        assert call.get("norm") == (None if failed else 4.)
+
+
+def test_a_successful_inner_retry_keeps_one_norm_and_both_attempts():
+    model = nn.Linear(1, 1, bias=False)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True) as session:
+        marker = session.before_clip([model.weight], algorithm="norm", limit=1.)
+        model.weight.grad = torch.tensor([[float("inf")]])
+        with pytest.raises(RuntimeError, match="non-finite"):
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
+        model.weight.grad.fill_(3.)
+        marker.record(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.))
+        session.step()
+    row, = sink.records
+    assert row["clip_grad_norm"] == 3. and "clip_calls" not in row
+    assert [(c["source"], c["outcome"]) for c in row["clipping"]["calls"]] == [
+        ("torch", "failed"), ("torch", "completed")]
+
+
+@pytest.mark.parametrize("size, before", [(64, 0), (65, 0), (65, 31), (65, 32)])
+def test_nested_groups_are_independent_of_the_serialization_limit(size, before):
+    model = nn.ParameterList([nn.Parameter(torch.zeros(1)) for _ in range(size + 1)])
+    params = list(model.parameters())
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, layers=()) as session:
+        for member in (0, size - 1):
+            for _ in range(before):
+                session.record_clip_call(1.)
+            outer = session.before_clip(params[:-1], algorithm="norm", unscale="before")
+            inner = session.before_clip([params[-1]], algorithm="norm", unscale="after")
+            params[-1].grad = torch.tensor([4.])
+            inner.record(torch.nn.utils.clip_grad_norm_([params[-1]], 1.))
+            params[member].grad = torch.tensor([3.])
+            outer.record(torch.nn.utils.clip_grad_norm_([params[member]], 1.))
+            session.step()
+    for row, member in zip(sink.records, (0, size - 1), strict=True):
+        assert row["clip_grad_norm"] == 5. and row["clip_calls"] == 2
+        clipping = row["clipping"]
+        assert clipping["omitted"] == max(0, before + 2 - 32)
+        expected = [([member], 3., "before"), ([size], 4., "after")]
+        assert [(c["parameters"], c["norm"], c["unscale"]) for c in clipping["calls"][before:]] == expected[:32-before]
+
+
+def test_an_unreadable_source_or_failed_order_never_proves_a_complete_empty_step():
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True) as session:
+        parameters = model.parameters()
+        with pytest.warns(RuntimeWarning, match="iterator"):
+            session.before_clip(parameters, algorithm="norm").record(3.)
+        assert next(parameters) is model.weight
+        session.step()
+        session.before_clip([model.bias], algorithm="norm", norm_type=object()).record(None, failed=True)
+        session.step()
+    source, order = (row["clipping"] for row in sink.records)
+    assert source == {"version": 1, "calls": [], "incomplete": "unobserved"}
+    assert order == {"version": 1, "calls": [], "omitted": 1, "incomplete": "unobserved"}
+
+
+def test_eager_marker_around_compiled_torch_keeps_one_contribution():
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, layers=()) as session:
+        @torch.compile(backend="eager")
+        def clip(params):
+            return torch.nn.utils.clip_grad_norm_(params, 1.)
+
+        for _ in range(3):
+            model.weight.grad = torch.tensor([[4.]])
+            marker = session.before_clip([model.weight], algorithm="norm", limit=1.)
+            marker.record(clip([model.weight]))
+            session.step()
+    for row in sink.records:
+        assert row["clip_grad_norm"] == 4. and "clip_calls" not in row
+        assert row["clipping"]["incomplete"] == "compiled"
+        assert not any("norm" in c for c in row["clipping"]["calls"])
+
+
+@pytest.mark.parametrize("active", [32, 33])
+def test_a_full_marker_table_cannot_double_an_independent_observation(active):
+    model = nn.ParameterList([nn.Parameter(torch.ones(1)) for _ in range(33)])
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, layers=()) as session:
+        model[-1].grad = torch.tensor([4.])
+        held = [session.before_clip([model[i]], algorithm="norm", limit=1.) for i in range(active - 1)]
+        marker = session.before_clip([model[-1]], algorithm="norm", limit=1.)
+        marker.record(torch.nn.utils.clip_grad_norm_([model[-1]], 1.))
+        for pending in reversed(held):
+            pending.record(None, failed=True)
+        session.step()
+    row, = sink.records
+    assert row["clip_grad_norm"] == 4. and "clip_calls" not in row
+    clipping = row["clipping"]
+    if active == 32:
+        assert clipping["omitted"] == 0 and clipping["calls"][-1]["norm"] == 4.
+    else:
+        assert clipping["incomplete"] == "unobserved" and "omitted" not in clipping
+
+
+def test_an_incomplete_parameter_stream_only_withholds_an_unreadable_l2():
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True) as session:
+        for algorithm in ("value", "norm"):
+            params = session.clip_parameters()
+            params.add(model.weight)
+            params.add(object())
+            session.record_grad_norm(3.)
+            session.before_clip(params, algorithm=algorithm, limit=1.).record(4.)
+            session.step()
+        session.record_grad_norm(3.)
+        with pytest.warns(RuntimeWarning, match="iterator"):
+            session.before_clip(model.parameters(), algorithm="norm").record(4.)
+        session.step()
+    value, norm, opaque = sink.records
+    assert value["clip_grad_norm"] == 3.
+    assert "clip_grad_norm" not in norm and "clip_grad_norm" not in opaque
+    for row in sink.records:
+        assert "omitted" not in row["clipping"] and row["clipping"]["incomplete"] == "unobserved"
+        call, = row["clipping"]["calls"]
+        assert (call["source"], call["norm"]) == ("manual", 3.)
+
+
 def test_streamed_frozen_inputs_do_not_rescan_the_model_before_the_first_match():
+    _frozen_stream(False)
+
+
+def test_streamed_unfreezing_handles_detailed_calls():
+    _frozen_stream(True)
+
+
+def _frozen_stream(details):
     class Counted(nn.Parameter):
         visits = 0
 
@@ -1196,18 +1572,410 @@ def test_streamed_frozen_inputs_do_not_rescan_the_model_before_the_first_match()
     frozen = [Counted(torch.ones(1), requires_grad=False) for _ in range(width)]
     model = nn.ParameterList([*frozen, nn.Parameter(torch.ones(1))])
     sink = tensorquill.MemorySink()
-    with tensorquill.init(model, sink=sink, auto_step=False, layers=(), weights=False, grads=False) as session:
+    with tensorquill.init(model, sink=sink, auto_step=False, layers=(), weights=False, grads=False,
+                          clip_details=details) as session:
         Counted.visits = 0
         params = session.clip_parameters()
         for parameter in model.parameters():
             params.add(parameter)
-        session.before_clip(params).record(3.)
+        session.before_clip(params, algorithm="norm").record(3.)
         assert Counted.visits <= 2 * width
         session.step()
         frozen[-1].requires_grad_(True)
         params = session.clip_parameters()
         for parameter in frozen:
             params.add(parameter)
-        session.before_clip(params).record(4.)
+        session.before_clip(params, algorithm="norm").record(4.)
         session.step()
     assert [r["clip_grad_norm"] for r in sink.records] == [3., 4.]
+
+
+def test_marker_reports_only_owned_observations_at_creation():
+    model = nn.Linear(1, 1)
+    other = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, clip_details=True, sink=sink) as session:
+        first = session.before_clip([model.weight, model.bias], algorithm="norm")
+        assert first.covers_tracked_parameters is True
+        with pytest.raises(AttributeError):
+            first.covers_tracked_parameters = False
+        first.record(4.)
+        assert first.covers_tracked_parameters is True
+        partial = session.before_clip([model.weight, model.weight], algorithm="norm")
+        assert partial.covers_tracked_parameters is False
+        partial.record(3.)
+        session.step()
+        assert not session.before_clip([other.weight], algorithm="norm").covers_tracked_parameters
+        assert not session.before_clip(None, algorithm="norm").covers_tracked_parameters
+        assert not session.before_clip([], algorithm="norm").covers_tracked_parameters
+        with pytest.warns(RuntimeWarning, match="iterator"):
+            assert not session.before_clip(model.parameters(), algorithm="norm").covers_tracked_parameters
+        streamed = session.clip_parameters()
+        for p in model.parameters():
+            streamed.add(p)
+        assert session.before_clip(streamed, algorithm="norm").covers_tracked_parameters
+        streamed.add(object())
+        assert not session.before_clip(streamed, algorithm="norm").covers_tracked_parameters
+        session.step()
+    assert sink.records[0]["clip_grad_norm"] == 5. and sink.records[0]["clip_calls"] == 2
+    assert not session.before_clip(model.weight).covers_tracked_parameters
+    assert first.covers_tracked_parameters is True
+    with tensorquill.init(model, enabled=False) as disabled:
+        assert not disabled.before_clip(model.weight).covers_tracked_parameters
+
+
+def test_opaque_order_does_not_double_count_a_watched_failure():
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    order = torch.tensor(2.)
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True) as session:
+        for prefix in (0, 32):
+            for _ in range(prefix):
+                session.record_clip_call(1.)
+            model.weight.grad = torch.tensor([[float("inf")]])
+            marker = session.before_clip([model.weight], algorithm="norm", norm_type=order)
+            with pytest.raises(RuntimeError, match="non-finite"):
+                torch.nn.utils.clip_grad_norm_([model.weight], 1., norm_type=order, error_if_nonfinite=True)
+            marker.record(None, failed=True)
+            session.step()
+    first, full = sink.records
+    assert "clip_grad_norm" not in first and "clip_grad_norm" not in full
+    assert first["clipping"]["omitted"] == 0 and full["clipping"]["omitted"] == 1
+    call, = first["clipping"]["calls"]
+    assert call["source"] == "torch" and call["outcome"] == "failed" and "norm_type" not in call
+    assert all("incomplete" not in row["clipping"] for row in sink.records)
+
+
+@pytest.mark.parametrize("depth,manual", [(2, False), (3, False), (2, True), (3, True)])
+def test_nested_recovery_contributes_once_before_and_after_the_limit(depth, manual):
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    prefixes = (0, 31, 32)
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True) as session:
+        for prefix in prefixes:
+            for _ in range(prefix):
+                session.record_clip_call(1.)
+            markers = [session.before_clip([model.weight], algorithm="norm") for _ in range(depth)]
+            model.weight.grad = torch.tensor([[float("inf")]])
+            with pytest.raises(RuntimeError, match="non-finite"):
+                torch.nn.utils.clip_grad_norm_([model.weight], 1., error_if_nonfinite=True)
+            model.weight.grad.fill_(3.)
+            if not manual:
+                result = torch.nn.utils.clip_grad_norm_([model.weight], 1.)
+            model.bias.grad = torch.tensor([4.])
+            torch.nn.utils.clip_grad_norm_([model.bias], 1.)
+            if manual:
+                result = model.weight.grad.norm()
+            for marker in reversed(markers):
+                marker.record(result)
+            session.step()
+    for row, prefix in zip(sink.records, prefixes, strict=True):
+        assert row["clip_grad_norm"] == 5. and row["clip_calls"] == 2
+        clipping = row["clipping"]
+        expected = [("failed", None), ("completed", 4.), ("norm_only", 3.)] if manual else [
+            ("failed", None), ("completed", 3.), ("completed", 4.)]
+        assert [(c["outcome"], c.get("norm")) for c in clipping["calls"][prefix:]] == expected[:32-prefix]
+        assert clipping["omitted"] == max(0, prefix + 3 - 32)
+
+
+def test_an_overflow_norm_cannot_leave_an_independent_partial_total():
+    model = nn.ParameterList([nn.Parameter(torch.ones(1)) for _ in range(33)])
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, layers=()) as session:
+        for algorithm in ("value", "norm"):
+            held = [session.before_clip([parameter], algorithm="norm") for parameter in model[:-1]]
+            extra = session.before_clip([model[-1]], algorithm=algorithm)
+            held[0].record(3.)
+            extra.record(4.)
+            for marker in held[1:]:
+                marker.record(None, failed=True)
+            session.step()
+    value, norm = sink.records
+    assert value["clip_grad_norm"] == 3. and "clip_grad_norm" not in norm
+    for row in sink.records:
+        assert row["clipping"]["calls"][0]["norm"] == 3.
+        assert "omitted" not in row["clipping"] and row["clipping"]["incomplete"] == "unobserved"
+
+
+def test_overlapping_marker_reservations_stay_bounded_before_input_metadata():
+    entered, release = threading.Event(), threading.Event()
+
+    class Pause(list):
+        def __iter__(self):
+            entered.set()
+            assert release.wait(10)
+            return super().__iter__()
+
+    model = nn.ParameterList([nn.Parameter(torch.ones(1)) for _ in range(33)])
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, layers=()) as session:
+        held = [session.before_clip([p], algorithm="norm") for p in model[:31]]
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(session.before_clip, Pause([model[32]]), algorithm="norm")
+            try:
+                assert entered.wait(10)
+                held.append(session.before_clip([model[31]], algorithm="norm"))
+            finally:
+                release.set()
+            held.append(first.result())
+        assert len(session._clip_details.markers) == 32
+        for marker in held:
+            marker.record(None, failed=True)
+        session.step()
+    clipping = sink.records[0]["clipping"]
+    assert [c["parameters"] for c in clipping["calls"]] == [[i] for i in range(32)]
+    assert "omitted" not in clipping and clipping["incomplete"] == "unobserved"
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_compiled_inner_is_independent_of_an_intervening_eager_observation(same):
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    graphs = []
+
+    def backend(graph, inputs):
+        graphs.append(graph)
+        return graph.forward
+
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, layers=()) as session:
+        @torch.compile(backend=backend)
+        def clip(params):
+            return torch.nn.utils.clip_grad_norm_(params, 1.)
+
+        target = model.weight if same else model.bias
+        for _ in range(3):
+            target.grad = torch.full_like(target, 4.)
+            marker = session.before_clip([model.weight], algorithm="norm")
+            result = clip([target])
+            assert result.item() == 4. and target.grad.item() == pytest.approx(1.)
+            if same:
+                session.record_grad_norm(3.)
+            marker.record(result if same else torch.tensor(3.))
+            session.step()
+            assert len(graphs) <= 1
+    for row in sink.records:
+        assert row["clip_grad_norm"] == 5.
+        assert row["clipping"]["incomplete"] == "compiled"
+        assert [c["norm"] for c in row["clipping"]["calls"] if "norm" in c] == [3.]
+
+
+def test_active_markers_do_not_reread_the_callers_group():
+    class Group(list):
+        visits = 0
+
+        def __iter__(self):
+            self.visits += 1
+            source = super().__iter__()
+
+            class Items:
+                def __iter__(items):
+                    self.visits += 1
+                    return items
+
+                def __next__(items):
+                    return next(source)
+
+            return Items()
+
+    model = nn.ParameterList([nn.Parameter(torch.ones(1)) for _ in range(32)])
+    sink = tensorquill.MemorySink()
+    visits = []
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, layers=()) as session:
+        for active in (0, 31):
+            markers = [session.before_clip([model[i]], algorithm="norm") for i in range(active)]
+            group = Group([model[-1]])
+            session.before_clip(group, algorithm="norm").record(4.)
+            visits.append(group.visits)
+            for marker in markers:
+                marker.record(None, failed=True)
+            session.step()
+    assert visits[0] == visits[1] == 1
+    assert all(row["clip_grad_norm"] == 4. for row in sink.records)
+
+
+def test_multiple_compiled_groups_cannot_claim_an_ambiguous_aggregate():
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, layers=()) as session:
+        @torch.compile(backend="eager")
+        def clip():
+            result = torch.nn.utils.clip_grad_norm_([model.weight], 1.)
+            torch.nn.utils.clip_grad_norm_([model.bias], 1.)
+            return result
+
+        model.weight.grad = torch.full_like(model.weight, 3.)
+        model.bias.grad = torch.full_like(model.bias, 4.)
+        marker = session.before_clip([model.weight], algorithm="norm")
+        marker.record(clip())
+        session.step()
+    row, = sink.records
+    assert row["clipping"]["incomplete"] == "compiled"
+    assert "clip_grad_norm" not in row
+
+
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_opaque_order_recovery_is_settled_once_across_wrappers(depth):
+    model = nn.Linear(1, 1)
+    order = torch.tensor(2.)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True) as session:
+        for prefix in (1, 32):
+            for outcome in ("failed", "watched", "manual"):
+                for _ in range(prefix - 1):
+                    session.record_clip_call(1.)
+                session.record_grad_norm(4.)
+                markers = [session.before_clip([model.weight], algorithm="norm", norm_type=order)
+                           for _ in range(depth)]
+                model.weight.grad = torch.full_like(model.weight, float("inf"))
+                with pytest.raises(RuntimeError, match="non-finite"):
+                    torch.nn.utils.clip_grad_norm_([model.weight], 1., norm_type=order, error_if_nonfinite=True)
+                model.weight.grad.fill_(3.)
+                result = None
+                if outcome == "watched":
+                    result = torch.nn.utils.clip_grad_norm_([model.weight], 1., norm_type=order)
+                elif outcome == "manual":
+                    result = model.weight.grad.norm()
+                for marker in reversed(markers):
+                    marker.record(result, failed=outcome == "failed")
+                session.step()
+    for offset, extra in [(0, 0), (3, 1)]:
+        failed, watched, manual = sink.records[offset:offset + 3]
+        assert failed["clip_grad_norm"] == 4. and watched["clip_grad_norm"] == 5.
+        assert "clip_grad_norm" not in manual
+        assert failed["clipping"]["omitted"] == extra
+        assert watched["clipping"]["omitted"] == 2 * extra
+        assert manual["clipping"]["omitted"] == 1 + extra
+        assert manual["clipping"]["incomplete"] == "unobserved"
+        if not extra:
+            assert manual["clipping"]["calls"] == failed["clipping"]["calls"]
+            assert [c["outcome"] for c in watched["clipping"]["calls"]] == ["norm_only", "failed", "completed"]
+
+
+@pytest.mark.parametrize("mutation", ["pop", "replace", "raise"])
+def test_compiled_clipping_keeps_the_callers_list_mutations(monkeypatch, mutation):
+    model = nn.Linear(1, 1)
+
+    def consume(params, limit):
+        parameter = params.pop()
+        if mutation == "raise":
+            raise RuntimeError("caller rejected the group")
+        if mutation == "replace":
+            params.append(model.bias)
+        return parameter.grad.norm()
+
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", consume)
+
+    def run(session):
+        torch._dynamo.reset()
+        graphs = []
+
+        def backend(graph, inputs):
+            graphs.append(graph)
+            return graph.forward
+
+        @torch.compile(backend=backend, fullgraph=True)
+        def clip(params):
+            return torch.nn.utils.clip_grad_norm_(params, 1.)
+
+        results = []
+        for _ in range(3):
+            params = [model.weight]
+            model.weight.grad = torch.full_like(model.weight, 4.)
+            marker = session.before_clip(params, algorithm="norm") if session is not None else None
+            if mutation == "raise":
+                with pytest.raises(Exception) as raised:
+                    clip(params)
+                result = type(raised.value)
+                if marker is not None:
+                    marker.record(None, failed=True)
+            else:
+                norm = clip(params)
+                result = norm.item()
+                if marker is not None:
+                    marker.record(norm)
+            results.append((result, [id(p) for p in params], model.weight.grad.item(), len(graphs)))
+            if session is not None:
+                session.step()
+        return results
+
+    expected = run(None)
+    sink = tensorquill.MemorySink()
+    try:
+        with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, layers=()) as session:
+            assert run(session) == expected
+    finally:
+        torch._dynamo.reset()
+    for row in sink.records:
+        if mutation == "raise":
+            assert "clip_grad_norm" not in row
+        else:
+            assert row["clip_grad_norm"] == 4. and row["clipping"]["incomplete"] == "compiled"
+
+
+@pytest.mark.parametrize("on_iteration", [False, True])
+def test_marker_preparation_cannot_publish_partial_metadata(on_iteration):
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+
+    class Group(list):
+        measured = False
+        ran = False
+
+        def clip(self):
+            if not self.ran:
+                self.ran = True
+                model.weight.grad = torch.full_like(model.weight, 4.)
+                assert torch.nn.utils.clip_grad_norm_([model.weight], 1.).item() == 4.
+
+        def __iter__(self):
+            yield from super().__iter__()
+            if on_iteration:
+                self.clip()
+
+        def __len__(self):
+            self.measured = True
+            self.clip()
+            return super().__len__()
+
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True) as session:
+        group = Group([model.weight])
+        session.before_clip(group, algorithm="norm", limit=2.).record(3.)
+        session.step()
+    row, = sink.records
+    assert group.ran is on_iteration and group.measured is False
+    assert row["clip_grad_norm"] == (5. if on_iteration else 3.)
+    assert row.get("clip_calls", 1) == (2 if on_iteration else 1)
+    expected = [("custom", 3., 2.)]
+    if on_iteration:
+        expected.insert(0, ("torch", 4., 1.))
+    assert [(c["source"], c["norm"], c["limit"]) for c in row["clipping"]["calls"]] == expected
+
+
+@pytest.mark.parametrize("extra", ["duplicate", "foreign", "frozen_grad", "thawed"])
+def test_tracked_scope_requires_each_trainable_parameter_exactly_once(extra):
+    model = nn.ParameterList([nn.Parameter(torch.ones(1)) for _ in range(66)])
+    model[-1].requires_grad_(False)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, layers=()) as session:
+        group = list(reversed(list(model.parameters())))
+        exact = session.before_clip(group, algorithm="norm")
+        assert exact.covers_tracked_parameters is True
+        exact.record(3.)
+        session.step()
+        if extra == "duplicate":
+            group.append(model[0])
+        elif extra == "foreign":
+            group.append(nn.Parameter(torch.ones(1)))
+        elif extra == "frozen_grad":
+            model[-1].grad = torch.ones_like(model[-1])
+        else:
+            model[-1].requires_grad_(True)
+        streamed = session.clip_parameters()
+        for parameter in group:
+            streamed.add(parameter)
+        larger = session.before_clip(streamed, algorithm="norm")
+        assert larger.covers_tracked_parameters is False
+        larger.record(4.)
+        session.step()
+    assert [row["clip_grad_norm"] for row in sink.records] == [3., 4.]
+    assert [row["clipping"]["calls"][0]["norm"] for row in sink.records] == [3., 4.]

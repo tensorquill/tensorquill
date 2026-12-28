@@ -8,6 +8,7 @@ Accelerate is imported only by this module, so the core SDK keeps no dependency 
 
 from __future__ import annotations
 
+import inspect
 import operator
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -16,6 +17,7 @@ from threading import RLock, get_ident
 from types import GeneratorType
 from typing import Any
 
+import accelerate
 import torch
 from accelerate import Accelerator
 
@@ -53,8 +55,11 @@ class Watch:
         self._loss_step = -1
         self._owner_thread = get_ident()
         self._trainer_active: bool | None = None
+        self._trainer_clip_step: int | None = None
+        self._trainer_limit: float | None = None
         self._unidentified: int | None = None
         self._timed_loaders = False
+        self._missing_clip: Any = None
 
     def close(self) -> None:
         if self in _live() and self._loss_step == self.session.next_step:
@@ -67,6 +72,9 @@ class Watch:
             if self._restore_close is not None and not any(w.session is self.session for w in _active):
                 self._restore_close()
             self._restore_close = None
+        if self._missing_clip is not None:
+            self._missing_clip.record(None)
+            self._missing_clip = None
         if self._timed_loaders:
             self._timed_loaders = False
             self.session.unwatch_loaders()
@@ -128,12 +136,15 @@ def watch_accelerator(
     With `record_folder=True`, resolved checkpoint locations go on the records. Both require
     an explicit Accelerator. An ambiguous source leaves those facts out.
 
-    - **Clipping.** The norm `accelerator.clip_grad_norm_` returns, before clipping, is
-      recorded as `clip_grad_norm` when the parameters passed include any of the session's
-      trainable ones (a LoRA model's first parameter is frozen) and the norm is L2
-      (`norm_type` 2, the default; another norm type records nothing). Accelerate 1.16
-      stopped clipping through `torch.nn.utils.clip_grad_norm_`, which is what TensorQuill
-      wraps by default; this records the norm once on either version.
+    - **Clipping.** A returned L2 norm contributes once to `clip_grad_norm` when
+      the observed parameters include a trainable one from the session. Pass a
+      list, tuple or ordinary model parameter generator. A bare tensor can be
+      iterated into rows, so only a watched torch call can supply its norm.
+      With `clip_details=True`, non-L2 calls are visible too. A public torch
+      operation keeps its own evidence. The adapter return alone shows a norm
+      without establishing a scaling factor or a change to the stored gradients.
+      Missing hooks, opaque parameter sources and compiled paths can leave
+      incomplete coverage.
     - **Loss.** The loss passed to `accelerator.backward` is logged as `loss_name` for
       each optimizer step: the mean over gradient-accumulation microbatches. It stays a
       tensor on the device, with no sync. `loss_name=None` turns this off. A loss counts
@@ -172,7 +183,8 @@ def watch_accelerator(
             if existing.session is session and existing._accelerator is accelerator:
                 return existing
         if not _patches:
-            _patch("clip_grad_norm_", _clip_grad_norm)
+            if callable(getattr(Accelerator, "clip_grad_norm_", None)):
+                _patch("clip_grad_norm_", _clip_grad_norm)
             _patch("backward", _backward)
             _patch("save_state", _save_state)
             _patch("load_state", _load_state)
@@ -180,6 +192,10 @@ def watch_accelerator(
             _patch("accumulate", _accumulate)
         if watch._metrics and "log" not in _patches:
             _patch("log", _log)
+        clip = _patches.get("clip_grad_norm_")
+        if clip is None or (accelerator is not None and
+                            inspect.getattr_static(accelerator, "clip_grad_norm_", None) is not clip[1]):
+            watch._missing_clip = session.before_clip(None, algorithm="norm")
         owner = next((w for w in _active if w.session is session), None)
         if owner is None:
             _watch_close(session, watch)
@@ -277,16 +293,23 @@ class _ClipIterable:
 
 def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwargs: Any) -> Any:
     if torch.compiler.is_compiling():
+        for watch in _active:
+            if watch._accelerator is None or watch._accelerator is self:
+                watch.session.before_clip(None, algorithm="norm")
         return original(self, parameters, *args, **kwargs)
-    if isinstance(parameters, torch.Tensor):
-        norm = original(self, parameters, *args, **kwargs)
-        _restore_if_unused()
-        return norm
-    sessions = {w.session: w.session.next_step for w in _live() if w._accelerator is None or w._accelerator is self}
+    bare = isinstance(parameters, torch.Tensor)
+    sessions = {}
+    trainers = {}
+    for watch in _live():
+        if watch._accelerator is None or watch._accelerator is self:
+            sessions[watch.session] = watch.session.next_step
+            if watch._trainer_active is False and watch._owner_thread == get_ident():
+                trainers[watch.session] = watch
     if not sessions:
         return original(self, parameters, *args, **kwargs)
     ordinary = original is _ordinary_clip
     order = args[1] if len(args) > 1 else kwargs.get("norm_type", 2.0)
+    limit = args[0] if args else kwargs.get("max_norm")
     markers = []
 
     def begin(items, seen=None):
@@ -294,7 +317,10 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
             try:
                 if not session.closed and session.next_step == step:
                     observed = seen[id(session)] if seen is not None else items
-                    markers.append(session.before_clip(observed, norm_type=order))
+                    marker = session.before_clip(
+                        observed, norm_type=order, limit=limit, algorithm="norm" if ordinary else "custom",
+                        source="accelerate" if ordinary else None, source_version=accelerate.__version__)
+                    markers.append((marker, trainers.get(session), step))
             except Exception:
                 continue
 
@@ -312,22 +338,34 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
             yield param
         begin((), None if empty else seen)
 
-    if type(parameters) in (tuple, list):
+    if bare or type(parameters) in (tuple, list):
         begin(parameters)
     elif type(parameters) is GeneratorType:
         parameters = observed(parameters)
     elif ordinary:
         parameters = _ClipIterable(parameters, observed)
+    norm = None
+    failed = True
     try:
         norm = original(self, parameters, *args, **kwargs)
+        failed = False
+        return norm
+    finally:
         if not markers:
             begin(None, {id(session): session.clip_parameters() for session in sessions})
-    finally:
         sessions.clear()
+        trainers.clear()
+        for marker, trainer, step in markers:
+            try:
+                marker.record(None if bare else norm, failed=failed)
+                if (trainer is not None and ordinary and not bare and not failed and norm is not None
+                        and marker.covers_tracked_parameters and trainer.session.current_phase == "train"
+                        and type(order) in (int, float) and order == 2
+                        and type(limit) in (int, float) and limit == trainer._trainer_limit):
+                    trainer._trainer_clip_step = step
+            except Exception:
+                continue
         _restore_if_unused()
-    for marker in markers:
-        marker.record(norm)
-    return norm
 
 
 @contextmanager

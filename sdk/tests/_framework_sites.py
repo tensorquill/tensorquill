@@ -38,7 +38,7 @@ ALLOWED = [
     ]),
     ('Observe and restore both PyTorch clip bindings so automatic clipping records the pre-clip norm once.', [
         ('capture.py', '_watch_clipping', 'import torch.nn.utils as nn_utils', 1),
-        ('capture.py', '_clip_wrapper', 'known = (type(original) is FunctionType and original.__module__ == "torch.nn.utils.clip_grad" and original.__name__ == "clip_grad_norm_" and original.__code__.co_filename == torch.nn.utils.clip_grad.__file__)', 1),
+        ('capture.py', '_clip_wrapper', 'known = (type(original) is FunctionType and original.__module__ == "torch.nn.utils.clip_grad" and original.__name__ == ("clip_grad_value_" if value else "clip_grad_norm_") and original.__code__.co_filename == torch.nn.utils.clip_grad.__file__)', 1),
         ('capture_clipping.py', 'ClipDetails._inputs', 'version = torch.__version__.split("+", 1)[0]', 1),
         ('capture.py', '_watch_clipping', 'import torch.nn.utils.clip_grad as clip_module', 1),
         ('capture.py', '_watch_clipping', 'same = clip_module.clip_grad_norm_ is nn_utils.clip_grad_norm_', 1),
@@ -638,6 +638,7 @@ ALLOWED = [
         ('capture.py', 'Session.record_grad_norm', 'if torch.compiler.is_compiling():', 1),
         ('capture.py', 'Session._record_grad_norm', 'compiled = torch.compiler.is_compiling()', 1),
         ('capture.py', '_ClipMarker.record', 'if torch.compiler.is_compiling():', 1),
+        ('capture.py', 'Session.before_clip', 'compiled = torch.compiler.is_compiling()', 1),
         ('capture.py', 'Session.record_clip_call', 'if torch.compiler.is_compiling():', 1),
         ('capture.py', '_clip_wrapper.wrapper', 'if not torch.compiler.is_compiling():', 1),
     ]),

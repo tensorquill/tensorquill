@@ -69,9 +69,9 @@ class TensorQuillCallback(TrainerCallback):
       callback watches the `Accelerator`
       (`tensorquill.integrations.accelerator.watch_accelerator`) to
       record the gradient norm before clipping and the loss, as `loss_name`, for each
-      optimizer step (the sum over gradient-accumulation microbatches of the loss
-      `Trainer` back-propagates, which is their mean). Both stay tensors on the device,
-      with no sync. `loss_name=None` turns the loss off.
+      optimizer step. The loss sums the contributions to backward across accumulated
+      microbatches. Trainer 4.47 can scale its reported loss separately. Both measurements
+      stay on the device without a sync. `loss_name=None` turns the loss off.
     - **Data wait.** The host time spent fetching each step's batches from the `DataLoader`
       under Accelerate's `DataLoaderShard`, before the batch is moved to the device, is
       recorded as `data_wait` (`tensorquill.datawait`). `data_wait=False` turns it off.
@@ -157,6 +157,7 @@ class TensorQuillCallback(TrainerCallback):
         self._completed: int | None = None
         self.session: Session | None = None
         self._watch: Watch | None = None
+        self._expects_clip = False
         self._batch_watch: _TrainerBatchWatch | None = None
         self._training: tuple[int, Any] | None = None
         self._trainer: Any = None
@@ -236,6 +237,19 @@ class TensorQuillCallback(TrainerCallback):
         self._watch = watch_accelerator(self.session, accelerator=accelerator, loss_name=self.loss_name,
                                         checkpoints=False, data_wait=False)
         self._watch._trainer_active = False
+        self._expects_clip = False
+        if kwargs.get("clip_details") is True:
+            try:
+                from transformers import __version__
+                # From 5.3 Trainer also measures the norm when clipping is disabled.
+                limit = args.max_grad_norm
+                if type(limit) in (int, float) and limit > 0:
+                    self._watch._trainer_limit = limit
+                elif tuple(map(int, __version__.split(".")[:2])) >= (5, 3):
+                    self._watch._trainer_limit = math.inf
+                self._expects_clip = self._watch._trainer_limit is not None
+            except Exception:
+                self._expects_clip = True
         try:
             self._copies = max(1, sum(cb is self for cb in self._trainer.callback_handler.callbacks))
         except Exception:
@@ -301,6 +315,7 @@ class TensorQuillCallback(TrainerCallback):
                     missed = True
             watch = self._watch
             if watch is not None:
+                watch._trainer_clip_step = None
                 watch._trainer_active = True
             try:
                 result = original(*args, **kwargs)
@@ -347,6 +362,9 @@ class TensorQuillCallback(TrainerCallback):
         if not self._accept(state, "pre_optimizer_step"):
             return
         session = self.session
+        if (self._expects_clip and session is not None and self._watch is not None
+                and self._watch._trainer_clip_step != session.next_step):
+            session.before_clip(None, algorithm="norm").record(None)
         if session is not None and self._count_step == session.next_step:
             try:
                 session.record_microbatches(self._count)

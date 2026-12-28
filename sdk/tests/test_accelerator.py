@@ -116,22 +116,37 @@ def test_another_models_accelerator_calls_are_not_recorded():
 
 
 def test_a_single_tensor_is_clipped_as_accelerate_does_but_not_recorded():
-    # Accelerate iterates a bare tensor into rows and returns 0, where torch returns the
-    # real norm. TensorQuill must neither fail nor record that 0 as the step's norm.
+    # The adapter skips a bare tensor. Accelerate 1.1 delegates to torch, whereas 1.16
+    # iterates rows and returns zero, which cannot stand in for the parameter's norm.
+    import accelerate
+
     accelerator, model, optimizer = _setup()
     sink = tensorquill.MemorySink()
-    session = tensorquill.init(model, sink=sink, capture="full")
+    session = tensorquill.init(model, sink=sink, capture="full", clip_details=True)
     watch_accelerator(session, loss_name=None)
     param = next(model.parameters())
     loss = model(torch.randn(4, 4)).pow(2).mean()
     accelerator.backward(loss)
+    expected = torch.linalg.vector_norm(param.grad).item()
     watched = accelerator.clip_grad_norm_(param, 1e9)
     optimizer.step()
     session.close()  # restores Accelerate's own method
     assert watched == accelerator.clip_grad_norm_(param, 1e9)  # what Accelerate itself returns
     optimizer.zero_grad()
     assert len(sink.records) == 1
-    assert sink.records[0].get("clip_grad_norm") is None
+    observed = sink.records[0].get("clip_grad_norm")
+    call, = sink.records[0]["clipping"]["calls"]
+    if accelerate.__version__ == "1.1.0":
+        assert call["source"] == "torch" and call["norm"] == pytest.approx(expected)
+        assert watched.item() == pytest.approx(expected)
+        assert observed == pytest.approx(expected)
+    elif accelerate.__version__ == "1.16.0":
+        assert watched.item() == 0 and observed is None
+        assert call["outcome"] == "attempted" and "norm" not in call
+    elif watched.item() == 0:
+        assert observed is None
+    else:
+        assert observed == pytest.approx(expected)
 
 
 def test_a_disabled_session_is_watched_without_touching_accelerate():
@@ -999,13 +1014,303 @@ def test_accelerate_empty_list_iterator_is_not_an_empty_generator():
             assert acc.clip_grad_norm_(iter([]), 1.).item() == 0.
 
 
+def test_accelerate_unscales_before_iteration_and_observes_one_call():
+    import accelerate
+
+    def train(enabled):
+        torch.manual_seed(7)
+        acc = Accelerator(cpu=True)
+        model = nn.Linear(1, 1, bias=False)
+        opt = torch.optim.SGD(model.parameters(), lr=0.1, momentum=0.5)
+        model, opt = acc.prepare(model, opt)
+        events = []
+        sink = tensorquill.MemorySink()
+
+        def parameters():
+            events.append(("parameters", torch.is_grad_enabled()))
+            yield model.weight
+
+        def unscale():
+            events.append("unscale")
+            model.weight.grad.div_(2)
+
+        acc.unscale_gradients = unscale
+        with tensorquill.init(model, enabled=enabled, sink=sink, clip_details=True, layers=()) as session:
+            watch_accelerator(session, accelerator=acc, data_wait=False)
+            for count in (33, 1):
+                for _ in range(count):
+                    model.weight.grad = torch.tensor([[4.]])
+                    norm = acc.clip_grad_norm_(parameters(), max_norm=1.)
+                    assert norm.item() == 2.
+                opt.step()
+        return (events, model.weight.detach(), model.weight.grad, opt.state[model.weight]["momentum_buffer"],
+                torch.get_rng_state()), sink.records
+
+    expected, _ = train(False)
+    actual, rows = train(True)
+    assert actual[0] == expected[0]
+    for observed, original in zip(actual[1:], expected[1:], strict=True):
+        assert torch.equal(observed, original)
+    for count, row in zip((33, 1), rows, strict=True):
+        assert row["clip_grad_norm"] == pytest.approx(2 * count ** 0.5)
+        assert row.get("clip_calls", 1) == count
+        clipping = row["clipping"]
+        assert clipping["omitted"] == count - len(clipping["calls"]) == max(0, count - 32)
+        for ordinal, call in enumerate(clipping["calls"], 1):
+            assert (call["ordinal"], call["parameters"], call["norm"], call["norm_type"], call["limit"]) == (
+                ordinal, [0], 2., 2., 1.)
+            assert "coefficient" not in call and "changed" not in call and "optimizer" not in call
+            if accelerate.__version__ == "1.1.0":
+                assert (call["source"], call["outcome"]) == ("torch", "completed")
+            elif accelerate.__version__ == "1.16.0" and torch.distributed.is_available():
+                assert (call["source"], call["source_version"], call["outcome"]) == (
+                    "accelerate", "1.16.0", "norm_only")
+
+
+def test_getter_ignores_opaque_parameters_and_preserves_failure(monkeypatch):
+    acc = Accelerator(cpu=True)
+    model = nn.Linear(1, 1, bias=False)
+    model.weight.grad = torch.tensor([[2.]])
+    sink = tensorquill.MemorySink()
+    result = torch.tensor(2., dtype=torch.float16)
+    problem = RuntimeError("already unscaled")
+
+    def getter(self, parameters, max_norm):
+        if max_norm < 0:
+            raise problem
+        return result
+
+    def unused():
+        raise AssertionError("this path ignores the parameter source")
+        yield
+
+    monkeypatch.setattr(Accelerator, "clip_grad_norm_", getter)
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+        watch_accelerator(session, loss_name=None, data_wait=False)
+        assert acc.clip_grad_norm_(unused(), 1) is result
+        assert acc.clip_grad_norm_([nn.Parameter(torch.ones(1))], 1) is result
+        assert acc.clip_grad_norm_([model.weight], 1) is result
+        with pytest.raises(RuntimeError) as raised:
+            acc.clip_grad_norm_([model.weight], -1)
+        assert raised.value is problem
+        with pytest.warns(RuntimeWarning, match="clipping parameters"):
+            session.step()
+    row, = sink.records
+    assert "clip_grad_norm" not in row and "clip_calls" not in row
+    assert row["clipping"] == {"version": 1, "incomplete": "unobserved", "calls": [
+        {"ordinal": 1, "source": "custom", "outcome": "norm_only", "algorithm": "custom",
+         "parameters": [0], "norm_type": 2., "norm": 2., "dtype": "float16", "limit": 1.},
+        {"ordinal": 2, "source": "custom", "outcome": "failed", "algorithm": "custom",
+         "parameters": [0], "norm_type": 2., "limit": -1.}]}
+    assert model.weight.grad.item() == 2
+
+
+def test_an_unavailable_accelerator_hook_marks_only_its_active_steps(monkeypatch):
+    monkeypatch.delattr(Accelerator, "clip_grad_norm_")
+    model = nn.Linear(1, 1, bias=False)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+        session.step()
+        watch = watch_accelerator(session, loss_name=None, data_wait=False)
+        session.step()
+        model.weight.grad = torch.tensor([[2.]])
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
+        session.step()
+        watch.close()
+        session.step()
+    before, missing, partial, after = (row["clipping"] for row in sink.records)
+    assert before == after == {"version": 1, "calls": [], "omitted": 0}
+    assert missing == {"version": 1, "calls": [], "incomplete": "unobserved"}
+    assert partial["incomplete"] == "unobserved" and "omitted" not in partial
+    inner, = partial["calls"]
+    assert inner["source"] == "torch" and inner["norm"] == 2
+
+
+def test_overlapping_optimizer_clips_keep_their_own_return_and_exception(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    acc = Accelerator(cpu=True)
+    model = nn.Linear(1, 1)
+    opts = [torch.optim.SGD([p], lr=0.1) for p in model.parameters()]
+    model.weight.grad = torch.tensor([[2.]])
+    model.bias.grad = torch.tensor([3.])
+    entered, release = Event(), Event()
+    failure = ValueError("second optimizer failed")
+    sink = tensorquill.MemorySink()
+
+    def clip(self, parameters, max_norm):
+        if parameters[0] is model.bias:
+            raise failure
+        entered.set()
+        assert release.wait(10)
+        return torch.nn.utils.clip_grad_norm_(parameters, max_norm)
+
+    monkeypatch.setattr(Accelerator, "clip_grad_norm_", clip)
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+        watch_accelerator(session, accelerator=acc, data_wait=False)
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(acc.clip_grad_norm_, opts[0].param_groups[0]["params"], 1.)
+            try:
+                assert entered.wait(10)
+                with pytest.raises(ValueError) as error:
+                    acc.clip_grad_norm_(opts[1].param_groups[0]["params"], 0.5)
+                assert error.value is failure
+            finally:
+                release.set()
+            assert pending.result().item() == 2.
+        session.step()
+    row, = sink.records
+    assert row["clip_grad_norm"] == 2. and "clip_calls" not in row
+    first, second = row["clipping"]["calls"]
+    assert (first["ordinal"], first["parameters"], first["source"], first["outcome"]) == (1, [0], "torch", "completed")
+    assert (second["ordinal"], second["parameters"], second["outcome"]) == (2, [1], "failed")
+    assert "optimizer" not in first and "optimizer" not in second and model.bias.grad.item() == 3.
+
+
+def test_sharded_return_preserves_only_the_cast_norm():
+    from accelerate import DistributedType
+
+    class Delegating(Accelerator):
+        sharded = False
+
+        @property
+        def distributed_type(self):
+            return DistributedType.FSDP if self.sharded else super().distributed_type
+
+        @property
+        def is_fsdp2(self):
+            return False
+
+    class Cast(nn.Linear):
+        def clip_grad_norm_(self, max_norm, norm_type):
+            # FSDP computes the multiplier before casting its return to the gradient dtype.
+            total = torch.linalg.vector_norm(self.weight.grad.float(), norm_type)
+            self.weight.grad.mul_((max_norm / (total + 1.e-6)).clamp(max=1.).half())
+            return total.half()
+
+    acc = Delegating(cpu=True)
+    model = acc.prepare(Cast(2, 1, bias=False).half())
+    model.weight.grad = torch.tensor([[1., 1.]], dtype=torch.float16)
+    sink = tensorquill.MemorySink()
+    acc.sharded = True
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+        watch_accelerator(session, accelerator=acc, data_wait=False)
+        returned = acc.clip_grad_norm_(model.parameters(), 1.)
+        session.step()
+    row, = sink.records
+    call, = row["clipping"]["calls"]
+    assert call["source"] == "accelerate" and call["outcome"] == "norm_only"
+    assert call["dtype"] == "float16" and call["norm"] == returned.item() == 1.4140625
+    assert (model.weight.grad < 1).all()
+    assert "clip_grad_norm_whole" not in row
+    assert not {"coefficient", "changed", "scope", "optimizer"}.intersection(call)
+
+
+def test_accelerate_mesh_scope_requires_the_returned_dtensor():
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor, Replicate, distribute_tensor
+
+    acc = Accelerator(cpu=True)
+    dist.init_process_group("gloo", rank=0, world_size=1, store=dist.HashStore())
+    try:
+        mesh = init_device_mesh("cpu", (1,))
+        model = nn.Linear(2, 1, bias=False)
+        model.weight = nn.Parameter(distribute_tensor(torch.ones(1, 2), mesh, [Replicate()]))
+        sink = tensorquill.MemorySink()
+        with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True, layers=()) as session:
+            watch_accelerator(session, accelerator=acc, data_wait=False)
+            returns = []
+            for limit in (1., float("inf")):
+                model.weight.grad = distribute_tensor(torch.tensor([[3., 4.]]), mesh, [Replicate()])
+                returns.append(acc.clip_grad_norm_(model.parameters(), limit))
+                expected = [[0.6, 0.8]] if limit == 1. else [[3., 4.]]
+                torch.testing.assert_close(model.weight.grad.to_local(), torch.tensor(expected))
+                session.step()
+        for limit, row, returned in zip((1., "inf"), sink.records, returns, strict=True):
+            call, = row["clipping"]["calls"]
+            assert row["clip_grad_norm"] == 5. and call["limit"] == limit
+            assert not {"coefficient", "changed", "scope"}.intersection(call)
+            if isinstance(returned, DTensor):
+                assert row["clip_grad_norm_whole"] is True and call["source"] == "torch"
+            else:
+                assert "clip_grad_norm_whole" not in row and call["norm"] == 5.
+                assert (call["source"], call["outcome"]) == ("accelerate", "norm_only")
+    finally:
+        dist.destroy_process_group()
+
+
+def test_compiled_accelerator_clipping_matches_the_unwatched_graph():
+    def run(enabled, details=False):
+        torch._dynamo.reset()
+        model = nn.Linear(1, 1, bias=False)
+        acc = Accelerator(cpu=True)
+        graphs = []
+        sink = tensorquill.MemorySink()
+
+        def compile_graph(graph, inputs):
+            graphs.append(graph)
+            return graph.forward
+
+        with tensorquill.init(model, enabled=enabled, auto_step=False, sink=sink, layers=(), clip_details=details) as session:
+            watch_accelerator(session, accelerator=acc, data_wait=False)
+
+            @torch.compile(backend=compile_graph, fullgraph=True)
+            def clip(parameter):
+                return acc.clip_grad_norm_([parameter], 1.)
+
+            for _ in range(3):
+                model.weight.grad = torch.tensor([[2.]])
+                assert clip(model.weight).item() == 2.
+                assert model.weight.grad.item() == pytest.approx(1., abs=1.e-6)
+                session.step()
+        if details:
+            assert len(sink.records) == 3
+            for row in sink.records:
+                assert row["clipping"]["calls"] == [] and row["clipping"]["incomplete"] == "compiled"
+        return len(graphs)
+
+    try:
+        assert run(False) == run(True) == run(True, True) == 1
+    finally:
+        torch._dynamo.reset()
+
+
+def test_unobservable_bound_clip_and_an_ordinary_watch_have_separate_lifetimes():
+    custom, ordinary = Accelerator(cpu=True), Accelerator(cpu=True)
+    custom.clip_grad_norm_ = lambda params, limit: torch.tensor(3.)
+    model = nn.Linear(1, 1)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, sink=sink, clip_details=True) as session:
+        watch_accelerator(session, accelerator=ordinary, data_wait=False)
+        bypass = watch_accelerator(session, accelerator=custom, data_wait=False)
+        assert custom.clip_grad_norm_(model.parameters(), 1.).item() == 3.
+        session.step()
+        bypass.close()
+        model.weight.grad = torch.tensor([[2.]])
+        ordinary.clip_grad_norm_(model.parameters(), 1.)
+        session.step()
+    missing, observed = (row["clipping"] for row in sink.records)
+    assert missing == {"version": 1, "calls": [], "incomplete": "unobserved"}
+    assert len(observed["calls"]) == 1 and observed["omitted"] == 0 and "incomplete" not in observed
+
+
 def test_accelerate_preserves_ordinary_parameter_sources():
+    _ordinary_sources(False)
+
+
+def test_detailed_accelerate_preserves_ordinary_parameter_sources():
+    _ordinary_sources(True)
+
+
+def _ordinary_sources(details):
     from collections import deque
 
     model = nn.Linear(1, 1, bias=False)
     acc = Accelerator(cpu=True)
     sink = tensorquill.MemorySink()
-    with tensorquill.init(model, sink=sink, auto_step=False, layers=()) as session:
+    with tensorquill.init(model, sink=sink, auto_step=False, layers=(), clip_details=details) as session:
         watch_accelerator(session, accelerator=acc, data_wait=False)
         for parameters in (dict(model.named_parameters()).values(), nn.ParameterList(model.parameters()),
                            deque(model.parameters()), iter(dict(model.named_parameters()).values())):
@@ -1014,6 +1319,11 @@ def test_accelerate_preserves_ordinary_parameter_sources():
             assert acc.clip_grad_norm_(parameters, 1.).item() == 4.
             session.step()
     assert [(row["clip_grad_norm"], row["clip_calls"]) for row in sink.records] == [(5., 2)] * 4
+    if details:
+        for row in sink.records:
+            assert row["clipping"]["omitted"] == 0 and "incomplete" not in row["clipping"]
+            first, second = row["clipping"]["calls"]
+            assert first["norm"] == 3. and second["norm"] == 4. and second["parameters"] == [0]
 
 
 def test_accelerate_enters_the_parameter_iterator_once_in_the_original_order():
@@ -1078,33 +1388,43 @@ def test_an_unobservable_accelerator_source_withholds_a_partial_aggregate(monkey
     assert "clip_grad_norm" not in sink.records[0]
 
 
-def test_compiled_accelerator_clipping_matches_the_unwatched_graph():
-    def run(enabled):
-        torch._dynamo.reset()
+def test_accelerate_detailed_boundaries_match_equivalent_plain_loop_calls():
+    import accelerate
+    from test_integration_twins import exact
+
+    def run(adapter):
         model = nn.Linear(1, 1, bias=False)
-        acc = Accelerator(cpu=True)
-        graphs = []
+        model.weight.grad = torch.tensor([[2.]])
         sink = tensorquill.MemorySink()
+        acc = Accelerator(cpu=True)
+        bypass = Accelerator(cpu=True)
+        bypass.clip_grad_norm_ = lambda params, limit: None
+        with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True) as session:
+            if adapter:
+                watch_accelerator(session, accelerator=acc, data_wait=False)
+                acc.clip_grad_norm_(model.parameters(), 1.)
+            else:
+                params = list(model.parameters())
+                marker = session.before_clip(params, algorithm="norm", limit=1., source="accelerate",
+                                             source_version=accelerate.__version__)
+                marker.record(acc.clip_grad_norm_(params, 1.))
+            session.step()
+            if adapter:
+                unavailable = watch_accelerator(session, accelerator=bypass, data_wait=False)
+            else:
+                unavailable = session.before_clip(None, algorithm="norm")
+            session.record_grad_norm(3.)
+            bypass.clip_grad_norm_(model.parameters(), 1.)
+            session.step()
+            if adapter:
+                unavailable.close()
+            else:
+                unavailable.record(None)
+            session.step()
+        return [row["clipping"] for row in sink.records]
 
-        def compile_graph(graph, inputs):
-            graphs.append(graph)
-            return graph.forward
-
-        with tensorquill.init(model, enabled=enabled, auto_step=False, sink=sink, layers=()) as session:
-            watch_accelerator(session, accelerator=acc, data_wait=False)
-
-            @torch.compile(backend=compile_graph, fullgraph=True)
-            def clip(parameter):
-                return acc.clip_grad_norm_([parameter], 1.)
-
-            for _ in range(3):
-                model.weight.grad = torch.tensor([[2.]])
-                assert clip(model.weight).item() == 2.
-                assert model.weight.grad.item() == pytest.approx(1., abs=1.e-6)
-                session.step()
-        return len(graphs)
-
-    try:
-        assert run(False) == run(True) == 1
-    finally:
-        torch._dynamo.reset()
+    plain = run(False)
+    assert plain[0]["calls"][0]["norm"] == 2.
+    assert plain[1]["incomplete"] == "unobserved" and "omitted" not in plain[1]
+    assert plain[2] == {"version": 1, "calls": [], "omitted": 0}
+    assert exact(run(True)) == exact(plain)
