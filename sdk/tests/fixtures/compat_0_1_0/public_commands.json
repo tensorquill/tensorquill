@@ -85,6 +85,7 @@
   },
   "get_all_ranks_status": {
    "properties": {
+    "cursor": "string",
     "rank": "integer"
    },
    "required": []

@@ -113,11 +113,13 @@ def _same(shown: dict, held: dict) -> None:
 
 
 def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
-    """The seven tools before it are as they were, with every `description` left out: names, titles, inputs, their
-    types, enums and limits, the required inputs and the annotations."""
+    """Only the optional rank status cursor changed in the first seven tool schemas."""
     tools = list(mcp_server.TOOLS)
     assert [tool["name"] for tool in tools][7] == TOOL and len(tools) == 10
-    bare = json.dumps(without_descriptions(tools[:7]), sort_keys=True)
+    first = without_descriptions(tools[:7])
+    status, = (tool for tool in first if tool["name"] == "get_all_ranks_status")
+    assert status["inputSchema"]["properties"].pop("cursor") == {"type": "string"}
+    bare = json.dumps(first, sort_keys=True)
     assert hashlib.sha256(bare.encode()).hexdigest() == "891db7c1d7383fe1a6ffd64bf4b5a791600a4f7cf67d3d4002d2a2a4f453d153"
     entry = tools[7]
     schema = entry["inputSchema"]
