@@ -47,7 +47,7 @@ def _hook_problems(model):
     return out
 
 
-def _train(tmp_path, model, *, steps=3, compile_backend=None, make_input=None, **options):
+def _train(tmp_path, model, *, steps=3, compile_backend=None, make_input=None, snapshots=None, **options):
     """Train `steps` AdamW steps under a session; returns the records and each hook's problems."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "r1.jsonl"
@@ -60,6 +60,8 @@ def _train(tmp_path, model, *, steps=3, compile_backend=None, make_input=None, *
         x = make_input(generator) if make_input else torch.randn(8, 4, generator=generator)
         stepped(x).backward()
         optimizer.step()
+        if snapshots is not None:
+            snapshots.append({name: p.detach().clone() for name, p in model.named_parameters()})
     session.close()
     return _records(path), _hook_problems(model)
 
@@ -119,16 +121,15 @@ def test_a_block_whose_output_holds_no_values_is_left_out_not_raised(tmp_path, c
 @needs_mps
 @pytest.mark.parametrize(("first", "second"), [("cpu", "mps"), ("mps", "cpu")], ids=["cpu-then-mps", "mps-then-cpu"])
 def test_blocks_on_cpu_and_mps_train_and_only_a_read_back_is_left_out(tmp_path, first, second):
-    """The review's case (`sdk08.py`) and its reverse. The buffers are on the first parameter's
-    device. Block 1's statistics on MPS would have to be read back to the CPU, a wait for MPS at
-    every forward, so that block is left out with its reason and training goes on (it raised).
-    The reverse, a CPU output with the buffers on MPS, was read before with three blocking copies
-    and is read now with one. A weight check every step reads parameters on both devices."""
+    """The first parameter sets the buffer device. CPU buffers leave out the MPS block's activation
+    statistics and weight norms because reading them back would make the host wait. With buffers
+    on MPS both blocks are read. Keep the reference weights on their devices until training ends."""
     torch.manual_seed(0)
     model = Chain()
     model.blocks[0].to(first)
     model.blocks[1].to(second)
-    records, problems = _train(tmp_path, model, capture="full", weights=1)
+    snapshots = []
+    records, problems = _train(tmp_path, model, capture="full", weights=1, snapshots=snapshots)
     on = {name: str(torch.empty(0, device=d).device) for name, d in (("first", first), ("second", second))}
     assert len(records) == 3
     assert problems["blocks.0"] == []
@@ -138,19 +139,21 @@ def test_blocks_on_cpu_and_mps_train_and_only_a_read_back_is_left_out(tmp_path, 
             f"its output is on {on['second']}, not on {on['first']} where the layer statistics are kept, and moving "
             "its statistics there would make the host wait for a device at every forward"
         ]
+        refused = dict.fromkeys(("blocks.1.lin.weight", "blocks.1.lin.bias"),
+                                "weight norm reduction would require a host wait")
     else:
         assert all(set(r["layers"]) == {"blocks.0", "blocks.1"} for r in records)
         assert problems["blocks.1"] == []
-    # Every parameter's norm, on both devices, is read and true. Where the buffers are on the CPU
-    # (float64 compared exactly), MPS's float32 norms cannot be compared exactly, so its two
-    # parameters are never listed as unchanged; on an MPS session no parameter is.
-    last = records[-1]
-    for block in model.blocks:
-        for name, param in (("weight", block.lin.weight), ("bias", block.lin.bias)):
-            key = f"blocks.{list(model.blocks).index(block)}.lin.{name}"
-            real = torch.linalg.vector_norm(param.detach().cpu().double()).item()
-            assert last["weight_norms"][key] == pytest.approx(real, rel=1e-6), key
-    assert not {"blocks.1.lin.weight", "blocks.1.lin.bias"} & set(last.get("weights_unchanged", []))
+        refused = {}
+    for row, weights in zip(records, snapshots, strict=True):
+        assert row.get("weights_not_read", {}) == refused
+        if first == "cpu" and row["step"] > 0:
+            assert row["weights_unchanged"] == []
+        else:
+            assert "weights_unchanged" not in row
+        expected = {key: torch.linalg.vector_norm(p.cpu().double()).item()
+                    for key, p in weights.items() if key not in refused}
+        assert row["weight_norms"] == pytest.approx(expected, rel=1e-6)
 
 
 def test_between_two_gpus_and_from_the_cpu_the_four_numbers_are_moved_not_left_out():
