@@ -237,7 +237,8 @@ def provenance_summary(manifest, records=(), *, source_kind="local", ranks=(), r
     """Summarize a run from the supplied manifest and records, without reopening any source.
 
     With `source_kind` `evidence` the run was read from a saved evidence document, which holds no records: every fact
-    that only the records give reads `not_in_saved_evidence`, never `not_configured`."""
+    that only the records give reads `not_in_saved_evidence`. A deliberately closed store part gives
+    `not_checked` for those facts. A failed read gives `read_error`."""
     doc = _manifest._safe_manifest(manifest) if manifest is not None else None
     missing = "manifest_missing" if doc is None else _OLDER
     doc = doc or {}
@@ -321,7 +322,7 @@ def provenance_summary(manifest, records=(), *, source_kind="local", ranks=(), r
     if parts_closed or unread:
         for name in ("datasets", "checkpoints", "resume_position", "weights_not_read", "slices", "batch_plan",
                      "loss_weighting", "pinned_flush_fallback"):
-            summary[name]["reason_code"] = "read_error"
+            summary[name]["reason_code"] = "read_error" if unread else "not_checked"
             summary[name]["detail"] = "records unreadable" if unread else "stored parts not opened"
         summary["records_unreadable"] = sorted(unread or {})
     elif source_kind == "evidence":

@@ -800,8 +800,7 @@ def test_the_report_markdown(cases, case):
                 f"`{first['last_step']}` · superseded from step `{first['superseded_from_step']}`, "
                 f"`{first['superseded_rows']}` rows rolled back\n") in md
         assert (f"- **Rank** `{rank}`, **attempt** `{_attempt(got, rank, 2)}`: steps `{second['first_step']}` to "
-                f"`{second['last_step']}` · {second['status']} · resume source `{second['resume_source']}` · "
-                f"resumed from the save after step `{json.dumps(second['resumed_from_saved_after_step'])}`\n") in md
+                f"`{second['last_step']}` · {second['status']} · resume source `{second['resume_source']}`\n") in md
     blocks = md.split("\n- **Kind:** `")[1:]
     assert len(blocks) == len(found)
     for block in blocks:

@@ -419,9 +419,10 @@ def _attempt_timeline(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any
     """One rank's attempts in their order of first appearance in `records`, every record written (training and
     scalar-only, before any is resolved away or set apart), with `resolve_attempts`' cutoffs: each attempt's first and
     last training step as written, and the step from which a later attempt replaced it with the training rows that
-    replacement rolled back (`superseded_from_step`, `superseded_rows`), or `active` for none. Then each scalar-only
-    record with `superseded` where a later attempt's first training step is at or below its step. A scalar-only
-    record's step cuts nothing and is no attempt's first or last step."""
+    replacement rolled back (`superseded_from_step`, `superseded_rows`). An attempt without a cutoff is `active`
+    if it trained and `scalar_only` otherwise. Then each scalar-only record with `superseded` where a later attempt's
+    first training step is at or below its step. A scalar-only record's step cuts nothing and is no attempt's first
+    or last step."""
     cutoff, appeared = _cutoffs(records, None)
     spans: dict[tuple[str, Any, Any], dict[str, Any]] = {}
     scalars: list[dict[str, Any]] = []
@@ -443,6 +444,11 @@ def _attempt_timeline(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any
         span["first_step"] = step if span["first_step"] is None else min(span["first_step"], step)
         span["last_step"] = step if span["last_step"] is None else max(span["last_step"], step)
         span["superseded_rows"] += step >= cutoff[key]
+    for span in spans.values():
+        if span["status"] == "active":
+            del span["superseded_from_step"], span["superseded_rows"]
+            if span["first_step"] is None:
+                span["status"] = "scalar_only"
     return list(spans.values()), scalars
 
 

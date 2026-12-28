@@ -710,7 +710,8 @@ def _attempts_said(spans: list[dict[str, Any]]) -> str:
             said.append(f"then {place - places[at - 1] - 1} not listed")
         span = spans[place]
         said.append(f"{span['attempt']} ("
-                    + ("active" if span["status"] == "active" else f"superseded from step {span['superseded_from_step']}")
+                    + ("active" if span["status"] == "active" else "scalar-only" if span["status"] == "scalar_only"
+                       else f"superseded from step {span['superseded_from_step']}")
                     + ")")
     return ", ".join(said)
 
@@ -762,7 +763,7 @@ def _attempt_keys(chosen: Mapping[str, Any], attempt: int, kind: str, inside: li
     repeated = [{"step": step, "points": n} for step, n in points.items() if n > 1]
     words = (f"This series is attempt {attempt}'s own rows as {'stored' if store else 'written'}, every one read here,"
              " in step order; no row of another attempt is in it.")
-    if span["status"] != "active":
+    if span["status"] == "superseded_from_step":
         cut = span["superseded_from_step"]
         later = sum(1 for step, _ in inside if step >= cut)
         words += (f" A later attempt resumed from step {cut}: {later} of the {len(inside)} points of this series in"

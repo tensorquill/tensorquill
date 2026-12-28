@@ -388,7 +388,7 @@ def test_a_stale_stored_judgment_without_pyarrow_is_carried_as_the_report_gives_
     full = sent(source, include_provenance=True)
     assert reply["progress"] == full["progress"] and reply["coverage"] == full["coverage"]
     assert reply["provenance"]["checkpoints"] == full["provenance"]["checkpoints"]
-    assert reply["provenance"]["checkpoints"]["reason_code"] == "read_error"
+    assert reply["provenance"]["checkpoints"]["reason_code"] == "not_checked"
     assert reply["scope"]["ranks_stale_or_unjudged"] == [0]
     assert [s["rank"] for s in reply["progress"]["capture_stopped"]] == [1]
 
@@ -1014,3 +1014,30 @@ def test_unread_weights_and_unavailable_resume_comparisons_keep_their_reasons(tm
             assert (entry["step"], entry["value"]) == (0, refusal)
         else:
             assert (entry["step"], entry["event"], entry["resume_config"]["why"]) == (1, "load", "no_path")
+
+
+def test_the_stored_checkpoint_block_is_kept_per_judged_rank_even_with_parts_closed(tmp_path, monkeypatch):
+    no_pyarrow(monkeypatch)
+    run = status_store(tmp_path)
+    for rank in (0, 1):
+        path = run / f"rank={rank}" / "incidents.json"
+        document = json.loads(path.read_text())
+        document["checkpoint_tensors"] = {"resumes": 1, "entries": [{"step": 20 + rank, "state": "compared"}]}
+        path.write_text(json.dumps(document))
+    (run / "rank=1" / "attempt=1" / "part-00000061-00000065.parquet").write_bytes(b"")
+    source = mcp_server.Source(run)
+    report = cli_json(monkeypatch, tmp_path, run)
+    expected = [{"rank": 0, "checkpoint_tensors": {"resumes": 1, "entries": [{"step": 20, "state": "compared"}]}}]
+    block = report["checkpoints_and_evaluations"]
+    assert block["carried"]["checkpoint_tensors_by_rank"] == expected
+    assert "checkpoint_tensors" not in block["not_in_stored_reports"]
+    for config in (False, True):
+        for provenance in (False, True):
+            args = {"include_config": config, "include_provenance": provenance}
+            wire = mcp_protocol.call_tool(source, "s" * 256, {"name": "get_run_summary", "arguments": args}, 512)
+            assert not wire["result"]["isError"]
+            answer = json.loads(wire["result"]["content"][0]["text"])
+            assert answer["checkpoints_and_evaluations"] == block
+            assert answer["scope"]["ranks_stale_or_unjudged"] == [1]
+            assert answer["provenance"]["datasets"]["reason_code"] == "not_checked"
+            assert answer["provenance"]["datasets"]["detail"] == "stored parts not opened"

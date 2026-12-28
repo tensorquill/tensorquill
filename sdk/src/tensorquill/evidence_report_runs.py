@@ -328,8 +328,6 @@ def _rank_parts(rank: int, every: list[dict[str, Any]], training: list[dict[str,
         rows[key] = rows.get(key, 0) + 1
         by_attempt.setdefault(record.get("attempt", 0), []).append(record)
     for n, span in enumerate(attempts):
-        if span["status"] == "active":
-            del span["superseded_from_step"], span["superseded_rows"]
         span.update(_ev_report._resume_keys(by_attempt.get(span["attempt"], []), n == 0))
     parts = judge._parts()
     place = {"attempt": parts["attempt"], "step": parts["last_step"] if training else None}

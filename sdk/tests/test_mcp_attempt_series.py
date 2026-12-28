@@ -439,3 +439,14 @@ def test_a_store_order_and_its_label_come_from_one_read(tmp_path, monkeypatch):
     monkeypatch.setattr(evidence_records, "stored_attempt_order", changing)
     answer = _series(mcp_server.Source(run), name="loss", attempt=FIRST, start=12480, end=12480)
     assert answer["attempt_order"] == "first_seen" and answer["attempts"] == SPANS
+
+
+def test_the_scalar_only_attempt_can_be_read_without_claiming_active_training(tmp_path):
+    source = mcp_server.Source(_write(tmp_path / "r.rank0.jsonl", [_row(FIRST, 3, 0.5), _scalar(LATER, 9, 2.0)]))
+    result = _series(source, name="eval_loss", attempt=LATER)
+    assert result["steps"] == [9] and result["values"]["value"] == [2.0]
+    assert result["attempts"] == [
+        {"attempt": FIRST, "first_step": 3, "last_step": 3, "status": "active"},
+        {"attempt": LATER, "first_step": None, "last_step": None, "status": "scalar_only"}]
+    assert "rolled back" not in result["attempt_note"]
+    assert f"{LATER} (scalar-only)" in _refused(source, name="eval_loss", attempt=99)

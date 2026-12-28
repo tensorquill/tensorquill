@@ -285,3 +285,47 @@ def test_the_shapes_are_counted_in_a_fixed_order_whatever_the_report_holds_first
     (entry,) = ev.all_ranks_evidence(run)["ranks"][1]["not_checked"]
     assert entry["reason"] == ("3 incidents of rank 1's stored report (attempt 1) could not be read (1 with no kind, 1 with"
                                " an empty kind, 1 not an object), so they are not listed and what they report is not checked")
+
+
+def test_a_saved_rank_retains_both_the_status_and_its_own_unreadable_incidents(tmp_path):
+    run = _run(tmp_path / "store", "r", {1: [SHAPES["no kind"][0]]})
+    path = run / "watchdog.json"
+    status = json.loads(path.read_text())
+    status["incidents"] = [SHAPES["a text"][0]]
+    path.write_text(json.dumps(status))
+    saved = tmp_path / "watched.json"
+    ev.watch(run / "rank=1", saved, interval=0.0, polls=1)
+    evidence = json.loads(saved.read_text())
+    reasons = [one(1, "no kind"), "an incident of the run's progress status (watchdog.json) could not be read"
+               " (not an object), so it is not listed and what it reports is not checked"]
+    assert [e["reason"] for e in evidence["not_checked"] if e["check"] == CHECK] == reasons
+    report = evidence_report._summary(evidence, generated_at_utc="2026-12-26T13:00:00Z")
+    bucket = report["coverage"]["degraded_required_checks"]
+    assert [e["reason"] for e in bucket if e["check"] == CHECK] == reasons
+    assert json.loads(_mcp(saved, "get_run_summary", {})["content"][0]["text"])["coverage"] == report["coverage"]
+    evidence["not_checked"].extend([*evidence["not_checked"], {"check": CHECK, "reason": []}])
+    repeated = evidence_report._summary(evidence, generated_at_utc="2026-12-26T13:00:00Z")
+    assert [e["reason"] for e in repeated["coverage"]["degraded_required_checks"] if e["check"] == CHECK] == [
+        *reasons, []]
+    _without_foreign_values([report, repeated])
+
+
+def test_an_unnamed_rank_check_counts_once_in_the_degraded_report(tmp_path):
+    run = _run(tmp_path / "store", "r", {})
+    for rank, check in enumerate((None, [WORD])):
+        path = run / f"rank={rank}" / "incidents.json"
+        own = json.loads(path.read_text())
+        own["not_checked"] = [{"check": check, "reason": "unavailable"}]
+        path.write_text(json.dumps(own))
+    view = ev.all_ranks_evidence(run)
+    expected = [{"check": None, "reason": "unavailable", "source": "not_checked", "detail": None}]
+    assert view["run_state"]["state"] == "degraded"
+    also = {"not_checked_by_rank": [{"rank": 1, "not_checked": [{"check": [WORD], "reason": "unavailable"}]}]}
+    for evidence in (view, {**view, **also, "ranks": []}, {**view, **also}):
+        report = evidence_report._summary(evidence, generated_at_utc="2026-12-26T13:00:00Z")
+        assert report["coverage"]["degraded_required_checks"] == expected
+        assert "Degraded or unavailable required checks:** `1`" in evidence_report._markdown(report)
+        assert "Recover the check None" not in json.dumps(report)
+        assert WORD not in json.dumps(report)
+    answer = json.loads(_mcp(run, "get_run_summary", {})["content"][0]["text"])
+    assert answer["coverage"]["degraded_required_checks"] == expected

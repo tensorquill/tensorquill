@@ -846,12 +846,13 @@ def test_a_block_the_records_hold_fields_for_is_never_said_not_recorded(tmp_path
     watchdog, the dumps given by their own flags) as not read from records."""
     report = _report(_write(_folder(tmp_path), [_row(step, 1, float(step)) for step in range(5)]))
     learning, system = report["learning_and_numerics"], report["performance_and_system"]
-    assert "not_recorded" not in learning and "not_recorded" not in system
+    assert "gradient_trend" not in learning["not_recorded"] and "skipped_updates" not in learning["not_recorded"]
+    assert system["not_recorded"] == ["memory"]
     assert {"gradient_trend", "skipped_updates"} <= set(learning["not_in_judged_evidence"])
     assert sorted(system["not_from_records"]) == ["flight_recorder", "traincheck", "watchdog"]
     assert not {"flight_recorder", "traincheck", "watchdog"} & set(system["not_in_judged_evidence"])
     markdown = _ev_report._markdown(report)
-    assert "Not recorded in the rank's records" not in markdown
+    assert "Not recorded in the rank's records" in markdown
     assert "- **Not in the evidence judged from the rank's records:**" in markdown
     assert "- **Not read from a rank's records (the server's watchdog; dumps given by their own flags):**" in markdown
 
@@ -1089,3 +1090,103 @@ def test_a_load_in_a_rolled_back_stretch_names_the_attempt_that_recorded_it(tmp_
     assert "- **Kind:** `resume_incomplete` · **Class:** " in markdown
     assert "**Attempt:** `1` · **Step:** `20`" in markdown
     assert f"- **Rows written at this step in its attempt:** `{written}`" in markdown
+
+
+def test_invalid_resume_metadata_is_distinct_from_a_missing_position(tmp_path):
+    rows = [_row(0, FIRST, 0, resume_position={"source": "private-marker"}),
+            _row(1, SECOND, 1, resume_position={"source": "checkpoint", "step": 1},
+                 checkpoint={"load": {"saved_after_step": 0}})]
+    report = _report(_write(_folder(tmp_path), rows))
+    assert [a["resume_source"] for a in report["attempts"]] == ["invalid", "invalid"]
+    assert report["attempts"][1]["resumed_from_saved_after_step"] == 0
+    assert "private-marker" not in json.dumps(report)
+
+
+def test_only_a_known_save_step_is_printed_on_the_attempt(tmp_path):
+    rows = [_row(0, FIRST, 0, checkpoint={"load": {}}),
+            _row(1, SECOND, 1, checkpoint={"load": {"saved_after_step": 0}})]
+    report = _report(_write(_folder(tmp_path), rows))
+    assert [a["resumed_from_saved_after_step"] for a in report["attempts"]] == [None, 0]
+    markdown = _ev_report._markdown(report)
+    assert markdown.count("resumed from the save after step") == 1
+    assert "resumed from the save after step `0`" in markdown
+
+
+def test_an_attempt_with_only_scalars_is_never_the_active_training_attempt(tmp_path):
+    folder = _folder(tmp_path)
+    path = _write(folder, [_scalar(9, 1, 0, 0), _row(5, 2, 1), _scalar(40, 3, 0, 2), _scalar(60, 4, 0, 3)])
+    report = _report(path)
+    done = _cli(folder, str(folder), "-o", str(tmp_path / "run"))
+    assert done.returncode == 0, done.stderr
+    aggregate = json.loads((tmp_path / "run.report.json").read_text())
+    for item in (report, aggregate):
+        attempts = item["attempts"]
+        assert [a["status"] for a in attempts] == ["superseded_from_step", "active", "scalar_only", "scalar_only"]
+        assert attempts[0]["superseded_from_step"] == 5 and attempts[0]["superseded_rows"] == 0
+        for span in attempts[2:]:
+            assert span["first_step"] is span["last_step"] is None
+            assert not {"superseded_from_step", "superseded_rows"}.intersection(span)
+        assert item["progress"]["stored_place"] == item["progress"]["judged_place"] == {"attempt": 2, "step": 5}
+        assert _ev_report._markdown(item).count(" · scalar-only") == 2
+
+
+def test_the_rank_file_names_only_blocks_whose_inputs_are_absent_as_not_recorded(tmp_path):
+    folder = _folder(tmp_path)
+    row = {"schema_version": 1, "run_id": RUN, "rank": 0, "attempt": 1, "step": 0}
+    report = _report(_write(folder, [row, {**_scalar(1, 1, 0, 1), "grad_norm": 4.0}]))
+    assert report["learning_and_numerics"]["not_recorded"] == [
+        "training_loss", "skipped_updates", "gradient_trend", "update_trends", "weight_trends", "weight_jumps",
+        "head_trends", "attention_trends", "expert_load", "replica", "activation_across_ranks"]
+    assert report["data_and_batch"]["not_recorded"] == ["batch_plan", "loss_weighting", "microbatches", "slices"]
+    assert report["performance_and_system"]["not_recorded"] == ["memory"]
+    assert report["checkpoints_and_evaluations"]["not_recorded"] == [
+        "checkpoint_tensors", "resume_config", "resume_position"]
+    assert "Not recorded in the rank's records" in _ev_report._markdown(report)
+
+
+def test_a_rolled_back_or_unusable_input_still_counts_as_recorded(tmp_path):
+    first = _row(3, FIRST, 1, weight_norms={}, update_rms=None, probe={"attention": {}, "head": {}},
+                 moe={}, replica_probe=None, replica_spread=None, batch_units=None, loss_weighting=None,
+                 slices=None, system={"cuda": None}, checkpoint={"load": {"tensors": None},
+                 "more_saves": [{"resume_config": {}}]}, resume_position=None)
+    del first["grad_norm"]
+    first["clip_grad_norm"] = None
+    later = {"schema_version": 1, "run_id": RUN, "rank": 0, "attempt": SECOND, "step": 2}
+    report = _report(_write(_folder(tmp_path), [first, later]))
+    for section in ("learning_and_numerics", "data_and_batch", "performance_and_system", "checkpoints_and_evaluations"):
+        assert not report[section].get("not_recorded"), section
+    assert "gradient_trend" in report["learning_and_numerics"]["not_in_judged_evidence"]
+    assert "memory" in report["performance_and_system"]["not_in_judged_evidence"]
+
+
+def test_independent_inputs_to_related_blocks_are_kept_separate(tmp_path):
+    row = {"schema_version": 1, "run_id": RUN, "rank": 0, "attempt": 1, "step": 3}
+    later = {**row, "attempt": 2, "step": 2}
+    cases = [
+        ({"probe": {"head": None}, "system": {"nvml": {}}, "checkpoint": {"load": {"tensors": {}}}},
+         {"head_trends", "checkpoint_tensors"}),
+        ({"probe": {"attention": {}}, "system": {"cuda": {}}, "checkpoint": {"save": {"resume_config": {}}}},
+         {"attention_trends", "memory", "resume_config"}),
+        ({"replica": {}, "microbatches_noted": 0, "step_skipped_by": None},
+         {"replica", "microbatches", "skipped_updates"}),
+        ({"replica_probe": {}, "batch_plan": None, "weights_not_read": {"w": "unavailable"}},
+         {"activation_across_ranks", "batch_plan", "weight_trends", "weight_jumps"}),
+    ]
+    for n, (fields, expected) in enumerate(cases):
+        report = _report(_write(tmp_path, [{**row, **fields}, later], name=f"case{n}.rank0"))
+        present = {name for section in _ev_report._CARRIED
+                   for name in (*report[section]["not_in_judged_evidence"], *report[section]["carried"])}
+        assert present == expected
+
+
+def test_the_folder_keeps_checkpoint_tensor_evidence_for_the_rank_that_recorded_it(tmp_path):
+    folder = _folder(tmp_path)
+    _write(folder, [_row(0, 1, 0), _row(1, 2, 1, checkpoint={"load": {"tensors": {"state": "compared"}}})])
+    _write(folder, [_row(0, 1, 0, rank=1), _row(1, 2, 1, rank=1)], name=f"{RUN}.rank1")
+    done = _cli(folder, str(folder), "-o", str(tmp_path / "run"))
+    assert done.returncode == 0, done.stderr
+    block = json.loads((tmp_path / "run.report.json").read_text())["checkpoints_and_evaluations"]
+    assert block["carried"]["checkpoint_tensors_by_rank"] == [
+        {"rank": 0, "checkpoint_tensors": {"resumes": 1, "entries": [
+            {"rank": 0, "step": 1, "attempt": 2, "state": "compared"}]}}]
+    assert "checkpoint_tensors" not in block["not_in_judged_evidence"]

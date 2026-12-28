@@ -586,9 +586,6 @@ def _attempt_history(every: list[dict[str, Any]], order: str) -> dict[str, Any]:
     each attempt's training records in the order written and its scalar-only records, the names every attempt's
     records carry, and how the order was set (`order`)."""
     spans, _ = _ev_records._attempt_timeline(every)
-    for span in spans:
-        if span["status"] == "active":
-            del span["superseded_from_step"], span["superseded_rows"]
     training: dict[Any, list[dict[str, Any]]] = {}
     scalar_only: dict[Any, list[dict[str, Any]]] = {}
     for record in every:

@@ -846,16 +846,18 @@ def open_run(wanted: str | Path, source: str | Path | None = None, project: str 
     else:
         records = _store_setup_records(opened, rows) if read_parts else ()
     unread = rows.setdefault("unread_ranks", {})
-    # The stop leaves the rank unknown from then on. Its judged prefix remains readable.
-    for number in set(read_from.get("unknown_ranks", ())) - _setup_ranks(read_from):
-        unread[number] = "read_error"
+    parts_closed = run["source"] == "store" and not read_parts
+    if not parts_closed:
+        # The stop leaves the rank unknown from then on. Its judged prefix remains readable.
+        for number in set(read_from.get("unknown_ranks", ())) - _setup_ranks(read_from):
+            unread[number] = "read_error"
     sidecars = _compare_rank_settings([facts], [run["run_id"]]).get(run["run_id"])
     if sidecars:
         opened["sidecars"] = sidecars
     opened["provenance"] = _ev_provenance.provenance_summary(
         run.get("manifest"), records, source_kind=run["source"], rank_ends=rows.setdefault("run_ends", {}),
         ranks=read_from["ranks"] if rank is None else [read_from["rank"]], rank_settings=sidecars, unread=unread,
-        parts_closed=run["source"] == "store" and not read_parts,
+        parts_closed=parts_closed,
         starts_differ=_starts_differ(_ev_provenance.numerical_settings(run.get("manifest"))), evidence=opened["evidence"])
 
     read = opened["read_from"].get("rank") if rank is not None else None

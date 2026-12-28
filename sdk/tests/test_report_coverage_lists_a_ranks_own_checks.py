@@ -178,9 +178,10 @@ def test_a_run_where_every_rank_is_clean_lists_nothing(tmp_path, monkeypatch):
     assert _printed_count(markdown) == "0"
 
 
-def test_a_rank_entry_whose_check_is_not_a_text_is_left_out_and_does_not_raise():
+def test_a_rank_entry_whose_check_is_not_a_text_is_counted_once_under_no_name():
     view = {"not_checked_by_rank": [{"rank": 1, "not_checked": [{"check": ["layers", "x"], "reason": "r"}]}]}
-    assert rep._check_buckets(view)["degraded_required_checks"] == []
+    assert rep._check_buckets(view)["degraded_required_checks"] == [
+        {"check": None, "source": "not_checked", "reason": "r", "detail": None}]
 
 
 def test_a_check_the_top_level_and_a_rank_name_is_listed_once_with_the_top_level_reason():

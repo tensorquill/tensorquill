@@ -390,7 +390,7 @@
       "page_dataset": true,
       "mcp_dataset": {
         "state": "unavailable",
-        "reason_code": "read_error",
+        "reason_code": "not_checked",
         "detail": "stored parts not opened"
       }
     }

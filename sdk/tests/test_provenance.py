@@ -691,7 +691,7 @@ def test_local_and_streamed_provenance_agree_on_the_same_two_runs(tmp_path, monk
     monkeypatch.setattr(evidence_records, "_parquet_parts", refuse)
     limited = tq.compare_runs(*ids, source=store, read_parts=False)["setup"]
     assert limited["provenance"]["A"]["datasets"]["state"] == "unavailable"
-    assert limited["provenance"]["A"]["datasets"]["reason_code"] == "read_error"
+    assert limited["provenance"]["A"]["datasets"]["reason_code"] == "not_checked"
     assert "dataset" not in limited["same"]
     assert "stored parts not opened" in limited["provenance"]["A"]["datasets"]["detail"]
 
@@ -721,3 +721,58 @@ def test_comparing_runs_opened_from_evidence_files_does_not_call_their_datasets_
         "A": "not_in_saved_evidence", "B": "not_in_saved_evidence"}
     assert "   dataset not comparable in A (not_in_saved_evidence), B (not_in_saved_evidence)" in result["summary"]
     assert "not_configured" not in result["summary"]
+
+
+def test_an_unreadable_rank_is_a_read_error_even_when_other_parts_were_left_closed():
+    from tensorquill import evidence_provenance
+
+    for unread, code, detail in (({}, "not_checked", "stored parts not opened"),
+                                 ({1: "read_error"}, "read_error", "records unreadable")):
+        summary = evidence_provenance.provenance_summary(None, source_kind="store", parts_closed=True, unread=unread)
+        facts = [summary[name] for name in _STEP_FACTS] + [
+            summary["capture"][name] for name in (*_STEP_FACTS_IN_CAPTURE, "pinned_flush_fallback")]
+        assert [(fact["state"], fact["reason_code"], fact["detail"]) for fact in facts] == [
+            ("unavailable", code, detail)] * 8
+        assert summary["records_unreadable"] == sorted(unread)
+
+
+def test_a_stale_rank_keeps_its_reason_without_a_read_error_when_comparison_leaves_parts_closed(tmp_path, monkeypatch):
+    from tensorquill import evidence_records
+    from test_stored_incident_not_read import _mcp, _run
+
+    store = tmp_path / "store"
+    run = _run(store, "mixed", {})
+    _run(store, "other", {})
+    (run / "rank=1" / "attempt=1" / "part-00000010-00000019.parquet").write_bytes(b"")
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("comparison must leave the parts closed")
+
+    with monkeypatch.context() as closed:
+        closed.setattr(evidence_records, "load_records", refuse)
+        closed.setattr(evidence_records, "_parquet_parts", refuse)
+        direct = tq.compare_runs("mixed", "other", source=store, read_parts=False)
+        reply = _mcp(run, "compare_runs", {"runs": ["mixed", "other"]})
+        assert not reply["isError"]
+        reason = direct["runs"][0]["read_from"]["unknown_why"][1]
+        assert reason.startswith("behind")
+        for result in (direct, json.loads(reply["content"][0]["text"])):
+            read = result["runs"][0]["read_from"]
+            assert read["judged_ranks"] == [0] and read["unknown_ranks"] == [1]
+            assert list(read["unknown_why"].values()) == [reason]
+            setup = result["setup"]["provenance"]["A"]
+            assert setup["records_unreadable"] == []
+            assert setup["datasets"]["reason_code"] == "not_checked"
+            assert setup["datasets"]["detail"] == "stored parts not opened"
+
+    def read_part(source, *, rank, **kwargs):
+        if rank == 1:
+            raise OSError("torn part")
+        return [{"step": 9, "rank": rank, "attempt": 1}]
+
+    monkeypatch.setattr(evidence_records, "load_records", read_part)
+    compared = tq.compare_runs("mixed", "other", source=store)
+    assert "torn part" in compared["runs"][0]["read_from"]["unknown_why"][1]
+    opened = compared["setup"]["provenance"]["A"]
+    assert opened["records_unreadable"] == [1]
+    assert opened["datasets"]["reason_code"] == "read_error" and opened["datasets"]["detail"] == "records unreadable"
