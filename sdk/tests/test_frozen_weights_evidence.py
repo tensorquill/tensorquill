@@ -99,6 +99,52 @@ def test_an_unavailable_check_reads_unavailable_and_degrades_the_run(healthy):
     assert [e["kinds"] for e in evidence["not_checked"] if e["check"] == "frozen_weights"] == [[KIND]]
 
 
+def test_a_refusal_count_alone_degrades_the_run_on_just_the_affected_rank(healthy):
+    records = [dict(r, rank=1) for r in healthy]
+    records[1]["frozen_weights"] = dict(records[1]["frozen_weights"], refused_count=0, refused={})
+    records[3]["frozen_weights"] = dict(records[3]["frozen_weights"], refused_count=2)
+    judge = ev.RankJudge(samples=False)
+    assert judge.feed(records[:3]) == "ok"
+    assert _view(judge.evidence())[2] == "healthy"
+    assert judge.feed(records[3:]) == "ok"
+    rank = judge.evidence()
+    gap = {"check": "frozen_weights", "step": 3, "kinds": [KIND], "reason": "some frozen weights could not be checked"}
+    assert rank["not_checked"] == [gap] and _view(rank)[2] == "degraded"
+    assert _view(rank) == _view(tensorquill.build_evidence(records))
+    combined = ev.combine_rank_evidence({
+        0: dict(tensorquill.build_evidence(healthy), last_step=healthy[-1]["step"]),
+        1: dict(rank, last_step=records[-1]["step"]),
+    })
+    assert combined["run_state"]["state"] == "degraded"
+    assert combined["not_checked_by_rank"] == [{"rank": 1, "not_checked": [gap]}]
+    assert combined["kind_checks"][KIND]["ranks"] == {"checked": [0], "unavailable": [1]}
+    restart = dict(healthy[3], rank=1, attempt=records[3]["attempt"] + 1)
+    replay = ev.RankJudge(samples=False)
+    assert replay.feed_all(lambda: iter([records, [restart]])) == "ok"
+    assert _view(replay.evidence())[1]["value"] == "checked"
+
+
+def test_partial_refusals_keep_detected_changes_and_a_whole_failure_keeps_its_reason(detected, tmp_path):
+    records = [dict(r) for r in detected]
+    refused = {f"w{i}": "unsupported" for i in range(11)}
+    records[5]["frozen_weights"] = dict(records[5]["frozen_weights"], refused=refused)
+    records[7]["frozen_weights"] = dict(records[7]["frozen_weights"], refused={"w0": "unsupported"})
+    evidence = tensorquill.build_evidence(records)
+    found, check, state = _view(evidence)
+    assert found == _view(tensorquill.build_evidence(detected))[0] and state == "unhealthy"
+    assert check["value"] == "unavailable" and check["coverage"]["compared_checks"] == 5
+    assert check["coverage"]["refused_count"] == 11 and len(check["coverage"]["refused"]) == 8
+    assert evidence["not_checked"] == [{"check": "frozen_weights", "step": 5, "kinds": [KIND],
+                                        "reason": "some frozen weights could not be checked"}]
+    assert _j5(tmp_path, records) == []
+
+    records[9]["frozen_weights"] = {"v": 1, "unavailable": "the check raised RuntimeError"}
+    failed = tensorquill.build_evidence(records)
+    gap, = failed["not_checked"]
+    assert gap["step"] == 9 and gap["reason"].endswith("the check raised RuntimeError")
+    assert _view(failed)[0] == found
+
+
 def test_the_coverage_says_what_was_compared_and_how(healthy):
     cover = tensorquill.build_evidence(healthy)["kind_checks"][KIND]["coverage"]
     assert cover["method"] == "sampled_positions_and_norm" and cover["samples"] == 64

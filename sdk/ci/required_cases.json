@@ -6180,7 +6180,15 @@
     "tests/test_rank_file_report.py::test_the_rank_file_names_only_blocks_whose_inputs_are_absent_as_not_recorded",
     "tests/test_stored_incident_not_read.py::test_a_saved_rank_retains_both_the_status_and_its_own_unreadable_incidents",
     "tests/test_stored_incident_not_read.py::test_an_unnamed_rank_check_counts_once_in_the_degraded_report",
-    "tests/test_provenance.py::test_a_stale_rank_keeps_its_reason_without_a_read_error_when_comparison_leaves_parts_closed"
+    "tests/test_provenance.py::test_a_stale_rank_keeps_its_reason_without_a_read_error_when_comparison_leaves_parts_closed",
+    "tests/test_frozen_weights_capture.py::test_a_frozen_lazy_weight_at_init_still_leaves_the_check_unavailable",
+    "tests/test_frozen_weights_capture.py::test_a_lazy_branch_first_used_after_a_weight_check_starts_with_a_new_baseline",
+    "tests/test_frozen_weights_capture.py::test_a_trainable_lazy_head_does_not_disable_the_frozen_backbone_check",
+    "tests/test_frozen_weights_evidence.py::test_a_refusal_count_alone_degrades_the_run_on_just_the_affected_rank",
+    "tests/test_frozen_weights_evidence.py::test_partial_refusals_keep_detected_changes_and_a_whole_failure_keeps_its_reason",
+    "tests/test_nf4_lora.py::test_a_packed_weight_with_a_supported_norm_stays_readable_beside_a_refused_peer",
+    "tests/test_nf4_lora.py::test_an_unsupported_trainable_base_is_not_probed_again_on_each_step[stand-in]",
+    "tests/test_weight_norm_refusal.py::test_a_cached_refusal_does_not_turn_an_upload_into_a_blocking_copy"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

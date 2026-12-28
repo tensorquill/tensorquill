@@ -75,6 +75,65 @@ def model_and_clone(seed: int = 0):
     return model, {n: p.detach().clone() for n, p in model.named_parameters()}
 
 
+def test_a_trainable_lazy_head_does_not_disable_the_frozen_backbone_check(tmp_path):
+    model = Backbone()
+    model.head = nn.LazyLinear(1)
+
+    def change(step, session):
+        if step == 1:
+            with torch.no_grad():
+                model.backbone[0].weight.add_(1)
+
+    scope, = [f for f in tensorquill.scan(model, None, frozen_check=True) if f["check"] == "frozen_check_scope"]
+    assert scope["status"] == "ok" and len(scope["names"]) == 4
+    records, _ = train(tmp_path, model, steps=4, at=change)
+    evidence = tensorquill.build_evidence(records)
+    assert evidence["kind_checks"][KIND]["value"] == "checked"
+    assert incident_of(evidence)["parameters"] == ["backbone.0.weight"]
+    assert set(records[-1]["weight_norms"]) == {"head.weight", "head.bias"}
+
+
+def test_a_lazy_branch_first_used_after_a_weight_check_starts_with_a_new_baseline(monkeypatch):
+    model = Backbone()
+    model.branch = nn.LazyLinear(1, bias=False)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, layers=(), weights=1, frozen_check=True, sink=sink) as session:
+        make, indices = torch.tensor, []
+
+        def tensor(data, *args, **kwargs):
+            if kwargs.get("dtype") is torch.int64:
+                indices.append(data)
+            return make(data, *args, **kwargs)
+
+        monkeypatch.setattr(torch, "tensor", tensor)
+        session.step()
+        model.branch(torch.ones(1, 3))
+        with torch.no_grad():
+            model.backbone[0].weight.add_(1)
+        session.step()
+        session.step()
+
+    assert not indices
+    before, first, steady = sink.records
+    assert before["weights_not_read"] == {"branch.weight": "the parameter is not initialized yet"}
+    assert set(before["weight_norms"]) == {"head.weight", "head.bias"}
+    assert "branch.weight" in first["weight_norms"] and "weights_not_read" not in first
+    assert set(first["weights_unchanged"]) == set(before["weight_norms"])
+    assert "branch.weight" in steady["weights_unchanged"]
+    assert incident_of(tensorquill.build_evidence(sink.records))["parameters"] == ["backbone.0.weight"]
+
+
+def test_a_frozen_lazy_weight_at_init_still_leaves_the_check_unavailable(tmp_path):
+    model = Backbone()
+    model.backbone[0] = nn.LazyLinear(32)
+    for p in model.backbone[0].parameters():
+        p.requires_grad = False
+    with pytest.warns(RuntimeWarning, match="planning it raised ValueError"):
+        records, _ = train(tmp_path, model, steps=4)
+    check = tensorquill.build_evidence(records)["kind_checks"][KIND]
+    assert check["value"] == "unavailable" and "planning it raised ValueError" in check["reason"]
+
+
 def test_a_healthy_frozen_backbone_with_a_trainable_head_is_checked_and_clean(tmp_path):
     model, before = model_and_clone()
     records, session = train(tmp_path, model)
@@ -453,7 +512,8 @@ def test_a_parameter_the_check_cannot_read_is_refused_by_name_and_the_rest_are_w
                        "wide": "its element type (torch.complex128) is 16 bytes, which has no integer view"}
     assert frozen_rows(records)[-1]["frozen_weights"]["compared"] == 4
     check = tensorquill.build_evidence(records)["kind_checks"][KIND]
-    assert check["value"] == "checked" and check["coverage"]["refused_count"] == 2
+    assert check["value"] == "unavailable" and check["coverage"]["refused_count"] == 2
+    assert check["reason"] == "some frozen weights could not be checked"
     assert check["coverage"]["refused"] == refused
 
 

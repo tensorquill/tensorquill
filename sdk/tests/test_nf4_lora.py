@@ -153,7 +153,8 @@ def test_the_frozen_check_refuses_the_packed_base_by_name_and_compares_the_plain
     rows = [r["frozen_weights"] for r in on["records"] if "frozen_weights" in r]
     assert rows[-1]["compared"] == 4 and "unavailable" not in rows[-1]
     check = tensorquill.build_evidence(on["records"])["kind_checks"][FROZEN]
-    assert check["value"] == "checked" and check["coverage"]["refused_count"] == 2
+    assert check["value"] == "unavailable" and check["coverage"]["refused_count"] == 2
+    assert check["reason"] == "some frozen weights could not be checked"
     assert on["touches"] == [] and on["base_unchanged"]
 
 
@@ -202,6 +203,63 @@ def test_a_base_that_requires_a_gradient_is_named_under_weights_not_read_and_the
     assert entry["parameters"] == list(BASE)
     assert on["touches"] and nf4[3] not in on["touches"]
     assert not [t for t in on["touches"] if "copy" in t or "clone" in t] and on["base_unchanged"]
+
+
+def test_an_unsupported_trainable_base_is_not_probed_again_on_each_step(nf4):
+    cls, pack, linear, dequantize, _ = nf4
+    model = Net(pack, linear, base_grad=True)
+    sink = tensorquill.MemorySink()
+    counts = []
+    with BaseTouches(cls, dequantize) as touches:
+        with tensorquill.init(model, capture="full", every=1, weights=1, sink=sink) as session:
+            train(model, session, check=lambda _: counts.append(len(touches.seen)))
+    assert len(counts) == 6 and counts == [counts[0]] * 6
+    assert all(set(r["weights_not_read"]) == set(BASE) and set(r["weight_norms"]) == ADAPTERS
+               for r in sink.records)
+
+
+def test_a_packed_weight_with_a_supported_norm_stays_readable_beside_a_refused_peer():
+    class Packed(PackedNF4):
+        @classmethod
+        def __torch_dispatch__(cls, func, types, args=(), kwargs=None):
+            if (func is torch.ops.aten.linalg_vector_norm.default and args[0].numel() == 64
+                    and args[0].scales.dtype == torch.float32):
+                return torch.linalg.vector_norm(args[0].dequantize(), **(kwargs or {}))
+            return super().__torch_dispatch__(func, types, args, kwargs)
+
+    lookups = []
+
+    class Hidden(Packed):
+        @property
+        def __dict__(self):
+            lookups.append(True)
+            raise AttributeError("no dynamic attributes")
+
+    model = nn.Module()
+    model.hidden = nn.Parameter(Hidden.pack(torch.ones(8, 16)))
+    model.unsupported = nn.Parameter(Packed.pack(torch.ones(8, 16)))
+    other = Packed.pack(torch.ones(8, 8))
+    other.scales = other.scales.double()
+    model.same_shape = nn.Parameter(other)
+    model.readable = nn.Parameter(Packed.pack(torch.ones(8, 8)))
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, weights=1, layers=(), sink=sink) as session:
+        session.step()
+        lookups.clear()
+        session.step()
+        torch.utils.swap_tensors(model.unsupported, nn.Parameter(Packed.pack(torch.ones(8, 8))))
+        torch.utils.swap_tensors(model.same_shape, nn.Parameter(Packed.pack(torch.ones(8, 8))))
+        session.step()
+        session.step()
+    assert not lookups
+    first, second, replaced, steady = sink.records
+    for row in (first, second):
+        assert row["weight_norms"] == {"readable": 8.0}
+        assert set(row["weights_not_read"]) == {"unsupported", "same_shape", "hidden"}
+    assert second["weights_unchanged"] == replaced["weights_unchanged"] == ["readable"]
+    assert replaced["weight_norms"] == {"readable": 8.0, "unsupported": 8.0, "same_shape": 8.0}
+    assert set(steady["weights_unchanged"]) == set(replaced["weight_norms"])
+    assert set(replaced["weights_not_read"]) == set(steady["weights_not_read"]) == {"hidden"}
 
 
 def test_the_representation_is_checked_after_every_update(nf4):
@@ -401,10 +459,12 @@ def test_a_base_replaced_after_init_by_the_packed_class_is_refused_by_name_as_at
     at_init = command("at-init", Net(PackedNF4.pack, _LinearPacked.apply))
     replaced = command("replaced", plain_model(), quantize)
     sentence = "a tensor subclass (PackedNF4) with its own dispatch, whose elements the check does not read"
-    for check, not_checked, printed, _ in (at_init, replaced):
-        assert check["value"] == "checked" and check["coverage"]["refused"] == {n: sentence for n in BASE}
-        assert check["coverage"]["refused_count"] == 2 and not_checked is None
-        assert "Run state: healthy\n" in printed
+    for check, not_checked, printed, written in (at_init, replaced):
+        assert check["value"] == "unavailable" and check["coverage"]["refused"] == {n: sentence for n in BASE}
+        assert check["coverage"]["refused_count"] == 2
+        assert not_checked == [{"check": FROZEN_RECORD, "kinds": [FROZEN], "step": written[0],
+                                "reason": "some frozen weights could not be checked"}]
+        assert "Run state: degraded" in printed and "frozen_weights" in printed
     assert replaced[2] == at_init[2] and (at_init[3], replaced[3]) == ([0], [2])
 
 

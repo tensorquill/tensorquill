@@ -206,7 +206,7 @@ from .capture_step import (
 )
 from .capture_frozen import (
     FROZEN_SAMPLES, _META as _FROZEN_META, check_options as _frozen_options, enabled as _frozen_enabled,
-    record_entry as _frozen_record, start as _frozen_start,
+    _own_dispatch, record_entry as _frozen_record, start as _frozen_start,
 )
 
 SCHEMA_VERSION = 1
@@ -1097,6 +1097,7 @@ class Session:
         self._rows_by_put = self.device.type == "mps"
         self._prev_weight: torch.Tensor | None = None
         self._weights_retried: set[int] = set()
+        self._unsupported_weights: dict[int, tuple[tuple[Any, ...], str]] = {}
         self._weight_dtypes: dict[str, int] = {}
         self._weight_16bit: frozenset[int] = frozenset()
         self._spread: torch.Tensor | None = None
@@ -2499,8 +2500,24 @@ class Session:
         cache[key] = idx
         return idx
 
+    @staticmethod
+    def _weight_identity(param: torch.Tensor, prior: tuple[Any, ...] = ()) -> tuple[Any, ...]:
+        """PyTorch's swap_tensors exchanges attribute dictionaries even when identity and shape stay fixed.
+        A subclass that hides its attributes keeps the metadata key alone, without repeating the failed lookup."""
+        key = id(param), type(param), param.dtype, param.device, param.shape
+        if key == prior:
+            return key
+        try:
+            return (*key, id(vars(param)))
+        except Exception as error:  # noqa: BLE001
+            if _from_signal_handler(error):
+                raise
+            return key
+
     @torch.no_grad()
     def _record_weights(self) -> dict[str, str]:
+        """Retry ordinary failures on the next check. Remember an unimplemented norm on a custom tensor
+        after its individual retry fails. A lazy parameter can be read as soon as it materializes."""
         n_params = len(self._params)
         dtype = torch.float64 if self._exact_weights else torch.float32
         current = torch.zeros(n_params, dtype=dtype, device=self._grad.device)
@@ -2511,13 +2528,29 @@ class Session:
         not_read: dict[str, str] = {}
         inexact: list[int] = []
         for index, param in enumerate(self._params):
-            data = param.detach()
+            reason = None
+            if type(param) is not nn.Parameter:
+                if nn.parameter.is_lazy(param):
+                    reason = "the parameter is not initialized yet"
+                    # Materialization can change any group. Avoid uploading a new index.
+                    if len(self._weights_retried) != n_params:
+                        self._weights_retried.update(range(n_params))
+                elif (prior := self._unsupported_weights.get(index)) is not None:
+                    if prior[0] == self._weight_identity(param, prior[0]):
+                        reason = prior[1]
+                    else:
+                        del self._unsupported_weights[index]
+            data = param if reason else param.detach()
             if type(data) is not torch.Tensor:
                 data = unwrap_local(data)
             name = str(data.dtype).removeprefix("torch.")
             dtypes[name] = dtypes.get(name, 0) + 1
             if data.dtype in _LOW_PRECISION:
                 sixteen.append(index)
+            if reason:
+                current[index].fill_(math.nan)
+                not_read[self.param_names[index]] = reason
+                continue
             if data.device.type == "meta":
                 unread.append(index)
                 continue
@@ -2533,6 +2566,7 @@ class Session:
             groups.setdefault((data.device, data.dtype), []).append((index, data))
         self._weight_dtypes = dtypes
         self._weight_16bit = frozenset(sixteen)
+        host_wait = "weight norm reduction would require a host wait"
         for (device, param_dtype), items in groups.items():
             exact = self._exact_weights and device.type != "mps"
             out = dtype if exact else (torch.float32 if param_dtype in _LOW_PRECISION else None)
@@ -2542,7 +2576,12 @@ class Session:
             try:
                 norms = torch.stack(_foreach_norm([data for _, data in items], out))
                 if norms.device != current.device:
-                    norms = norms.to(current.device)
+                    if current.device.type == "cpu":
+                        for index in indices:
+                            current[index].fill_(math.nan)
+                            not_read[self.param_names[index]] = host_wait
+                        continue
+                    norms = norms.to(current.device, non_blocking=True)
                 norms = norms.to(current)
             except Exception as error:  # noqa: BLE001
                 if _from_signal_handler(error):
@@ -2555,14 +2594,17 @@ class Session:
                         norm, = _foreach_norm([data], out)
                         if norm.device != current.device and current.device.type == "cpu":
                             current[index].fill_(math.nan)
-                            not_read[self.param_names[index]] = "weight norm reduction would require a host wait"
+                            not_read[self.param_names[index]] = host_wait
                             continue
                         current[index].copy_(norm, non_blocking=True)
                     except Exception as failure:  # noqa: BLE001
                         if _from_signal_handler(failure):
                             raise
                         current[index].fill_(math.nan)
-                        not_read[self.param_names[index]] = f"weight norm reduction raised {type(failure).__name__[:80]}"
+                        reason = f"weight norm reduction raised {type(failure).__name__[:80]}"
+                        not_read[self.param_names[index]] = reason
+                        if isinstance(failure, NotImplementedError) and _own_dispatch(type(data)) and not data.is_nested:
+                            self._unsupported_weights[index] = (self._weight_identity(self._params[index]), reason)
                 continue
             if len(items) == n_params:
                 current.copy_(norms)

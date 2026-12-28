@@ -165,25 +165,79 @@ def test_retried_weight_norm_keeps_inexact_precision(monkeypatch):
 
 def test_a_weight_retry_never_reads_an_unfinished_device_copy_on_cpu(monkeypatch):
     from tensorquill import capture
+    from test_nf4_lora import PackedNF4
+
+    transfers, sizes = [], []
 
     class DeviceNorm(torch.Tensor):
         @property
         def device(self):
             return torch.device("cuda")
 
+        def to(self, *args, **kwargs):
+            transfers.append(args)
+            return self.as_subclass(torch.Tensor).to(*args, **kwargs)
+
     def retry(items, dtype):
-        if len(items) > 1:
-            raise RuntimeError("batch unsupported")
-        return [items[0].norm().as_subclass(DeviceNorm)]
+        if any(isinstance(t, PackedNF4) for t in items):
+            raise NotImplementedError
+        sizes.append(len(items))
+        return [t.norm().as_subclass(DeviceNorm) for t in items]
 
     monkeypatch.setattr(capture, "_foreach_norm", retry)
     model, sink = _model(), tq.MemorySink()
+    model.packed = nn.Parameter(PackedNF4.pack(torch.ones(8, 8)))
     with tq.init(model, auto_step=False, layers=(), weights=1, sink=sink) as session:
         session.step()
-    row, = sink.records
-    assert row["weight_norms"] == {}
-    assert row["weights_not_read"] == dict.fromkeys(
-        ("up.weight", "down.weight"), "weight norm reduction would require a host wait")
+        session.step()
+    assert sizes == [1, 1, 2] and not transfers
+    assert len(sink.records) == 2
+    for row in sink.records:
+        assert row["weight_norms"] == {}
+        assert row["weights_not_read"] == {
+            "up.weight": "weight norm reduction would require a host wait",
+            "down.weight": "weight norm reduction would require a host wait",
+            "packed": REASON,
+        }
+
+
+def test_a_cached_refusal_does_not_turn_an_upload_into_a_blocking_copy(monkeypatch):
+    from test_nf4_lora import PackedNF4
+
+    class DeviceBuffer(torch.Tensor):
+        @property
+        def device(self):
+            return torch.device("cuda")
+
+    uploads, indices = [], []
+    zeros, to = torch.zeros, torch.Tensor.to
+
+    def allocate(*args, **kwargs):
+        result = zeros(*args, **kwargs)
+        if args == (3,) and result.dtype == torch.float64:
+            return result.as_subclass(DeviceBuffer)
+        return result
+
+    def transfer(t, *args, **kwargs):
+        if args and isinstance(args[0], torch.device) and args[0].type == "cuda":
+            uploads.append(kwargs.get("non_blocking", False))
+            return t
+        return to(t, *args, **kwargs)
+
+    model, sink = _model(), tq.MemorySink()
+    model.packed = nn.Parameter(PackedNF4.pack(torch.ones(8, 8)))
+    with tq.init(model, auto_step=False, layers=(), weights=1, sink=sink) as session:
+        index = session._index
+        monkeypatch.setattr(session, "_index", lambda key: indices.append(key) or index(key))
+        monkeypatch.setattr(torch, "zeros", allocate)
+        monkeypatch.setattr(torch.Tensor, "to", transfer)
+        session.step()
+        session.step()
+    assert uploads == [True] and not indices
+    first, second = sink.records
+    assert first["weights_not_read"] == second["weights_not_read"] == {"packed": REASON}
+    assert first["weight_norms"] == second["weight_norms"]
+    assert set(second["weights_unchanged"]) == {"up.weight", "down.weight"}
 
 
 def test_an_actual_nan_is_not_a_refusal(monkeypatch):

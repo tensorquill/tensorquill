@@ -9,10 +9,11 @@ largest absolute difference there and whether the norm moved. A change is fixed 
 
 One incident a rank, dated at the first check that saw a change; a tensor first seen changed at a later check is
 listed under `later` (up to `FROZEN_LATER` entries) and counted in `parameters_total`, and the first step never
-moves, so the judgment of a prefix of the records is the judgment of those records (the prefix rule). A record whose
-check could not run (`unavailable`) gives a `not_checked` entry, so the kind reads `unavailable` and the run
-`degraded`; records without the object (the check off, or written before it) count nothing, so the kind reads
-`not_configured`. The coverage (`coverage_block`) goes under the kind's entry of `kind_checks`.
+moves, so the judgment of a prefix of the records is the judgment of those records (the prefix rule). A check that
+could not run or refused any parameter gives a `not_checked` entry and makes the kind `unavailable`. The run reads
+`degraded` unless a stronger finding takes precedence. Records without the object (the check off, or written before
+it) count nothing, so the kind reads `not_configured`. The coverage (`coverage_block`) goes under the kind's entry
+of `kind_checks`.
 
 Imports the standard library only.
 """
@@ -47,12 +48,13 @@ def frozen_input(record: Mapping[str, Any]) -> bool:
 class FrozenWeightsChanged:
     """The rule's state, fed records in step order (`RankJudge._feed_rules`)."""
 
-    __slots__ = ("found", "seen", "unavailable", "coverage")
+    __slots__ = ("found", "seen", "unavailable", "first_refusal", "coverage")
 
     def __init__(self) -> None:
         self.found: dict[str, Any] | None = None
         self.seen: set[str] = set()
         self.unavailable: dict[str, Any] | None = None
+        self.first_refusal: int | None = None
         self.coverage: dict[str, Any] = {}
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "FrozenWeightsChanged":
@@ -71,18 +73,23 @@ class FrozenWeightsChanged:
             if not frozen_input(record):
                 continue
             self._cover(entry)
+            if self.first_refusal is None and self.coverage.get("refused_count"):
+                self.first_refusal = step
             self._judge(record, entry, step)
         return self
 
     def _refused(self, entry: Mapping[str, Any]) -> None:
         refused = entry.get("refused")
+        count = _whole(entry.get("refused_count"))
         if isinstance(refused, Mapping) and refused:
             shown = self.coverage.setdefault("refused", {})
             for name, why in refused.items():
-                if len(shown) < FROZEN_SHOWN:
-                    shown.setdefault(str(name), str(why))
-            count = _whole(entry.get("refused_count"))
-            self.coverage["refused_count"] = max(self.coverage.get("refused_count", 0), count or len(refused))
+                if len(shown) >= FROZEN_SHOWN:
+                    break
+                shown.setdefault(str(name), str(why))
+            count = count or len(refused)
+        if count:
+            self.coverage["refused_count"] = max(self.coverage.get("refused_count", 0), count)
 
     def _cover(self, entry: Mapping[str, Any]) -> None:
         cover = self.coverage
@@ -140,9 +147,12 @@ class FrozenWeightsChanged:
         return copy.deepcopy(self.found) if self.found is not None else None
 
     def not_checked_entry(self) -> dict[str, Any] | None:
-        """The entry that makes the kind `unavailable`: a check that could not run, at the first step it said so."""
+        """Prefer the first whole-check failure to a partial refusal. Keep incidents from all comparisons."""
         if self.unavailable is None:
-            return None
+            if self.first_refusal is None:
+                return None
+            return {"check": FROZEN_CHECK, "kinds": [FROZEN_KIND], "step": self.first_refusal,
+                    "reason": "some frozen weights could not be checked"}
         step = self.unavailable["step"]
         return {"check": FROZEN_CHECK, "kinds": [FROZEN_KIND], "step": step,
                 "reason": f"the frozen-parameter check (frozen_check=) could not run from step {step}: "

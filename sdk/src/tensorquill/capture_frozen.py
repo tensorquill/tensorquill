@@ -17,8 +17,8 @@ words and under the same key of the records as one refused at `init`; it stays c
 tensors registered at `init`, where one refused at `init` was never registered, and `compared` counts those compared
 at the check. A Python subclass of `nn.Parameter` with no dispatch of its own is read as a `Parameter` is: its stored
 values are what is compared, so a base of another library whose codes are the parameter is compared by its codes, and
-scales such a class keeps in an attribute are not watched. A scope that leaves nothing watched makes the check
-unavailable.
+scales such a class keeps in an attribute are not watched. A refusal makes the kind unavailable even when other
+weights are still compared. Planning skips the storage check for trainable parameters still uninitialized at `init`.
 
 The method, for each watched tensor: `samples` positions (64 by default; all of them for a smaller tensor), one in
 each of `samples` equal stretches of its elements in row-major order, at a place inside the stretch fixed by its name
@@ -296,7 +296,7 @@ class FrozenWatch:
         patterns = None if scope is True else ([scope] if isinstance(scope, str) else list(scope))
         trainable_keys: dict[Any, str] = {}
         for name, p in named:
-            if p.requires_grad:
+            if p.requires_grad and not nn.parameter.is_lazy(p):
                 key = _storage_key(p.detach()) if _refusal(p) is None else None
                 if key is not None:
                     trainable_keys.setdefault(key, name)
