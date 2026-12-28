@@ -14,11 +14,11 @@ use crate::catalog::events::now_ms;
 use crate::catalog::read::{
     FirstIncident, RankIncident, RankSummary, RanksPage, ReportSummary, RunDetail, RunSummary, RunsCursor,
 };
-use crate::storage::{name_seqs, name_steps, SCALARS_PREFIX};
+use crate::storage::{attempt_of, name_seqs, name_steps, SCALARS_PREFIX};
 use crate::watchdog::MAX_RANKS;
 
 use super::bodies::run_json;
-use super::digest::DIGESTS_AT_ONCE;
+use super::digest::{training_parts, DIGESTS_AT_ONCE};
 use super::error::ReadError;
 use super::json::Json;
 use super::query::possible_run_id;
@@ -82,7 +82,11 @@ fn incident_order(rank: i32, entry: &Json) -> (bool, i64, i32, &str, &str) {
 }
 
 fn report_summary(report: &Json) -> ReportSummary {
+    let mark = training_parts(report);
     ReportSummary {
+        training_parts: mark.count(),
+        behind: mark == crate::judge::TrainingParts::Invalid,
+        history_changed: false,
         attempt: integer_of(Some(report), "attempt"),
         last_step: integer_of(Some(report), "last_step"),
         steps: integer_of(Some(report), "steps"),
@@ -423,6 +427,51 @@ impl StoreReader {
         }
     }
 
+    /// Count immutable training names only for the marked summaries being returned.
+    /// This follows the report read so a late part cannot hide under an unchanged tip.
+    async fn date_reports(&self, run_id: &str, ranks: &mut [RankSummary]) -> Result<(), ReadError> {
+        let marked: Vec<_> = ranks
+            .iter()
+            .enumerate()
+            .filter_map(|(at, rank)| {
+                let report = rank.report.as_ref()?;
+                (report.training_parts.is_some() || report.behind).then_some((
+                    at,
+                    rank.rank,
+                    report.attempt.zip(report.last_step),
+                ))
+            })
+            .collect();
+        let dated: Vec<_> = futures::stream::iter(marked)
+            .map(|(at, rank, through)| async move {
+                let dir = self.rank_dir(run_id, rank);
+                let objects = self.list_rank(&dir).await?;
+                let (mut total, mut newer) = (0, 0);
+                for object in objects {
+                    let Some((_, last)) = name_steps(&object.location) else {
+                        continue;
+                    };
+                    total += 1;
+                    if through
+                        .is_some_and(|(attempt, step)| last > step && attempt == attempt_of(&dir, &object.location))
+                    {
+                        newer += 1;
+                    }
+                }
+                Ok::<_, ReadError>((at, total, newer))
+            })
+            .buffered(DIGESTS_AT_ONCE)
+            .try_collect()
+            .await?;
+        for (at, total, newer) in dated {
+            let rank = &mut ranks[at];
+            if let Some(report) = &mut rank.report {
+                report.date_parts(total, newer, rank.owner_attempt, rank.last_step);
+            }
+        }
+        Ok(())
+    }
+
     /// `GET /v1/runs/{run_id}` from the store; none for a run the store does not hold.
     pub async fn run_detail(&self, run_id: &str) -> Result<Option<RunDetail>, ReadError> {
         let status = self.status(run_id).await?;
@@ -434,11 +483,12 @@ impl StoreReader {
         let reports = self.reports(run_id, ranks.iter().copied(), true).await?;
         let entries = status_ranks(status.as_ref());
         let by_rank: BTreeMap<i32, &Json> = reports.iter().map(|(rank, report)| (*rank, report)).collect();
-        let listed: Vec<RankSummary> = ranks
+        let mut listed: Vec<RankSummary> = ranks
             .iter()
             .take(LISTED_RANKS)
             .map(|rank| rank_summary(*rank, entries.get(rank).copied(), by_rank.get(rank).copied()))
             .collect();
+        self.date_reports(run_id, &mut listed).await?;
         let omitted = ranks.len().saturating_sub(listed.len());
         let mut groups = BTreeMap::new();
         let mut threshold_groups = BTreeMap::new();
@@ -480,10 +530,11 @@ impl StoreReader {
         left.truncate(limit);
         let reports = self.reports(run_id, left.iter().copied(), false).await?;
         let by_rank: BTreeMap<i32, &Json> = reports.iter().map(|(rank, report)| (*rank, report)).collect();
-        let summaries: Vec<RankSummary> = left
+        let mut summaries: Vec<RankSummary> = left
             .iter()
             .map(|rank| rank_summary(*rank, entries.get(rank).copied(), by_rank.get(rank).copied()))
             .collect();
+        self.date_reports(run_id, &mut summaries).await?;
         let next = if more { left.last().copied() } else { None };
         Ok(Some(RanksPage { ranks: summaries, next }))
     }

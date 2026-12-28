@@ -32,6 +32,8 @@ pub struct StoredPart {
 pub struct StoredParts {
     /// `(attempt, last step)` of the newest part: the attempt last in `order` among those with a part.
     pub newest: (i64, i64),
+    /// Immutable training parts a report must cover, including all earlier attempts.
+    pub(crate) training_parts: u64,
     pub order: AttemptOrder,
     /// Each attempt with a part, and the highest last step its parts' names give.
     pub last_steps: std::collections::BTreeMap<i64, i64>,
@@ -202,13 +204,30 @@ impl Storage {
     /// attempt that comes last in that order among them. None when the rank has no part. One listing of the rank's
     /// folder and one read of its `attempts.json`.
     pub async fn newest_part(&self, run_id: &str, rank: i32) -> Result<Option<StoredParts>, Error> {
+        self.report_parts(run_id, rank, None).await
+    }
+
+    /// Only a forward append on the report's own attempt can have grace. Count the
+    /// other parts in the same listing that determines the newest step.
+    pub(crate) async fn report_parts(
+        &self,
+        run_id: &str,
+        rank: i32,
+        through: Option<(i64, i64)>,
+    ) -> Result<Option<StoredParts>, Error> {
         let parts = self.list_parts(run_id, rank).await?;
         if parts.is_empty() {
             return Ok(None);
         }
         let order = self.order_of(run_id, rank, distinct_attempts(&parts)).await?;
         let mut last_steps: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
+        let mut training_parts = 0;
         for part in &parts {
+            if through.is_none_or(|(attempt, step)| {
+                part.attempt != attempt || part.first_step.is_none_or(|first| first <= step)
+            }) {
+                training_parts += 1;
+            }
             let last = name_steps(&part.location).map_or(i64::MAX, |(_, last)| last);
             let entry = last_steps.entry(part.attempt).or_insert(last);
             *entry = (*entry).max(last);
@@ -222,6 +241,7 @@ impl Storage {
         };
         Ok(Some(StoredParts {
             newest: (attempt, last),
+            training_parts,
             order,
             last_steps,
         }))

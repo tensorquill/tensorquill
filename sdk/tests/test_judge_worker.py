@@ -190,6 +190,11 @@ def _incident_kinds(served: Served, run: str) -> dict[int, list[str]]:
     return {rank: sorted(kinds) for rank, kinds in out.items()}
 
 
+def _training_parts(folder: Path) -> dict[str, int]:
+    return {rank.name.removeprefix("rank="): len(list(rank.glob("attempt=*/part-*.parquet")))
+            for rank in folder.glob("rank=*") if (rank / "incidents.json").is_file()}
+
+
 def _expected_cross(files: list[Path]) -> dict:
     records = [r for path in files for r in tensorquill.load_records(path, all_attempts=True)]
     resolved = ev.resolve_attempts([r for r in records if not is_scalar_record(r)])
@@ -208,6 +213,7 @@ def _cross_differences(served: Served, run: str, files: list[Path]) -> list[str]
     attempt and last step of each rank's report."""
     status = json.loads((served.store / "runs" / run / "watchdog.json").read_text(encoding="utf-8"))
     expected = _expected_cross(files)
+    expected["replica"]["training_parts"] = _training_parts(served.store / "runs" / run)
     if isinstance(expected["replica"], dict) and "legacy" in expected["replica"]:
         expected["replica"]["legacy"] = sorted(expected["replica"]["legacy"], key=lambda e: (e["step"], e["rank"]))
     found = {key: status.get(key) for key in expected}
@@ -499,6 +505,7 @@ def _tolerance_differences(served: Served, files: list[Path], tolerance: float) 
         replica.pop(key, None)
     records = [r for path in files for r in tensorquill.load_records(path, all_attempts=True)]
     expected = ev._replica_object(ev.compare_replicas(records, tolerance=tolerance), tolerance)
+    expected["training_parts"] = _training_parts(served.store / "runs" / "two")
     if "legacy" in expected:
         expected["legacy"] = sorted(expected["legacy"], key=lambda e: (e["step"], e["rank"]))
     return differences(expected, replica, "replica")

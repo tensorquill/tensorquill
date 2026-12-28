@@ -230,6 +230,7 @@ def watch(
     `evidence["detection"]` says which happened and why. `server_reports=False` always
     works the incidents out here.
 
+    A change of training parts at the same attempt and last step ends the wait immediately.
     Inside the wait, the last current report is shown as it is and its state is not made unknown
     for the wait, as the all-ranks watcher shows it; the steps stored since are said beside it,
     `freshness` with `why: "records_newer"` (CLI-10, lane AD1; see `freshness_block`). A report
@@ -313,6 +314,7 @@ def watch(
     last_current_report: dict[str, Any] | None = None
     last_current_revision: str | None = None
     last_current_found: list[Any] = []
+    comparison_memory: dict[int, _ev_all_ranks._RankMemory] = {}
     emitted: Any = None
     emitted_grace: Any = None
     status_clock = _ev_status._StatusAgeTracker()
@@ -350,6 +352,7 @@ def watch(
                     dirs = None
             new_folder = _ev_records._rank_folder(source, picked_rank, dirs) if server_reports else None
             if new_folder != folder:
+                comparison_memory.clear()
                 if folder is not None and picked_rank is not None:
                     emitted = None
                     emitted_grace = None
@@ -370,6 +373,8 @@ def watch(
                     last_current_report, last_current_revision = look["report"], look.get("revision")
                     last_current_found = look["found_by"]
                     report_look = look
+                elif _ev_status._cached_parts_changed(folder, look, last_current_report):
+                    waiting_since, was_current, last_current_report = None, False, None
                 elif look["state"] in ("missing", "behind", "unreadable") and was_current and last_current_report is not None:
                     waiting_since = time.monotonic() if waiting_since is None else waiting_since
                     if time.monotonic() - waiting_since < report_grace:
@@ -381,7 +386,20 @@ def watch(
                                            "found_by": last_current_found}
                     elif look["state"] == "behind":
                         look["state"] = "stale"
-            grace_key = _grace_alert_key(status, status_age, other_stamp)
+            current = status
+            replica = (status or {}).get("replica")
+            if folder is not None and isinstance(replica, Mapping):
+                from . import evidence_report_store as _ev_store
+
+                # Validate against the stored judgments independently of local threshold overrides.
+                selected = (folder, {**report_look, "state": "current"}) if report_look is not None else None
+                folders, looks, _ = _ev_all_ranks._look_at_ranks(
+                    folder.parent, status, comparison_memory, {}, report_grace, selected=selected)
+                looks = _ev_store._store_rules(folders, looks)["adjusted"]
+                current = _ev_all_ranks._comparison_for_looks(status, _ev_all_ranks._earlier_attempt_looks(looks, status))
+                stamp = (stamp, current is status, json.dumps([replica.get("covers"), replica.get("training_parts"),
+                                                               status.get("duplicate_batches")], sort_keys=True))
+            grace_key = (_grace_alert_key(current, status_age, other_stamp), current is status)
             if report_look is not None:
                 report = report_look["report"]
                 seen = (
@@ -397,7 +415,7 @@ def watch(
                 )
                 if seen == emitted or (in_grace and grace_key == emitted_grace):
                     continue
-                evidence = _ev_status._report_evidence(folder, report_look, status, **other_sources)
+                evidence = _ev_status._report_evidence(folder, report_look, current, **other_sources)
                 run_id = str(report.get("run_id") or source.name)
                 path = Path(output) if output else Path(f"{run_id}.evidence.json")
             else:
@@ -447,7 +465,7 @@ def watch(
                     tail.records if judge is None else [], memo if judge is None else None, identity_checked=True,
                     judge=judge,
                     **{"run_manifest": source, "records_file": source, **build_options, **here,
-                       **({"watchdog": status if status is not None else {}} if status_file else {})},
+                       **({"watchdog": current if current is not None else {}} if status_file else {})},
                     unread_from=_ev_checks._unread_entry(refused) if refused is not None else None, end=ended,
                 )
                 if look is not None:
@@ -468,6 +486,8 @@ def watch(
             evidence["run_state"] = _ev_status._per_rank_run_state(evidence, status, status_age, steps_judged=judged, attempt=attempt,
                                                         report_awaited=in_grace,
                                                         order=report_look.get("stored_order") if report_look is not None else None)
+            if current is not status:
+                _ev_status._comparison_pending(evidence["run_state"], status)
             emitted = seen
             emitted_grace = grace_key
             samples_text = None

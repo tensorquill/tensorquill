@@ -10,9 +10,22 @@ export function omittedRanks(summary, status) {
   return Math.min(omitted, size - next + (status.ranks || []).filter((entry) => entry.rank >= size).length);
 }
 
-// A matching attempt is not enough when capture stopped or threshold evidence is unusable.
+export const PARTS_CHANGED = "The stored training parts have changed since this report was judged.";
+
+function validParts(report) {
+  const count = report?.training_parts;
+  return count === undefined ? ![9, 10].includes(report?.judge_revision) : Number.isSafeInteger(count) && count > 0;
+}
+
+// A known forward gap leaves a judged prefix. At the same step a late part
+// can change the whole history, including which earlier steps were replaced.
+export function partsChanged(rank) {
+  return !validParts(rank?.report) || rank?.report?.history_changed === true ||
+    (rank?.report?.behind === true && !(rank.report.last_step < rank.last_step));
+}
+
 export function hasCurrentReport(rank) {
-  return reportMatchesAttempt(rank) && rank.entry?.capture_stopped == null && !rank.thresholdIssue;
+  return reportMatchesAttempt(rank) && !partsChanged(rank) && rank.entry?.capture_stopped == null && !rank.thresholdIssue;
 }
 
 export const OTHER_THRESHOLDS = "the ranks' reports were not judged under the same thresholds";
@@ -106,9 +119,11 @@ export const READS_PENDING = "Waiting for the incident list, reports and compari
 
 const REPORT_FACTS = ["attempt", "last_step", "steps", "rebuilds"];
 
-export function reportMatches(report, summary, rank) {
+export function reportMatches(report, summary, rank, storedStep) {
   if (!report || typeof report !== "object" || !summary || typeof summary !== "object") return false;
   if (rank !== undefined && report.rank !== undefined && report.rank !== rank) return false;
+  if (report.training_parts !== summary.training_parts || partsChanged({ report, last_step: storedStep }) ||
+      partsChanged({ report: summary, last_step: storedStep })) return false;
   return REPORT_FACTS.every((key) => typeof summary[key] !== "number" || report[key] === summary[key]);
 }
 
@@ -169,20 +184,47 @@ export function coversReport(mark, report) {
   return Array.isArray(mark) && mark.length === 2 && mark[0] === (report.attempt ?? 0) && mark[1] === report.last_step;
 }
 
+// The map must have exactly one count for each covered rank. Older comparisons
+// without a map may be used only with reports that also predate part counts.
+export function coversParts(replica, ranks) {
+  const counts = replica?.training_parts;
+  if (counts === undefined) return ![9, 10].includes(replica?.made_with?.judge_revision) &&
+    ranks.every(({ report }) => report?.training_parts === undefined && validParts(report));
+  if (!counts || typeof counts !== "object" || Array.isArray(counts)) return false;
+  const covered = Object.keys(replica.covers || {});
+  return covered.length === Object.keys(counts).length && covered.every((rank) => Number.isSafeInteger(counts[rank]) && counts[rank] > 0) &&
+    ranks.every(({ rank, report }) => report?.training_parts === counts[rank]);
+}
+
 // Accept the judge's comparison only for the exact inputs shown with it.
-function currentOf(status, reports, name) {
-  const replica = status?.replica;
-  const result = replica?.[name];
-  if (!result || replica.made_with?.[name] !== 1 || replica.remake_pending || replica.not_made || replica.waiting ||
+function comparisonRanks(replica, reports) {
+  if (!replica || replica.remake_pending || replica.not_made || replica.waiting ||
       !Array.isArray(reports) || !reports.length || reports.length !== Object.keys(replica.covers || {}).length) return null;
+  if (!coversParts(replica, reports.map((report) => ({ rank: report?.rank, report })))) return null;
   const ranks = new Set();
   for (const report of reports) {
     const rank = report?.rank;
     const mark = replica.covers[rank];
-    if (ranks.has(rank) || !Array.isArray(mark) || mark[0] !== report?.attempt || mark[1] !== report?.last_step) return null;
+    if (report?.history_changed === true || report?.behind === true || ranks.has(rank) ||
+        !Array.isArray(mark) || mark[0] !== report?.attempt || mark[1] !== report?.last_step) return null;
     ranks.add(rank);
   }
-  return { result, ranks };
+  return ranks;
+}
+
+export function staleComparison(replica, reports) {
+  // A summary with a damaged marker has behind but no count.
+  const marked = replica?.training_parts !== undefined || [9, 10].includes(replica?.made_with?.judge_revision) ||
+    reports?.some((report) => report?.training_parts !== undefined || partsChanged({ report }));
+  return marked && !comparisonRanks(replica, reports);
+}
+
+function currentOf(status, reports, name) {
+  const replica = status?.replica;
+  const result = replica?.[name];
+  if (!result || replica.made_with?.[name] !== 1) return null;
+  const ranks = comparisonRanks(replica, reports);
+  return ranks ? { result, ranks } : null;
 }
 
 // The whole job's side of a batch plan, by the same rule.

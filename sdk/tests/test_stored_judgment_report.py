@@ -39,11 +39,11 @@ def rows(run, rank, attempt, first, last, nan_at=None, every=20):
              "grad_norm": math.nan if step == nan_at else 1.0} for step in range(first, last + 1, every)]
 
 
-def stored_report(records, *, attempt, last_step, **thresholds):
+def stored_report(records, *, attempt, last_step, training_parts=None, **thresholds):
     judge = RankJudge(rank=records[0]["rank"], **thresholds)
     judge.feed(records)
     made = judge_module.report_from_evidence(judge.evidence(), attempt=attempt, last_step=last_step,
-                                             steps=len(records))
+                                             steps=len(records), training_parts=training_parts)
     judge_module._with_attempts(made, judge._attempt_steps)
     return json.loads(judge_module.report_body(made))
 
@@ -86,7 +86,7 @@ def make_case(root: Path, case: str) -> Path:
         records = rows(run, 0, A1, 12000, 12480) + rows(run, 0, A2, 12000, 12480, nan_at=12460)
         folder = run_folder(root, run, [finished(0, A2, 12480)])
         rank_folder(folder, 0, [(A1, 12000, 12480), (A2, 12000, 12480)],
-                    stored_report(records, attempt=A2, last_step=12480), order=(A1, A2))
+                    stored_report(records, attempt=A2, last_step=12480, training_parts=2), order=(A1, A2))
     elif case in ("equal_step_two_attempts", "equal_step_status_without_attempt", "equal_step_without_status"):
         entry = finished(0, A2, 12480)
         if case == "equal_step_status_without_attempt":

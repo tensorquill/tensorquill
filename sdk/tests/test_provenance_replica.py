@@ -36,12 +36,14 @@ def _store(source, records, through=9):
                 rows[row["step"]] = row
         part = next((folder / f"rank={rank}/attempt=1").glob("*.parquet"))
         pq.write_table(pa.Table.from_batches([records_to_batch(rows)]), part)
+        report = part.parent.parent / "incidents.json"
+        report.write_text(json.dumps({**json.loads(report.read_text()), "training_parts": 1}))
     status = folder / "watchdog.json"
     watch = json.loads(status.read_text())
     tol = _CASES["tolerance"]
     said = evidence.compare_replicas([r for r in records if r["step"] <= through], tolerance=tol)
     watch["replica"] = dict(evidence._replica_object(said, tol), covers={str(n): [1, through] for n in _RANKS},
-                            made_with=judge.Judge.made_with(SimpleNamespace(tolerance=tol)))
+                            training_parts={str(n): 1 for n in _RANKS}, made_with=judge.Judge.made_with(SimpleNamespace(tolerance=tol)))
     status.write_text(json.dumps(watch))
     return status
 
@@ -70,6 +72,10 @@ def test_a_stored_comparison_must_cover_the_current_reports(tmp_path):
     assert current["rank_divergence"]["value"] == fresh["rank_divergence"]["value"]
 
     watch = json.loads(status.read_text())
+    watch["replica"]["training_parts"]["1"] = 2
+    status.write_text(json.dumps(watch))
+    _unavailable(_settings(run, tmp_path / "fresh", read_parts=False))
+    watch["replica"]["training_parts"]["1"] = 1
     watch["replica"]["covers"]["1"] = [2, 9]
     status.write_text(json.dumps(watch))
     _unavailable(_settings(run, tmp_path / "fresh", read_parts=False))

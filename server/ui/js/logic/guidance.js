@@ -14,7 +14,7 @@ import { capital, formatStep, moreText, plural, rankList } from "./words.js";
 import { lastKnown } from "./freshness.js";
 import { LIVENESS_KINDS } from "./incidents.js";
 import { atLastStatus, attemptWords, heardAt, neverConnected, rankStateText, unknownFreshness, unwatched, validTime } from "./ranks.js";
-import { READS_PENDING, reportMatchesAttempt } from "./reports.js";
+import { PARTS_CHANGED, partsChanged, READS_PENDING, reportMatchesAttempt } from "./reports.js";
 
 export const GUIDANCE_HEADINGS = ["Observed", "Supporting measurements", "Location and batch", "Timing", "Coverage limits",
   "Possible explanations", "Next check", "Cannot conclude", "Incomplete evidence"];
@@ -241,6 +241,7 @@ function rankNow(number, rank, status, past, now) {
   if (!status) return who + "report cannot be called current: no status of the run is written.";
   if (rank.entry === null) return who + "report is unavailable: " + (past ? "the server's last status did not name the rank." : "the server's status does not name the rank" + now + ".");
   const entry = rank.entry || {};
+  if (partsChanged(rank)) return who + "report cannot be called current. " + PARTS_CHANGED;
   if (entry.capture_stopped != null) return who + "capture stopped: its report covers its stored steps, and the rank is unknown from the stop on.";
   const report = rank.report;
   if (!report || !Number.isFinite(report.last_step)) return who + "report is unavailable: the judge has stored none.";

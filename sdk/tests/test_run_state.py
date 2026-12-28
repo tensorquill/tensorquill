@@ -250,6 +250,7 @@ def test_the_server_and_the_all_ranks_view_agree(tmp_path):
     run = twa.Run(tmp_path, *twa.FAST, *QUICK_STATUS)
     # Two ranks, still running: healthy.
     senders = [run.keep_open(rank, twa.steady(60), world_size=2) for rank in (0, 1)]
+    twa.settled(run, {0: (1, 59), 1: (1, 59)})
     found = wait_for_state(run, "healthy")
     evidence, _ = twa.look(run, tmp_path / "a")
     assert comparable(evidence["run_state"]) == comparable(found) == ("healthy", [])
@@ -318,6 +319,7 @@ def test_a_rule_that_is_still_warming_up_leaves_the_run_healthy_in_both(tmp_path
     probed = [{**r, "probe": {"attention": {"blk": attention(0.4, 9.0)}}} if r["step"] in (19, 39) else r
               for r in twa.steady(60)]
     senders = [run.keep_open(0, twa.steady(60)), run.keep_open(1, probed)]
+    twa.settled(run, {0: (1, 59), 1: (1, 59)})
     found = wait_for_state(run, "healthy")
     assert found == {"state": "healthy", "reasons": []}
     report = json.loads(run.report_file(1).read_text())

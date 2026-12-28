@@ -13,6 +13,7 @@ Split from `evidence.py` on Dec 6, 2026, its code moved unchanged; `evidence.py`
 from __future__ import annotations
 
 import contextvars
+import copy
 import hashlib
 import math
 import os
@@ -417,6 +418,9 @@ def _status_not_read(status: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     return [entry] if entry is not None else []
 
 
+_CHANGED_PARTS = "The stored training parts have changed since this report was judged."
+
+
 def read_server_report(
     folder: str | Path,
     *,
@@ -436,8 +440,8 @@ def read_server_report(
     the report `other_thresholds`.
 
     `folder` is `runs/<run_id>/rank=<rank>`. The report has no clock in it; what makes it
-    current is that it covers exactly what is stored: its `attempt` and `last_step` are
-    those of the newest stored part, which are in the part's path, so no part is opened.
+    current is that its `attempt` and `last_step` match the newest part and its `training_parts` matches
+    the count across all attempts. Reports before revision 9 can lack the count. No part is opened.
     An empty `incidents` list means "no incidents" only in a report that is current. An incident that cannot be read
     (`_not_read_shape`: not an object, or its `kind` missing, null, not a text or empty), which no judge writes (a
     damaged or hand-altered report), is taken out of the report's `incidents`, and the report's `not_checked` gets one
@@ -463,7 +467,7 @@ def read_server_report(
       serve`, or the moment between the first part and its report). Its reason is read from the run's status:
       `status`, the one a caller looking at many ranks read once, or else the `watchdog.json` beside the folder,
       read only then (`_missing_reason`).
-    - `behind`: the report stops before the newest stored part. Normal for a moment after
+    - `behind`: the report stops before the newest stored part or cannot account for all the training parts. Normal for a moment after
       each part; lasting, it means no judge runs or its judging failed, or the judge stopped
       between a part and its report.
     - `unreadable`: the file could not be read or parsed this time.
@@ -480,8 +484,17 @@ def read_server_report(
                      starve_window=starve_window, starve_ratio=starve_ratio,
                      update_window=update_window, below_precision=below_precision)
     folder = Path(folder)
-    stored, _, unknown = _ev_records._newest_part(folder)
+    # The store only adds training parts. Read the report first so the listing includes every part it judged.
+    try:
+        text = (folder / "incidents.json").read_text(encoding="utf-8")
+        report = _json_loads(text)
+    except (OSError, ValueError) as error:
+        report = error
     order, attempt_order = _ev_records.stored_attempt_order(folder)
+    through = None
+    if isinstance(report, dict) and type(report.get("attempt")) is int and type(report.get("last_step")) is int:
+        through = (report["attempt"], report["last_step"])
+    stored, _, unknown, count = _ev_records._training_parts(folder, order, through)
 
     revision: str | None = None
     found: list[list[Any]] = []
@@ -490,19 +503,15 @@ def read_server_report(
         return {"state": state, "reason": reason, "stored": stored, "report": report, "attempt_order": attempt_order,
                 "stored_order": order, "revision": revision, "found_by": found}
 
-    try:
-        text = (folder / "incidents.json").read_text(encoding="utf-8")
-    except FileNotFoundError:
+    if isinstance(report, FileNotFoundError):
         if stored is None and not unknown:
             return result("nothing_stored", "nothing is stored for this rank yet")
         return result("missing", _missing_reason(folder, status))
-    except OSError as error:
-        return result("unreadable", f"incidents.json cannot be read ({error})")
-    except UnicodeDecodeError:
+    if isinstance(report, OSError):
+        return result("unreadable", f"incidents.json cannot be read ({report})")
+    if isinstance(report, UnicodeDecodeError):
         return result("unreadable", "incidents.json is not UTF-8 text")
-    try:
-        report = _json_loads(text)
-    except ValueError:
+    if isinstance(report, ValueError):
         return result("unreadable", "incidents.json is not complete JSON")
     revision = hashlib.sha256(text.encode("utf-8")).hexdigest()
     if (
@@ -552,13 +561,38 @@ def read_server_report(
     last_step = _ev_records._whole_attempt(report.get("last_step"))
     reported = (report["attempt"], last_step if last_step is not None else -(2**63))
     where = f"step {last_step} of attempt {report['attempt']}"
-    if reported == stored:
-        return result("current", f"the server's report is current through {where}", report)
-    if (_ev_records._attempt_place(order, reported[0]), reported[1]) < (_ev_records._attempt_place(order, stored[0]), stored[1]):
+    if (_ev_records._attempt_place(order, reported[0]), reported[1]) <= (_ev_records._attempt_place(order, stored[0]), stored[1]):
+        marked = "training_parts" in report or report.get("judge_revision") in (9, 10)
+        if count is None or (marked and (not count or type(report.get("training_parts")) is not int
+                                         or report["training_parts"] != count)):
+            return result("behind", _CHANGED_PARTS, report)
+        if reported == stored:
+            return result("current", f"the server's report is current through {where}", report)
         return result("behind", f"the server's report stops at {where} and the store holds step {stored[1]} of"
                       f" attempt {stored[0]}", report)
     return result("unusable", f"the server's report reaches {where}, past the stored step {stored[1]} of"
                   f" attempt {stored[0]}", report)
+
+
+def _changed_parts(look: Mapping[str, Any]) -> bool:
+    """A late part can invalidate a judgment even within the normal wait for forward progress."""
+    return look.get("state") == "behind" and look.get("reason") == _CHANGED_PARTS
+
+
+def _cached_parts_changed(folder: Path, look: Mapping[str, Any], previous: Mapping[str, Any] | None) -> bool:
+    """The report held during grace may itself predate the one now behind."""
+    if _changed_parts(look):
+        return True
+    if not previous or look["state"] not in ("behind", "missing", "unreadable"):
+        return False
+    count = previous.get("training_parts")
+    report = look.get("report") or {}
+    if count is None or count == report.get("training_parts"):
+        return False
+    at = previous["attempt"], previous["last_step"]
+    if at == (report.get("attempt"), report.get("last_step")):
+        return True
+    return _ev_records._training_parts(folder, look.get("stored_order"), at)[3] != count
 
 
 def _detection(look: Mapping[str, Any], source: str, rank: int | None) -> dict[str, Any]:
@@ -571,8 +605,57 @@ def _detection(look: Mapping[str, Any], source: str, rank: int | None) -> dict[s
         "rank": report.get("rank", rank),
         **({"stored_attempt": stored[0], "stored_last_step": stored[1]} if stored else {}),
         **({f"report_{key}": report[key] for key in ("attempt", "last_step", "steps", "rebuilds") if key in report}),
+        **({"report_training_parts": count} if type(count := report.get("training_parts")) is int and count > 0 else {}),
         **({"attempt_order": look["attempt_order"]} if look.get("attempt_order") else {}),
     }
+
+
+def _comparison_covers_rank(replica: Mapping[str, Any], rank: str, mark: list[Any], count: Any) -> bool:
+    """Whether this report and the stored comparison describe the same rank generation."""
+    made = replica.get("made_with")
+    if count is None and "training_parts" not in replica:
+        return not isinstance(made, Mapping) or made.get("judge_revision") not in (9, 10)
+    counts, covers = replica.get("training_parts"), replica.get("covers")
+    return (type(count) is int and count > 0 and isinstance(counts, Mapping)
+            and type(counts.get(rank)) is int and counts[rank] == count
+            and isinstance(covers, Mapping) and covers.get(rank) == mark
+            and all(type(n) is int for n in (*covers[rank], *mark)))
+
+
+def _without_comparison(status: Mapping[str, Any]) -> dict[str, Any]:
+    """Exclude stale cross-rank findings, preserving clock, liveness and unread status fields."""
+    kept = copy.copy(status) if isinstance(status, dict) else dict(status)
+    kept.pop("replica")
+    kept.pop("duplicate_batches", None)
+    kept["ranks_compared"] = []
+    if isinstance(kept.get("incidents"), list):
+        kept["incidents"] = [i for i in kept["incidents"] if not isinstance(i, Mapping) or i.get("kind") != "duplicate_batches"]
+    return kept
+
+
+def _stale_rank_comparison(status: Mapping[str, Any] | None, detection: Mapping[str, Any]) -> bool:
+    replica = (status or {}).get("replica")
+    if not isinstance(replica, Mapping) or not detection:
+        return False
+    if detection.get("source") == "python":
+        made = replica.get("made_with")
+        return ("training_parts" in replica or detection.get("report_training_parts") is not None
+                or (isinstance(made, Mapping) and made.get("judge_revision") in (9, 10)))
+    return not _comparison_covers_rank(
+        replica, str(detection.get("rank")), [detection.get("report_attempt"), detection.get("report_last_step")],
+        detection.get("report_training_parts"))
+
+
+def _comparison_pending(state: dict[str, Any], status: Mapping[str, Any]) -> None:
+    """An empty single-rank object has no comparison to withhold."""
+    replica = status["replica"]
+    covers = replica.get("covers")
+    if (isinstance(covers, Mapping) and len(covers) == 1 and not status.get("duplicate_batches")
+            and not any(replica.get(k) for k in ("steps", "replica_drift", "probe", "batch_plan", "loss_weighting"))):
+        return
+    if state["state"] == "healthy" and not any(r["code"] == "report_not_current" for r in state["reasons"]):
+        state["state"] = "unknown"
+        state["reasons"].append(_reason("unknown", "report_not_current", "The stored rank comparison is not current."))
 
 
 def _report_evidence(
@@ -595,7 +678,9 @@ def _report_evidence(
     report = look["report"]
     record_incidents = [dict(incident) for incident in report["incidents"] if isinstance(incident, Mapping)]
     incidents = [i for i in record_incidents if i.get("kind") != "replica_drift"]
-    stream_incidents, unread = _status_incidents(status)
+    detection = _detection(look, "server", None)
+    current = _without_comparison(status) if _stale_rank_comparison(status, detection) else status
+    stream_incidents, unread = _status_incidents(current)
     incidents.extend(stream_incidents)
     not_checked = [
         *(dict(item) for item in report.get("not_checked") or ()
@@ -626,7 +711,7 @@ def _report_evidence(
         "starve_ratio": applied["starve_ratio"],
         "incidents": incidents,
         "samples": [],
-        "detection": {**_detection(look, "server", None), "moe_flagged": report.get("moe_flagged"),
+        "detection": {**detection, "moe_flagged": report.get("moe_flagged"),
                       "thresholds": applied, **({"thresholds_assumed": assumed} if assumed else {})},
         **({"not_checked": not_checked} if not_checked else {}),
         **({"skipped_updates": dict(found)} if isinstance(found := report.get("skipped_updates"), Mapping) else {}),
@@ -663,6 +748,8 @@ def _report_evidence(
     evidence["run_state"] = _per_rank_run_state(evidence, status, _status_age(status), steps_judged=bool(report.get("steps")),
                                                 attempt=_ev_records._whole_attempt(report.get("attempt")),
                                                 order=look.get("stored_order"))
+    if current is not status:
+        _comparison_pending(evidence["run_state"], status)
     return evidence
 
 

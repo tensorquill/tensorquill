@@ -21,7 +21,7 @@
 //!
 //! **Taken up again.** A stored report is taken up at a start, or when its run comes back, when it is of the
 //! attempt of the rank's newest part and stops at that part's last step (neither behind nor, since I5b, ahead):
-//! only the attempt and the last step are looked at, not the report's `checked` kinds or `thresholds` as
+//! a marked report must also cover every training part. This does not check the report's `checked` kinds or `thresholds` as
 //! `read_server_report` in `evidence.py` looks at them. The run's cross-rank fields are taken from its status at the
 //! first status pass that holds the run (`intake_loaded`), at a start as when a run comes back.
 //!
@@ -42,8 +42,10 @@ use futures::StreamExt;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 
-use super::{behind, folder_key, locked, reported, Comeback, Ingest, Key, Stored, RESTORE_CONCURRENCY};
-use crate::judge::{check_cross_rank, read_report, with_attempt_order, JudgeIntake, Refusal, CROSS_RANK_KEYS};
+use super::{behind, folder_key, locked, reported, Comeback, Ingest, Key, RESTORE_CONCURRENCY};
+use crate::judge::{
+    check_cross_rank, read_report, with_attempt_order, JudgeIntake, Refusal, ReportFacts, CROSS_RANK_KEYS,
+};
 use crate::storage::StoredParts;
 use crate::watchdog::{rank_taken, RankReport};
 
@@ -255,7 +257,18 @@ fn store_unavailable() -> Refusal {
     )
 }
 
+fn rank_report(facts: ReportFacts, parts: &StoredParts) -> RankReport {
+    let mut report = RankReport::of_names(facts.attempt, facts.last_step, facts.kinds, facts.checks);
+    report.training_parts = facts.training_parts.count();
+    report.behind = facts.training_parts.behind(parts.training_parts);
+    report
+}
+
 impl Ingest {
+    fn history_version(&self, key: &Key) -> u64 {
+        locked(&self.stored).get(key).map_or(0, |stored| stored.history_version)
+    }
+
     fn intake_refusal(&self) -> Option<Refusal> {
         if !self.config.judge_intake {
             return Some(Refusal::not_found("this server takes no reports from a judge"));
@@ -298,9 +311,10 @@ impl Ingest {
             return Err(Refusal::new(503, "stopping", "the server is stopping"));
         }
         let _pinned = self.pinned(&key.0);
+        let version = self.history_version(&key);
         let parts = self
             .storage
-            .newest_part(&key.0, key.1)
+            .report_parts(&key.0, key.1, facts.last_step.map(|step| (facts.attempt, step)))
             .await
             .map_err(store_refusal)?
             .ok_or_else(no_part)?;
@@ -310,7 +324,7 @@ impl Ingest {
         if let Some(refusal) = ahead_of_store(attempt, last_step, &parts) {
             return Err(refusal);
         }
-        let taken = RankReport::of_names(attempt, last_step, facts.kinds, facts.checks);
+        let taken = rank_report(facts, &parts);
         let place = |at: (i64, i64)| (order.position(at.0), at.1);
         let in_memory = locked(&self.reports).get(&key).map(reported);
         let held = match in_memory {
@@ -355,11 +369,9 @@ impl Ingest {
                 run.given = true;
             }
             let mut stored = locked(&self.stored);
-            let entry = stored.entry(key.clone()).or_insert(Stored {
-                newest: listed,
-                behind_since: None,
-            });
-            if !behind(at, entry.newest) {
+            let entry = stored.entry(key.clone()).or_default();
+            entry.listed(version, at, parts.training_parts);
+            if !behind(at, *entry.newest.get_or_insert(listed)) {
                 entry.behind_since = None;
             }
         });
@@ -559,8 +571,8 @@ impl Ingest {
 
     /// I8: the rank's stored `incidents.json` held for the run state when it has none, if it is a report (the
     /// keys the intake checks), of the attempt of the rank's newest part, and stops at that part's last step
-    /// (not before it, and, since I5b refuses a report ahead of the store, not after it either). The newest part is then what the server knows is stored for the rank, unless a part was stored
-    /// since this server started. That is all this "current" looks at: unlike `read_server_report` in
+    /// (neither before nor after). Marked reports must also cover all training parts to judge
+    /// the rank. Unlike `read_server_report` in
     /// `evidence.py`, it does not ask that the report's `checked` cover the server's kinds or that its
     /// `thresholds` be this version's.
     async fn load_stored_report(&self, key: &Key) -> Result<(), crate::storage::Error> {
@@ -576,21 +588,24 @@ impl Ingest {
             return Ok(());
         }
         drop(text);
+        let version = self.history_version(key);
         let Some(parts) = self.storage.newest_part(&key.0, key.1).await? else {
             return Ok(());
         };
         let newest = parts.newest;
-        let report = RankReport::of_names(facts.attempt, facts.last_step, facts.kinds, facts.checks);
+        let report = rank_report(facts, &parts);
         if reported(&report) != newest {
             return Ok(());
         }
         let _telling = self.telling.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         if locked(&self.intake).contains_key(&key.0) {
-            locked(&self.stored).entry(key.clone()).or_insert(Stored {
-                newest,
-                behind_since: None,
+            locked(&self.reports).entry(key.clone()).or_insert_with(|| {
+                let mut stored = locked(&self.stored);
+                let entry = stored.entry(key.clone()).or_default();
+                entry.newest.get_or_insert(newest);
+                entry.listed(version, newest, parts.training_parts);
+                report
             });
-            locked(&self.reports).entry(key.clone()).or_insert(report);
         }
         Ok(())
     }

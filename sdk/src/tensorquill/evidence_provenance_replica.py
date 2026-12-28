@@ -117,14 +117,16 @@ class Observations:
 def _current(replica, evidence, ranks):
     """A stored settings table belongs to the reports at precisely its covered marks."""
     marks = {}
+    counts = {}
     for entry in evidence.get("ranks", ()):
         detection = entry.get("detection") or {}
         attempt, step = detection.get("report_attempt"), detection.get("report_last_step")
         if detection.get("state") != "current" or type(attempt) is not int or type(step) is not int:
             return False
         marks[str(entry["rank"])] = [attempt, step]
+        counts[str(entry["rank"])] = detection.get("report_training_parts")
     covers = replica.get("covers")
-    return (set(marks) == set(map(str, ranks)) and covers == marks
+    return (set(marks) == set(map(str, ranks)) and covers == marks and _ev_replica._covers_parts(replica, counts)
             and all(type(n) is int for pair in covers.values() for n in pair))
 
 

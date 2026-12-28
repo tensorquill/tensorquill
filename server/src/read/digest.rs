@@ -17,6 +17,7 @@ use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess
 use super::json::Json;
 use super::runs::category_of;
 use super::{blocking, under_a_file, ReadError, StoreReader, PARTS_AT_ONCE};
+use crate::judge::{TrainingParts, UnsignedMark};
 
 /// The buffer a document is read through.
 pub(super) const DOCUMENT_BUFFER: usize = 64 * 1024;
@@ -43,7 +44,16 @@ const MANIFEST_KEYS: &[&str] = &["project", "name"];
 
 /// The keys of `incidents.json` a summary reads (`report_summary`, `incident_rows`, `run_summary`);
 /// of `incidents` only the first entry of each kind and category is kept, which is all `incident_rows` takes.
-const REPORT_KEYS: &[&str] = &["attempt", "last_step", "steps", "rebuilds", "kind_checks", "incidents"];
+const REPORT_KEYS: &[&str] = &[
+    "attempt",
+    "last_step",
+    "steps",
+    "rebuilds",
+    "kind_checks",
+    "incidents",
+    "judge_revision",
+    "training_parts",
+];
 
 /// Runs `work` on the blocking pool and writes the JSON it gives as text there: a body is never written
 /// on a worker of the read API's runtime.
@@ -113,6 +123,10 @@ impl<'de> Visitor<'de> for Digest {
             }
             let value = if key == "incidents" {
                 map.next_value_seed(FirstOfEachCategory)?
+            } else if key == "judge_revision" {
+                map.next_value_seed(UnsignedMark::Revision)?.into()
+            } else if key == "training_parts" {
+                map.next_value_seed(UnsignedMark::Parts)?.into()
             } else if key == "thresholds" {
                 map.next_value_seed(Threshold(0))?
             } else {
@@ -249,11 +263,33 @@ impl<'de> Visitor<'de> for Threshold {
     }
 }
 
-pub(crate) fn catalog_thresholds(bytes: &[u8]) -> Option<String> {
+pub(super) fn training_parts(report: &Json) -> TrainingParts {
+    let mark = report.get("training_parts");
+    let count = match mark {
+        Some(Json::UInt(n)) => Some(*n),
+        Some(Json::Int(n)) => u64::try_from(*n).ok(),
+        _ => None,
+    };
+    TrainingParts::read(
+        report.get("judge_revision").and_then(Json::as_exact_i64),
+        mark.is_some(),
+        count,
+    )
+}
+
+pub(crate) fn catalog_marks(bytes: &[u8], detail: bool) -> Option<(TrainingParts, Option<String>)> {
     let mut input = serde_json::Deserializer::from_slice(bytes);
-    let report = Digest(&["thresholds"]).deserialize(&mut input).ok()?;
+    let keys: &[&str] = if detail {
+        &["thresholds", "judge_revision", "training_parts"]
+    } else {
+        &["judge_revision", "training_parts"]
+    };
+    let report = Digest(keys).deserialize(&mut input).ok()?;
     input.end().ok()?;
-    Some(report.get("thresholds")?.as_str()?.to_owned())
+    Some((
+        training_parts(&report),
+        report.get("thresholds").and_then(Json::as_str).map(String::from),
+    ))
 }
 
 /// A value read and dropped, checked as `Json` reads it (a string's UTF-8, a number's range), holding
@@ -499,6 +535,8 @@ impl StoreReader {
             "kind_checks",
             "incidents",
             "thresholds",
+            "judge_revision",
+            "training_parts",
         ];
         self.digest(&self.rank_dir(run_id, rank).join("incidents.json"), keys)
             .await

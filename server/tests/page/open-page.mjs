@@ -33,7 +33,7 @@ export function onOpenPage(body) {
           const got = answer(String(path));
           const refused = typeof got.status === "number" && got.body !== undefined;
           const text = JSON.stringify(refused ? got.body : got);
-          return { ok: !refused, status: refused ? got.status : 200, json: async () => JSON.parse(text) };
+          return { ok: !refused, status: refused ? got.status : 200, text: async () => text, json: async () => JSON.parse(text) };
         };
         return asked;
       },

@@ -97,6 +97,7 @@ fn reports_for(seen: &[i32]) -> BTreeMap<i32, RankReport> {
                 },
                 attempt: if rank % 9 == 0 { 7 } else { 0 },
                 last_step: Some(149),
+                training_parts: None,
                 behind: rank % 10 == 0,
             };
             (rank, report)

@@ -1667,3 +1667,147 @@ async fn a_run_whose_server_no_longer_writes_its_status_is_not_active_on_either_
     }
     catalog.stop().await;
 }
+
+/// A late attempt changes the input without changing the tip. No read needs to open a part.
+#[tokio::test(flavor = "multi_thread")]
+async fn training_parts_date_the_report_and_both_rank_summaries_on_both_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    put(&root, "store.json", &json!({"store_id": "0123abcd"}));
+    // (judge revision, mark, expected behind)
+    let cases = [
+        (json!(9), Some(json!(1)), true),
+        (json!(10), Some(json!(2)), false),
+        (json!(7), None, false),
+        (json!(7), Some(json!(1)), true),
+        (json!(9), None, true),
+        (json!(10), None, true),
+        (json!(9), Some(json!(2.0)), true),
+        (json!(7), Some(json!(null)), true),
+        (json!(9), Some(json!(true)), true),
+        (json!(9), Some(json!(3)), true),
+        (json!(9.0), None, true),
+        (json!(10.0), None, true),
+    ];
+    for (rank, (revision, mark, _)) in cases.iter().enumerate() {
+        let mut report = json!({"rank":rank, "run_id":"r", "attempt":2, "last_step":49,
+            "incidents":[], "judge_revision":revision});
+        if let Some(mark) = mark {
+            report["training_parts"] = mark.clone();
+        }
+        let folder = format!("runs/r/rank={rank}");
+        put(&root, &format!("{folder}/incidents.json"), &report);
+        for path in [
+            "attempt=2/part-00000000-00000049.parquet",
+            "attempt=1/part-00000100-00000149.parquet",
+            "attempt=3/scalars-00000000-00000800.parquet",
+        ] {
+            put(&root, &format!("{folder}/{path}"), &Value::Null);
+        }
+    }
+    let store: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&root).unwrap());
+    let settings = CatalogConfig {
+        setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
+        ..CatalogConfig::default()
+    };
+    let (_events, inbox) = catalog::channel(settings.queue);
+    let storage = Storage::new(store.clone(), "".into());
+    let CatalogStart::On(catalog) = Catalog::start(&settings, inbox, storage, "0123abcd", Some(&root))
+        .await
+        .unwrap()
+    else {
+        panic!("the catalog is off")
+    };
+    level(&catalog).await;
+    let plain = listen(Api::new(config(), store.clone(), "".into())).await;
+    let indexed =
+        listen(Api::new(config(), store, "".into()).with_index(Arc::new(CatalogIndex::new(catalog.reader())))).await;
+    for address in [plain, indexed] {
+        let (code, detail) = get(address, "/v1/runs/r").await;
+        assert_eq!(code, 200);
+        let (code, page) = get(address, "/v1/runs/r/ranks").await;
+        assert_eq!(code, 200);
+        for (rank, (_, mark, behind)) in cases.iter().enumerate() {
+            let (code, full) = get(address, &format!("/v1/runs/r/ranks/{rank}/report")).await;
+            assert_eq!(code, 200);
+            assert_eq!(full["behind"] == true, *behind, "{rank}: {full}");
+            assert_eq!(full.get("training_parts"), mark.as_ref());
+            for summary in [&detail["ranks"][rank], &page["ranks"][rank]] {
+                assert_eq!(summary["rank"], rank);
+                let brief = &summary["report"];
+                assert_eq!(brief["behind"] == true, *behind, "{rank}: {brief}");
+                if let Some(count) = mark.as_ref().and_then(Value::as_u64) {
+                    assert_eq!(brief["training_parts"], count);
+                }
+            }
+        }
+    }
+    catalog.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn training_parts_distinguish_a_changed_prefix_from_ordinary_progress_on_both_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    put(&root, "store.json", &json!({"store_id": "0123abcd"}));
+    for rank in 0..5 {
+        let folder = format!("runs/r/rank={rank}");
+        let mut report = json!({"rank": rank, "run_id": "r", "attempt": 2, "last_step": 6, "incidents": []});
+        if rank != 3 {
+            report["judge_revision"] = json!(9);
+            report["training_parts"] = json!(if rank == 2 { 2 } else { 1 });
+        }
+        put(&root, &format!("{folder}/incidents.json"), &report);
+        put(&root, &format!("{folder}/attempt=2/part-5-6.parquet"), &Value::Null);
+        put(&root, &format!("{folder}/attempt=2/scalars-8-9.parquet"), &Value::Null);
+        if rank != 4 {
+            put(&root, &format!("{folder}/attempt=2/part-7-7.parquet"), &Value::Null);
+        }
+        if rank != 0 {
+            // Attempt 900 precedes 2 in the stored order, despite its larger number.
+            put(&root, &format!("{folder}/attempt=900/part-4-4.parquet"), &Value::Null);
+            put(
+                &root,
+                &format!("{folder}/attempts.json"),
+                &json!({"schema_version": 1, "run_id": "r", "rank": rank, "attempts": [
+                    {"attempt": 900, "by": "rows", "first_seen_ms": 1},
+                    {"attempt": 2, "by": "claim", "first_seen_ms": 2}
+                ]}),
+            );
+        }
+    }
+    let store: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&root).unwrap());
+    let settings = CatalogConfig {
+        setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
+        ..CatalogConfig::default()
+    };
+    let (_events, inbox) = catalog::channel(settings.queue);
+    let storage = Storage::new(store.clone(), "".into());
+    let CatalogStart::On(catalog) = Catalog::start(&settings, inbox, storage, "0123abcd", Some(&root))
+        .await
+        .unwrap()
+    else {
+        panic!("the catalog is off")
+    };
+    level(&catalog).await;
+    let plain = listen(Api::new(config(), store.clone(), "".into())).await;
+    let indexed =
+        listen(Api::new(config(), store, "".into()).with_index(Arc::new(CatalogIndex::new(catalog.reader())))).await;
+    for address in [plain, indexed] {
+        for path in ["/v1/runs/r", "/v1/runs/r/ranks"] {
+            let (code, page) = get(address, path).await;
+            assert_eq!(code, 200);
+            for rank in 0..5 {
+                let brief = &page["ranks"][rank]["report"];
+                assert_eq!(brief["last_step"], 6);
+                assert_eq!(brief["behind"] == true, rank != 3, "{rank} {path}: {brief}");
+                assert_eq!(
+                    brief.get("history_changed").cloned(),
+                    (rank == 1).then_some(json!(true)),
+                    "{rank} {path}: {brief}"
+                );
+            }
+        }
+    }
+    catalog.stop().await;
+}

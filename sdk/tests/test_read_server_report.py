@@ -141,7 +141,7 @@ def _report_folder(tmp_path, *, attempt=1):
     (folder / "attempt=1" / "part-00000000-00000040.parquet").write_bytes(b"not read by these tests")
     records = [{"schema_version": 1, "run_id": "r", "rank": 0, "attempt": 1, "step": step, "loss": 1.0}
                for step in range(41)]
-    report = report_from_evidence(ev.build_evidence(records), attempt=1, last_step=40, steps=41)
+    report = report_from_evidence(ev.build_evidence(records), attempt=1, last_step=40, steps=41, training_parts=1)
     report["attempt"] = attempt
     (folder / "incidents.json").write_text(json.dumps(report), encoding="utf-8")
     return folder

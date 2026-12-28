@@ -1316,7 +1316,14 @@
     "tensorquill-server::read_api_reservation_memory a_page_over_a_thousand_parts_reads_their_footers",
     "tensorquill-server::read_api_reservation_memory a_page_reserves_its_wide_part_wherever_it_sits",
     "tensorquill-server::read_api_reservation_memory four_p500_pages_at_once_stay_within_the_memory_bound",
-    "tensorquill-server::read_api catalog_and_store::only_run_detail_groups_the_listed_reports_by_thresholds_on_both_read_paths"
+    "tensorquill-server::read_api catalog_and_store::only_run_detail_groups_the_listed_reports_by_thresholds_on_both_read_paths",
+    "tensorquill-server::ingest server::reports::training_parts_must_be_positive_integers_and_present_for_new_judges",
+    "tensorquill-server::ingest server::reports::training_parts_must_match_the_cross_rank_comparison_even_at_the_same_step",
+    "tensorquill-server::ingest server::reports::training_parts_of_an_earlier_attempt_invalidate_an_unchanged_tip_until_rejudged",
+    "tensorquill-server::ingest server::reports::training_parts_published_before_the_flush_reply_count_exactly_once",
+    "tensorquill-server::read_api catalog_and_store::training_parts_date_the_report_and_both_rank_summaries_on_both_paths",
+    "tensorquill-server::ingest server::reports::training_parts_keep_a_previous_comparison_as_history_until_the_new_one_arrives",
+    "tensorquill-server::read_api catalog_and_store::training_parts_distinguish_a_changed_prefix_from_ordinary_progress_on_both_paths"
   ],
   "ignored": [
     "tensorquill-server watchdog::missing_rank_lookup_tests::fingerprints_print",
@@ -2088,6 +2095,19 @@
     "the aggregate setup omission count remains visible before folding without guessing a layer count",
     "a proven summary cannot close the ribbon during a failed or timed-out full read",
     "an isolated missing-rank change refreshes the live dot and recovers on run and incident views",
-    "an incomplete full read preserves the known trailing gap without granting current credit"
+    "an incomplete full read preserves the known trailing gap without granting current credit",
+    "a late attempt refreshes the stored intervals at the same tip without probing every forward step",
+    "late training parts reopen a judged tip on the list, run and incident until judgment catches up",
+    "a changed training history has no judged prefix, while ordinary forward lag keeps one",
+    "the report and summary must name the same training parts, including across a racing append",
+    "same-step rank and comparison replacements must agree on the training parts of every rank",
+    "a cached report at the same step cannot fill in for a new training history",
+    "a newer report response keeps a finished run polling for the matching summary",
+    "mixed arrivals refresh earlier attempt intervals even when the judged step advances",
+    "a mixed append revokes the judged prefix despite a known later stored step",
+    "only the matching comparison contributes duplicate batches, drift and probe incidents",
+    "the run status needs integer tokens for a marked comparison and keeps unrelated numbers",
+    "a fresh judge can conceal an earlier attempt among several new training parts",
+    "a changed part count preserves earlier attempts without attributing same-attempt replacements to them"
   ]
 }

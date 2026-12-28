@@ -462,15 +462,37 @@ impl Ingest {
             .filter(|((run, _), _)| run == run_id)
             .map(|((_, rank), report)| (*rank, report.clone()))
             .collect();
-        {
-            let stored = locked(&self.stored);
-            for (rank, report) in &mut reports {
-                report.behind = stored.get(&(run_id.to_string(), *rank)).is_some_and(|stored| {
-                    behind(reported(report), stored.newest)
-                        && stored
-                            .behind_since
-                            .is_none_or(|since| made.saturating_duration_since(since) >= self.config.report_grace)
-                });
+        for (rank, report) in &mut reports {
+            let key = (run_id.to_string(), *rank);
+            let Some(stored) = locked(&self.stored).get(&key).copied() else {
+                continue;
+            };
+            let at = reported(report);
+            if stored.newest.is_some_and(|newest| behind(at, newest)) {
+                report.behind |= stored
+                    .behind_since
+                    .is_none_or(|since| made.saturating_duration_since(since) >= self.config.report_grace);
+            }
+            if let Some(count) = report.training_parts.filter(|_| !report.behind) {
+                // Ordinarily the intake listing suffices. Recheck only an earlier attempt's
+                // publication or its race with intake, never by incrementing a replayed create.
+                let listed = match stored.training_parts {
+                    Some((through, n)) if through == at => Some(n),
+                    _ => {
+                        let n = self
+                            .storage
+                            .report_parts(run_id, *rank, Some(at))
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|parts| parts.training_parts);
+                        if let (Some(entry), Some(n)) = (locked(&self.stored).get_mut(&key), n) {
+                            entry.listed(stored.history_version, at, n);
+                        }
+                        n
+                    }
+                };
+                report.behind |= listed != Some(count);
             }
         }
         status["run_state"] = crate::watchdog::run_state_with_intake(&status, &reports, self.config.judge_intake);

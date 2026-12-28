@@ -1211,7 +1211,8 @@ class _Tail:
         if self.source.is_dir():
             parts = _parquet_parts(self.source, self.rank)
             if self._seen:
-                listed = set(parts)
+                # A new part before any of those read must be judged in its stored position.
+                listed = set(parts[:len(self._seen)])
                 if any(part not in listed or (part in self._stats and self._stat(part) != self._stats[part])
                        for part in self._seen):
                     self._restart()
@@ -1316,17 +1317,28 @@ def _newest_part(folder: Path) -> tuple[tuple[int, int] | None, Path | None, int
     names alone, with that part's path and how many parts have a name the server did not give.
     The newest attempt is the last in the rank's stored order (`attempts.json`, contract 1), or
     the highest number in a store written before that file."""
+    return _training_parts(folder, stored_attempt_order(folder)[0])[:3]
+
+
+def _training_parts(
+    folder: Path, order: list[int] | None, through: tuple[int, int] | None = None,
+) -> tuple[tuple[int, int] | None, Path | None, int, int | None]:
+    """The newest part and count through a judgment in one scan. Include any part starting at or before
+    the judged tip in the stored attempt order. An incomplete listing cannot prove coverage."""
+    limit = (_attempt_place(order, through[0]), through[1]) if through is not None else None
     newest: tuple[int, int] | None = None
     newest_key: tuple[tuple[int, int], int] | None = None
     newest_path: str | None = None
     unknown = 0
-    order = stored_attempt_order(folder)[0]
+    count = 0
+    complete = True
     pending = [(str(folder), 0, "")]
     while pending:
         directory, depth, directory_name = pending.pop()
         try:
             entries = os.scandir(directory)
         except OSError:
+            complete = False
             continue
         with entries:
             for entry in entries:
@@ -1338,13 +1350,16 @@ def _newest_part(folder: Path) -> tuple[tuple[int, int] | None, Path | None, int
                     if match is None or depth != 1 or key != "attempt" or number is None:
                         unknown += 1
                     else:
+                        place = _attempt_place(order, number)
+                        if limit is None or (place, int(match.group(1))) <= limit:
+                            count += 1
                         at = (number, int(match.group(2)))
-                        ranked = (_attempt_place(order, number), at[1])
+                        ranked = (place, at[1])
                         if newest_key is None or ranked > newest_key:
                             newest, newest_key, newest_path = at, ranked, entry.path
                 if entry.is_dir(follow_symlinks=False):
                     pending.append((entry.path, depth + 1, name))
-    return newest, Path(newest_path) if newest_path is not None else None, unknown
+    return newest, Path(newest_path) if newest_path is not None else None, unknown, count if complete else None
 
 
 def _whole_attempt(value: Any) -> int | None:

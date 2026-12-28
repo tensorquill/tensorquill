@@ -522,6 +522,8 @@ mod store {
         pub hold_manifests: AtomicBool,
         /// The document is durable, but its put has not returned.
         pub hold_manifest_replies: AtomicBool,
+        pub hold_part_replies: AtomicBool,
+        pub part_reply_waiting: AtomicBool,
         /// Writes given up before they ended: their future was dropped (a task aborted) while it waited.
         pub abandoned_puts: AtomicUsize,
     }
@@ -654,6 +656,10 @@ mod store {
                 while location.as_ref().ends_with("/run.json")
                     && self.knobs.hold_manifest_replies.load(Ordering::SeqCst)
                 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                while location.as_ref().contains("/part-") && self.knobs.hold_part_replies.load(Ordering::SeqCst) {
+                    self.knobs.part_reply_waiting.store(true, Ordering::SeqCst);
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 self.knobs.in_flight.fetch_sub(1, Ordering::SeqCst);

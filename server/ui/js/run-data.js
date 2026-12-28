@@ -70,18 +70,18 @@ export async function loadRun(runId, options) {
     const seen = withReports ? reader.reportsNow(ranks).reports : [];
     const disputed = thresholdsChanged(ranks, seen) ? seen.map((report) => report.rank)
       : withReports ? incidentEvidence(listed, summary, status, seen).disputed : [];
-    await reader.want(ranks, { reports: withReports, attempts: withAttempts, disputed, wait: options && typeof options.wait === "number" ? options.wait : WAIT_MS });
+    await reader.want(ranks, { reports: withReports, attempts: withAttempts, starts, disputed, wait: options && typeof options.wait === "number" ? options.wait : WAIT_MS });
     return withReads(base, reader);
   }
   return withReads(base);
 }
 
-// Where the ranks that tell a run's beginning (`firstStepRanks`) begin, the lowest numbered first: { rank, step, through } of each, or
+// Where the ranks that tell a run's beginning (`firstStepRanks`) begin, the lowest numbered first: { rank, attempt, step, through } of each, or
 // null for one with no row. The lowest one's row is needed; another's that cannot be read is { rank, failed }, and is left out.
 export function firstRows(runId, ranks, incidents, shown) {
   const begin = async (rank) => {
     const page = await read(apiPath("runs", runId, "ranks", rank, "rows") + "?page_size=1", { missing: true });
-    return page && Array.isArray(page.rows) && page.rows.length ? { rank, step: page.rows[0].step, through: page.stored_through?.step } : null;
+    return page && Array.isArray(page.rows) && page.rows.length ? { rank, attempt: page.rows[0].attempt, step: page.rows[0].step, through: page.stored_through?.step } : null;
   };
   return Promise.all(firstStepRanks(ranks, incidents, shown).map((rank, at) => (at ? begin(rank).catch((failed) => ({ rank, failed })) : begin(rank))));
 }
@@ -104,7 +104,7 @@ export function withReads(data, given) {
   const evidence = incidentEvidence(data.listed, data.summary, data.status, reports.reports);
   return Object.assign({}, data, {
     incidents: evidence.incidents,
-    pending: data.stepsChanged || evidence.pending || comparisonChanged(data.summary, data.status, data.ranks) ||
+    pending: data.stepsChanged || evidence.pending || reports.unmatched === true || comparisonChanged(data.summary, data.status, data.ranks) ||
       thresholdsChanged(data.ranks, reports.reports),
     first,
     judged: judgedThrough(judgedRanks(data.ranks, reports.reports), data.last, first, reports.reading),
@@ -144,9 +144,9 @@ function reportAttempt(rank) {
   return rank.report && typeof rank.report.attempt === "number" ? rank.report.attempt : null;
 }
 
-function attemptKey(rank) {
+function attemptKey(rank, revision) {
   const entry = rank.entry || {};
-  return [rank.attempt, entry.attempt, entry.attempt_without_steps === true, typeof rank.last_step === "number"].join("|");
+  return [revision, rank.attempt, entry.attempt, entry.attempt_without_steps === true, typeof rank.last_step === "number"].join("|");
 }
 
 class RunReader {
@@ -156,6 +156,7 @@ class RunReader {
     this.reports = new Map();
     this.firsts = new Map();
     this.attempts = new Map();
+    this.histories = new Map();
     this.wanted = { reports: [], attempts: [] };
     this.pass = null;
     this.listeners = new Map();
@@ -196,10 +197,27 @@ class RunReader {
       }
     }
     this.wanted.reports = options.reports
-      ? ranks.filter(hasCurrentReport).map((rank) => ({ rank: rank.rank, key: reportKey(rank), attempt: reportAttempt(rank), summary: rank.report,
+      ? ranks.filter(hasCurrentReport).map((rank) => ({ rank: rank.rank, key: reportKey(rank), attempt: reportAttempt(rank), summary: rank.report, storedStep: rank.last_step,
         disputed: options.disputed.includes(rank.rank) }))
       : [];
-    this.wanted.attempts = options.attempts ? ranks.map((rank) => ({ rank: rank.rank, key: attemptKey(rank) })) : [];
+    this.wanted.attempts = options.attempts ? ranks.map((rank) => {
+      // Re-read the intervals after an earlier part arrives, without probing on each forward step.
+      const previous = this.histories.get(rank.rank);
+      const step = rank.report?.last_step;
+      const count = rank.report?.training_parts;
+      const rebuilds = rank.report?.rebuilds;
+      const mixed = rank.report?.history_changed === true;
+      const start = options.starts?.find((row) => row?.rank === rank.rank && !row.failed);
+      const first = start ? [start.attempt, start.step].join("|") : previous?.first;
+      // When the step advances, one new part accounts for that advance.
+      // With several, an earlier attempt may have arrived before a judge restart.
+      const changed = previous && ((mixed && !previous.mixed) || (first && previous.first && first !== previous.first) ||
+        (rebuilds !== undefined && previous.rebuilds !== undefined && rebuilds !== previous.rebuilds) ||
+        (count !== previous.count && (step <= previous.step || count - previous.count > 1)));
+      const revision = (previous?.revision || 0) + (changed ? 1 : 0);
+      this.histories.set(rank.rank, { step, count, rebuilds, mixed, first, revision });
+      return { rank: rank.rank, key: attemptKey(rank, revision) };
+    }) : [];
     this.waiting += 1;
     const pass = this.start();
     let timer = null;
@@ -285,7 +303,7 @@ class RunReader {
     try {
       const report = await this.read(apiPath("runs", this.runId, "ranks", want.rank, "report"), { missing: true });
       if (!report) throw new Error("no report");
-      entry = reportMatches(report, want.summary, want.rank) ? { report: { rank: want.rank, ...report }, current: true, failed: null, unmatched: false }
+      entry = reportMatches(report, want.summary, want.rank, want.storedStep) ? { report: { rank: want.rank, ...report }, current: true, failed: null, unmatched: false }
         : { report: kept, current: false, failed: new Error("the report read is not the one the run's summary names"), unmatched: true };
       // The thresholds of the first report of each rank read while the reader lives, never replaced by a newer report's.
       if (cache === this.reports && entry.current && !this.firsts.has(want.rank)) this.firsts.set(want.rank, { thresholds: report.thresholds, at: Date.now() });
@@ -313,6 +331,7 @@ class RunReader {
     const reports = [];
     const failed = [];
     const earlier = [];
+    let unmatched = false;
     let read = 0;
     let pending = 0;
     const current = ranks.filter(hasCurrentReport);
@@ -324,14 +343,16 @@ class RunReader {
         read += 1;
         continue;
       }
+      if (same && held.unmatched) unmatched = true;
       if (same && held.failed && !(held.unmatched && held.tries <= RETRIES)) failed.push(rank.rank);
       else pending += 1;
-      if (held && held.report && held.attempt === reportAttempt(rank)) {
+      if (held && held.report && held.attempt === reportAttempt(rank) &&
+          (held.report.last_step !== rank.report.last_step || held.report.training_parts === rank.report.training_parts)) {
         reports.push(held.report);
         earlier.push({ rank: rank.rank, step: held.report.last_step });
       }
     }
-    return { reports, reading: { total: current.length, read, failed, pending, earlier } };
+    return { reports, unmatched, reading: { total: current.length, read, failed, pending, earlier } };
   }
 
   attemptsNow(ranks) {
@@ -340,8 +361,9 @@ class RunReader {
     let pending = 0;
     for (const rank of ranks) {
       const held = this.attempts.get(rank.rank);
-      if (held && held.key === attemptKey(rank) && held.failed) failed.push(rank.rank);
-      else if (held && held.key === attemptKey(rank) && held.segments) attempts.push({ rank: rank.rank, segments: held.segments });
+      const key = attemptKey(rank, this.histories.get(rank.rank)?.revision);
+      if (held && held.key === key && held.failed) failed.push(rank.rank);
+      else if (held && held.key === key && held.segments) attempts.push({ rank: rank.rank, segments: held.segments });
       else pending += 1;
     }
     return { attempts, reading: { total: ranks.length, read: attempts.length, failed, pending } };

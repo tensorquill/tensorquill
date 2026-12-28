@@ -13,7 +13,7 @@ use futures::StreamExt;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
 
-use super::digest::{Digest, StreamRead, DOCUMENT_BUFFER};
+use super::digest::{training_parts, Digest, StreamRead, DOCUMENT_BUFFER};
 use super::hold::RESERVE_FLOOR_BYTES;
 use super::json::Json;
 use super::runs::integer_of;
@@ -402,12 +402,15 @@ impl StoreReader {
     }
 
     /// `GET .../report`: `incidents.json` as stored, written compact as it is read, with `behind` when
-    /// its `last_step` is below its attempt's stored parts (the catalog's `stored_last_step`): a first
+    /// its `last_step` is below its attempt's stored parts or its training part count differs: a first
     /// read checks it is a JSON object and takes its `attempt` and `last_step` (the last of a key named
     /// twice, as Python reads it). None when the rank has no `incidents.json`.
     pub async fn report_stream(&self, run_id: &str, rank: i32) -> Result<Option<(DocumentStream, u64)>, ReadError> {
         let location = self.rank_dir(run_id, rank).join("incidents.json");
-        let Some(checked) = self.check_document(&location, &["attempt", "last_step"]).await? else {
+        let Some(checked) = self
+            .check_document(&location, &["attempt", "last_step", "judge_revision", "training_parts"])
+            .await?
+        else {
             return Ok(None);
         };
         let top = &checked.top;
@@ -418,7 +421,8 @@ impl StoreReader {
         let attempt = integer_of(Some(top), "attempt");
         let last_step = integer_of(Some(top), "last_step");
         let stored = view.stored_last_step(attempt);
-        let behind = stored.is_some_and(|stored| last_step.is_none_or(|last| last < stored));
+        let behind = stored.is_some_and(|stored| last_step.is_none_or(|last| last < stored))
+            || training_parts(top).behind(view.parts.len() as u64);
         let length = if behind {
             checked.behind_length
         } else {

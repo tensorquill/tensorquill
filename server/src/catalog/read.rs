@@ -138,12 +138,26 @@ pub struct RunsPage {
 /// A rank's report in brief.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReportSummary {
+    pub training_parts: Option<u64>,
+    pub behind: bool,
+    pub history_changed: bool,
     pub attempt: Option<i64>,
     pub last_step: Option<i64>,
     pub steps: Option<i64>,
     pub rebuilds: Option<i64>,
     pub written_ms: Option<i64>,
     pub incidents: u64,
+}
+
+impl ReportSummary {
+    /// The judge stops at part boundaries. Exclude only newer parts on that attempt
+    /// when deciding whether a report behind the visible step still covers its prefix.
+    pub(crate) fn date_parts(&mut self, total: u64, newer: u64, owner: Option<i64>, visible: Option<i64>) {
+        self.behind = newer > 0 || self.training_parts != Some(total);
+        self.history_changed = owner.is_none_or(|attempt| self.attempt == Some(attempt))
+            && (newer > 0 || self.last_step.zip(visible).is_some_and(|(last, step)| last < step))
+            && self.training_parts != Some(total - newer);
+    }
 }
 
 /// A rank's state and report summary.
@@ -425,25 +439,9 @@ impl CatalogReader {
             });
             let ranks = rank_summaries(transaction, run_id, None, RUN_RANKS_LISTED + 1)?;
             let total = summary.ranks;
-            let listed: Vec<RankSummary> = ranks.into_iter().take(RUN_RANKS_LISTED).collect();
+            let mut listed: Vec<RankSummary> = ranks.into_iter().take(RUN_RANKS_LISTED).collect();
             let ranks_omitted = (total > listed.len() as u64).then(|| total - listed.len() as u64);
-            let mut groups = BTreeMap::new();
-            let mut threshold_groups = BTreeMap::new();
-            if let Some(last) = listed.last() {
-                let mut statement = transaction.prepare_cached(
-                    "SELECT rank, document_json FROM reports WHERE run_id = ?1 AND rank <= ?2 ORDER BY rank",
-                )?;
-                let mut rows = statement.query(params![run_id, last.rank])?;
-                while let Some(row) = rows.next()? {
-                    let rank: i32 = row.get(0)?;
-                    let rusqlite::types::ValueRef::Text(bytes) = row.get_ref(1)? else {
-                        continue;
-                    };
-                    if let Some(key) = crate::read::catalog_thresholds(bytes) {
-                        threshold_groups.insert(rank, *groups.entry(key).or_insert(rank));
-                    }
-                }
-            }
+            let threshold_groups = report_marks(transaction, run_id, &mut listed, true)?;
             Ok(Some(RunDetail {
                 threshold_groups,
                 summary,
@@ -466,6 +464,7 @@ impl CatalogReader {
             let mut ranks = rank_summaries(transaction, run_id, after, limit + 1)?;
             let more = ranks.len() > limit;
             ranks.truncate(limit);
+            report_marks(transaction, run_id, &mut ranks, false)?;
             let next = more.then(|| ranks.last().expect("a page before more holds a rank").rank);
             Ok(Some(RanksPage { ranks, next }))
         })
@@ -669,6 +668,9 @@ fn rank_summaries(
                 host: row.get(6)?,
                 report: if reported {
                     Some(ReportSummary {
+                        training_parts: None,
+                        behind: false,
+                        history_changed: false,
                         attempt: row.get(8)?,
                         last_step: row.get(9)?,
                         steps: row.get(10)?,
@@ -683,6 +685,45 @@ fn rank_summaries(
         })?
         .collect::<Result<_, _>>()?;
     Ok(ranks)
+}
+
+/// Read the marks from the same snapshot as the summaries. Keep large report bodies
+/// out of the rank sort, reading one at a time and only for the returned page.
+fn report_marks(
+    transaction: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    ranks: &mut [RankSummary],
+    detail: bool,
+) -> Result<BTreeMap<i32, i32>, ReadError> {
+    let mut groups = BTreeMap::new();
+    let mut threshold_groups = BTreeMap::new();
+    let mut report = transaction.prepare_cached("SELECT document_json FROM reports WHERE run_id = ?1 AND rank = ?2")?;
+    let mut parts = transaction.prepare_cached(
+        "SELECT count(*), count(*) FILTER (WHERE attempt = ?3 AND last_step > ?4)
+         FROM files WHERE run_id = ?1 AND rank = ?2 AND family = 'part'",
+    )?;
+    for rank in ranks {
+        let Some(summary) = &mut rank.report else { continue };
+        let (mark, key) = report.query_row(params![run_id, rank.rank], |row| {
+            let marks = match row.get_ref(0)? {
+                rusqlite::types::ValueRef::Text(bytes) => crate::read::catalog_marks(bytes, detail),
+                _ => None,
+            };
+            Ok(marks.unwrap_or((crate::judge::TrainingParts::Invalid, None)))
+        })?;
+        if let Some(key) = key {
+            threshold_groups.insert(rank.rank, *groups.entry(key).or_insert(rank.rank));
+        }
+        summary.training_parts = mark.count();
+        if mark != crate::judge::TrainingParts::Legacy {
+            let (total, newer): (i64, i64) = parts
+                .query_row(params![run_id, rank.rank, summary.attempt, summary.last_step], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+            summary.date_parts(total as u64, newer as u64, rank.owner_attempt, rank.last_step);
+        }
+    }
+    Ok(threshold_groups)
 }
 
 #[cfg(test)]

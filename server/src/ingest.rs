@@ -767,12 +767,31 @@ enum Comeback {
 }
 
 /// The newest part stored for a rank and since when its report has been behind it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Stored {
-    /// `(attempt, last step)` of the newest part stored, by attempt and then step.
-    newest: (i64, i64),
+    newest: Option<(i64, i64)>,
     /// When the report last fell behind the store; none while it covers `newest`.
     behind_since: Option<Instant>,
+    /// An earlier attempt can change the input without moving the tip. Invalidate a listing
+    /// on both sides of its create: publication can precede the reply, even a failed reply.
+    history_version: u64,
+    publishing_history: bool,
+    /// Count at the report's endpoint, excluding subsequent forward growth.
+    training_parts: Option<((i64, i64), u64)>,
+}
+
+impl Stored {
+    fn history_write(&mut self, pending: bool) {
+        self.history_version += 1;
+        self.publishing_history = pending;
+        self.training_parts = None;
+    }
+
+    fn listed(&mut self, version: u64, at: (i64, i64), count: u64) {
+        if self.history_version == version && !self.publishing_history {
+            self.training_parts = Some((at, count));
+        }
+    }
 }
 
 /// Where a report stops: its attempt and last step, before every step when it read none.

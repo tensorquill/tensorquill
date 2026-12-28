@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use futures::{FutureExt, StreamExt};
 use tonic::Status;
 
-use super::{behind, put_result, reported, ErrorLog, Ingest, Key, RankBuffer, ScalarBuffer, Stored, FLUSH_CONCURRENCY};
+use super::{behind, put_result, reported, ErrorLog, Ingest, Key, RankBuffer, ScalarBuffer, FLUSH_CONCURRENCY};
 use crate::lock::locked;
 use crate::storage::ObjectFamily;
 
@@ -24,6 +24,10 @@ impl Ingest {
     /// `detach` takes only the first.
     pub(super) async fn flush(&self, key: &Key, buffer: &mut RankBuffer) -> Result<(), Status> {
         if !buffer.batches.is_empty() {
+            let history = self.config.judge_intake && self.watchdog.owner(key) != Some(buffer.attempt);
+            if history {
+                locked(&self.stored).entry(key.clone()).or_default().history_write(true);
+            }
             let created = self
                 .storage
                 .create_part(
@@ -35,6 +39,12 @@ impl Ingest {
                     buffer.max_step,
                 )
                 .await;
+            if history {
+                locked(&self.stored)
+                    .entry(key.clone())
+                    .or_default()
+                    .history_write(false);
+            }
             let created = match created {
                 Ok(created) => created,
                 Err(error) => {
@@ -67,16 +77,14 @@ impl Ingest {
                 let owner = self.watchdog.owner(key);
                 let report = locked(&self.reports).get(key).map(reported);
                 let mut stored = locked(&self.stored);
-                let entry = stored.entry(key.clone()).or_insert(Stored {
-                    newest: part,
-                    behind_since: None,
-                });
-                if entry.newest.0 == part.0 {
-                    entry.newest.1 = entry.newest.1.max(part.1);
+                let entry = stored.entry(key.clone()).or_default();
+                let newest = entry.newest.get_or_insert(part);
+                if newest.0 == part.0 {
+                    newest.1 = newest.1.max(part.1);
                 } else if owner == Some(part.0) {
-                    entry.newest = part;
+                    *newest = part;
                 }
-                if entry.behind_since.is_none() && report.is_none_or(|report| behind(report, entry.newest)) {
+                if entry.behind_since.is_none() && report.is_none_or(|report| behind(report, *newest)) {
                     entry.behind_since = Some(Instant::now());
                 }
             }

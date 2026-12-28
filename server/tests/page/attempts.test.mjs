@@ -142,6 +142,109 @@ async function until(test, what) {
 }
 
 export const tests = {
+  async "a fresh judge can conceal an earlier attempt among several new training parts"() {
+    for (const size of [2, 1]) {
+      const id = "fresh-judge-" + size;
+      const ranks = summaryRanks(size, 2);
+      const changed = size - 1;
+      const histories = ranks.map((rank) => {
+        rank.last_step = 6;
+        Object.assign(rank.report, { last_step: 6, training_parts: 1, rebuilds: 0 });
+        return [{ attempt: 2, steps: [5, 6] }];
+      });
+      const server = fakeServer({ ranks: () => ranks, model: (n) => rankModel(histories[n]) });
+      const release = data.listenReads(id, () => {});
+      const read = async () => (await data.loadRun(id, { reports: false, attempts: true })).attempts.map(
+        ({ segments }) => segments.map((segment) => segment.attempt));
+      const probed = () => ranks.filter(({ rank }) => server.reads.some((path) =>
+        path.includes("/ranks/" + rank + "/") && path.includes("attempts=all"))).map(({ rank }) => rank);
+      const advance = (last) => {
+        for (const rank of ranks) {
+          histories[rank.rank].at(-1).steps.push(...range(rank.last_step + 1, last));
+          rank.report.last_step = rank.last_step = last;
+          rank.report.training_parts++;
+        }
+      };
+      try {
+        equal(await read(), ranks.map(() => [2]));
+        server.reads.length = 0;
+        histories[changed].unshift({ attempt: 900, steps: [4] });
+        ranks[changed].report.training_parts++;
+        advance(10);
+        const expected = ranks.map(({ rank }) => rank === changed ? [900, 2] : [2]);
+        equal(await read(), expected, id);
+        equal(probed(), [changed], "refresh only the rank with multiple new parts");
+        server.reads.length = 0;
+        equal(await read(), expected);
+        advance(14);
+        equal(await read(), expected);
+        equal(probed(), [], "no repeated probe for unchanged or single-part growth");
+      } finally {
+        release();
+      }
+    }
+  },
+
+  async "mixed arrivals refresh earlier attempt intervals even when the judged step advances"() {
+    for (const mode of ["lag", "jump", "rebuild", "first"]) {
+      const id = "mixed-arrival-" + mode;
+      const ranks = summaryRanks(2, 2);
+      const rank = ranks[mode === "first" ? 0 : 1];
+      const attempts = [{ attempt: 2, steps: [5, 6] }];
+      const server = fakeServer({ ranks: () => ranks, model: (n) => rankModel(n === rank.rank ? attempts : [{ attempt: 2, steps: [5, 6] }]) });
+      const release = data.listenReads(id, () => {});
+      const read = async () => (await data.loadRun(id, { reports: false, attempts: true })).attempts[rank.rank].segments.map((s) => s.attempt);
+      rank.last_step = 6;
+      Object.assign(rank.report, { last_step: 6, training_parts: 1, rebuilds: 0 });
+      try {
+        equal(await read(), [2]);
+        attempts.unshift({ attempt: 900, steps: [4] });
+        rank.last_step = mode === "lag" || mode === "jump" ? 7 : 10;
+        attempts[1].steps.push(rank.last_step);
+        if (mode === "lag") {
+          Object.assign(rank.report, { behind: true, history_changed: true });
+          equal(await read(), [900, 2], mode);
+        }
+        Object.assign(rank.report, { behind: false, history_changed: false, last_step: rank.last_step, training_parts: 3,
+          rebuilds: mode === "rebuild" ? 1 : 0 });
+        equal(await read(), [900, 2], mode);
+        server.reads.length = 0;
+        await read();
+        rank.report.last_step = ++rank.last_step;
+        rank.report.training_parts++;
+        attempts[1].steps.push(rank.last_step);
+        await read();
+        equal(server.reads.filter((path) => path.includes("attempts=all")), [], mode);
+      } finally {
+        release();
+      }
+    }
+  },
+
+  async "a late attempt refreshes the stored intervals at the same tip without probing every forward step"() {
+    const ranks = summaryRanks(1, 2);
+    const rank = ranks[0];
+    rank.report.training_parts = 1;
+    const attempts = [{ attempt: 2, steps: range(5, 9) }];
+    const server = fakeServer({ ranks: () => ranks, model: () => rankModel(attempts) });
+    const release = data.listenReads("late-attempt", () => {});
+    const read = async () => (await data.loadRun("late-attempt", { reports: false, attempts: true })).attempts[0].segments;
+    try {
+      equal((await read()).map((a) => a.attempt), [2]);
+      attempts.unshift({ attempt: 1, steps: range(0, 6) });
+      rank.report.training_parts++;
+      equal((await read()).map((a) => a.attempt), [1, 2]);
+      server.reads.length = 0;
+      rank.report.training_parts++;
+      rank.report.last_step = ++rank.last_step;
+      attempts[1].steps.push(10);
+      await read();
+      equal(server.reads.filter((path) => path.includes("attempts=all")), []);
+    } finally {
+      release();
+    }
+  },
+
   async "one attempt costs one read and makes no notch"() {
     const found = await attemptsOf([{ attempt: 7, steps: range(0, 99) }]);
     equal(found.segments, [{ attempt: 7, first: 0, replaced: null }]);

@@ -69,12 +69,22 @@ pub fn run_json(summary: &RunSummary) -> Json {
 }
 
 fn report_summary_json(report: &ReportSummary) -> Json {
-    Json::obj()
+    let mut summary = Json::obj()
         .with("attempt", report.attempt)
         .with("last_step", report.last_step)
         .with("steps", report.steps)
         .with("rebuilds", report.rebuilds)
-        .with("incidents", report.incidents)
+        .with("incidents", report.incidents);
+    if let Some(count) = report.training_parts {
+        summary.push("training_parts", count);
+    }
+    if report.behind {
+        summary.push("behind", true);
+    }
+    if report.history_changed {
+        summary.push("history_changed", true);
+    }
+    summary
 }
 
 /// A rank's state, from its entry of the run's status, and its report in brief: `incidents` counts the

@@ -1,6 +1,6 @@
 import { ago, formatStep, joinWords, plural } from "./words.js";
 import { coversStoredSteps } from "./checked.js";
-import { coversReport, hasCurrentReport, omittedRanks, summaryRanks } from "./reports.js";
+import { coversParts, coversReport, hasCurrentReport, partsChanged, omittedRanks, staleComparison, summaryRanks } from "./reports.js";
 import { joinRanks, runStanding } from "./verdict.js";
 import { lastKnown } from "./freshness.js";
 
@@ -88,14 +88,16 @@ export function reportsAsked(run, kept) {
   if (rowView({ run, kept }).mark !== "clear") return [];
   const ranks = joinRanks(kept.summary.ranks, kept.status);
   const { covers, made_with: made } = kept.status.replica || {};
-  const all = made?.loss_weighting === 1 && ranks.every(({ rank, report }) => coversReport(covers?.[rank], report));
+  const all = made?.loss_weighting === 1 && coversParts(kept.status.replica, ranks) && ranks.every(({ rank, report }) => coversReport(covers?.[rank], report));
   return (all ? ranks.slice(0, 1) : ranks).map(({ rank }) => rank);
 }
 
 export function comparisonChanged(summary, status, ranks = joinRanks(summary.ranks, status)) {
   const covers = status?.replica?.covers;
-  return ranks.some((rank) =>
-    Number.isFinite(rank.last_step) && hasCurrentReport(rank) && !coversReport(covers?.[rank.rank], rank.report));
+  const stored = ranks.filter((rank) => Number.isFinite(rank.last_step));
+  const current = stored.filter(hasCurrentReport);
+  return stored.some(partsChanged) || staleComparison(status?.replica, current.map(({ rank, report }) => ({ ...report, rank }))) ||
+    current.some((rank) => !coversReport(covers?.[rank.rank], rank.report));
 }
 
 // A moving cursor can skip one known run and reveal another, leaving the count unchanged.

@@ -158,7 +158,7 @@ export const tests = {
       const status = await response.json();
       status.replica = { covers: { 0: [2, 9], 1: [1, 4], 2: [1, 4] }, made_with: { loss_weighting: 1 }, loss_weighting: { check: { value: "checked", records: 1 },
         compared: 1, missing: 0, last: { ranks: [0, 1, 2] }, incidents: [weighting], not_checked: [] } };
-      return { ...response, json: async () => status };
+      return { ...response, text: async () => JSON.stringify(status), json: async () => status };
     };
     left[1] = older(2, { attempt: 1, last_step: 4 });
     const { text } = await page.open({ view: "run", run: "resized-nan" }, { polls: false });

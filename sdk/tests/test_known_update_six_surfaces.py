@@ -260,6 +260,8 @@ def _served(case: str, folder: Path, browser, attempts: dict, streamed=None) -> 
             _folder_pass(folder, records, store, want["ranks_recorded"], number)
     served = streamed or Served(folder, records, store, "--ui", *WATCHDOG)
     got: dict = {"statuses": []}
+    if case == "order":
+        got["passes"] = folder / "served"
 
     def missing() -> list[str]:
         """What has not arrived, rank by rank: the attempts the plant wrote and the store does not hold, and a
@@ -1191,6 +1193,41 @@ def test_the_store_takes_the_attempt_that_loaded_the_save_as_the_later_one_when_
                                                                                  key=lambda n: n == later)]
         entries = got["attempts_json"][rank]["attempts"]
         assert [e["attempt"] for e in entries] == got["stored_order"][rank] and {e["by"] for e in entries} == {"rows"}
+
+
+@served
+def test_the_first_judgment_is_behind_while_the_older_session_awaits_its_turn(cases, tmp_path):
+    """Hold the judge after the second folder pass until both earlier sessions have been stored."""
+    from tensorquill.evidence_status import read_server_report
+    from test_judge_cross_and_bad_parts import Server, _looks, _wait
+
+    got = cases["order"]
+    ranks = EXPECTED["cases"]["order"]["ranks_recorded"]
+    server = Server(tmp_path)
+    folders = {r: server.store / "runs" / RUN / f"rank={r}" for r in ranks}
+
+    def current():
+        return all(read_server_report(folder)["state"] == "current" for folder in folders.values())
+
+    for number in (1, 2):
+        server.records = got["passes"] / f"pass{number}"
+        try:
+            server.start()
+            _wait(lambda: all(_held(server.store, r) == number and
+                              _read_to_end(server.store, server.records / f"{RUN}.rank{r}.jsonl")
+                              for r in ranks), "both ranks stored")
+            if number == 2:
+                for rank, folder in folders.items():
+                    old = read_server_report(folder)
+                    assert old["state"] == "behind" and old["stored"] == (_attempt(got, rank, 2), LAST)
+            _looks(server.judge(), current, "both ranks judged")
+            for rank, folder in folders.items():
+                report = read_server_report(folder)["report"]
+                assert (report["attempt"], report["last_step"]) == (_attempt(got, rank, 2), LAST)
+                hits = [i["step"] for i in report["incidents"] if i["kind"] == "resume_data_mismatch"]
+                assert hits == ([] if number == 1 else [EXPECTED["resumed_at"]])
+        finally:
+            server.stop()
 
 
 @pytest.mark.parametrize("case", TWIN)

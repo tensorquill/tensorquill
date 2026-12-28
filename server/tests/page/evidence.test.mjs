@@ -12,6 +12,284 @@ const summary = (...groups) => ({ ...run, ranks: groups.map((threshold_group, ra
 const current = (ranks) => ranks.filter(L.hasCurrentReport).map((rank) => rank.rank);
 
 export const tests = {
+  "a changed part count preserves earlier attempts without attributing same-attempt replacements to them"() {
+    const rank = (n, attempt, behind) => ({ rank: n, attempt: 2, last_step: 9,
+      report: { attempt, last_step: 9, training_parts: 1, behind, threshold_group: 0 } });
+    const verdict = (ranks, pending = true) => {
+      const status = { run_state: { state: "unknown" }, ranks: ranks.map(({ rank, attempt, last_step }) => ({ rank, attempt, last_step })) };
+      return L.verdictLines({ ranks: L.summaryRanks(L.joinRanks(ranks, status)), status, incidents: [], first: 0, last: 9, pending });
+    };
+    for (const pending of [false, true]) {
+      const older = verdict([rank(0, 1, false), rank(1, 1, false)], pending);
+      assert.deepEqual(verdict([rank(0, 1, true), rank(1, 1, true)], pending), older);
+      const changed = verdict([rank(1, 2, true)], pending);
+      assert.equal(changed.standing.reported, 0);
+      assert.equal(changed.standing.judged, null);
+      assert.equal(changed.lead, L.judgedFact({ ranks: [rank(1, 2, true)], judged: null, last: 9 }));
+      assert.notEqual(changed.lead, verdict([rank(1, 1, false)], pending).lead);
+      const mixed = verdict([rank(0, 1, true), rank(1, 2, true)], pending);
+      assert.deepEqual(mixed.standing.unreported, [0, 1]);
+      assert.equal(mixed.lead, [verdict([rank(0, 1, false)], pending).lead, changed.lead].join(" "));
+      const invalid = rank(1, 2, false);
+      invalid.report.threshold_group = null;
+      const thresholds = verdict([invalid], pending).lead;
+      assert.equal(verdict([rank(0, 2, true), invalid], pending).lead, [thresholds, changed.lead].join(" "));
+      const partial = verdict([rank(0, 1, true), rank(1, 2, false)], pending);
+      assert.equal(partial.standing.reported, 1);
+      const missing = { ...rank(0, 1, false), report: null };
+      assert.notEqual(partial.lead, verdict([missing, rank(1, 2, false)], pending).lead);
+    }
+  },
+
+  "a mixed append revokes the judged prefix despite a known later stored step"() {
+    const detail = { rank: 0, attempt: 2, last_step: 6, training_parts: 1, behind: true };
+    const rank = { rank: 0, attempt: 2, last_step: 7, report: { ...detail, threshold_group: 0 } };
+    const ranks = [rank];
+    assert.equal(L.judgedThrough(ranks, 7, 5), 6);
+    const before = L.judgeProgress(ranks);
+    rank.report.history_changed = true;
+    assert.equal(L.judgedThrough(ranks, 7, 5), null);
+    assert.equal(L.runStanding({ ranks, last: 7, first: 5 }).behind, false);
+    assert.equal(L.reportMatches(detail, rank.report, 0, 7), false);
+    assert.notEqual(L.judgeProgress(ranks), before);
+    rank.report = { ...rank.report, behind: false, history_changed: false, training_parts: 3, last_step: 7 };
+    assert.equal(L.judgedThrough(ranks, 7, 4), 7);
+  },
+
+  "only the matching comparison contributes duplicate batches, drift and probe incidents"() {
+    const detail = summary(0, 0);
+    const reports = detail.ranks.map(({ rank, report }) => ({ rank, ...report }));
+    const twice = { kind: "duplicate_batches", step: 5 };
+    const drift = { kind: "replica_drift", step: 6, source: "replica" };
+    const probe = { kind: "replica_activation_mismatch", step: 7 };
+    const silent = { kind: "rank_silent", step: 8 };
+    const local = { kind: "non_finite", rank: 1, step: 9 };
+    const replica = { covers: { 0: [1, 9], 1: [1, 9] }, replica_drift: [drift], probe: { incidents: [probe] } };
+    const answer = { ...status, incidents: [twice, silent], replica };
+    const current = [twice, drift, probe, silent, local];
+    const read = () => L.mergeIncidents([local], answer, reports);
+    assert.deepEqual(read(), current);
+    reports[1].behind = true;
+    assert.deepEqual(read(), [silent, local]);
+    delete reports[1].behind;
+    for (const report of reports) report.training_parts = 1;
+    assert.deepEqual(read(), [silent, local]);
+    replica.training_parts = { 0: 1, 1: 1 };
+    assert.deepEqual(read(), current);
+    reports[1].training_parts = 2;
+    assert.deepEqual(read(), [silent, local]);
+    replica.training_parts[1] = 2;
+    assert.deepEqual(read(), current);
+    reports[1].history_changed = true;
+    assert.deepEqual(read(), [silent, local]);
+    delete reports[1].history_changed;
+    replica.covers[0] = [1, 8];
+    assert.deepEqual(read(), [silent, local]);
+    replica.covers[0] = [1, 9];
+    replica.remake_pending = true;
+    assert.deepEqual(read(), [silent, local]);
+    detail.ranks.forEach(({ rank, report }) => { report.training_parts = reports[rank].training_parts; });
+    assert.equal(L.comparisonChanged(detail, answer), true);
+    delete replica.remake_pending;
+    assert.equal(L.comparisonChanged(detail, answer), false);
+    assert.deepEqual(read(), current);
+  },
+
+  "the run status needs integer tokens for a marked comparison and keeps unrelated numbers": onOpenPage(async (page) => {
+    const id = "marked-status";
+    let token = "1";
+    const answers = runAnswers(id, { state: "finished", ranks: [0, 1] });
+    page.serve((path) => {
+      const answer = answers(path);
+      if (path.endsWith("/" + id)) answer.ranks.forEach(({ rank, report }) => { report.training_parts = rank + 1; });
+      return answer;
+    });
+    const fetch = globalThis.fetch;
+    globalThis.fetch = async (path, options) => {
+      if (!path.endsWith("/status")) return fetch(path, options);
+      const answer = answers(path);
+      answer.replica.training_parts = { 0: "token", 1: 2 };
+      answer.refresh_seconds = 2.5;
+      return new Response(JSON.stringify(answer).replace('"token"', token));
+    };
+    const check = async (pending) => {
+      const data = await loadRun(id, { reports: false });
+      assert.equal(data.pending, pending, token);
+      assert.equal(data.status.refresh_seconds, 2.5);
+      assert.equal(L.runStanding(data).mark, pending ? "not_checked" : "clear");
+    };
+    await check(false);
+    for (token of ["1.0", "1e0", "1.0000000000000001", "1.5"]) await check(true);
+    token = "1";
+    const parse = JSON.parse;
+    try {
+      JSON.parse = (source, reviver) => parse(source, reviver && function (key, value) { return reviver.call(this, key, value); });
+      await check(true);
+    } finally {
+      JSON.parse = parse;
+    }
+    await check(false);
+    const raw = globalThis.fetch;
+    globalThis.fetch = async (path, options) => {
+      const answer = await raw(path, options);
+      return { ok: answer.ok, status: answer.status, json: () => answer.json() };
+    };
+    await check(true);
+  }),
+
+  "late training parts reopen a judged tip on the list, run and incident until judgment catches up": onOpenPage(async (page) => {
+    const finding = { rank: 0, attempt: 1, kind: "grad_spike", class: "anomaly", step: 4 };
+    for (const view of ["runs", "run", "incident"]) {
+      const id = "late-part-" + view;
+      let generation = 1;
+      let behind = false;
+      let written = Date.now();
+      const asked = page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ ...run, run_id: id, ranks: 1, state: "active", status_written_ms: written }] };
+        const report = { training_parts: generation, behind };
+        const answer = runAnswers(id, { incidents: view === "incident" ? [finding] : [], report })(path);
+        if (path.endsWith("/" + id)) Object.assign(answer.ranks[0].report, report);
+        if (path.endsWith("/status")) answer.replica.training_parts = { 0: generation };
+        return answer;
+      });
+      const { main, shell } = await page.open({ view, run: id, key: L.incidentKey(finding) }, { polls: false });
+      const live = () => Boolean(main.querySelector(".live-dot"));
+      assert.equal(live(), true, view);
+      behind = true;
+      written++;
+      await shell.refresh();
+      assert.equal(live(), false, view);
+      assert.equal(main.querySelectorAll(".stroke-clear").length, 0, view);
+      if (view !== "runs") assert.ok(main.querySelector(".ribbon .open"), view);
+      behind = false;
+      generation++;
+      written++;
+      await shell.refresh();
+      assert.equal(live(), true, view);
+      if (view === "incident") assert.equal(asked.filter((path) => path.endsWith("/report")).length, 0);
+    }
+  }),
+
+  "a changed training history has no judged prefix, while ordinary forward lag keeps one"() {
+    const detail = summary(0, 0);
+    for (const { report } of detail.ranks) report.training_parts = 1;
+    const covered = { ...status, replica: { covers: { 0: [1, 9], 1: [1, 9] }, training_parts: { 0: 1, 1: 1 } } };
+    const ranks = L.joinRanks(detail.ranks, covered);
+    const before = L.judgeProgress(ranks, covered);
+    ranks[1].report.behind = true;
+    assert.deepEqual(current(ranks), [0]);
+    assert.equal(L.judgeOwes(ranks, covered), true);
+    assert.notEqual(L.judgeProgress(ranks, covered), before);
+    assert.equal(L.clearStanding({ ranks, last: 9 }).whole, false);
+    assert.equal(L.runStanding({ ranks, status: covered, last: 9 }).mark, "not_checked");
+    assert.ok(L.judgedThrough(ranks, 9, 0) < 0);
+    assert.equal(L.judgedThrough([ranks[1]], 9, 0), null);
+    ranks[1].report.last_step = 8;
+    assert.equal(L.judgedThrough(ranks, 9, 0), 8);
+    assert.equal(L.reportMatches(ranks[1].report, ranks[1].report, 1, 9), true);
+  },
+
+  "the report and summary must name the same training parts, including across a racing append"() {
+    const legacy = { attempt: 1, last_step: 9 };
+    const marked = { ...legacy, training_parts: 2 };
+    assert.equal(L.reportMatches(legacy, legacy), true);
+    assert.equal(L.reportMatches(marked, marked), true);
+    assert.equal(L.reportMatches({ ...marked, behind: true }, marked), false);
+    for (const report of [legacy, { ...marked, training_parts: 1 }]) {
+      assert.equal(L.reportMatches(report, marked), false);
+      assert.equal(L.reportMatches(marked, report), false);
+    }
+    for (const training_parts of [0, -1, true, null, "2", 2.1, 2 ** 53]) {
+      const bad = { ...legacy, training_parts };
+      assert.equal(L.reportMatches(bad, bad), false);
+    }
+    for (const judge_revision of [9, 10]) assert.equal(L.reportMatches({ ...legacy, judge_revision }, legacy), false);
+  },
+
+  "same-step rank and comparison replacements must agree on the training parts of every rank"() {
+    const detail = summary(0, 0);
+    const incident = { kind: "batch_plan_mismatch", step: 4, ranks: [0, 1] };
+    const replica = { covers: { 0: [1, 9], 1: [1, 9] }, made_with: { batch_plan: 1 },
+      batch_plan: { v: 1, categories: { units: {}, plan_inconsistent: {} }, incidents: [incident], not_checked: [], check: { value: "checked" } } };
+    const check = (extra, pending) => {
+      const answer = { ...status, replica: { ...replica, ...extra } };
+      const reports = detail.ranks.map(({ rank, report }) => ({ ...report, rank }));
+      assert.equal(L.comparisonChanged(detail, answer), pending);
+      assert.equal(L.judgeOwes(L.joinRanks(detail.ranks, answer), answer), pending);
+      assert.deepEqual(L.mergeIncidents([], answer, reports), pending ? [] : [incident]);
+    };
+    check({}, false);
+    check({ training_parts: { 0: 1, 1: 2 } }, true);
+    check({ made_with: { batch_plan: 1, judge_revision: 9 } }, true);
+    detail.ranks[0].report.training_parts = 1;
+    detail.ranks[1].report.training_parts = 2;
+    check({}, true);
+    for (const training_parts of [null, [1, 2], { 0: 1 }, { 0: 1, 1: 1 }, { 0: 1, 1: 2, 2: 1 }, { 0: 1, 1: "2" }]) {
+      check({ training_parts }, true);
+    }
+    check({ training_parts: { 0: 1, 1: 2 } }, false);
+    const asked = (training_parts) => L.reportsAsked(run, { summary: detail,
+      status: { ...status, replica: { ...replica, made_with: { loss_weighting: 1 }, training_parts } } });
+    assert.deepEqual(asked({ 0: 1, 1: 2 }), [0]);
+    assert.deepEqual(asked({ 0: 1, 1: 1 }), [0, 1]);
+    detail.ranks[1].report.behind = true;
+    check({ training_parts: { 0: 1, 1: 2 } }, true);
+  },
+
+  "a cached report at the same step cannot fill in for a new training history": onOpenPage(async (page) => {
+    const id = "new-training-parts";
+    let listed = 1;
+    let served = 1;
+    const asked = page.serve((path) => {
+      const answer = runAnswers(id, { report: { training_parts: served } })(path);
+      if (path.endsWith("/" + id)) answer.ranks[0].report.training_parts = listed;
+      if (path.endsWith("/status")) answer.replica.training_parts = { 0: listed };
+      return answer;
+    });
+    const release = listenReads(id, () => {});
+    const now = Date.now();
+    try {
+      assert.equal((await loadRun(id)).judged, 9);
+      listed++;
+      const raced = await loadRun(id);
+      assert.deepEqual(raced.reports, []);
+      assert.equal(raced.judged, null);
+      assert.equal(raced.reading.pending, 1);
+      served++;
+      const fresh = await atFixedClock(now + 11000, () => loadRun(id));
+      assert.equal(fresh.judged, 9);
+      assert.equal(fresh.reports[0].training_parts, 2);
+      asked.length = 0;
+      assert.equal((await loadRun(id)).judged, 9);
+      assert.equal(asked.filter((path) => path.endsWith("/report")).length, 0);
+    } finally {
+      release();
+    }
+  }),
+
+  "a newer report response keeps a finished run polling for the matching summary": onOpenPage(async (page) => {
+    const id = "newer-than-summary";
+    let generation = 1;
+    page.serve((path) => {
+      const answer = runAnswers(id, { state: "finished", report: { training_parts: 2 } })(path);
+      if (path.endsWith("/" + id)) answer.ranks[0].report.training_parts = generation;
+      if (path.endsWith("/status")) answer.replica.training_parts = { 0: generation };
+      return answer;
+    });
+    const release = listenReads(id, () => {});
+    try {
+      const raced = await loadRun(id);
+      assert.equal(raced.judged, null);
+      assert.equal(L.waitsForJudge(raced.ranks, raced.status, 0, raced.pending), true);
+      generation++;
+      const fresh = await loadRun(id);
+      assert.equal(fresh.judged, 9);
+      assert.equal(L.waitsForJudge(fresh.ranks, fresh.status, 0, fresh.pending), false);
+    } finally {
+      release();
+    }
+  }),
+
   "a matching report needs the judge's numeric threshold marker before any kind can clear"() {
     const ranks = L.joinRanks(summary(0, 0).ranks, status);
     const read = (...values) => L.judgedRanks(ranks, values.map((thresholds, rank) => ({ rank, attempt: 1, last_step: 9, thresholds })));

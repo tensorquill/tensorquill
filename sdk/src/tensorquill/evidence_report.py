@@ -294,6 +294,7 @@ def _progress(evidence: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[st
                      "judged_to_step": fresh.get("judged_to_step"), "records_to_step": fresh.get("records_to_step"),
                      "unjudged_steps": (min(stored - judged, max(own, default=stored - judged))
                                         if judged is not None and stored is not None and stored >= judged
+                                        and not (stored == judged and fresh.get("why") == "records_newer")
                                         else None)}
     else:
         freshness = {"stated": False, "current": None, "why": None, "judged_to_step": None, "records_to_step": None,

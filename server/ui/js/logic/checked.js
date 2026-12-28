@@ -389,7 +389,7 @@ export function judgedRanks(ranks, reports) {
   const verified = new Set();
   for (const report of rankedReports(reports)) {
     const rank = eligible.get(report.rank);
-    if (!rank || !reportMatches(report, rank.report, report.rank)) continue;
+    if (!rank || !reportMatches(report, rank.report, report.rank, rank.last_step)) continue;
     if (report.thresholds?.spike_sustain !== 3) invalid.add(report.rank);
     else {
       verified.add(report.rank);

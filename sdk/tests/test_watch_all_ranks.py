@@ -973,7 +973,7 @@ def fabricated_run(root: Path, ranks: int, steps: int, template: dict, incidents
         for first in range(0, steps, 50):
             (attempt / f"part-{first:08}-{min(first + 49, last):08}.parquet").write_bytes(b"")
         report = {**template, "rank": rank, "run_id": RUN, "attempt": 1, "last_step": last, "steps": steps,
-                  "incidents": incidents_for(rank)}
+                  "training_parts": len(range(0, steps, 50)), "incidents": incidents_for(rank)}
         (run / f"rank={rank}" / "incidents.json").write_text(json.dumps(report))
     status = {
         "schema_version": 1, "run_id": RUN, "summary": "active", "server_running": True, "refresh_seconds": 30.0,

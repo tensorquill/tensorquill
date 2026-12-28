@@ -207,6 +207,36 @@ impl<'de> Visitor<'de> for Plain<'_> {
     }
 }
 
+/// A generation is the number of immutable training parts read, including earlier attempts.
+/// An invalid mark never supplies evidence of currency, even on an older report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrainingParts {
+    Legacy,
+    Invalid,
+    Count(u64),
+}
+
+impl TrainingParts {
+    pub(crate) fn read(revision: Option<i64>, present: bool, count: Option<u64>) -> Self {
+        match count {
+            Some(n) if n > 0 => Self::Count(n),
+            _ if present || matches!(revision, Some(9 | 10)) => Self::Invalid,
+            _ => Self::Legacy,
+        }
+    }
+
+    pub(crate) fn count(self) -> Option<u64> {
+        match self {
+            Self::Count(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn behind(self, stored: u64) -> bool {
+        self != Self::Legacy && self != Self::Count(stored)
+    }
+}
+
 /// What the intake keeps of a report's text once it passes [`read_report`]: where it stops, and what the run
 /// state reads of it (its incidents' kinds, and its `not_checked` entries' `check`, as
 /// [`crate::watchdog::RankReport::of_names`] takes them).
@@ -217,6 +247,7 @@ pub struct ReportFacts {
     pub kinds: Vec<String>,
     pub checks: Vec<String>,
     pub(crate) predates_loss_verdict: bool,
+    pub(crate) training_parts: TrainingParts,
 }
 
 /// A list's entries' string values at one key, read without keeping the entries: the strings, and the first
@@ -241,6 +272,8 @@ struct Top {
     rank: Option<Value>,
     attempt: Option<Value>,
     last_step: Option<Value>,
+    judge_revision: Option<Value>,
+    training_parts: Option<Value>,
     incidents: Option<Listed>,
     not_checked: Option<Listed>,
     kind_checks_object: Option<bool>,
@@ -312,6 +345,53 @@ fn pass_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
     Ok(())
 }
 
+/// Read an integer mark, skipping a malformed compound value with the normal JSON checks.
+pub(crate) enum UnsignedMark {
+    Revision,
+    Parts,
+}
+
+impl<'de> DeserializeSeed<'de> for UnsignedMark {
+    type Value = Option<u64>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for UnsignedMark {
+    type Value = Option<u64>;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a report mark")
+    }
+    fn visit_u64<E>(self, n: u64) -> Result<Self::Value, E> {
+        Ok(Some(n))
+    }
+    fn visit_i64<E>(self, n: i64) -> Result<Self::Value, E> {
+        Ok(u64::try_from(n).ok())
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_f64<E>(self, n: f64) -> Result<Self::Value, E> {
+        // Python also requires the mark for 9.0 and 10.0. A part count itself must be an integer.
+        Ok((matches!(self, Self::Revision) && matches!(n, 9.0 | 10.0)).then_some(n as u64))
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        pass_seq(seq)?;
+        Ok(None)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        pass_map(map)?;
+        Ok(None)
+    }
+}
+
 struct TopSeed;
 
 impl<'de> DeserializeSeed<'de> for TopSeed {
@@ -344,6 +424,8 @@ impl<'de> Visitor<'de> for TopSeed {
                 "rank" => top.rank = Some(map.next_value()?),
                 "attempt" => top.attempt = Some(map.next_value()?),
                 "last_step" => top.last_step = Some(map.next_value()?),
+                "judge_revision" => top.judge_revision = Some(map.next_value_seed(UnsignedMark::Revision)?.into()),
+                "training_parts" => top.training_parts = Some(map.next_value_seed(UnsignedMark::Parts)?.into()),
                 "incidents" => top.incidents = Some(map.next_value_seed(ListSeed("kind"))?),
                 "not_checked" => top.not_checked = Some(map.next_value_seed(ListSeed("check"))?),
                 "kind_checks" => top.kind_checks_object = Some(map.next_value_seed(IsObject(None))?),
@@ -565,6 +647,11 @@ pub fn read_report(text: &[u8], run_id: &str, rank: i32) -> Result<ReportFacts, 
     }
     Ok(ReportFacts {
         predates_loss_verdict: top.predates_loss_verdict,
+        training_parts: TrainingParts::read(
+            integer(top.judge_revision.as_ref()),
+            top.training_parts.is_some(),
+            top.training_parts.as_ref().and_then(Value::as_u64),
+        ),
         attempt,
         last_step,
         kinds,

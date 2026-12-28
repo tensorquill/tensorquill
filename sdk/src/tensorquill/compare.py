@@ -517,7 +517,8 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
 
 def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows_read=None) -> dict[str, Any]:
     from .evidence_all_ranks import _discover_rank_folders, _ranks_without_folder
-    from .evidence_status import _report_evidence, read_server_report, read_status_once, read_watchdog
+    from .evidence_status import (_comparison_pending, _detection, _report_evidence, _stale_rank_comparison,
+                                  _without_comparison, read_server_report, read_status_once, read_watchdog)
     from .evidence_thresholds import applied_thresholds
     from . import evidence_batch as _ev_batch
     from . import evidence_rank as _ev_rank
@@ -538,14 +539,15 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows
     from . import evidence_report_store as _ev_store
 
     look = read_server_report(folders[picked])
-    ruled = _ev_store._store_look(folder)["adjusted"].get(picked) if look["state"] == "current" else None
-    if ruled is not None and ruled["state"] != "current":
-        look = {**look, "state": ruled["state"], "reason": ruled["reason"]}
+    if look["state"] == "current":
+        store = _ev_store._store_look(folder)
+        look = store["adjusted"].get(picked, look)
     earlier = _earlier_attempt_reason(folder, folders, picked) if look["state"] == "current" else None
     if earlier is not None:
         return _unread_store_rank(run, folder, folders, picked, earlier)
     if look["state"] == "current":
-        evidence = _report_evidence(folders[picked], look, read_status_once(folder / "watchdog.json"))
+        looked, current = store["status"], store["comparison"]
+        evidence = _report_evidence(folders[picked], look, current)
         last = look["report"].get("last_step")
         judged = "the server's report (incidents.json), with the thresholds the server applied; no part was read"
     elif not read_parts:
@@ -570,7 +572,9 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows
             return _unread_store_rank(run, folder, folders, picked,
                                       f"{look['state']}: {look['reason']}; its parts hold no record")
         looked = read_status_once(folder / "watchdog.json")
-        evidence = _ev_rank._build_evidence(records, None, watchdog=looked if looked is not None else folder / "watchdog.json",
+        stale = _stale_rank_comparison(looked, _detection(look, "python", picked))
+        current = _without_comparison(looked) if stale else looked
+        evidence = _ev_rank._build_evidence(records, None, watchdog=current if current is not None else {},
                                    run_manifest=run.get("manifest") or {}, end=end, **applied)
         last = _last_step(records)
         judged = ("the Python detectors, here, on the stored parts, with "
@@ -578,6 +582,8 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows
                   + f": the server's report is {look['state']} ({look['reason']})")
         if rows_read is not None:
             rows_read["rank_records"] = {picked: records}
+    if current is not looked:
+        _comparison_pending(evidence["run_state"], looked)
     stop = _store_rank_stop(folder, picked)
     return {
         "evidence": evidence, "last_step": last if _is_step(last) else None,
@@ -657,9 +663,9 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
     judged here, as for one rank, and the ranks are put together by the same rules
     (`combine_rank_evidence`); a rank whose parts cannot be read (no `pyarrow`, a torn part)
     stays unknown, with why."""
-    from .evidence_status import _report_evidence, read_server_report, read_status_once
+    from .evidence_status import _report_evidence, read_server_report
     from . import evidence_report_store as _ev_store
-    from .evidence_all_ranks import combine_rank_evidence
+    from .evidence_all_ranks import _combine_rank_evidence
     from .evidence_thresholds import applied_thresholds
     from .evidence_rank import build_evidence
     from .evidence_records import load_records
@@ -678,16 +684,13 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
     judged_here: list[int] = []
     not_read: dict[int, str] = {}
     if read_parts and stale:
-        status = read_status_once(folder / "watchdog.json")
+        status = looked["status"]
         per_rank: dict[int, dict[str, Any]] = {}
         memory: dict[int, Any] = {}
         unknown = {n: why for n, why in reasons.items() if n not in folders}
         orders: dict[int, Any] = {}
         for number in sorted(folders):
-            look = read_server_report(folders[number])
-            ruled = looked["adjusted"].get(number) if look["state"] == "current" else None
-            if ruled is not None and ruled["state"] != "current":
-                look = {**look, "state": ruled["state"], "reason": ruled["reason"]}
+            look = looked["adjusted"].get(number) or read_server_report(folders[number])
             orders[number] = look.get("stored_order")
             if look["state"] == "current":
                 report = look["report"]
@@ -717,8 +720,8 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
             if rows_read is not None and len(stale) == 1:
                 # Reuse a single rejudged rank. Never hold every rank for the setup pass.
                 rows_read["rank_records"] = {number: records}
-        combined = combine_rank_evidence(per_rank, status=status, status_expected=True, unknown_ranks=unknown,
-                                         memory=memory, stored_orders=orders)
+        combined = _combine_rank_evidence(per_rank, status=status, status_expected=True, unknown_ranks=unknown,
+                                          memory=memory, stored_orders=orders, comparison=looked["comparison"])
     else:
         combined, unknown = view, reasons
     last = combined.get("last_step")

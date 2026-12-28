@@ -25,7 +25,7 @@ from tensorquill import judge as jd
 
 from _judge_harness import BINARY, HAS_BINARY, HAS_PYARROW, judged, processes, serve_env, stored_rows
 from _records import differences
-from test_judge_worker import _expected_cross, _write
+from test_judge_worker import _expected_cross, _training_parts, _write
 
 pytestmark = [
     pytest.mark.skipif(not HAS_PYARROW, reason="pyarrow is not installed"),
@@ -198,6 +198,7 @@ def _object_wrong(server: Server, tolerance: float = ev.DRIFT_TOLERANCE) -> list
     if tolerance != ev.DRIFT_TOLERANCE:
         records = [r for path in _files(server) for r in tensorquill.load_records(path, all_attempts=True)]
         expected["replica"] = ev._replica_object(ev.compare_replicas(records, tolerance=tolerance), tolerance)
+    expected["replica"]["training_parts"] = _training_parts(server.store / "runs" / RUN)
     replica = status.get("replica")
     if not isinstance(replica, dict):
         return ["no replica object"]
@@ -779,8 +780,12 @@ def test_a_remake_that_waits_says_so_in_the_status_and_its_wait_falls_back(serve
     view = ev.all_ranks_evidence(server.store / "runs" / RUN)
     assert view["replica_note"]["code"] == "status_replica_remake_pending"
     assert "rank 0 step 59 of attempt 1" in view["replica_note"]["detail"]
-    assert ("The ranks' replica comparison is being made again from every rank's parts; the one shown is the last"
-            " made, through rank 0 step 59 of attempt 1, rank 1 step 59 of attempt 1.") in ev._all_ranks_summary(view)
+    assert ("The ranks' replica comparison is being made again from every rank's parts; the last comparison is"
+            " withheld, through rank 0 step 59 of attempt 1, rank 1 step 59 of attempt 1.") in ev._all_ranks_summary(view)
+    assert "replica" not in view and not view["run_incidents"]
+    assert all(view["kind_checks"][kind]["value"] != "checked" for kind in ("replica_drift", "duplicate_batches"))
+    assert view["run_state"]["state"] == "degraded"
+    assert any(r["code"] == "liveness_not_checked" for r in view["run_state"]["reasons"])
     judge.looks = held.remake_look + 70  # 64 looks and more with no remake since the last
     judge.look()
     assert judge.runs[RUN].remakes == 1 and judge.runs[RUN].remake_look == judge.looks  # one look after this one
@@ -794,42 +799,68 @@ def _fifo_in_place(server: Server, rank: int, name: str) -> Path:
     return path
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFO on this system")
-def test_a_fifo_in_a_parts_place_never_blocks_a_rebuild_or_a_rank_read_for_the_object(server):
-    """A FIFO named as a part. A rebuild (its footer read) and the read of a rank left alone at the
-    start, for its run's object, each return at once with the one line, and the rank waits at it."""
+def _without_blocking(call, what, timeout=10):
     import threading
 
+    done = threading.Event()
+    threading.Thread(target=lambda: (call(), done.set()), daemon=True).start()
+    assert done.wait(timeout), f"{what} blocked on the FIFO"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFO on this system")
+def test_a_new_earlier_fifo_invalidates_the_rank_report_before_restart(server):
+    _written(server, 60, of=120)
+    _looks(server.judge(), lambda: judged(server.store, RUN, {0: 59, 1: 59}) and _object_right(server),
+           "both judged", server=server)
+    early = _fifo_in_place(server, 0, "part-00000010-00000011.parquet")
+    try:
+        assert ev.read_server_report(server.folder(0))["state"] == "behind"
+        said: list[str] = []
+        fresh = server.judge(said)
+        _without_blocking(fresh.look, "the first look")
+        state = fresh.ranks[(RUN, 0)]
+        assert state.skipped is None and state.waits_at == f"attempt=1/{early.name}"
+        assert len([line for line in said if "is not a regular file" in line]) == 1, said
+    finally:
+        early.unlink()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFO on this system")
+def test_a_fifo_in_a_parts_place_never_blocks_a_rebuild_or_a_rank_read_for_the_object(server):
+    """A rebuild's footer read and a skipped rank's subsequent read for the object both refuse a FIFO."""
     _written(server, 60, of=120)
     said: list[str] = []
     judge = server.judge(said)
     _looks(judge, lambda: judged(server.store, RUN, {0: 59, 1: 59}) and _object_right(server), "both judged",
            server=server)
     fifo = _fifo_in_place(server, 0, "part-00000060-00000069.parquet")
-    state = judge.ranks[(RUN, 0)]
-    done = threading.Event()
-    threading.Thread(target=lambda: (judge.rebuild(RUN, 0, server.folder(0), state), done.set()), daemon=True).start()
-    assert done.wait(10), "the rebuild blocked on the FIFO"
-    assert state.waits_at == "attempt=1/part-00000060-00000069.parquet"
-    assert len([line for line in said if "is not a regular file" in line]) == 1, said
-    # The skipped rank: a judge started afresh leaves rank 0 alone (its report is current: the FIFO's name is
-    # before its newest part's), and reads it for the object when rank 1 grows.
-    fifo.unlink()
-    early = _fifo_in_place(server, 0, "part-00000010-00000011.parquet")
-    time.sleep(0.6)
+    try:
+        state = judge.ranks[(RUN, 0)]
+        _without_blocking(lambda: judge.rebuild(RUN, 0, server.folder(0), state), "the rebuild")
+        assert state.waits_at == "attempt=1/part-00000060-00000069.parquet"
+        assert len([line for line in said if "is not a regular file" in line]) == 1, said
+    finally:
+        fifo.unlink()
+
     said2: list[str] = []
     fresh = server.judge(said2)
     fresh.look()
-    assert fresh.ranks[(RUN, 0)].skipped is not None
-    more = _plain(120)
-    _write(server.records, RUN, 1, more[1][60:], mode="a")
-    _wait(lambda: server.stored_through(1, 119), "rank 1's new steps stored")
-    finished = threading.Event()
-    threading.Thread(target=lambda: (fresh.look(), finished.set()), daemon=True).start()
-    assert finished.wait(20), "the look blocked on the FIFO"
-    assert fresh.ranks[(RUN, 0)].waits_at == "attempt=1/part-00000010-00000011.parquet"
-    assert len([line for line in said2 if "is not a regular file" in line]) == 1, said2
-    early.unlink()
+    skipped = fresh.ranks[(RUN, 0)]
+    assert skipped.skipped and skipped.cross is None
+    name = min(skipped.skipped)
+    part = server.folder(0) / name
+    saved = part.with_suffix(".saved")
+    part.rename(saved)
+    try:
+        os.mkfifo(part)
+        more = _plain(120)
+        _write(server.records, RUN, 1, more[1][60:], mode="a")
+        _wait(lambda: server.stored_through(1, 119), "rank 1's new steps stored")
+        _without_blocking(fresh.look, "the look for the object", timeout=20)
+        assert skipped.skipped is not None and skipped.waits_at == name
+        assert len([line for line in said2 if "is not a regular file" in line]) == 1, said2
+    finally:
+        saved.replace(part)
 
 
 def _two_attempts(first: int, resume_at: int, last: int, launches: dict, every: int = 2) -> dict[int, list[dict]]:

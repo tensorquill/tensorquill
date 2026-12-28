@@ -1,6 +1,6 @@
 import { formatNumber, formatStep, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
-import { currentPlan, currentWeighting, firstStepRank, reportMatchesAttempt } from "./reports.js";
+import { currentPlan, currentWeighting, firstStepRank, partsChanged, reportMatchesAttempt, staleComparison } from "./reports.js";
 import { attemptWords, neverConnected, stateWords } from "./ranks.js";
 
 function numbers(values) {
@@ -207,7 +207,7 @@ export function batchDisplay(incident, ranks) {
   const rank = ranks?.find((r) => r.rank === incident.rank);
   const stop = rank?.entry?.capture_stopped;
   let coverage = "";
-  if (!reportMatchesAttempt(rank) || rank.report.last_step < Math.max(rank.last_step ?? 0, rank.entry?.last_step ?? 0)) {
+  if (!reportMatchesAttempt(rank) || partsChanged(rank) || rank.report.last_step < Math.max(rank.last_step ?? 0, rank.entry?.last_step ?? 0)) {
     coverage = " This may be an earlier report. Current coverage is unknown.";
   }
   if (stop) {
@@ -304,9 +304,11 @@ export function mergeIncidents(rankIncidents, status, reports) {
     }
   };
   if (status && typeof status === "object") {
-    more(status.incidents, "incident");
     const replica = status.replica;
-    if (replica && typeof replica === "object") {
+    const stale = staleComparison(replica, reports);
+    const stream = status.incidents;
+    more(stale && Array.isArray(stream) ? stream.filter((entry) => entry?.kind !== "duplicate_batches") : stream, "incident");
+    if (!stale && replica && typeof replica === "object") {
       more(currentWeighting(status, reports)?.incidents, "loss_weighting_mismatch");
       more(currentPlan(status, reports)?.incidents, PLAN_KIND);
       more(replica.replica_drift, "replica_drift");

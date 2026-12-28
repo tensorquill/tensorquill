@@ -23,6 +23,7 @@ pub struct RankReport {
     pub not_checked: Vec<String>,
     pub attempt: i64,
     pub last_step: Option<i64>,
+    pub training_parts: Option<u64>,
     /// Set by the caller: the report stops before the newest part stored for the rank, and has
     /// for longer than a moment (see `Ingest::write_status_made`).
     pub behind: bool,
@@ -38,6 +39,7 @@ impl RankReport {
         RankReport {
             attempt,
             last_step,
+            training_parts: None,
             behind: false,
             kinds,
             not_checked: checks
@@ -131,32 +133,6 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
                 && entry.get("capture_stopped").is_none_or(Value::is_null)
         })
     };
-    let stream = status["incidents"].as_array().map_or(&[][..], Vec::as_slice);
-    let mut listed: Vec<String> = Vec::new();
-    for report in reports.values() {
-        listed.extend(report.kinds.iter().cloned());
-    }
-    listed.extend(
-        stream
-            .iter()
-            .map(|incident| incident["kind"].as_str().unwrap_or_default().to_string()),
-    );
-    listed.extend(
-        status["replica"]["replica_drift"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .filter(|incident| incident["source"] == "replica")
-            .map(|_| "replica_drift".to_string()),
-    );
-    listed.extend(
-        status["replica"]["probe"]["incidents"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .filter(|incident| incident["kind"] == "replica_activation_mismatch")
-            .map(|_| "replica_activation_mismatch".to_string()),
-    );
     // A single rank cannot establish the declared global normalization. Use the judge's
     // comparison only when its input marks match the reports in this very status.
     let replica = &status["replica"];
@@ -168,9 +144,54 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
             !covers.is_empty()
                 && covers.len() == reports.len()
                 && reports.iter().all(|(rank, report)| {
-                    !report.behind && covers.get(&rank.to_string()) == Some(&json!([report.attempt, report.last_step]))
+                    let rank = rank.to_string();
+                    let same_parts = match (replica.get("training_parts"), report.training_parts) {
+                        (None, None) => !matches!(replica["made_with"]["judge_revision"].as_f64(), Some(9.0 | 10.0)),
+                        (Some(parts), Some(n)) => parts.as_object().is_some_and(|marks| {
+                            marks.len() == covers.len() && marks.get(&rank).and_then(Value::as_u64) == Some(n)
+                        }),
+                        _ => false,
+                    };
+                    same_parts
+                        && !report.behind
+                        && covers.get(&rank) == Some(&json!([report.attempt, report.last_step]))
                 })
         });
+    // The status keeps the comparison as history even when a newer report arrived first.
+    let stale_comparison = !covered
+        && (replica.is_object() || status["duplicate_batches"].is_object())
+        && (replica.get("training_parts").is_some()
+            || matches!(replica["made_with"]["judge_revision"].as_f64(), Some(9.0 | 10.0))
+            || reports.values().any(|report| report.training_parts.is_some()));
+    let stream = status["incidents"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut listed: Vec<String> = Vec::new();
+    for report in reports.values() {
+        listed.extend(report.kinds.iter().cloned());
+    }
+    listed.extend(
+        stream
+            .iter()
+            .filter(|incident| !stale_comparison || incident["kind"] != "duplicate_batches")
+            .map(|incident| incident["kind"].as_str().unwrap_or_default().to_string()),
+    );
+    if !stale_comparison {
+        listed.extend(
+            replica["replica_drift"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .filter(|incident| incident["source"] == "replica")
+                .map(|_| "replica_drift".to_string()),
+        );
+        listed.extend(
+            replica["probe"]["incidents"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .filter(|incident| incident["kind"] == "replica_activation_mismatch")
+                .map(|_| "replica_activation_mismatch".to_string()),
+        );
+    }
     let matched = covered && weighting.is_object() && replica["made_with"]["loss_weighting"] == 1;
     // The declared batch plan across ranks, by the same marks. A comparison still pending gives no reason: its
     // object lists it under `check.pending`, never under `not_checked`.
@@ -332,7 +353,10 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
             }
         }
     }
-    if let Some(check) = status["replica"]["probe"]["not_checked"]["check"].as_str() {
+    if let Some(check) = replica["probe"]["not_checked"]["check"]
+        .as_str()
+        .filter(|_| !stale_comparison)
+    {
         if !checks.iter().any(|held| held == check) {
             checks.push(check.to_string());
         }
@@ -340,6 +364,10 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
     if !checks.is_empty() {
         reasons.push(json!({"state": "degraded", "code": "not_checked", "checks": checks,
             "detail": format!("not checked: {}", checks.join(", "))}));
+    }
+    if stale_comparison && reasons.is_empty() {
+        reasons.push(json!({"state": "unknown", "code": "report_not_current",
+            "detail": "The stored rank comparison is not current."}));
     }
     if !observed.is_empty() {
         let (count, kinds) = (observed.len(), distinct(&observed));

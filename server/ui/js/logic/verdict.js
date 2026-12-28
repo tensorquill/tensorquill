@@ -4,7 +4,7 @@ import { leftOut, livenessLead, unwatchedLine } from "./ranks.js";
 import { LIVENESS_KINDS } from "./incidents.js";
 import { statusNotReadSentence, unreadLiveness } from "./status-read.js";
 import {
-  coversReport, earlierReports, hasCurrentReport, judgedThrough, omittedWords, thresholdIssue, READS_PENDING, readingSentence, readingWhy,
+  coversParts, coversReport, earlierReports, partsChanged, PARTS_CHANGED, hasCurrentReport, judgedThrough, omittedWords, thresholdIssue, READS_PENDING, readingSentence, readingWhy,
   reportMatchesAttempt, unreportedRanks, upToDate,
 } from "./reports.js";
 
@@ -105,6 +105,7 @@ export function stepsChanged(summary, status, ranks, listing) {
 export function judgeOwes(ranks, status) {
   const stored = (ranks || []).filter((rank) => typeof rank.last_step === "number");
   if (!stored.every((rank) => reportMatchesAttempt(rank) && rank.report.last_step >= rank.last_step)) return true;
+  if (stored.some(partsChanged) || !coversParts(status?.replica, stored)) return true;
   const unknown = new Set(reasonsOf(status).find((entry) => entry.code === "ranks_unknown")?.ranks);
   const covers = status?.replica?.covers;
   if (stored.some((rank) => (hasCurrentReport(rank) && unknown.has(rank.rank)) || !coversReport(covers?.[rank.rank], rank.report))) return true;
@@ -112,7 +113,8 @@ export function judgeOwes(ranks, status) {
 }
 
 export function judgeProgress(ranks, status) {
-  const shown = ranks.map(({ rank, report }) => [rank, report?.attempt, report?.last_step, status?.replica?.covers?.[rank]]);
+  const shown = ranks.map(({ rank, report }) => [rank, report?.attempt, report?.last_step, report?.training_parts, report?.behind, report?.history_changed,
+    status?.replica?.covers?.[rank], status?.replica?.training_parts?.[rank]]);
   const other = unlistedSteps(ranks, status).map(({ rank }) => [rank, status?.replica?.covers?.[rank]]);
   return JSON.stringify([shown, other]);
 }
@@ -130,15 +132,21 @@ export function verdictLines(options) {
   const detected = incidents.filter((incident) => !LIVENESS_KINDS.includes(incident.kind));
   const clause = standing.behind ? "; steps " + formatStep(standing.reportedThrough + 1) + " to " + formatStep(last) + " not judged yet." : null;
   const withClause = (sentence) => (clause ? sentence.replace(/[.]$/, "") + clause : sentence);
-  const stored = earlierReports(options.ranks);
-  const other = thresholdIssue(options.ranks);
+  const ranks = options.ranks || [];
+  const changed = ranks.some(partsChanged);
+  // A changed part count alone cannot date a report to an earlier attempt.
+  const prior = ({ report, entry, attempt }) => Number.isFinite(report?.attempt) && Number.isFinite(entry?.attempt ?? attempt) &&
+    report.attempt !== entry?.attempt && report.attempt !== attempt;
+  const stored = earlierReports(changed ? ranks.filter(prior) : ranks);
+  const other = thresholdIssue(ranks);
   const noJudge = other ? "No rank has a current report from the judge (" + other + "), so nothing here says whether the run is healthy."
     : stored.length
     ? "No rank has a current report from the judge (" + rankList(stored) + " " + (stored.length === 1 ? "has a report" : "have reports") +
       " of an earlier attempt), so nothing here says whether the run is healthy."
     : "No judge has reported on this run, so nothing here says whether it is healthy.";
   let detector;
-  if (!standing.reported && !other && (options.ranks || []).some(reportMatchesAttempt)) {
+  if (!standing.reported && changed) detector = other || stored.length ? noJudge : PARTS_CHANGED;
+  else if (!standing.reported && !other && (options.ranks || []).some(reportMatchesAttempt)) {
     const stopped = options.ranks.filter(reportMatchesAttempt).map((rank) => rank.rank);
     const earlier = [];
     const missing = [];
@@ -172,6 +180,12 @@ export function verdictLines(options) {
     detector = withClause(readingSentence({ first, last: standing.behind ? standing.reportedThrough : last, reading: options.reading }));
   } else {
     detector = withClause(verdictSentence({ incidents: [], parts, first, last: standing.behind ? standing.reportedThrough : last }));
+  }
+  if (changed && stored.length && (standing.reported || other)) {
+    detector += " " + capital(rankList(stored)) + (stored.length === 1 ? " has a report" : " have reports") + " of an earlier attempt.";
+  }
+  if (changed && (standing.reported || other || stored.length) && ranks.some((rank) => partsChanged(rank) && !prior(rank))) {
+    detector += " " + PARTS_CHANGED;
   }
   // What the status says, or that part of it could not be read (`notRead`), leads where nothing fired and every rank is judged.
   const notRead = statusNotReadSentence(options.notRead);
@@ -229,6 +243,7 @@ export function storedFact(options) {
 export function judgedFact(options) {
   const { ranks, judged, last } = options;
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
+  if ((ranks || []).some(partsChanged)) return PARTS_CHANGED;
   if (!(ranks || []).some(hasCurrentReport)) {
     if (!thresholdIssue(ranks) && (ranks || []).some(reportMatchesAttempt)) return "unknown after capture stopped";
     return earlierReports(ranks).length ? "not judged: no rank has a current report" : "not judged: no judge has reported";
@@ -246,6 +261,7 @@ export function judgedFact(options) {
 }
 
 export function incidentsNote(options) {
+  if ((options.ranks || []).some(partsChanged)) return PARTS_CHANGED;
   if (options.pending) return READS_PENDING;
   const judged = (options.ranks || []).some(hasCurrentReport);
   if (!judged && earlierReports(options.ranks).length) {

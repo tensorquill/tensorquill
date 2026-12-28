@@ -116,6 +116,7 @@ def _rank_look(
     A report that is `behind`, `missing` or `unreadable` after having been current gets
     `report_grace` seconds from that moment, since a part is stored first and reported on a
     moment later; `behind` for longer is `stale`. A rank never seen current does not wait.
+    A change of training parts through the judged step ends the wait immediately.
     Returns the look and whether the rank is inside its wait.
     """
     if folder is None:
@@ -126,7 +127,8 @@ def _rank_look(
     in_grace = False
     if state == "current":
         memory.was_current, memory.waiting_since = True, None
-    elif state == "nothing_stored":
+    elif state == "nothing_stored" or _ev_status._cached_parts_changed(
+            folder, look, (memory.last_current_look or {}).get("report")):
         memory.reset()
     elif state in ("missing", "behind", "unreadable") and memory.was_current:
         if memory.waiting_since is None:
@@ -757,6 +759,29 @@ def _all_ranks_kind_checks(
 _STATUS_INCIDENT_KINDS = ("job_stalled", "rank_silent", "duplicate_batches")
 
 
+def _comparison_status(status, marks, counts):
+    """Keep the status's liveness, but withhold a comparison left behind by newer rank reports."""
+    replica = (status or {}).get("replica")
+    if not isinstance(replica, Mapping):
+        return status
+    if _ev_replica._covers_parts(replica, counts):
+        if "training_parts" not in replica:
+            return status
+        if (marks.keys() == counts.keys() and replica.get("covers") == marks and all(
+                _ev_status._comparison_covers_rank(replica, rank, at, counts[rank]) for rank, at in marks.items())):
+            return status
+    return _ev_status._without_comparison(status)
+
+
+def _comparison_for_looks(status, looks):
+    """The comparison must cover the complete run, even if a report displays only one rank."""
+    reports = {str(n): look["report"] for n, look in looks.items()
+               if look["state"] in ("current", _ev_status.CAPTURE_STOPPED_LOOK)}
+    marks = {n: [r.get("attempt"), r.get("last_step")] for n, r in reports.items()}
+    counts = {n: r.get("training_parts") for n, r in reports.items()}
+    return _comparison_status(status, marks, counts)
+
+
 def combine_rank_evidence(
     per_rank: Mapping[int, Mapping[str, Any]],
     *,
@@ -804,6 +829,16 @@ def combine_rank_evidence(
     the one its report judged keeps its place and its incidents, since that status is the older
     of the two. Without a rank's order it is moved as before.
     """
+    return _combine_rank_evidence(
+        per_rank, status=status, status_expected=status_expected, unknown_ranks=unknown_ranks, memory=memory,
+        replica_records=replica_records, drift_tolerance=drift_tolerance, attempt_order=attempt_order,
+        stored_orders=stored_orders)
+
+
+def _combine_rank_evidence(per_rank, *, status, status_expected, unknown_ranks=None, memory=None,
+                           replica_records=None, drift_tolerance=_ev_common.DRIFT_TOLERANCE,
+                           attempt_order=None, stored_orders=None, comparison=None):
+    """For a recomputed store, use the comparison validated before selecting ranks and replacing reports."""
     unknown = dict(unknown_ranks or {})
     for rank, own in per_rank.items():
         loss = own.get("training_loss")
@@ -824,6 +859,14 @@ def combine_rank_evidence(
     counted = sorted(per_rank)
     judged = [n for n in counted if n not in stopped]
     basis = judged or sorted(stopped)
+    marks = {str(n): [d.get("report_attempt"), d.get("report_last_step")]
+             for n, own in per_rank.items() if (d := own.get("detection")) and d.get("state") == "current"}
+    counts = {str(n): (own.get("detection") or {}).get("report_training_parts") for n, own in per_rank.items()}
+    original = status
+    if comparison is not None:
+        status = comparison
+    elif not (per_rank and all("detection" not in own and own.get("replica") for own in per_rank.values())):
+        status = _comparison_status(status, marks, counts)
     run_incidents, unread = _ev_status._status_incidents(status)
     looks = {n: {"report": {"incidents": [dict(i) for i in per_rank[n].get("incidents") or ()
                                           if isinstance(i, Mapping) and not (status is not None and i.get("kind") in _STATUS_INCIDENT_KINDS)]}}
@@ -892,6 +935,22 @@ def combine_rank_evidence(
         others = _ev_checks.other_kind_checks(status=status, status_expected=status_expected, not_checked=not_checked,
                                    flight_recorder=False, traincheck=False)
         checks = run_kind_checks(stated, others, memory=readings, status=status)
+        if status is not original:
+            # A withheld comparison cannot supply coverage, but each rank still knows its unread columns.
+            for column, kind in _ev_checks.CROSS_RANK_COLUMNS.items():
+                gaps = {}
+                for n in basis:
+                    for gap in own[n]:
+                        if (not isinstance(gap, Mapping) or gap.get("check") != _ev_checks.COLUMNS_NOT_READ_CHECK
+                                or gap.get("column") != column):
+                            continue
+                        if column == "data_json" and gap.get("replaced_records"):
+                            if gap["replaced_records"] == gap.get("records"):
+                                continue
+                            gap = {}  # The span includes replaced batches, so only the rank is known.
+                        gaps[n] = gap
+                if gaps:
+                    checks[kind] = _ev_checks._cross_unread_check(kind, column, checks[kind], gaps)
         if status is None and not status_expected:
             checks["duplicate_batches"] = {"value": "not_configured", "enough_history": False,
                                            "needs": _CROSS_RANK_NEEDS["duplicate_batches"]}
@@ -922,9 +981,8 @@ def combine_rank_evidence(
             result, details = _ev_replica._replica_judged(listed, drift_tolerance, attempt_order)
             _ev_replica._fold_replica(combined, _ev_replica._replica_object(result, drift_tolerance), None, run_incidents, not_checked, details)
     else:
-        _ev_replica._fold_replica(combined, *_ev_replica._replica_from_status(status), run_incidents, not_checked)
-        marks = {str(rank): [d.get("report_attempt"), d.get("report_last_step")]
-                 for rank, own in per_rank.items() if (d := own.get("detection")) and d.get("state") == "current"}
+        if status is original:
+            _ev_replica._fold_replica(combined, *_ev_replica._replica_from_status(status), run_incidents, not_checked)
         current = marks if len(marks) == len(per_rank) else {}
         _stored_weighting(combined, current, not_checked)
         batch_plan = _stored_batch_plan(combined, current)
@@ -947,6 +1005,10 @@ def combine_rank_evidence(
         stopped_here={n: stop for n in counted if (stop := _ev_status._ended_stop(n, per_rank[n].get("run_end"))) is not None},
         judged_to_stop=combined.get("judged_to_stop"), stored_orders=stored_orders,
     )
+    if status is not original:
+        if replica_records is None:
+            _ev_replica._remake_note(combined, original["replica"], shown=False)
+        _ev_status._comparison_pending(combined["run_state"], original)
     return combined
 
 
@@ -1346,6 +1408,7 @@ def _all_ranks_evidence(
     traincheck: str | Path | None,
     flight_recorder: str | Path | None,
     flight_recorder_prefix: str | None,
+    comparison_current: bool = True,
 ) -> dict[str, Any]:
     """The evidence for the whole run (see `watch_all_ranks`)."""
     judged = sorted(n for n, look in looks.items() if look["state"] == "current")
@@ -1468,7 +1531,8 @@ def _all_ranks_evidence(
     }
     _all_ranks_kind_checks(evidence, looks, status, flight_recorder=flight_recorder is not None,
                            traincheck=traincheck is not None)
-    _ev_replica._fold_replica(evidence, *_ev_replica._replica_from_status(status), run_incidents, not_checked)
+    if comparison_current:
+        _ev_replica._fold_replica(evidence, *_ev_replica._replica_from_status(status), run_incidents, not_checked)
     _ev_checks._cross_unread_not_checked(evidence.get("kind_checks"), not_checked)
     found = status.get("replica") if isinstance(status, Mapping) else None
     _fold_activation(evidence, found.get("probe") if isinstance(found, Mapping) else None, run_incidents, not_checked,
@@ -1476,7 +1540,6 @@ def _all_ranks_evidence(
     marks = {str(n): [looks[n]["report"].get("attempt"), looks[n]["report"].get("last_step")] for n in counted}
     _stored_weighting(evidence, marks, not_checked)
     _fold_batch_plan(evidence, _stored_batch_plan(evidence, marks), not_checked)
-    _ev_whole.fold_whole(evidence, status)
     _ev_kinds.with_classes(run_incidents)
     if not_checked:
         evidence["not_checked"] = not_checked
@@ -1522,12 +1585,15 @@ def _look_at_ranks(
     memory: dict[int, _RankMemory],
     thresholds: Mapping[str, Any],
     report_grace: float,
+    *,
+    selected: tuple[Path, dict[str, Any]] | None = None,
 ) -> tuple[dict[int, Path], dict[int, dict[str, Any]], tuple[Any, ...]]:
     """One look at every rank of a run folder: its `rank=<n>` folders, each rank's look
     (`_rank_look`), and the key the watcher compares with what it last wrote, every rank's.
     A rank inside its wait is given as its look when it was last current, in the looks and in
     the key. `memory` is what the watcher keeps about each rank between looks, updated here;
-    an empty one is a first look."""
+    an empty one is a first look. A single-rank watcher checking the comparison can supply its
+    selected rank's completed look so only its peers need reading here."""
     folders = _discover_rank_folders(source)
     absent = _ranks_without_folder(folders, status)
     numbers = sorted({*folders, *absent})
@@ -1537,6 +1603,10 @@ def _look_at_ranks(
     looks: dict[int, dict[str, Any]] = {}
     keys: list[tuple[int, Any]] = []
     for number in numbers:
+        if selected is not None and folders.get(number) == selected[0]:
+            looks[number] = selected[1]
+            keys.append((number, _ev_common._rank_key(selected[1])))
+            continue
         held = memory.setdefault(number, _RankMemory())
         look, in_grace = _rank_look(folders.get(number), absent.get(number), held, thresholds, report_grace, now,
                                     status)
@@ -1597,13 +1667,16 @@ def _all_ranks_whole(
     report says it (`evidence_report_store._as_the_report_says`, given `ruled`, its rules' answer)."""
     from . import evidence_report_store as _ev_store
 
-    looks = _earlier_attempt_looks(looks, status)
+    if ruled is None:
+        looks = _earlier_attempt_looks(looks, status)
     looks = {n: ({**look, "freshness": _ev_status.freshness_block(
                  (look.get("report") or {}).get("last_step"), (look.get("stored") or (None, None))[1],
                  "thresholds_changed")}
                  if look.get("state") == "other_thresholds" and not look.get("freshness") else look)
              for n, look in looks.items()}
-    evidence = _all_ranks_evidence(source, folders, looks, status, **other_sources)
+    current = ruled["comparison"] if ruled is not None else _comparison_for_looks(status, looks)
+    evidence = _all_ranks_evidence(source, folders, looks, current, comparison_current=current is status, **other_sources)
+    _ev_whole.fold_whole(evidence, status)
     if status_age is not None and "watchdog" in evidence:
         evidence["watchdog"]["not_written_for_seconds"] = round(status_age, 1)
     if (clock := _ev_status._status_clock(status)) is not None and "watchdog" in evidence:
@@ -1611,6 +1684,9 @@ def _all_ranks_whole(
     if (block := _all_ranks_freshness(evidence, looks)) is not None:
         evidence["freshness"] = block
     evidence["run_state"] = _all_ranks_run_state(evidence, looks, status, status_age)
+    if current is not status:
+        _ev_replica._remake_note(evidence, status["replica"], shown=False)
+        _ev_status._comparison_pending(evidence["run_state"], status)
     _ev_store._as_the_report_says(evidence, folders, looks, status, ruled)
     return evidence
 

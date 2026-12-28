@@ -359,6 +359,7 @@ mod shared_cases {
                     not_checked: Vec::new(),
                     attempt: 1,
                     last_step: Some(19),
+                    training_parts: None,
                     behind: false,
                 };
                 (i32::try_from(rank.as_i64().unwrap()).unwrap(), report)

@@ -61,6 +61,7 @@ fn reports_of(given: &Value) -> BTreeMap<i32, RankReport> {
                 not_checked,
                 attempt: 1,
                 last_step: Some(19),
+                training_parts: None,
                 behind: false,
             };
             (i32::try_from(rank).unwrap(), report)

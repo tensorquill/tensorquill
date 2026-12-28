@@ -17,6 +17,7 @@ import math
 from typing import Any, Iterable, Mapping
 
 from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
+from .identity import BOUNDS
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
 from . import evidence_records as _ev_records
@@ -721,6 +722,18 @@ def _status_says_no_judge(status: Mapping[str, Any]) -> bool:
                for reason in reasons or ())
 
 
+def _covers_parts(replica: Mapping[str, Any], counts: Mapping[str, Any]) -> bool:
+    """The comparison and reports cover the same training parts, or both predate part counts."""
+    if "training_parts" not in replica:
+        made = replica.get("made_with")
+        return (not isinstance(made, Mapping) or made.get("judge_revision") not in (9, 10)) and all(
+            count is None for count in counts.values())
+    held = replica["training_parts"]
+    return (isinstance(held, Mapping) and held == counts
+            and all(type(n) is int and n > 0 for n in held.values())
+            and all(type(n) is int for n in counts.values()))
+
+
 def _replica_from_status(status: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """The server's cross-rank result from its status (`replica` at the top level of
     `watchdog.json`, contract 8), or why there is none: `(object, None)` or `(None, not_stated)`.
@@ -908,16 +921,15 @@ def _replica_incident(
 def replica_line(evidence: Mapping[str, Any]) -> str | None:
     """One line on the ranks' replica observations for a summary: how many steps were compared,
     the steps that were not and the ranks missing from them, and the steps whose signatures
-    differ (evidence, not an incident). None for evidence without a result. A status without one
+    differ (evidence, not an incident). A withheld result can still say its remake is pending. A status without one
     (`replica_not_stated`) gets no line: the view cannot tell whether any rank recorded an
     observation, so the line would be on every run of an older server or one no judge has given
     the comparison; the key says it."""
     check = (evidence.get("kind_checks") or {}).get("replica_drift")
-    if not isinstance(evidence.get("replica"), Mapping) or not isinstance(check, Mapping):
-        return None
-    again = (f" {evidence['replica_note']['detail'][0].upper()}{evidence['replica_note']['detail'][1:]}."
-             if isinstance(evidence.get("replica_note"), Mapping) and evidence["replica_note"].get("detail") else "")
-    coverage = check.get("coverage")
+    note = evidence.get("replica_note")
+    detail = note.get("detail") if isinstance(note, Mapping) else None
+    again = f" {detail[0].upper()}{detail[1:]}." if isinstance(detail, str) and detail else ""
+    coverage = check.get("coverage") if isinstance(evidence.get("replica"), Mapping) and isinstance(check, Mapping) else None
     if not isinstance(coverage, Mapping):
         return again.strip() or None
     line = f"Replica observations: {coverage.get('compared', 0)} of {coverage.get('steps', 0)} step entries compared"
@@ -958,6 +970,29 @@ def replica_across_ranks(
     return _replica_object(compare_replicas(listed, tolerance=tolerance, attempt_order=attempt_order), tolerance)
 
 
+def _remake_note(evidence: dict[str, Any], replica: Mapping[str, Any], *, shown: bool) -> None:
+    """Keep a pending remake visible even when the last comparison no longer covers the reports."""
+    if replica.get("remake_pending") is not True:
+        return
+    covers = replica.get("covers") if isinstance(replica.get("covers"), Mapping) else {}
+    omitted = 0
+    if not shown:
+        covers = {rank: at for rank, at in covers.items()
+                  if isinstance(rank, str) and len(rank) <= 10 and rank.isascii() and rank.isdecimal()
+                  and str(int(rank)) == rank and int(rank) <= BOUNDS["rank"][0]
+                  and isinstance(at, list) and len(at) == 2
+                  and all(type(n) is int and 0 <= n <= BOUNDS["step"][0] for n in at)}
+        omitted = max(0, len(covers) - REPLICA_NOT_COMPARED_LISTED)
+    entries = sorted(covers.items(), key=lambda item: str(item[0]))
+    through = ", ".join(f"rank {rank} step {at[1]} of attempt {at[0]}" for rank, at in entries[:len(entries) - omitted]
+                        if isinstance(at, list) and len(at) == 2)
+    what = "the one shown is the last made" if shown else "the last comparison is withheld"
+    evidence["replica_note"] = {
+        "code": "status_replica_remake_pending",
+        "detail": f"the ranks' replica comparison is being made again from every rank's parts; {what}"
+                  + (f", through {through}" if through else "") + (f" and {omitted} more" if omitted else "")}
+
+
 def _fold_replica(
     evidence: dict[str, Any], replica: Mapping[str, Any] | None, not_stated: Mapping[str, Any] | None,
     run_incidents: list[dict[str, Any]], not_checked: list[dict[str, Any]],
@@ -972,14 +1007,7 @@ def _fold_replica(
             evidence["replica_not_stated"] = dict(not_stated)
         return
     evidence["replica"] = {k: v for k, v in replica.items() if k not in ("not_raised", "not_compared_unread")}
-    if replica.get("remake_pending") is True:
-        covers = replica.get("covers") if isinstance(replica.get("covers"), Mapping) else {}
-        through = ", ".join(f"rank {rank} step {at[1]} of attempt {at[0]}" for rank, at in sorted(
-            covers.items(), key=lambda item: str(item[0])) if isinstance(at, list) and len(at) == 2)
-        evidence["replica_note"] = {
-            "code": "status_replica_remake_pending",
-            "detail": "the ranks' replica comparison is being made again from every rank's parts; the one shown is"
-                      f" the last made{f', through {through}' if through else ''}"}
+    _remake_note(evidence, replica, shown=True)
     found = _replica_incident(replica, details)
     if found is not None:
         run_incidents.append(found)

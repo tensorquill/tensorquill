@@ -1,7 +1,7 @@
 import { formatStep, joinWords, plural, rankList, stepText } from "./words.js";
 import { CLASSES, classOf } from "./kinds.js";
 import { incidentSpan } from "./incidents.js";
-import { earlierReports, hasCurrentReport, omittedWords, READS_PENDING, thresholdIssue, reportMatchesAttempt, unreportedRanks } from "./reports.js";
+import { partsChanged, PARTS_CHANGED, earlierReports, hasCurrentReport, omittedWords, READS_PENDING, thresholdIssue, reportMatchesAttempt, unreportedRanks } from "./reports.js";
 
 export function niceTicks(first, last, count) {
   if (!(last > first) || count < 1) return [first];
@@ -72,7 +72,8 @@ export function ribbonCaptionText(options) {
   const unreported = unreportedRanks(ranks);
   let text;
   const issue = thresholdIssue(ranks);
-  if (issue === READS_PENDING) text = issue;
+  if ((ranks || []).some(partsChanged)) text = PARTS_CHANGED;
+  else if (issue === READS_PENDING) text = issue;
   else if (issue) text = "No step is judged for every rank: " + issue + " (the dashed outline).";
   else if (!(ranks || []).some(hasCurrentReport)) text = (ranks || []).some(reportMatchesAttempt)
     ? "Capture stopped. No current report covers the dashed outline."

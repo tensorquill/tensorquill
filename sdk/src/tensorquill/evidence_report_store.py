@@ -107,7 +107,7 @@ def _rank_freshness(state: str, judged: Mapping[str, Any] | None, stored: Mappin
     thresholds agree and the order of its attempts could be read. Otherwise `why` is `thresholds_changed` (the
     current ranks' reports disagree on thresholds), `earlier_attempt` (the order could not be read, the status shows
     another attempt, or the report is of another attempt than the newest stored, equal step numbers or not),
-    `records_newer` (the same attempt, stored past the judged step; `unjudged_steps` is the width in step numbers) or
+    `records_newer` (the same attempt, with later steps or late parts at the same tip, whose width is unknown) or
     `nothing_judged` (no report this version can use, or nothing stored of the rank)."""
     whole = _ev_records._whole_attempt
     out: dict[str, Any] = {"current": False, "why": None, "judged_place": dict(judged) if judged else None,
@@ -132,7 +132,7 @@ def _rank_freshness(state: str, judged: Mapping[str, Any] | None, stored: Mappin
     elif same and state in ("current", _ev_status.CAPTURE_STOPPED_LOOK):
         out.update(current=True, unjudged_steps=0)
     elif judged["attempt"] == stored["attempt"] and stored["step"] >= judged["step"]:
-        out.update(why="records_newer", unjudged_steps=stored["step"] - judged["step"])
+        out.update(why="records_newer", unjudged_steps=None if same else stored["step"] - judged["step"])
     else:
         out["why"] = "earlier_attempt"
     return out
@@ -155,6 +155,8 @@ def _freshness_rows(view: Mapping[str, Any], unreadable: Any, disagree: bool, ke
                   if "stored_attempt" in d else None)
         fresh = _rank_freshness(d["state"], judged, stored, order_unreadable=n in unreadable,
                                 thresholds_match=(not disagree) if judged is not None else None)
+        if _ev_status._changed_parts(d):
+            fresh["unjudged_steps"] = None
         rows.append({"rank": n, **fresh, "report_state": d["state"], "report_reason": d.get("reason"),
                      **({"attempt_order": d["attempt_order"]} if d.get("attempt_order") else {})})
     return rows
@@ -285,13 +287,17 @@ def _store_look(run: Path, rank: int | None = None, *, watchdog: str | Path | No
                                                      _ev_status.REPORT_GRACE_SECONDS)
     ruled = _store_rules(folders, looks)
     adjusted = ruled["adjusted"]
+    current = _ev_all_ranks._earlier_attempt_looks(adjusted, status)
+    ruled["comparison"] = _ev_all_ranks._comparison_for_looks(status, current)
     if rank is not None:
         folders = {n: folder for n, folder in folders.items() if n == rank}
         adjusted = {n: look for n, look in adjusted.items() if n == rank}
+        current = {n: current[n] for n in adjusted}
     other = dict(other) if other else {"traincheck": None, "flight_recorder": None, "flight_recorder_prefix": None}
-    view = _ev_all_ranks._all_ranks_whole(run, folders, adjusted, status, _ev_status._status_age(status), other,
+    view = _ev_all_ranks._all_ranks_whole(run, folders, current, status, _ev_status._status_age(status), other,
                                           ruled=ruled)
-    return {"view": view, "status": status, "looks": looks, "adjusted": adjusted, "unreadable": ruled["unreadable"],
+    return {"view": view, "status": status, "comparison": ruled["comparison"],
+            "looks": looks, "adjusted": adjusted, "unreadable": ruled["unreadable"],
             "disagree": ruled["disagree"], "folders": folders}
 
 
@@ -305,6 +311,7 @@ def _one_reading(run: Path, recompute: bool, rank: int | None = None) -> dict[st
     reading = {"view": look["view"], "status": look["status"], "looks": look["adjusted"], "texts": texts,
                "unreadable": look["unreadable"], "disagree": look["disagree"], "folders": folders}
     if recompute:
+        reading["comparison"] = look["comparison"]
         reading["recomputed"] = {n: _recompute_rank(n, folders[n]) for n in sorted(folders)}
     return reading
 
@@ -450,9 +457,9 @@ def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated
         from . import compare as _compare
 
         found = reading["recomputed"]
-        evidence = _ev_all_ranks.combine_rank_evidence(
+        evidence = _ev_all_ranks._combine_rank_evidence(
             {n: {**found[n]["evidence"], "last_step": _compare._last_step(found[n]["records"])} for n in keep
-             if n in found}, status=reading["status"], status_expected=True)
+             if n in found}, status=reading["status"], status_expected=True, comparison=reading["comparison"])
         evidence.update(run_id=view.get("run_id"), run=view.get("run"))
         folder_read = _recomputed_folder(keep, found, view)
         for item in ranks:

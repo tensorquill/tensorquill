@@ -255,6 +255,37 @@ def _resumed_batches() -> list[dict]:
     return out
 
 
+@pytest.mark.parametrize("column,steps,unavailable", [
+    ("data_json", (10,), "duplicate_batches"),
+    ("data_json", (17,), None),
+    ("data_json", (10, 17), "duplicate_batches"),
+    ("extra_json", (17,), "replica_drift"),
+    ("probe_json", (10,), None),
+])
+def test_withholding_a_comparison_keeps_only_the_ranks_own_column_gaps(column, steps, unavailable):
+    from test_columns_not_read import unreadable
+
+    records = _resumed_batches()
+    places = [at for at, r in enumerate(records) if r["rank"] == 1 and r["attempt"] == 1 and r["step"] in steps]
+    marked = unreadable(records, places, column)
+    local = {n: ev.build_evidence([r for r in marked if r["rank"] == n]) for n in (0, 1)}
+    prior, _ = _judged_view(records)
+    prior["replica"].update(covers={"0": [1, 19], "1": [1, 19]}, training_parts={"0": 1, "1": 1},
+                            columns_not_read={"0": {"data_json": {"records": 1, "first_step": 4, "last_step": 4}}})
+    assert prior["duplicate_batches"]
+    held = ev.combine_rank_evidence(local, status=prior, status_expected=True)
+    assert "replica" not in held and not _found(held, "duplicate_batches")
+    for kind in ("duplicate_batches", "replica_drift"):
+        check = held["kind_checks"][kind]
+        assert check["value"] != "checked"
+        if kind == unavailable:
+            assert (check["value"], check["check"], check.get("not_read_ranks")) == ("unavailable", "columns_not_read", [1])
+            if len(steps) > 1:
+                assert "steps 10 to 17" not in check["reason"]
+        else:
+            assert "not_read_ranks" not in check
+
+
 def test_data_json_not_read_only_on_replaced_rows_leaves_duplicate_batches_checked():
     """The batches compared are those of the rows that count: data_json not read on rank 1's rows of attempt 1 that
     attempt 2 replaced changes no batch compared, so the incident and the check are as with every row read."""

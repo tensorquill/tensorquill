@@ -458,11 +458,13 @@ def _held_view(made: dict[str, Any], per_rank: Mapping[int, Mapping[str, Any]],
     (`combine_rank_evidence`) from the evidence the judge holds for each rank in this pass, current at the mark the
     object covers, and the status it read in this pass with `made`'s keys in place of its own. Nothing is read."""
     covers = made["replica"].get("covers") or {}
+    counts = made["replica"].get("training_parts") or {}
     ranks = {}
     for rank, evidence in per_rank.items():
         own = copy.deepcopy(dict(evidence))
         if (mark := covers.get(str(rank))) is not None:
-            own["detection"] = {"state": "current", "report_attempt": mark[0], "report_last_step": mark[1]}
+            own["detection"] = {"state": "current", "report_attempt": mark[0], "report_last_step": mark[1],
+                                "report_training_parts": counts.get(str(rank))}
         ranks[rank] = own
     now = {**copy.deepcopy(dict(status or {})), **{key: copy.deepcopy(made[key])
                                                     for key in ("duplicate_batches", "ranks_compared", "replica")}}
@@ -518,6 +520,7 @@ def report_from_evidence(
     last_step: int | None,
     steps: int,
     rebuilds: int = 0,
+    training_parts: int | None = None,
     moe_flagged: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """One rank's report, as the server stores it as `rank=<rank>/incidents.json`, from the evidence of a
@@ -526,7 +529,8 @@ def report_from_evidence(
 
     `attempt` and `last_step` are those of the newest part the judge was fed, as its name gives them: what
     `read_server_report` calls current, and what the intake compares with the store (I5, I5b). `steps` is
-    how many records were judged (readers ask only whether it is 0), `rebuilds` how often the rank was
+    how many records were judged (readers ask only whether it is 0). Only a judgment of named parts carries
+    the revision and `training_parts`, the count over all attempts. `rebuilds` tells how often the rank was
     judged again from its first part. `moe_flagged` is `{"samples", "last_step"}` of the MoE samples with
     an overloaded or dead expert (`RankJudge.moe_flagged`).
 
@@ -556,7 +560,7 @@ def report_from_evidence(
         "schema_version": 1,
         "source": "tensorquill-server",
         "engine": ENGINE,
-        "judge_revision": _JUDGE_REVISION,
+        **({"judge_revision": _JUDGE_REVISION, "training_parts": training_parts} if training_parts is not None else {}),
         "run_id": evidence.get("run_id"),
         "rank": evidence.get("rank"),
         "attempt": attempt,
@@ -1670,9 +1674,9 @@ class Judge:
 
     **A look** lists the runs and their ranks, feeds each rank's `RankJudge` (`samples=False`) the parts it has
     not read, a part at a time, and PUTs a report for each rank that got rows; then, for each run one of whose
-    ranks got rows, the cross-rank object. A part the judge refuses (`"start_over"`) means the rank is judged again
-    from its first part (`rebuild`, through `RankJudge.feed_all`, one part's records alive at a time), and only
-    that raises the report's `rebuilds`. No part's records are kept after they are fed.
+    ranks got rows, the cross-rank object. A part the judge refuses (`"start_over"`) or one from an earlier
+    attempt means the rank is judged again from its first part (`rebuild`, through `RankJudge.feed_all`, one part's
+    records alive at a time). These passes raise the report's `rebuilds`. No part's records are kept after feeding.
 
     **A part that cannot be read or judged** (cut short, empty, gone between the listing and the reading, or one
     the judge raises on) is waited at: the rank keeps what it judged, its report and its share of the run's
@@ -1682,11 +1686,11 @@ class Judge:
     rebuild, and that part is tried again only once its size or time changes. An error while a report's evidence
     is built is said once and tried at the next look.
 
-    **The cross-rank object** carries, in its `replica` object, `covers`: each rank's attempt and last step its
-    share was made from. It follows the reports, never ahead of them, and reports never wait for it: when making
-    it took longer than the interval, it is made no more often than every ten times that long. The rule that
-    keeps it from being lost: at the first look, a run whose status holds no object, or one whose `covers` is not
-    exactly the attempt and last step of each rank's current stored report, is a run whose object is made once
+    **The cross-rank object** carries each rank's attempt and last step under `replica.covers`, and its count
+    of training parts under `replica.training_parts`. The judge sends it after the reports, which never wait
+    for it. When making it took longer than the interval, it is made no more often than every ten times that
+    long. At the first look, a run whose status holds no object, or one whose marks do not match the attempts,
+    last steps and training part counts of the current stored reports, is a run whose object is made once
     more (its ranks left alone at the start have their parts read for it). So a stop at any point (before the
     object, between it and a report, or the server's own stop before it wrote a status with the object) leaves
     a status that either covers every report or is made again at the next start. An object over the intake's
@@ -1890,22 +1894,25 @@ class Judge:
         listed by name (`_part_listing`) and only those it has not read are ordered (`_in_part_order`), so a rank
         with no new part, finished or not, has no part ordered, no `attempts.json` read and no part opened."""
         state = self.ranks.get((run, rank))
-        names = _part_listing(folder, rank)
+        look = None
         if state is None:
             state = self.ranks[(run, rank)] = _Rank()
             asked = {name: value for name, value in self.options.items() if value is not None}
-            look = _ev_status.read_server_report(folder, **asked) if self.looks == 0 and names else None
-            # A legacy report can still be read. Recover missing attribution once from the original rows, and judge them
-            # again once where a judge of another revision made the report.
-            if (look is not None and look["state"] == "current"
-                    and type(revision := look["report"].get("judge_revision")) is int
-                    and revision == _report_revision(look["report"])):
-                state.skipped, state.skipped_at = set(names), tuple(look["stored"])
-                state.waits_end = _ev_batch.waits_for_end(look["report"], verify_total=True)
-                if state.waits_end:
-                    state.matched_total_only = not _ev_batch.waits_for_end(look["report"])
-                    self.end_waits.add(run)
-                return False
+            if self.looks == 0:
+                look = _ev_status.read_server_report(folder, **asked)
+        names = _part_listing(folder, rank)
+        # A legacy report can still be read. Recover missing attribution once from the original rows, and judge them
+        # again once where a judge of another revision made the report.
+        if (look is not None and look["state"] == "current"
+                and type(revision := look["report"].get("judge_revision")) is int
+                and revision == _report_revision(look["report"])
+                and look["report"].get("training_parts") == len(names)):
+            state.skipped, state.skipped_at = set(names), tuple(look["stored"])
+            state.waits_end = _ev_batch.waits_for_end(look["report"], verify_total=True)
+            if state.waits_end:
+                state.matched_total_only = not _ev_batch.waits_for_end(look["report"])
+                self.end_waits.add(run)
+            return False
         for name in [name for name in state.bad if name not in names]:
             del state.bad[name]
         if state.waits_at is not None and state.waits_at not in names:
@@ -1963,6 +1970,15 @@ class Judge:
                 self._wait_at(run, rank, state, part, name, error, "read")
                 break
             assert state.judge is not None and state.cross is not None
+            # An unseen older attempt can start above the newest step. Forward feeding would make it the latest.
+            newest = next(reversed(state.cross.attempts), None)
+            attempt = next((r.get("attempt", 0) for r in records if not is_scalar_record(r)), None)
+            if newest is not None and attempt is not None and attempt != newest:
+                order = _ev_records.stored_attempt_order(folder)[0]
+                if _ev_records._attempt_place(order, attempt) < _ev_records._attempt_place(order, newest):
+                    del records
+                    self.rebuild(run, rank, folder, state)
+                    return True
             try:
                 answer = state.judge.feed(records)
             except Exception as error:
@@ -2061,7 +2077,7 @@ class Judge:
                                                             for i in state.held.get("incidents") or ()]},
                                getattr(judge, "_attempt_steps", ()))
         made = report_from_evidence(dated, attempt=newest[0], last_step=newest[1], steps=judge.count,
-                                    rebuilds=state.rebuilds, moe_flagged=judge.moe_flagged())
+                                    rebuilds=state.rebuilds, training_parts=len(state.read), moe_flagged=judge.moe_flagged())
         checks = {item.get("check") for item in made["not_checked"]}
         made["not_checked"].extend(dict(item) for item in _SERVER_NOT_CHECKED if item["check"] not in checks)
         return made
@@ -2142,10 +2158,13 @@ class Judge:
 
     def _object_covers_reports(self, run: str, run_folder: Path) -> bool:
         """At the first look: whether the run's status holds a cross-rank object whose mark is what this judge would
-        make: `covers` the attempt and last step of each rank's current stored report (its ranks left alone, J4), and
-        `made_with` what it would make it with. A run with no such rank holds nothing to cover."""
-        expected = {str(rank): list(state.skipped_at) for (named, rank), state in self.ranks.items()
-                    if named == run and state.skipped is not None and state.skipped_at is not None}
+        make: `covers` and `training_parts` match each rank's current stored report (its ranks left alone, J4), and
+        `made_with` is what it would make it with. A run with no such rank holds nothing to cover."""
+        expected, counts = {}, {}
+        for (named, rank), state in self.ranks.items():
+            if named == run and state.skipped is not None and state.skipped_at is not None:
+                expected[str(rank)] = list(state.skipped_at)
+                counts[str(rank)] = len(state.skipped)
         if not expected or not self.statuses:
             return True
         status = _ev_status.read_watchdog(run_folder / "watchdog.json")
@@ -2160,7 +2179,7 @@ class Judge:
         if set(made_with) != set(self.made_with()) or not all(
                 _ev_thresholds._same_threshold(value, made_with[name]) for name, value in self.made_with().items()):
             return False
-        return {str(k): list(v) if isinstance(v, list) else v for k, v in replica["covers"].items()} == expected
+        return replica["covers"] == expected and _ev_replica._covers_parts(replica, counts)
 
     def _cross_rank(self, run: str, run_folder: Path) -> None:
         now = time.monotonic()
@@ -2169,6 +2188,7 @@ class Judge:
             return
         crosses: dict[int, RankCross] = {}
         covers: dict[str, list[int]] = {}
+        counts: dict[str, int] = {}
         waiting: dict[str, str] = {}
         for (named, rank), state in sorted(self.ranks.items()):
             if named != run:
@@ -2183,6 +2203,7 @@ class Judge:
             newest = _newest_of(run_folder / f"rank={rank}", state.cross.names)
             if newest is not None:
                 covers[str(rank)] = list(newest)
+                counts[str(rank)] = len(state.cross.names)
         started = time.perf_counter()
         if held is None or run in self.remake:
             held = self.runs[run] = _Run(self.tolerance)
@@ -2221,6 +2242,7 @@ class Judge:
         if _batch_plan_waits(made["replica"]):
             self.batch_waits[run] = ended
         made["replica"]["covers"] = covers
+        made["replica"]["training_parts"] = counts
         made["replica"]["made_with"] = self.made_with()
         if waiting:
             made["replica"]["waiting"] = waiting
@@ -2316,7 +2338,8 @@ class Judge:
         self._say(("not_made", run), f"run {run}: the ranks' replica comparison is not sent: {why}; the status says it"
                   " was not made")
         kept = {"v": replica.get("v"), "tolerance": replica.get("tolerance"), "steps": [], "replica_drift": [],
-                "covers": replica.get("covers"), "made_with": replica.get("made_with"), "not_made": why,
+                "covers": replica.get("covers"), "training_parts": replica.get("training_parts"),
+                "made_with": replica.get("made_with"), "not_made": why,
                 **({"waiting": replica["waiting"]} if "waiting" in replica else {}),
                 **({"columns_not_read": replica["columns_not_read"]} if "columns_not_read" in replica else {}),
                 **({_ev_whole.WHOLE_CHECK: replica[_ev_whole.WHOLE_CHECK]} if _ev_whole.WHOLE_CHECK in replica else {}),
