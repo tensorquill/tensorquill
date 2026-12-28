@@ -226,3 +226,22 @@ def test_the_mcp_tools_that_read_parts_answer_such_a_part_with_the_refusal(tmp_p
     text = reply["content"][0]["text"]
     assert reply["isError"] and text.startswith("part is not readable Parquet at "), text
     assert "inside the server" not in text and "Arrow" not in text, text
+
+
+@pytest.mark.parametrize("populated", [False, True], ids=["empty", "with-parquet"])
+def test_a_directory_named_as_a_part_is_refused_without_reading_a_dataset(tmp_path, populated):
+    folder = tmp_path / "store" / "runs" / "r"
+    attempt = folder / "rank=0" / "attempt=1"
+    write_part(attempt, range(3))
+    bad = attempt / "part-00000003-00000005.parquet"
+    bad.mkdir()
+    if populated:
+        write_part(bad, range(3, 6))
+    out = tmp_path / "out.json"
+    done = subprocess.run([sys.executable, "-m", "tensorquill", str(folder), "--rank", "0", "-o", str(out)],
+                          capture_output=True, text=True, timeout=120, cwd=tmp_path)
+    assert (done.returncode, done.stderr) == (2, f"tensorquill: error: {refusal(bad)}\n")
+    assert not out.exists()
+    with pytest.raises(MalformedRecordError) as refused:
+        evidence.load_records(folder, rank=0)
+    assert str(refused.value) == refusal(bad)

@@ -164,3 +164,25 @@ def test_the_mcp_tools_say_what_the_report_says(tmp_path, no_pyarrow, case):
     _, status = call(source, "get_all_ranks_status")
     assert sorted(r["rank"] for r in listed["freshness"]["ranks"] if not r["current"]) == wanted["not_current"]
     assert {p["rank"]: p["report"] for p in status["per_rank"]} == wanted["ranks"]
+
+
+@pytest.mark.parametrize("case", ["current", "thresholds_changed"])
+def test_watch_notices_damage_and_repair_of_attempt_order_alone(tmp_path, monkeypatch, no_pyarrow, case):
+    from tensorquill import evidence_watch
+
+    folder, _ = stores(tmp_path, case)
+    path = folder / "rank=0" / "attempts.json"
+    intact = path.read_bytes()
+    changes = iter([b"{", b"{", intact, intact])
+    monkeypatch.setattr(evidence_watch.time, "sleep", lambda _: path.write_bytes(next(changes)))
+    seen = []
+    out = tmp_path / "watch.json"
+    ev.watch(folder, out, rank="all", interval=0, polls=5,
+             on_update=lambda view, _: seen.append((said_by_view(view), view["run_state"]["state"])))
+    if case == "current":
+        assert [view["ranks"][0] for view, _ in seen] == ["current", "earlier_attempt", "current"]
+        assert seen[1][0]["incidents"] == [] and seen[1][1] == "unknown"
+        assert seen[0] == seen[-1] and seen[0][0]["incidents"]
+    else:
+        assert [view["ranks"] for view, _ in seen] == [{0: "other_thresholds", 1: "other_thresholds"}]
+    assert said_by_view(json.loads(out.read_text())) == said_by_report(folder)

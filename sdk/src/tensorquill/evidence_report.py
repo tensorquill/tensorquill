@@ -480,8 +480,8 @@ def _judged(training: list[dict[str, Any]], *, rank: int | None, path: Path, end
 
     judge = _ev_rank.RankJudge(rank=rank)
     judge.feed(training)
-    evidence = _ev_rank._build_evidence([], None, judge=judge, rank=rank, records_file=path, run_manifest=run_manifest,
-                                        end=end, **other)
+    evidence = _ev_rank._build_evidence([], None, judge=judge, rank=rank, records_file=other.pop("records_file", path),
+                                        run_manifest=run_manifest, end=end, **other)
     _judge._with_attempts(evidence, judge._attempt_steps)
     return evidence, judge
 
@@ -655,6 +655,11 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
         ranks["ranks_missing"] = list(records_folder["ranks_missing"])
         for stop in progress["capture_stopped"]:
             stop["detail"] = stop["detail"] or records_folder["stop_details"].get(stop["rank"])
+    if (rank_file or records_folder or {}).get("unread"):
+        from . import evidence_report_runs as _report_runs
+
+        progress["run_state"] = _report_runs._uncertain_state(progress["run_state"])
+        progress["freshness"].update(current=None, why=_report_runs._UNREAD_RECORDS, unjudged_steps=None)
     if store is not None:
         progress.update(store["progress"])
         if records_folder is None:

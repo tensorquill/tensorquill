@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import manifest as _manifest
-from .runs_find import DEFAULT_SOURCE, discover_runs
+from .runs_find import DEFAULT_SOURCE
 from .runs_freshness import freshness_text
 from .runs_not_stored import _not_newer_text, _refused_text, _dropped_text
 from .runs_rows import refused_detail, run_row
@@ -35,8 +35,21 @@ def list_runs(source: str | Path = DEFAULT_SOURCE, project: str | None = None) -
     `project` keeps one project's runs. See the module's text for what is read."""
     from .evidence_status import STATUS_RECHECK_BUDGET_SECONDS, status_wait_budget
 
+    from . import evidence_report_runs as _report_runs
+
     with status_wait_budget(STATUS_RECHECK_BUDGET_SECONDS):
-        rows = [run_row(run) for run in discover_runs(source)]
+        runs, unread = _report_runs._reader_runs(Path(source))
+        rows = [run_row(run) for run in runs]
+    if unread:
+        for run, row in zip(runs, rows):
+            if run["source"] == "local" and run.get("files"):
+                if row.get("run_state") != "unhealthy":
+                    row["run_state"] = "unknown"
+                end = row.get("end") or {}
+                if end.get("state") == "closed" and not end.get("raised_ranks"):
+                    row.pop("end")
+                evidence = row["evidence"]
+                evidence["detail"] = " ".join(filter(None, [evidence.get("detail"), _report_runs._UNREAD_RECORDS]))
     if project is not None:
         rows = [row for row in rows if row["project"] == project]
     return sorted(rows, key=lambda row: (row["project"], row["started"] is None, row["started"] or "", row["run_id"]))

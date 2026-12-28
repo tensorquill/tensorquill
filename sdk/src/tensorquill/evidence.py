@@ -308,7 +308,9 @@ def _main_all_ranks(args: argparse.Namespace, parser: argparse.ArgumentParser) -
         raise SystemExit(f"no rank=<n> folder under {args.input} and no watchdog.json: nothing to show")
 
 
-def _records_folder_rank(source: Path, rank: int | None, parser: argparse.ArgumentParser) -> tuple[Path, tuple[Path, ...]]:
+def _records_folder_rank(
+    source: Path, rank: int | None, parser: argparse.ArgumentParser,
+) -> tuple[Path | _ev_rank._ReassignedFile, tuple[Path, ...]]:
     """For a folder of records files as `tensorquill.init` writes them (`tensorquill-out`, `runs.records_folder_runs`):
     the records files of one rank of its run written to last that the command reads, said in one line on standard
     output with the run, the rank and the other runs and ranks there: the rank's file the listing names first and its
@@ -319,9 +321,14 @@ def _records_folder_rank(source: Path, rank: int | None, parser: argparse.Argume
     reason the report of the folder gives for that rank, as `tensorquill report <folder> --rank N` refuses it. The run ID and the file
     names are printed through the sanitizer. Any other input, a store's folders among them, is returned as given,
     alone."""
-    from .runs import records_folder_runs
+    from . import evidence_report_runs as _report_runs
 
-    runs = records_folder_runs(source)
+    try:
+        runs, unread = _report_runs._reader_runs(source, newest=True)
+    except ValueError as error:
+        parser.error(str(error))
+    if unread:
+        parser.error(unread)
     if not runs:
         return source, ()
     run, files = runs[0], runs[0]["files"]
@@ -332,10 +339,7 @@ def _records_folder_rank(source: Path, rank: int | None, parser: argparse.Argume
         parser.error(f"the run written to last in {source}, {said}, has records of {held}, not of "
                      f"rank {rank}: choose a rank it has with --rank N, or pass a records file")
     chosen = rank if rank is not None else 0 if 0 in files else ranks[0]
-    from . import evidence_report_runs as _report_runs
-
-    listed = next((r for r in (_report_runs._folder_runs(source) or ([], []))[0] if r["run_id"] == run["run_id"]), None)
-    if listed is not None and (refused := _report_runs.collision_refused(listed, chosen)):
+    if refused := _report_runs.collision_refused(run, chosen):
         parser.error(refused)
     among = (f"of {len(runs)} runs in {source}, the one written to last; python -m tensorquill runs {source} lists them"
              if len(runs) > 1 else f"the only run in {source}")
@@ -344,7 +348,7 @@ def _records_folder_rank(source: Path, rank: int | None, parser: argparse.Argume
     more = tuple(Path(p) for p in (run.get("more_files") or {}).get(chosen) or ())
     named = ", ".join(str(path.parent / _report_runs._said(path.name)) for path in [Path(files[chosen]), *more])
     print(f"reading run {_report_runs._said(run['run_id'])}, rank {chosen}: {named} ({among}{other})", flush=True)
-    return Path(files[chosen]), more
+    return _ev_rank._folder_file(run, chosen), more
 
 
 def _say_nothing_read(source: Path) -> None:
@@ -581,7 +585,8 @@ def _main() -> None:
 
     more: tuple[Path, ...] = ()
     if args.rank != _ev_common.ALL_RANKS:
-        args.input, more = _records_folder_rank(args.input, args.rank, parser)
+        records_file, more = _records_folder_rank(args.input, args.rank, parser)
+        args.input = records_file.path if isinstance(records_file, _ev_rank._ReassignedFile) else records_file
     if args.output is not None:
         from . import evidence_report as _ev_report
 
@@ -626,7 +631,7 @@ def _main() -> None:
         print(f"watching {args.input} every {args.interval:g} s; Ctrl-C to stop", flush=True)
         _ev_watch.watch(
             args.input, args.output, interval=args.interval, rank=rank,
-            default_rank=0 if rank is None else None, on_update=report,
+            default_rank=0 if rank is None else None, on_update=report, records_file=records_file,
             server_reports=not args.recompute, report_grace=args.report_grace, **args.thresholds,
             flight_recorder=args.flight_recorder, flight_recorder_prefix=args.flight_recorder_prefix,
             traincheck=args.traincheck, compact_window=args.compact_window, trigger=args.trigger,
@@ -646,9 +651,7 @@ def _main() -> None:
     except OSError as error:
         if not whole_file:
             raise
-        from . import evidence_report_runs as _report_runs
-
-        unread = _report_runs._said(Path(getattr(error, "filename", None) or args.input).name)
+        unread = Path(getattr(error, "filename", None) or args.input).name
         parser.error(_compare.not_read_just_now(unread, error))
     if not every and not left_out and not whole_file:
         _say_nothing_read(args.input)
@@ -682,7 +685,7 @@ def _main() -> None:
     evidence = _ev_rank._build_evidence(
         records, None, rank=rank, **args.thresholds, watchdog=looked if looked is not None else beside,
         flight_recorder=args.flight_recorder, flight_recorder_prefix=args.flight_recorder_prefix,
-        traincheck=args.traincheck, run_manifest=args.input, records_file=args.input,
+        traincheck=args.traincheck, run_manifest=args.input, records_file=records_file,
         end=ended if whole_file else _ev_batch.ended_entry(ended, judged or 0) or _ev_batch.STILL_OPEN,
     )
     if left_out:

@@ -160,20 +160,24 @@ def discover_runs(source: str | Path) -> list[dict[str, Any]]:
     left out (lane V4, CLI-13). A rank that two processes wrote at once has the second
     process's `<run_id>.rank<N>.<pid>.jsonl` files in `other_writers`, by rank (`sink.JsonlSink`),
     never in `more_files`: they are not a restart of the rank. A file given alone brings them."""
-    source = Path(source)
+    return _once(*_sources(Path(source)))
+
+
+def _sources(source: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Keep local and store candidates separate until a reader has identified the local writers."""
     if not source.exists():
         raise FileNotFoundError(f"{source} does not exist: nothing to list")
     if source.is_file():
         if not is_records_path(source):
             raise ValueError(f"{source} is not a folder of runs or a .jsonl capture (or a .jsonl.gz one)")
-        return _local_runs(source.parent, [source])
+        return _local_runs(source.parent, [source]), []
     if (source / "runs").is_dir() and not _is_run_folder(source):
-        return _once(_local_runs(source), _store_runs(source / "runs"))
+        return _local_runs(source), _store_runs(source / "runs")
     if _is_run_folder(source):
         folder = Path(os.path.abspath(source))
-        return [{"run_id": folder.name, "source": "store", "path": source,
+        return [], [{"run_id": folder.name, "source": "store", "path": source,
                  "manifest": _manifest.find_manifest(source, folder.name)}]
-    return _once(_local_runs(source), _store_runs(source))
+    return _local_runs(source), _store_runs(source)
 
 
 def records_folder_runs(folder: str | Path) -> list[dict[str, Any]] | None:
@@ -189,39 +193,44 @@ def records_folder_runs(folder: str | Path) -> list[dict[str, Any]] | None:
     goes to the files changed last. It is not the order `list_runs` shows, which is by the time a run first
     started (the manifest keeps the first start's `created_at` when a run is resumed): a run started early and
     resumed after a later one is listed first there and is the newest here."""
+    runs = [run for run in _records_candidates(Path(folder)) if run["files"]]
+    return sorted(runs, key=_newest_records, reverse=True) or None
+
+
+def _records_candidates(folder: Path) -> list[dict[str, Any]]:
+    """Include a PID file even when no primary file exists under its name."""
     from .evidence_records import rank_number
 
-    folder = Path(folder)
     try:
         if not folder.is_dir() or (folder / "runs").is_dir() or _is_run_folder(folder):
-            return None
+            return []
         if rank_number(folder.resolve().name) is not None:
-            return None
+            return []
         with os.scandir(folder) as entries:
             if any(entry.is_dir() and _is_run_folder(Path(entry.path)) for entry in entries):
-                return None
-        runs = [run for run in _local_runs(folder) if run["files"]]
+                return []
+        return _local_runs(folder)
     except OSError:
-        return None
-    if not runs:
-        return None
+        return []
 
-    def newest(run: dict[str, Any]) -> tuple[float, float]:
-        written, attempt = 0.0, None
-        for path in run["files"].values():
-            try:
-                written = max(written, path.stat().st_mtime)
-            except OSError:
-                pass
-            try:
-                found = (_last_record(path) or {}).get("attempt")
-            except Exception:  # noqa: BLE001  a last line that cannot be read: the files' time decides
-                found = None
-            if isinstance(found, int) and not isinstance(found, bool) and found > 0:
-                attempt = found if attempt is None else max(attempt, found)
-        return (attempt / 1000.0 if attempt is not None else written), written
 
-    return sorted(runs, key=newest, reverse=True)
+def _newest_records(run: dict[str, Any]) -> tuple[float, float]:
+    written, attempt = 0.0, None
+    files = list(run["files"].values())
+    if run.get("misnamed"):
+        files.extend(p for group in run["other_writers"].values() for p in group)
+    for path in files:
+        try:
+            written = max(written, path.stat().st_mtime)
+        except OSError:
+            pass
+        try:
+            found = (_last_record(path) or {}).get("attempt")
+        except Exception:  # noqa: BLE001  a last line that cannot be read: the files' time decides
+            found = None
+        if isinstance(found, int) and not isinstance(found, bool) and found > 0:
+            attempt = found if attempt is None else max(attempt, found)
+    return (attempt / 1000.0 if attempt is not None else written), written
 
 
 def find_run(source: str | Path, wanted: str, project: str | None = None,

@@ -782,6 +782,19 @@ def _comparison_for_looks(status, looks):
     return _comparison_status(status, marks, counts)
 
 
+def _readable_incidents(rank: int, evidence: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A saved rank's evidence with ungroupable incidents counted once, before any use of their kinds."""
+    incidents = evidence.get("incidents")
+    if not isinstance(incidents, list):
+        return evidence
+    shapes = [shape for i in incidents if (shape := _ev_status._not_read_shape(i)) is not None]
+    if not shapes:
+        return evidence
+    gap = _ev_status._incidents_not_read(shapes, f"rank {rank}'s saved evidence", rank=rank)
+    return {**evidence, "incidents": [i for i in incidents if _ev_status._not_read_shape(i) is None],
+            "not_checked": [*(evidence.get("not_checked") or ()), gap]}
+
+
 def combine_rank_evidence(
     per_rank: Mapping[int, Mapping[str, Any]],
     *,
@@ -839,6 +852,7 @@ def _combine_rank_evidence(per_rank, *, status, status_expected, unknown_ranks=N
                            replica_records=None, drift_tolerance=_ev_common.DRIFT_TOLERANCE,
                            attempt_order=None, stored_orders=None, comparison=None):
     """For a recomputed store, use the comparison validated before selecting ranks and replacing reports."""
+    per_rank = {n: _readable_incidents(n, found) for n, found in per_rank.items()}
     unknown = dict(unknown_ranks or {})
     for rank, own in per_rank.items():
         loss = own.get("training_loss")
@@ -1668,14 +1682,15 @@ def _all_ranks_whole(
     report says it (`evidence_report_store._as_the_report_says`, given `ruled`, its rules' answer)."""
     from . import evidence_report_store as _ev_store
 
-    if ruled is None:
+    compared = ruled is not None and "comparison" in ruled
+    if not compared:
         looks = _earlier_attempt_looks(looks, status)
     looks = {n: ({**look, "freshness": _ev_status.freshness_block(
                  (look.get("report") or {}).get("last_step"), (look.get("stored") or (None, None))[1],
                  "thresholds_changed")}
                  if look.get("state") == "other_thresholds" and not look.get("freshness") else look)
              for n, look in looks.items()}
-    current = ruled["comparison"] if ruled is not None else _comparison_for_looks(status, looks)
+    current = ruled["comparison"] if compared else _comparison_for_looks(status, looks)
     evidence = _all_ranks_evidence(source, folders, looks, current, comparison_current=current is status, **other_sources)
     _ev_whole.fold_whole(evidence, status)
     if status_age is not None and "watchdog" in evidence:
@@ -1759,16 +1774,25 @@ def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any
     from .runs_find import RunLookupError
     from .sink import read_end_marker
 
-    found = chosen if chosen is not None else _records_run(source)
-    if found is None:
-        return None
-    run, runs = found
+    from . import evidence_report_runs as _report_runs
+
+    if chosen is None:
+        runs, unassigned = _report_runs._reader_runs(source, newest=True)
+        if not runs:
+            return None
+        run = runs[0]
+    else:
+        run, runs = chosen
+        unassigned = False
     run_id = run["run_id"]
     files = dict(run["files"])
     held_out: dict[int, tuple[str, str]] = {}
     for number, paths in sorted((run.get("other_writers") or {}).items()):
         names = ", ".join(p.name for p in ([files[number]] if number in files else []) + list(paths))
-        held_out[number] = ("rank_collision", collision_said(number, names))
+        misnamed = (run.get("misnamed") or {}).get(number)
+        reason = (_report_runs._misnamed_said(number, [_report_runs._said(name) for name in misnamed])
+                  if misnamed else collision_said(number, names))
+        held_out[number] = ("rank_collision", reason)
         files.pop(number, None)
     opened: dict[str, Any] | None = None
     rows_read: dict[str, Any] = {}
@@ -1799,7 +1823,8 @@ def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any
         rows_read = {}
         opened = None
     held_out.update((n, ("not_read", why)) for n, why in (rows_read.get("unread_ranks") or {}).items())
-    return {"run": run, "runs": runs, "run_id": run_id, "held_out": held_out, "opened": opened, "rows_read": rows_read}
+    return {"run": run, "runs": runs, "run_id": run_id, "held_out": held_out, "opened": opened, "rows_read": rows_read,
+            "unassigned": unassigned}
 
 
 def _elsewhere(read: Mapping[str, Any], entries: Iterable[Mapping[str, Any]]) -> dict[int, list[str]]:
@@ -1892,6 +1917,10 @@ def _records_view(source: Path, read: Mapping[str, Any] | None = None) -> dict[s
     }
     if block is not None:
         evidence[_ev_whole.WHOLE_CHECK] = block
+    if read.get("unassigned"):
+        from . import evidence_report_runs as _report_runs
+
+        evidence["run_state"] = _report_runs._uncertain_state(evidence["run_state"])
     return evidence
 
 

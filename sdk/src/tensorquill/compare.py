@@ -120,10 +120,17 @@ def _is_step(value: Any) -> bool:
 
 
 def not_read_just_now(name: str, error: BaseException) -> str:
-    """Why a rank's records file `name` is not read on this look: `error` on one line, its type first, at most 300
-    characters."""
-    said = " ".join(f"{type(error).__name__}: {error}".split())[:300]
-    return f"not read: its file {name} could not be read just now ({said}), so it is not current; the next look reads it again"
+    """A path-free refusal. The exception may repeat the raw file name or carry other private text."""
+    import errno
+    import os
+
+    from . import evidence_report_runs as _report_runs
+
+    said = _report_runs._said(type(error).__name__)
+    if isinstance(error, OSError) and type(error.errno) is int and error.errno in errno.errorcode:
+        said += f": {os.strerror(error.errno)}"
+    return (f"not read: its file {_report_runs._said(name)} could not be read just now ({said[:300]}), so it is not"
+            " current; the next look reads it again")
 
 
 def _read_local(path: Path, scalars: bool = False) -> tuple[list[dict[str, Any]], bool]:
@@ -308,9 +315,14 @@ def _open_local(run: Mapping[str, Any], rank: int | None, *, rows_read=None) -> 
     from .sink import read_end_marker
 
     files: Mapping[int, Path] = run.get("files") or {}
-    others = {n: paths for n, paths in (run.get("other_writers") or {}).items() if rank is None or n == rank}
+    key = rank if rank in files else min(files, default=rank)
+    others = {n: paths for n, paths in (run.get("other_writers") or {}).items() if rank is None or n in (rank, key)}
     if others:
         number = min(others)
+        if (run.get("misnamed") or {}).get(number):
+            from . import evidence_report_runs as _report_runs
+
+            raise _runs_find.RunLookupError(_report_runs.collision_refused(run, number))
         names = [p.name for p in ([files[number]] if number in files else []) + list(others[number])]
         raise _runs_find.RunLookupError(
             f"run {run['run_id']}: rank {number} was written by two processes at once, each in a file of its own "
@@ -319,7 +331,6 @@ def _open_local(run: Mapping[str, Any], rank: int | None, *, rows_read=None) -> 
         )
     if not files:
         raise _runs_find.RunLookupError(f"run {run['run_id']} has a manifest and no records yet: nothing to compare")
-    key = rank if rank is not None and rank in files else min(files)
     path = files[key]
     ended = read_end_marker(path)
     written, unfinished = _read_local(path, scalars=True)
@@ -347,7 +358,8 @@ def _open_local(run: Mapping[str, Any], rank: int | None, *, rows_read=None) -> 
                                    f"{', '.join(map(str, ranks))}")
     records = [r for r in own if _rank_of(r) == picked]
     ended = rank_end if extra else ended
-    evidence = _ev_rank._build_evidence(records, None, run_manifest=run.get("manifest") or {}, records_file=path, end=ended)
+    evidence = _ev_rank._build_evidence(records, None, run_manifest=run.get("manifest") or {},
+                                        records_file=_ev_rank._folder_file(run, key), end=ended)
     stop = capture_stopped_in(None, [picked], {picked: ended}).get(picked)
     if rows_read is not None:
         rows_read.update(rank_records={picked: records}, run_ends={picked: ended})
@@ -814,13 +826,26 @@ def open_run(wanted: str | Path, source: str | Path | None = None, project: str 
     `read_parts=False` leaves the store's step records closed for setup and judgment.
     The comparison then needs current reports. Recorded omissions stay explicit.
     """
+    return _open_run(wanted, source, project, rank, paths, read_parts, {})
+
+
+def _open_run(wanted, source, project, rank, paths, read_parts, listings):
+    from . import evidence_report as _ev_report
+    from . import evidence_report_runs as _report_runs
+
+    def available(where):
+        if where not in listings:
+            listings[where] = _report_runs._reader_runs(where)
+        return listings[where]
+
     source = Path(source) if source is not None else Path(_runs_find.DEFAULT_SOURCE)
     run: dict[str, Any] | None = None
     lookup_error: Exception | None = None
     if isinstance(wanted, str):
         try:
-            run = _runs_find.find_run(source, wanted, project)
-        except FileNotFoundError as error:
+            found, unassigned = available(source)
+            run = _runs_find.find_run(source, wanted, project, runs=found)
+        except (FileNotFoundError, _ev_report._Refused) as error:
             lookup_error = _runs_find.RunLookupError(str(error))
         except _runs_find.AmbiguousRunName:
             raise
@@ -834,14 +859,18 @@ def open_run(wanted: str | Path, source: str | Path | None = None, project: str 
             raise _runs_find.RunLookupError(f"{path} does not exist")
         if path.is_file() and not is_records_path(path):
             return _open_evidence_file(path, rank)
-        found = _runs_find.discover_runs(path)
+        found, unassigned = available(path)
         if len(found) != 1:
             raise _runs_find.RunLookupError(
                 f"{path} holds {len(found)} runs; name one by its ID or name with source={str(path)!r}")
         run = found[0]
     rows = {}
-    opened = (_open_local(run, rank, rows_read=rows) if run["source"] == "local"
-              else _open_store(run, rank, read_parts, rows))
+    if run["source"] == "local":
+        opened = _open_local(run, rank, rows_read=rows)
+        if unassigned:
+            opened["evidence"]["run_state"] = _report_runs._uncertain_state(opened["evidence"]["run_state"])
+    else:
+        opened = _open_store(run, rank, read_parts, rows)
     facts = {**run, **opened}
     read_from = opened["read_from"]
     if run["source"] == "local":
@@ -1888,7 +1917,8 @@ def compare_runs(*runs: str | Path, source: str | Path | None = None, project: s
     if len(runs) < 2:
         raise _runs_find.RunLookupError("compare needs at least two runs")
     with _ev_budget():
-        opened = [open_run(wanted, source, project, rank, paths=paths, read_parts=read_parts) for wanted in runs]
+        listings = {}
+        opened = [_open_run(wanted, source, project, rank, paths, read_parts, listings) for wanted in runs]
     seen: dict[tuple[str, str], int] = {}
     for index, run in enumerate(opened):
         key = (str(run["run_id"]), run["read_from"]["path"])

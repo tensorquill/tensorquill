@@ -321,3 +321,62 @@ def test_compare_keeps_a_rank_s_own_unreadable_incident_under_its_rank_beside_th
                 "check": CHECK, "rank": 1, "attempt": 1,
                 "reason": "an incident of rank 1's stored report (attempt 1) could not be read (no kind), so it is not"
                           " listed and what it reports is not checked"})]
+
+
+@needs_pyarrow
+def test_one_rank_from_parts_keeps_status_incidents_and_counts_damaged_entries(tmp_path, monkeypatch, capsys):
+    from test_part_column_of_another_type import write_part
+
+    run = _by_hand(tmp_path / "store")
+    write_part(run / "rank=0" / "attempt=1", range(10))
+    _status(run, [READABLE, SHAPES["no kind"]])
+    out = tmp_path / "rank.json"
+    _command(monkeypatch, capsys, run / "rank=0", "-o", out)
+    evidence = json.loads(out.read_text())
+    assert [(i["kind"], i["step"]) for i in evidence["incidents"]] == [("rank_silent", 7)]
+    assert [i for i in evidence["not_checked"] if i["check"] == CHECK] == [{"check": CHECK, "reason": one("no kind")}]
+    assert evidence["run_state"]["state"] == "degraded"
+    _without_foreign_values(evidence)
+
+
+@pytest.mark.parametrize("listed, attempts", [([], [2]), ([1], [1, 2]), ([2, 2], [2, 2]), ([None], [None])],
+                         ids=["fields-only", "earlier-attempt", "two-listed", "attempt-unknown"])
+def test_one_rank_does_not_double_count_a_silent_rank_from_status_fields_and_list(listed, attempts):
+    silent = {"rank": 1, "state": "silent", "last_step": 7, "attempt": 2, "severity": "warning"}
+    status = {"schema_version": 1, "summary": "degraded", "world_size": 2, "missing_ranks": [],
+              "ranks": [{"rank": 0, "state": "active", "attempt": 1, "last_step": 9}, silent],
+              "incidents": [{**READABLE, "ranks": [{**silent, "attempt": value}]} for value in listed]}
+    evidence = ev.build_evidence([{"schema_version": 1, "run_id": "r", "rank": 0, "attempt": 1, "step": 9}],
+                                 watchdog=status)
+    assert [i["ranks"][0].get("attempt") for i in evidence["incidents"] if i["kind"] == "rank_silent"] == attempts
+
+
+def test_an_undated_status_incident_gets_no_step_context():
+    status = {"schema_version": 1, "ranks": [], "incidents": [{"kind": "a_later_kind"}]}
+    evidence = ev.build_evidence([{"schema_version": 1, "run_id": "r", "rank": 0, "attempt": 1, "step": 9,
+                                   "scalars": {"loss": 2.0}}], watchdog=status)
+    incident, = evidence["incidents"]
+    assert incident["kind"] == "a_later_kind" and "step" not in incident and "scalars" not in incident
+
+
+def test_two_missing_rank_lists_at_the_same_step_are_not_one_status_incident():
+    status = {"schema_version": 1, "summary": "degraded", "world_size": 3, "missing_ranks": [1],
+              "ranks": [{"rank": 0, "state": "active", "attempt": 1, "last_step": 9}],
+              "incidents": [{**READABLE, "step": 9, "ranks": [], "missing_ranks": [2]}]}
+    evidence = ev.build_evidence([{"schema_version": 1, "run_id": "r", "rank": 0, "attempt": 1, "step": 9}],
+                                 watchdog=status)
+    assert [i["missing_ranks"] for i in evidence["incidents"] if i["kind"] == "rank_silent"] == [[2], [1]]
+
+
+@needs_pyarrow
+def test_one_rank_prints_an_undated_status_incident_without_a_scalar_step(tmp_path, monkeypatch, capsys):
+    from test_part_column_of_another_type import write_part
+
+    run = _by_hand(tmp_path / "store")
+    write_part(run / "rank=0" / "attempt=1", range(10))
+    _status(run, [{"kind": "a_later_kind", "scalars": {"loss": {"value": 2.0}}}])
+    out = tmp_path / "rank.json"
+    text = _command(monkeypatch, capsys, run / "rank=0", "-o", out)
+    assert "a_later_kind" in text and "Logged at step" not in text
+    incident, = json.loads(out.read_text())["incidents"]
+    assert incident["kind"] == "a_later_kind" and "step" not in incident

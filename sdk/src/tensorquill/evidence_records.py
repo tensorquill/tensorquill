@@ -752,6 +752,8 @@ def _read_part(path: Path) -> list[dict[str, Any]]:
     import pyarrow as pa
     from .flight_rows import row_to_record
 
+    if path.is_dir():
+        raise _PartNotRead(path)
     try:
         table = pq.read_table(path, partitioning=None)
     except pa.ArrowException:

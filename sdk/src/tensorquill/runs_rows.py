@@ -131,7 +131,13 @@ def _local_row_of(run: Mapping[str, Any], known: Mapping[str, Any] | None) -> di
     files: Mapping[int, Path] = run.get("files") or {}
     row: dict[str, Any] = {"ranks": sorted(files)}
     if run.get("other_writers"):
-        return _several_writers_row(files, run["other_writers"], known, row)
+        result = _several_writers_row(files, run["other_writers"], known, row)
+        if names := run.get("misnamed"):
+            from . import evidence_report_runs as _report_runs
+
+            rank = min(names)
+            result["evidence"]["detail"] = _report_runs._misnamed_said(rank, [_report_runs._said(n) for n in names[rank]])
+        return result
     if not files or known is None:
         row["evidence"] = {"state": "no_records", "detail": "the manifest is written and no rank has written a record yet"}
         return row
@@ -161,8 +167,10 @@ def _local_row_of(run: Mapping[str, Any], known: Mapping[str, Any] | None) -> di
     from .evidence_rank import with_run_end
     from .evidence_status import RUN_STATES
 
+    from .evidence_all_ranks import _readable_incidents
+
+    evidence, state, whole = _file_state(_readable_incidents(rank, evidence))
     incidents = evidence.get("incidents") or []
-    evidence, state, whole = _file_state(evidence)
     said = []
     if look["state"] == "older_than_records":
         said.append(f"{records.name} has grown since {Path(look['path']).name} was written; the row is as of that file")
@@ -232,7 +240,10 @@ def _file_state(evidence: dict[str, Any]) -> tuple[dict[str, Any], str, bool]:
     stated, whole = _stated_run_state(evidence)
     incidents = evidence.get("incidents")
     listed = [i for i in incidents if isinstance(i, Mapping)] if isinstance(incidents, list) else []
-    by_incidents = run_state(incidents=listed, steps_judged=True, status=None, status_expected=False)["state"]
+    gaps = [item for item in evidence.get("not_checked") or ()
+            if isinstance(item, Mapping) and item.get("check") == "incidents_not_read"]
+    by_incidents = run_state(incidents=listed, steps_judged=True, status=None, status_expected=False,
+                             not_checked=gaps)["state"]
     if whole:
         return evidence, max((stated, by_incidents), key=RUN_STATES.index), True
     found = evidence.get("run_state")
@@ -368,10 +379,13 @@ def _local_shared_file_row(records: Path, known: Mapping[str, Any], row: dict[st
                       "(python -m tensorquill compare reads every rank of the file)",
         }
         return row
-    incidents = evidence.get("incidents") or []
+    from . import evidence_status as _ev_status
+
+    incidents = [i for i in evidence.get("incidents") or () if _ev_status._not_read_shape(i) is None]
     row["incidents"] = _by_class(incidents)
     row["first_incident"] = _first(incidents)
-    row["run_state"] = "unhealthy" if (evidence.get("run_state") or {}).get("state") == "unhealthy" else "unknown"
+    _, state, _ = _file_state({**evidence, "incidents": incidents})
+    row["run_state"] = "unhealthy" if state == "unhealthy" else "unknown"
     judged = evidence.get("rank")
     judged = judged if isinstance(judged, int) and not isinstance(judged, bool) and (
         judged in known["ranks"] or "why" in known) else None
@@ -466,7 +480,7 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
     file is seen (lane X5). The files are named."""
     from .identity import MAX_EXPECTED_RANKS
     from .evidence_status import RUN_STATES, run_state
-    from .evidence_all_ranks import _incident_identity, combine_rank_evidence
+    from .evidence_all_ranks import _incident_identity, _readable_incidents, combine_rank_evidence
     from .evidence_common import _rank_ranges
 
     def ranks(numbers: list[int]) -> str:
@@ -499,7 +513,7 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
         steps += list((known["last_steps"].get(records) or {}).values()) or ([step] if step is not None else [])
         evidence, look = _read_evidence_file(records)
         if evidence is not None:
-            evidence, state, whole = _file_state(evidence)
+            evidence, state, whole = _file_state(_readable_incidents(number, evidence))
             stated.append(state)
         looks[number] = look
         rank_steps = list((known["last_steps"].get(records) or {}).values()) or ([step] if step is not None else [])
@@ -768,7 +782,7 @@ def run_row(run: Mapping[str, Any]) -> dict[str, Any]:
         row.update(_local_row(run, known))
         if known is not None and known["refused"]:
             _with_refused(row, known["refused"])
-        if known is not None:
+        if known is not None and not run.get("misnamed"):
             row["end"] = _local_end(files, known["missing"], known["missing_verb"][0], known["split"], known["beyond"])
             stops = row["end"].get("capture_stopped") if isinstance(row.get("end"), Mapping) else None
             if stops and isinstance(row.get("evidence"), dict):

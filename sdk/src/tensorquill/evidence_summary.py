@@ -1707,7 +1707,7 @@ def _source_lines(evidence: Mapping[str, Any]) -> list[str]:
 
 def _scalar_lines(incident: Mapping[str, Any]) -> list[str]:
     context = incident.get("scalars")
-    if not context:
+    if not context or type(incident.get("step")) is not int:
         return []
 
     def fmt(value: Any) -> str:

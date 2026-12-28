@@ -307,20 +307,21 @@ def _local_ranks(files: Mapping[int, Path], manifest: Mapping[str, Any] | None, 
             if restarted:
                 resolved[path] = {r: _rank_across_files([path], r, run_id)["last_step"] for r in restarted}
         in_middle = set(scanned) if named is not None and complete else set()
-        if named is not None and (ends | in_tail | in_middle) <= {named}:
-            seen.add(named)
+        # After a collision, number can be the recorded rank even when the filename differs.
+        if named is not None and (ends | in_tail | in_middle) <= {number}:
+            seen.add(number)
             if not complete:
                 middle_not_read.append(path.name)
             continue
         if named is not None and complete:
-            here = ends | in_tail | in_middle | {named}
+            here = ends | in_tail | in_middle | {number}
             seen |= here
             held[path] = sorted(here)
             tails[path] = tail
             several.append(path)
             every_line.add(path)
             continue
-        here = ends | in_tail | {named if named is not None else number}
+        here = ends | in_tail | {number}
         seen |= here
         held[path] = sorted(here)
         tails[path] = tail

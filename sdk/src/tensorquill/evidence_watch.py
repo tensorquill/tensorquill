@@ -605,11 +605,13 @@ def watch_all_ranks(
             folders, looks, keys = _ev_all_ranks._look_at_ranks(source, status, memory, thresholds, report_grace)
             if not looks and status is None:
                 continue
-            seen = (keys, stamp)
+            ruled = _ev_store._store_rules(folders, looks)
+            looks = ruled["adjusted"]
+            seen = (keys, stamp, tuple(look["state"] for look in looks.values()))
             if seen == emitted:
                 continue
-            looks = _ev_store._store_rules(folders, looks)["adjusted"]
-            evidence = _ev_all_ranks._all_ranks_whole(source, folders, looks, status, status_age, other_sources)
+            evidence = _ev_all_ranks._all_ranks_whole(source, folders, looks, status, status_age, other_sources,
+                                                       ruled=ruled)
             path = Path(output) if output else Path(f"{evidence['run_id']}.all-ranks.evidence.json")
             emitted = seen
             written = _ev_records._write_output(evidence, path, output is not None, compact_window)
@@ -624,7 +626,7 @@ def watch_all_ranks(
     return written
 
 
-def _folder_stamp(folder: Path) -> list[tuple[str, int, int]] | None:
+def _folder_stamp(folder: Path) -> list[tuple[str, int, int, int]] | None:
     try:
         with os.scandir(folder) as entries:
             found = []
@@ -632,9 +634,9 @@ def _folder_stamp(folder: Path) -> list[tuple[str, int, int]] | None:
                 try:
                     if entry.is_file():
                         stat = entry.stat()
-                        found.append((entry.name, stat.st_size, stat.st_mtime_ns))
+                        found.append((entry.name, stat.st_size, stat.st_mtime_ns, stat.st_mode))
                 except OSError:
-                    found.append((entry.name, -1, -1))
+                    found.append((entry.name, -1, -1, -1))
             return sorted(found)
     except OSError:
         return None
@@ -643,7 +645,7 @@ def _folder_stamp(folder: Path) -> list[tuple[str, int, int]] | None:
 def _watch_records(source: Path, output: str | Path | None, *, interval: float, polls: int | None, on_update: Any,
                    compact_window: int | None, trigger: Any) -> Path | None:
     """`watch_all_ranks` for a folder of records files (`_records_view`). Each look lists the folder's
-    files; when one was added, grew or was changed (its size or modification time), or a rank's file could not be read
+    files; when one was added, its size, modification time or permissions changed, or a file could not be read
     at the last look, every rank is judged again from all its records, and the evidence file is replaced only when the
     view changed (its time of writing aside). A look costs what `compare` costs on the run, in proportion to its
     length, so the interval should be seconds, not less."""
@@ -667,7 +669,9 @@ def _watch_records(source: Path, output: str | Path | None, *, interval: float, 
             evidence = _ev_all_ranks._records_view(source)
             if evidence is None:
                 continue
-            seen, again = stamp, "not_read" in evidence["ranks_by_state"]
+            seen = stamp
+            again = "not_read" in evidence["ranks_by_state"] or any(
+                r["code"] == "not_read" for r in evidence["run_state"]["reasons"])
             key = json.dumps({k: v for k, v in evidence.items() if k != "written_at_ms"}, sort_keys=True, default=str)
             if key == emitted:
                 continue

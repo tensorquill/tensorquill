@@ -17,12 +17,12 @@ import inspect
 import math
 from array import array
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, NamedTuple
 
 from . import manifest as _manifest
 from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
 from .identity import check as check_identity, in_list, is_scalar_record
-from .sink import is_records_path, read_end_marker, writers_block
+from .sink import is_records_path, read_end_marker, records_file_parts, writers_block
 from .data_checks import PackedTargets, DataStalled, EpochOrder, LossMaskEmpty, ResumeState, resume_state_result
 from .resume_config_checks import ResumeConfig, mark_related, resume_config_incident
 from . import evidence_frozen as _ev_frozen
@@ -1052,6 +1052,46 @@ def build_evidence(
 _BUILD_OPTIONS = frozenset(inspect.signature(build_evidence).parameters) - {"source", "rank"}
 
 
+def _same_status_incident(listed: Mapping[str, Any], derived: Mapping[str, Any]) -> bool:
+    """Match a listed incident to the status fields by kind, step and affected ranks, including known attempts."""
+    if listed.get("kind") != derived.get("kind") or listed.get("step") != derived.get("step"):
+        return False
+
+    if sorted(_ev_liveness._missing_listed(listed)) != sorted(_ev_liveness._missing_listed(derived)):
+        return False
+    if (listed.get("attempt") is not None and derived.get("attempt") is not None
+            and listed["attempt"] != derived["attempt"]):
+        return False
+
+    def attempts(incident):
+        ranks = incident.get("ranks")
+        found = {}
+        for entry in ranks if isinstance(ranks, list) else ():
+            rank = entry.get("rank") if isinstance(entry, Mapping) else entry
+            if type(rank) is int:
+                found[rank] = entry.get("attempt") if isinstance(entry, Mapping) else None
+        return found
+
+    left, right = attempts(listed), attempts(derived)
+    return left.keys() == right.keys() and all(
+        left[n] is None or right[n] is None or left[n] == right[n] for n in left)
+
+
+class _ReassignedFile(NamedTuple):
+    """A folder has established this file's owner and checked for competing writers."""
+    path: Path
+    run_id: str
+    rank: int
+
+
+def _folder_file(run: Mapping[str, Any], rank: int) -> Path | _ReassignedFile:
+    path = run["files"][rank]
+    named = records_file_parts(path)
+    if named is not None and named[:2] != (run["run_id"], rank):
+        return _ReassignedFile(path, run["run_id"], rank)
+    return path
+
+
 def _build_evidence(
     source: str | Path | Iterable[Mapping[str, Any]],
     memo: "_Incremental | None",  # noqa: F821 evidence_watch's class; that module imports this one
@@ -1067,7 +1107,7 @@ def _build_evidence(
     traincheck: str | Path | None = None,
     run_manifest: str | Path | Mapping[str, Any] | None = None,
     update_window: int = _ev_common.UPDATE_WINDOW,
-    records_file: str | Path | None = None,
+    records_file: str | Path | _ReassignedFile | None = None,
     attempt_order: Mapping[tuple[str, Any], list[Any]] | None = None,
     below_precision: str = _ev_weights.BELOW_PRECISION_SHOWN,
     identity_checked: bool = False,
@@ -1090,7 +1130,7 @@ def _build_evidence(
                      starve_window=starve_window, starve_ratio=starve_ratio,
                      update_window=update_window, below_precision=below_precision, none_given=True)
     held_ranks: list[int] | None = None
-    ended = _records_file(source, records_file)
+    ended = records_file.path if isinstance(records_file, _ReassignedFile) else _records_file(source, records_file)
     run_end = (dict(end) if end is not None else read_end_marker(ended)) if ended is not None else None
     status = _ev_status.read_watchdog(watchdog if watchdog is not None else _ev_status._watchdog_beside(source))
     status_age = _ev_status._status_age(status)
@@ -1143,9 +1183,13 @@ def _build_evidence(
     status_expected = watchdog is not None or (
         isinstance(source, (str, Path)) and (Path(source).is_dir() or Path(source).suffix == ".parquet")
     )
-    not_checked = [*not_checked, *_ev_status._status_not_read(status)]
-    unread_kinds = _ev_checks._status_kinds_not_read(status)
-    stream_incidents = [i for i in _ev_liveness.detect_watchdog_incidents(status) if i.get("kind") not in unread_kinds]
+    stream_incidents, unread = _ev_status._status_incidents(status)
+    not_checked = [*not_checked, *unread]
+    if status and isinstance(status.get("incidents"), list):
+        unread_kinds = _ev_checks._status_kinds_not_read(status)
+        for hit in _ev_liveness.detect_watchdog_incidents(status):
+            if hit["kind"] not in unread_kinds and not any(_same_status_incident(i, hit) for i in stream_incidents):
+                stream_incidents.append(hit)
     incidents.extend(stream_incidents)
     last_step = parts["last_step"]
     newest_ts = parts["newest_ts"]
@@ -1171,6 +1215,8 @@ def _build_evidence(
 
     if parts["has_scalars"]:
         for incident in incidents:
+            if type(incident.get("step")) is not int:
+                continue
             context = parts["context"](incident["step"])
             if context:
                 incident["scalars"] = context
@@ -1244,6 +1290,9 @@ def _build_evidence(
         {kind: {**rank_checks, **others}[kind] for kind in _ev_kinds.INCIDENT_CLASSES}, incidents)
     evidence["run_state"] = _ev_status._per_rank_run_state(evidence, status, status_age, steps_judged=parts["steps_judged"],
                                                 attempt=parts["attempt"])
+    if (isinstance(records_file, _ReassignedFile) and records_file.run_id == evidence.get("run_id")
+            and records_file.rank == evidence.get("rank")):
+        return evidence
     return with_writers(evidence, writers_block(ended) if ended else None)
 
 

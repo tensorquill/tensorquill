@@ -329,3 +329,69 @@ def test_an_unnamed_rank_check_counts_once_in_the_degraded_report(tmp_path):
         assert WORD not in json.dumps(report)
     answer = json.loads(_mcp(run, "get_run_summary", {})["content"][0]["text"])
     assert answer["coverage"]["degraded_required_checks"] == expected
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside a NaN"])
+def test_combining_saved_rank_evidence_counts_unreadable_incidents_once_per_rank(beside):
+    from tensorquill.evidence_all_ranks import combine_rank_evidence
+
+    ranks = {0: _report("r", 0, [SHAPES["no kind"][0]]),
+             1: _report("r", 1, [SHAPES["a list kind"][0], SHAPES["a text"][0], *([NAN] if beside else [])])}
+    original = json.dumps(ranks)
+    view = combine_rank_evidence(ranks)
+    assert json.dumps(ranks) == original
+    assert [g["kind"] for g in view["incident_groups"]] == (["non_finite"] if beside else [])
+    assert view["run_state"]["state"] == ("unhealthy" if beside else "degraded")
+    reasons = ["an incident of rank 0's saved evidence could not be read (no kind), so it is not listed and what"
+               " it reports is not checked",
+               "2 incidents of rank 1's saved evidence could not be read (1 with a kind that is not a text, 1 not an"
+               " object), so they are not listed and what they report is not checked"]
+    assert view["not_checked_by_rank"] == [
+        {"rank": n, "not_checked": [{"check": CHECK, "rank": n, "reason": reason}]} for n, reason in enumerate(reasons)]
+    _without_foreign_values(view)
+
+
+@pytest.mark.parametrize("shape", ["no kind", "a list kind"])
+def test_the_run_listing_keeps_a_gap_in_a_saved_ranks_incidents(tmp_path, shape):
+    import tensorquill
+
+    for rank in (0, 1):
+        path = tmp_path / f"r.rank{rank}.jsonl"
+        path.write_text(json.dumps({"schema_version": 1, "run_id": "r", "rank": rank, "step": 9}) + "\n")
+        evidence = {**_report("r", rank, [SHAPES[shape][0]] if rank else []),
+                    "run_state": {"state": "healthy", "reasons": []}}
+        path.with_suffix(".evidence.json").write_text(json.dumps(evidence))
+    row, = tensorquill.list_runs(tmp_path)
+    assert row["run_state"] == "degraded"
+    _without_foreign_values(row)
+
+
+@pytest.mark.parametrize("shape", ["no kind", "a list kind", "a text"])
+@pytest.mark.parametrize("beside", [False, True])
+def test_a_single_saved_ranks_damaged_entry_is_never_counted_or_named(tmp_path, shape, beside):
+    import tensorquill
+
+    path = tmp_path / "r.rank0.jsonl"
+    path.write_text(json.dumps({"schema_version": 1, "run_id": "r", "rank": 0, "step": 9}) + "\n")
+    incident = SHAPES[shape][0]
+    evidence = {**_report("r", 0, [incident, *([NAN] if beside else [])]), "run_state": {"state": "healthy", "reasons": []}}
+    path.with_suffix(".evidence.json").write_text(json.dumps(evidence))
+    row, = tensorquill.list_runs(tmp_path)
+    _without_foreign_values(row)
+    assert row["run_state"] == ("unhealthy" if beside else "degraded")
+    assert sum(row["incidents"].values()) == int(beside)
+    assert (row["first_incident"] or {}).get("kind") == ("non_finite" if beside else None)
+
+
+def test_a_shared_records_files_saved_report_never_lists_an_invalid_kind(tmp_path):
+    import tensorquill
+
+    path = tmp_path / "r.jsonl"
+    path.write_text("".join(json.dumps({"schema_version": 1, "run_id": "r", "rank": n, "step": 9}) + "\n"
+                            for n in (0, 1)))
+    evidence = {**_report("r", 0, [SHAPES["a list kind"][0], NAN]), "run_state": {"state": "unhealthy", "reasons": []}}
+    path.with_suffix(".evidence.json").write_text(json.dumps(evidence))
+    row, = tensorquill.list_runs(tmp_path)
+    _without_foreign_values(row)
+    assert row["run_state"] == "unhealthy" and row["first_incident"]["kind"] == "non_finite"
+    assert sum(row["incidents"].values()) == 1
