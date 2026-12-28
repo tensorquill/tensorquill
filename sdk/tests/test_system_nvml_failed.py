@@ -15,6 +15,7 @@ def test_sdk26_nvml_with_every_metric_failed_adds_nothing_after_its_note(monkeyp
     from tensorquill.system import Nvml
 
     fake = FakeNvml()
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setitem(sys.modules, "pynvml", fake)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: type("P", (), {"uuid": "1234"})())
     for name in ("temperature", "clock", "power", "ecc", "throttle", "register"):

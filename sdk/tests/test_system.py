@@ -33,6 +33,7 @@ def _stats(allocated=2 * GIB, reserved=3 * GIB, peak=4 * GIB, retries=0, ooms=0)
 def cuda(monkeypatch):
     """A CUDA device 0 of 16 GiB whose allocator counters the test sets, and a synchronize
     that fails the test if anything calls it."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     state = {"stats": _stats(retries=5, ooms=1), "calls": []}
 
     def stats(index):
@@ -328,6 +329,7 @@ def test_off_by_default_and_on_a_cpu_model_unavailable_once():
     session.close()
     systems = [(r["step"], r["system"]) for r in sink.records if "system" in r]
     assert systems == [(4, {
+        "activity_version": 1,
         "cuda": {"unavailable": "the model is on cpu, not a CUDA device"},
         "nvml": {"unavailable": "the model is on cpu, not a CUDA device"},
     })]
@@ -586,3 +588,672 @@ def test_readings_survive_the_flight_columns():
     row = record_to_row(record)
     assert row["data_wait"] == 0.25 and row["step_time"] == 0.5 and row["system_json"] and row["extra_json"] is None
     assert row_to_record(row) == record
+
+
+def test_device_activity_reaches_the_writer_once_with_the_observer_and_run_alias(cuda, nvml, monkeypatch, tmp_path):
+    import json
+    import tempfile
+
+    from tensorquill import capture
+    from tensorquill.flight import record_to_row, row_to_record
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(capture, "SystemReadings", lambda device, *, run_id: SystemReadings(CUDA0, run_id=run_id))
+    clock = [100.0]
+    monkeypatch.setattr(system_module, "time", types.SimpleNamespace(
+        monotonic=lambda: clock[0], time=lambda: clock[0] + 1000))
+    calls = []
+
+    def utilization(handle):
+        calls.append(threading.get_ident())
+        return types.SimpleNamespace(gpu=0, memory=87)
+
+    monkeypatch.setattr(nvml, "nvmlDeviceGetUtilizationRates", utilization, raising=False)
+    aliases = []
+    for run_id in ("one", "one", "two"):
+        nvml.xid = [79]
+        model = nn.Linear(4, 1)
+        sink = tensorquill.MemorySink()
+        session = tensorquill.init(model, sink=sink, every=1, system=True, run_id=run_id)
+        try:
+            _train(session, model, 2)
+            _written(sink, 1)
+            _settle(session._system)
+            clock[0] += 0.25
+            _train(session, model, 1)
+            _written(sink, 2)
+            _settle(session._system)
+        finally:
+            session.close()
+            if session._system._thread is not None:
+                assert _exits_within(session._system._thread, 5)
+        first, attached, last = sink.records
+        assert first["system"]["activity_version"] == 1 and "nvml" not in first["system"]
+        assert attached["system"]["activity_version"] == 1
+        assert attached["system"]["cuda"]["total"] == 16 * GIB
+        assert (attached["run_id"], attached["rank"], attached["attempt"], attached["step"]) == (
+            run_id, session.run.rank, session.attempt, 1)
+        assert attached["system"]["nvml"]["xid"] == [79]
+        sample = attached["system"]["nvml"]["activity"]
+        aliases.append(sample["device"])
+        assert len(sample["device"]) == 24 and "1234-abcd" not in str(sample)
+        assert sample == {
+            "version": 1, "device": aliases[-1], "source": "nvml", "scope": "shared",
+            "sample_id": 1, "observed_at": clock[0] + 999.75, "clock": "unix_seconds", "window": None,
+            "gpu_busy_pct": 0, "memory_activity_pct": 87,
+        }
+        path = tmp_path / f"part-{len(aliases)}.jsonl"
+        file_sink = tensorquill.JsonlSink(path)
+        try:
+            file_sink.write(sink.records)
+        finally:
+            file_sink.close()
+        saved = [json.loads(line) for line in path.read_text().splitlines()]
+        assert saved[1]["system"] == attached["system"]
+        first_system = row_to_record(record_to_row(saved[0]))["system"]
+        assert first_system["activity_version"] == 1 and "nvml" not in first_system
+        row = record_to_row(saved[1])
+        assert row["system_json"] and row_to_record(row)["system"] == attached["system"]
+        assert "activity" not in last["system"]["nvml"] and last["system"]["nvml"]["xid"] == []
+        clock[0] += 1
+    assert aliases[0] == aliases[1] != aliases[2]
+    assert len(calls) == 3 and threading.get_ident() not in calls
+
+
+@pytest.fixture
+def activity(cuda, nvml, monkeypatch, tmp_path):
+    """Real worker, controllable clocks, private coordination directory and simulated driver."""
+    import tempfile
+
+    clock = [100.0]
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(system_module, "time", types.SimpleNamespace(
+        monotonic=lambda: clock[0], time=lambda: clock[0] + 1000))
+    nvml.rates = types.SimpleNamespace(gpu=52, memory=0)
+    nvml.entered = threading.Event()
+
+    def utilization(handle):
+        nvml.entered.set()
+        nvml._call("activity")
+        return nvml.rates
+
+    monkeypatch.setattr(nvml, "nvmlDeviceGetUtilizationRates", utilization, raising=False)
+    readers = []
+
+    def start(device=CUDA0, run="run"):
+        reader = SystemReadings(device, run_id=run)
+        readers.append(reader)
+        assert reader.write({}) is None
+        return reader
+
+    yield start, clock
+    nvml.release.set()
+    for reader in readers:
+        reader.close()
+        assert _exits_within(reader._thread, 5)
+
+
+def _next_nvml(reader):
+    _settle(reader)
+    return reader.write({})["nvml"]
+
+
+def test_device_activity_limits_duplicate_sessions_and_visible_indices_but_not_other_devices(
+        activity, nvml, monkeypatch):
+    start, clock = activity
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: types.SimpleNamespace(
+        total_memory=GIB, uuid="GPU-1234-abcd" if index == 1 else "1234-abcd" if index == 0 else "9999"))
+    first = start()
+    original = _next_nvml(first)["activity"]
+    assert original["gpu_busy_pct"] == 52 and original["memory_activity_pct"] == 0
+    _settle(first)
+    clock[0] += 0.999
+    same = start(torch.device("cuda:1"), run="another")
+    assert "activity" not in _next_nvml(same)
+    _settle(same)
+    other = start(torch.device("cuda:2"))
+    assert _next_nvml(other)["activity"]["device"] != original["device"]
+    _settle(other)
+    assert nvml.calls.count("activity") == 2
+    clock[0] = 101.0
+    assert "activity" not in _next_nvml(first)
+    second = _next_nvml(first)["activity"]
+    _settle(first)
+    assert second["sample_id"] > original["sample_id"] and second["device"] == original["device"]
+    clock[0] += 15
+    assert "activity" not in _next_nvml(first)
+    assert _next_nvml(first)["activity"]["observed_at"] == 1116
+    _settle(first)
+    assert nvml.calls.count("activity") == 4
+
+
+@pytest.mark.parametrize(("code", "cause", "limit"), [(3, "unsupported", 1), (4, "denied", 1),
+                                                      (10, "timeout", 2), (999, "driver_error", 2)])
+def test_device_activity_failure_is_bounded_and_other_metrics_continue(activity, nvml, code, cause, limit, caplog):
+    import warnings
+
+    start, clock = activity
+    error = FakeNvml.NVMLError(code)
+    error.args = ("private driver text",)
+    nvml.fail["activity"] = error
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        reader = start()
+        for number in range(3):
+            _settle(reader)
+            clock[0] += 1
+            reading = _next_nvml(reader)
+            assert reading["temperature_c"] == 71 and "private" not in str(reading)
+            if number < limit:
+                sample = reading["activity"]
+                assert sample["unavailable"] == {"gpu_busy_pct": cause, "memory_activity_pct": cause}
+                assert "gpu_busy_pct" not in sample and "memory_activity_pct" not in sample
+            else:
+                assert "activity" not in reading
+        _settle(reader)
+    assert nvml.calls.count("activity") == limit
+    assert sum(cause in message for message in caplog.messages) == 1 and "private" not in caplog.text
+
+
+def test_device_activity_partial_values_and_recovery(activity, nvml):
+    start, clock = activity
+    with pytest.warns(RuntimeWarning, match="driver_error") as caught:
+        nvml.rates = types.SimpleNamespace(gpu=0, memory=101)
+        reader = start()
+        _settle(reader)
+        nvml.rates = types.SimpleNamespace(gpu=100, memory=0)
+        clock[0] += 1
+        first = _next_nvml(reader)["activity"]
+        assert first["gpu_busy_pct"] == 0 and "memory_activity_pct" not in first
+        assert first["unavailable"] == {"memory_activity_pct": "driver_error"}
+        _settle(reader)
+        nvml.rates = types.SimpleNamespace(gpu=False, memory=17)
+        clock[0] += 1
+        assert "unavailable" not in _next_nvml(reader)["activity"]
+        _settle(reader)
+        nvml.rates = types.SimpleNamespace(gpu=1, memory=5)
+        clock[0] += 1
+        third = _next_nvml(reader)["activity"]
+        assert third["memory_activity_pct"] == 17 and "gpu_busy_pct" not in third
+        assert third["unavailable"] == {"gpu_busy_pct": "driver_error"}
+        assert _next_nvml(reader)["activity"]["gpu_busy_pct"] == 1
+        _settle(reader)
+    assert len(caught) == 1
+
+
+@pytest.mark.parametrize("lookup_fails", [True, False])
+def test_device_activity_never_uses_a_mig_parent(activity, nvml, monkeypatch, lookup_fails):
+    start, _ = activity
+    monkeypatch.setattr(torch.cuda, "get_device_properties",
+                        lambda index: types.SimpleNamespace(total_memory=GIB, uuid="MIG-1234"))
+    monkeypatch.setattr(torch.cuda, "_get_nvml_device_index", lambda index: 0)
+    monkeypatch.setattr(nvml, "nvmlDeviceGetHandleByIndex", lambda index: nvml._call("parent"))
+    if lookup_fails:
+        nvml.fail["uuid"] = RuntimeError("MIG-1234")
+    reason = "driver_error" if lookup_fails else "unsupported"
+    with pytest.warns(RuntimeWarning, match=reason):
+        reading = _next_nvml(start())
+    assert reading["activity"]["unavailable"]["gpu_busy_pct"] == reason
+    assert "MIG-1234" not in str(reading)
+    assert "activity" not in nvml.calls and "parent" not in nvml.calls
+    if lookup_fails:
+        assert "device" not in reading["activity"]
+    else:
+        assert reading["temperature_c"] == 71
+
+
+def test_device_activity_coordination_failure_refuses_unsafe_poll(activity, nvml, tmp_path, monkeypatch):
+    import tempfile
+
+    start, _ = activity
+    bad = tmp_path / "file"
+    bad.write_bytes(b"keep")
+    monkeypatch.setattr(tempfile, "tempdir", str(bad))
+    with pytest.warns(RuntimeWarning, match="driver_error"):
+        reading = _next_nvml(start())
+    assert "activity" not in nvml.calls and reading["temperature_c"] == 71
+    assert reading["activity"]["unavailable"]["gpu_busy_pct"] == "driver_error"
+    assert bad.read_bytes() == b"keep"
+
+
+def test_device_activity_late_completion_is_attached_once_or_discarded_at_timeout(activity, nvml):
+    start, clock = activity
+    nvml.xid = [79]
+    nvml.hang.add("activity")
+    reader = start()
+    assert nvml.entered.wait(5)
+    partial = reader.write({})["nvml"]
+    assert partial["temperature_c"] == 71 and partial["xid"] == [79] and "activity" not in partial
+    assert reader.write({}) is None
+    clock[0] += 1.1
+    observer = start()
+    peer = _next_nvml(observer)
+    assert "activity" not in peer and peer["temperature_c"] == 71
+    _settle(observer)
+    assert nvml.calls.count("activity") == 1
+    clock[0] += system_module.NVML_OPEN_SECONDS
+    with pytest.warns(RuntimeWarning, match="timeout"):
+        note = reader.write(reader.flush())
+    assert note["cuda"]["total"] == 16 * GIB
+    assert "temperature_c" not in note["nvml"] and "xid" not in note["nvml"]
+    assert note["nvml"]["activity"]["unavailable"]["gpu_busy_pct"] == "timeout"
+    assert "gpu_busy_pct" not in note["nvml"]["activity"]
+    assert reader.write({}) is None
+    reader.close()
+    nvml.release.set()
+    assert _exits_within(reader._thread, 5)
+    assert reader.write({}) is None and "gpu_busy_pct" not in note["nvml"]["activity"]
+
+
+@pytest.mark.parametrize("close_first", [True, False])
+def test_device_activity_delayed_return_never_replays_across_close(activity, nvml, close_first):
+    start, clock = activity
+    nvml.xid = [79]
+    nvml.hang.add("activity")
+    reader = start()
+    assert nvml.entered.wait(5)
+    partial = reader.write({})["nvml"]
+    assert partial["xid"] == [79] and "activity" not in partial
+    assert reader.write({}) is None
+    if close_first:
+        assert _closes_within(reader, 1)
+    clock[0] += 0.25
+    nvml.release.set()
+    if close_first:
+        assert _exits_within(reader._thread, 5)
+        assert reader.write({}) is None
+    else:
+        completed = _next_nvml(reader)
+        assert set(completed) == {"activity"} and completed["activity"]["observed_at"] == 1100.25
+        assert "activity" not in _next_nvml(reader)
+        reader.close()
+    replacement = start()
+    assert "activity" not in _next_nvml(replacement)
+
+
+def test_device_activity_inactive_sessions_make_no_import_or_poll(monkeypatch):
+    attempts = []
+    monkeypatch.setattr(system_module, "_import_pynvml", lambda: attempts.append(1))
+    for options in ({"system": False}, {"system": True}, {"system": True, "enabled": False}):
+        session, model, sink = _session(every=1, **options)
+        try:
+            _train(session, model, 2)
+        finally:
+            session.close()
+        if not options["system"] or options.get("enabled") is False:
+            assert all("system" not in row for row in sink.records)
+    assert attempts == []
+
+
+@pytest.mark.parametrize("case", ["missing", "bare_mig", "mismatch"])
+def test_device_activity_requires_a_physical_identity(activity, nvml, monkeypatch, case):
+    start, _ = activity
+    if case == "missing":
+        monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: types.SimpleNamespace(total_memory=GIB))
+    elif case == "bare_mig":
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "MIG-1234-abcd")
+    else:
+        monkeypatch.setattr(nvml, "nvmlDeviceGetUUID", lambda handle: b"GPU-9999", raising=False)
+    with pytest.warns(RuntimeWarning, match="unsupported"):
+        reading = _next_nvml(start())
+    assert reading["activity"]["unavailable"]["gpu_busy_pct"] == "unsupported"
+    assert "activity" not in nvml.calls and "1234-abcd" not in str(reading)
+    if case == "bare_mig":
+        assert nvml.uuids == ["MIG-1234-abcd"] and reading["temperature_c"] == 71
+    else:
+        assert "temperature_c" not in reading and "device" not in reading["activity"]
+
+
+@pytest.mark.parametrize("secondary", ["missing", "denied", "empty", "confirmed"])
+def test_device_activity_exact_gpu_lookup_with_other_visible_mig(activity, nvml, monkeypatch, secondary):
+    start, _ = activity
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-1234-abcd,MIG-9999")
+
+    def check(handle):
+        if secondary == "denied":
+            raise nvml.NVMLError(4)
+        return b"GPU-1234-abcd" if secondary == "confirmed" else None
+
+    if secondary != "missing":
+        monkeypatch.setattr(nvml, "nvmlDeviceGetUUID", check, raising=False)
+    reading = _next_nvml(start())
+    assert nvml.uuids == ["GPU-1234-abcd"]
+    assert reading["temperature_c"] == 71 and reading["activity"]["gpu_busy_pct"] == 52
+
+
+def test_device_activity_open_failure_has_only_a_category(activity, nvml):
+    start, _ = activity
+    error = FakeNvml.NVMLError(4)
+    error.args = ("private GPU-UUID",)
+    nvml.fail["init"] = error
+    with pytest.warns(RuntimeWarning, match="denied"):
+        reader = start()
+        note = _next_nvml(reader)
+    assert note["activity"]["unavailable"]["gpu_busy_pct"] == "denied"
+    assert "device" not in note["activity"] and "private" not in str(note)
+    assert reader.write({}) is None
+
+
+def test_device_activity_slow_but_finished_query_is_kept_once_then_stops(activity, nvml):
+    start, clock = activity
+    nvml.hang.add("activity")
+    reader = start()
+    assert nvml.entered.wait(5)
+    clock[0] += system_module.NVML_SLOW_SECONDS + 1
+    nvml.release.set()
+    assert _next_nvml(reader)["activity"]["gpu_busy_pct"] == 52
+    with pytest.warns(RuntimeWarning, match="timeout"):
+        stopped = _next_nvml(reader)
+    assert stopped["activity"]["unavailable"]["gpu_busy_pct"] == "timeout"
+    assert _next_nvml(reader)["temperature_c"] == 71
+    assert nvml.calls.count("activity") == 1
+
+
+def test_device_activity_cadence_is_shared_between_processes_and_recovers_after_clock_reset(
+        activity, nvml, tmp_path):
+    import subprocess
+
+    start, clock = activity
+    reader = start()
+    _settle(reader)
+    reader.close()
+    script = """
+import sys, tempfile, types
+from tensorquill import system
+
+tempfile.tempdir = sys.argv[1]
+system.time = types.SimpleNamespace(monotonic=lambda: 100.5)
+calls = []
+assert system._poll_activity(lambda: calls.append(1), "GPU-1234-abcd") is None
+assert not calls
+"""
+    subprocess.run([sys.executable, "-B", "-c", script, str(tmp_path)], check=True, timeout=30)
+    files = [path for path in tmp_path.rglob("*") if path.is_file()]
+    assert len(files) == 1 and files[0].stat().st_size == 8
+    assert "1234-abcd" not in files[0].name and not files[0].stat().st_mode & 0o077
+    clock[0] = 1
+    assert _next_nvml(start())["activity"]["gpu_busy_pct"] == 52
+    assert nvml.calls.count("activity") == 2
+
+
+def test_device_activity_thread_cannot_start(cuda, monkeypatch):
+    def fail(thread):
+        raise RuntimeError("private details")
+
+    monkeypatch.setattr(threading.Thread, "start", fail)
+    reader = SystemReadings(CUDA0, run_id="run")
+    try:
+        with pytest.warns(RuntimeWarning, match="driver_error"):
+            system = reader.write(reader.flush())
+        assert system["nvml"]["activity"]["unavailable"]["gpu_busy_pct"] == "driver_error"
+        assert "private" not in str(system)
+        assert "nvml" not in reader.write(reader.flush())
+    finally:
+        reader.close()
+
+
+def test_device_activity_timeout_with_metric_error_marks_all_lost_checks(activity, nvml):
+    from tensorquill.evidence_system import SystemIncidents
+
+    start, clock = activity
+    nvml.fail["power"] = nvml.NVMLError(3)
+    nvml.fail["power"].args = ("private device details",)
+    nvml.xid = [79]
+    nvml.hang.add("activity")
+    reader = start()
+    assert nvml.entered.wait(5)
+    clock[0] += system_module.NVML_OPEN_SECONDS + 1
+    with pytest.warns(RuntimeWarning, match="timeout"):
+        system = reader.write({})
+    notes = []
+    incidents = SystemIncidents().feed([{"step": 7, "system": system}]).result(notes)
+    assert len(notes) == 1 and notes[0]["check"] == "nvml" and notes[0]["step"] == 7
+    assert set(notes[0]["kinds"]) == {"hardware_errors", "gpu_throttled"}
+    assert incidents[0]["kind"] == "hardware_errors" and system["nvml"]["xid"] == [79]
+    assert system["nvml"]["temperature_c"] == 71 and "power_w" not in system["nvml"]
+    assert "private" not in str(system)
+    assert system["nvml"]["metric_unavailable"] == {"power_w": "unsupported"}
+    assert system["nvml"]["activity"]["unavailable"]["memory_activity_pct"] == "timeout"
+    assert reader.write({}) is None
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_device_activity_delayed_dispatch_keeps_a_second_between_observers(activity, nvml, monkeypatch, failed):
+    start, clock = activity
+    calls = []
+
+    def rates(handle):
+        if not calls:
+            clock[0] += 0.8
+        calls.append(clock[0])
+        if failed:
+            raise nvml.NVMLError(999)
+        return nvml.rates
+
+    monkeypatch.setattr(nvml, "nvmlDeviceGetUtilizationRates", rates)
+    for at in (100.0, 101.0, 101.8):
+        clock[0] = at
+        reader = start()
+        _settle(reader)
+        reader.close()
+    assert calls == [100.8, 101.8]
+
+
+def test_device_activity_denied_then_another_counter_times_out(activity, nvml):
+    start, clock = activity
+    nvml.fail["activity"] = nvml.NVMLError(4)
+    reader = start()
+    _settle(reader)
+    nvml.hang.add("temperature")
+    with pytest.warns(RuntimeWarning, match="denied"):
+        denied = reader.write({})["nvml"]
+    assert denied["activity"]["unavailable"]["gpu_busy_pct"] == "denied"
+    clock[0] += system_module.NVML_SLOW_SECONDS + 1
+    note = reader.write({})["nvml"]
+    assert "NVML is off" in note["unavailable"]
+    assert "activity" not in note and nvml.calls.count("activity") == 1
+
+
+def test_device_activity_request_is_recorded_even_without_a_first_allocator_read(cuda, nvml):
+    cuda["stats"] = {}
+    reader = SystemReadings(CUDA0, run_id="run")
+    nvml.hang.add("init")
+    try:
+        assert reader.write(reader.flush()) == {"activity_version": 1}
+        assert reader.write(reader.flush()) is None
+    finally:
+        reader.close()
+        nvml.release.set()
+        assert _exits_within(reader._thread, 5)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_device_activity_lock_released_while_child_still_holds_inherited_descriptor(
+        activity, nvml, monkeypatch, failed):
+    import fcntl
+    import subprocess
+
+    start, clock = activity
+    children = []
+    flock = fcntl.flock
+
+    def inherit(fd, operation):
+        flock(fd, operation)
+        if operation & fcntl.LOCK_EX and not children:
+            descriptor = fd if isinstance(fd, int) else fd.fileno()
+            children.append(subprocess.Popen(
+                [sys.executable, "-B", "-c", "import sys; sys.stdin.read()"],
+                pass_fds=(descriptor,), stdin=subprocess.PIPE))
+
+    monkeypatch.setattr(fcntl, "flock", inherit)
+    if failed:
+        nvml.fail["activity"] = nvml.NVMLError(999)
+    try:
+        first = start()
+        _settle(first)
+        first.close()
+        assert children and children[0].poll() is None
+        nvml.fail.clear()
+        clock[0] += 1
+        second = _next_nvml(start())
+        assert children[0].poll() is None
+        assert second["activity"]["gpu_busy_pct"] == 52 and nvml.calls.count("activity") == 2
+    finally:
+        for child in children:
+            child.communicate(timeout=10)
+
+
+@pytest.mark.parametrize("visibility", [None, "2"])
+@pytest.mark.parametrize("code", [6, 4])
+def test_device_activity_bare_uuid_tries_only_the_matching_mig_when_gpu_not_found(
+        activity, nvml, monkeypatch, visibility, code):
+    start, _ = activity
+    if visibility is not None:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visibility)
+
+    def lookup(name):
+        nvml.uuids.append(name)
+        if name.startswith("GPU-"):
+            raise nvml.NVMLError(code)
+        return "instance"
+
+    monkeypatch.setattr(nvml, "nvmlDeviceGetHandleByUUID", lookup)
+    monkeypatch.setattr(nvml, "nvmlDeviceGetHandleByIndex", lambda index: nvml._call("ordinal"))
+    reason = "unsupported" if code == 6 else "denied"
+    with pytest.warns(RuntimeWarning, match=reason):
+        reading = _next_nvml(start())
+    assert reading["activity"]["unavailable"]["gpu_busy_pct"] == reason
+    assert "ordinal" not in nvml.calls and "activity" not in nvml.calls
+    if code == 6:
+        assert nvml.uuids == ["GPU-1234-abcd", "MIG-1234-abcd"]
+        assert reading["temperature_c"] == 71
+    else:
+        assert nvml.uuids == ["GPU-1234-abcd"] and "temperature_c" not in reading
+        assert "device" not in reading["activity"]
+
+
+@pytest.mark.parametrize(("code", "cause"), [(4, "denied"), (999, "driver_error"), (3, "unsupported")])
+def test_device_activity_unresolved_gpu_and_mig_keep_the_last_lookup_error_without_an_alias(
+        activity, nvml, monkeypatch, code, cause):
+    start, _ = activity
+
+    def lookup(name):
+        nvml.uuids.append(name)
+        raise nvml.NVMLError(6 if name.startswith("GPU-") else code)
+
+    monkeypatch.setattr(nvml, "nvmlDeviceGetHandleByUUID", lookup)
+    with pytest.warns(RuntimeWarning, match=cause):
+        reader = start()
+        reading = _next_nvml(reader)
+    assert nvml.uuids == ["GPU-1234-abcd", "MIG-1234-abcd"]
+    assert reading["activity"]["unavailable"] == {"gpu_busy_pct": cause, "memory_activity_pct": cause}
+    assert "device" not in reading["activity"] and cause in reading["unavailable"]
+    assert "activity" not in nvml.calls and reader.write({}) is None
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("short", [False, True])
+def test_device_activity_incomplete_stamp_requires_a_fresh_cooldown(activity, nvml, monkeypatch, failed, short):
+    start, clock = activity
+    calls = []
+    stamp = system_module._stamp
+
+    def fail_completion(file, when):
+        if len(calls) == 1 and not failed_once.is_set():
+            failed_once.set()
+            if short:
+                file.seek(0)
+                file.write(b"abc")
+            raise OSError("completion stamp unavailable")
+        stamp(file, when)
+
+    def rates(handle):
+        if not calls:
+            clock[0] += 0.8
+        calls.append(clock[0])
+        if failed:
+            raise nvml.NVMLError(999)
+        return nvml.rates
+
+    failed_once = threading.Event()
+    monkeypatch.setattr(system_module, "_stamp", fail_completion)
+    monkeypatch.setattr(nvml, "nvmlDeviceGetUtilizationRates", rates)
+    for at in (100.0, 101.0, 101.9, 102.0):
+        clock[0] = at
+        reader = start()
+        _settle(reader)
+        reader.close()
+    assert failed_once.is_set() and calls == [100.8, 102.0]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_device_activity_observation_and_slow_limit_exclude_stamp_io(activity, nvml, monkeypatch, failed):
+    start, clock = activity
+    stamp = system_module._stamp
+    calls = []
+
+    def delayed(file, when):
+        clock[0] += 5
+        stamp(file, when)
+
+    def rates(handle):
+        clock[0] += 0.8
+        calls.append(clock[0])
+        if failed and len(calls) == 1:
+            raise nvml.NVMLError(999)
+        return nvml.rates
+
+    monkeypatch.setattr(system_module, "_stamp", delayed)
+    monkeypatch.setattr(nvml, "nvmlDeviceGetUtilizationRates", rates)
+    reader = start()
+    if failed:
+        with pytest.warns(RuntimeWarning, match="driver_error"):
+            first = _next_nvml(reader)["activity"]
+    else:
+        first = _next_nvml(reader)["activity"]
+    assert first["observed_at"] == 1105.8
+    second = _next_nvml(reader)["activity"]
+    assert second["gpu_busy_pct"] == 52 and second["observed_at"] == pytest.approx(1116.6)
+    assert calls[:2] == pytest.approx([105.8, 116.6])
+
+
+@pytest.mark.parametrize(("code", "cause"), [(4, "denied"), (3, "unsupported")])
+@pytest.mark.parametrize("cleanup", ["stamp", "unlock", "both"])
+def test_device_activity_permanent_refusal_survives_cleanup_failure(
+        activity, nvml, monkeypatch, code, cause, cleanup):
+    import fcntl
+
+    start, clock = activity
+    nvml.fail["activity"] = nvml.NVMLError(code)
+    stamp = system_module._stamp
+    flock = fcntl.flock
+    attempts = []
+
+    def complete(file, when):
+        if when is not None:
+            attempts.append("stamp")
+            if cleanup in ("stamp", "both") and attempts.count("stamp") == 1:
+                raise OSError("cannot record completion")
+        stamp(file, when)
+
+    def unlock(fd, operation):
+        flock(fd, operation)
+        if operation == fcntl.LOCK_UN:
+            attempts.append("unlock")
+            if cleanup in ("unlock", "both") and attempts.count("unlock") == 1:
+                raise OSError("cannot release reservation")
+
+    monkeypatch.setattr(system_module, "_stamp", complete)
+    monkeypatch.setattr(fcntl, "flock", unlock)
+    with pytest.warns(RuntimeWarning, match=cause) as warned:
+        reader = start()
+        first = _next_nvml(reader)
+        for _ in range(4):
+            _settle(reader)
+            clock[0] += 2
+            later = reader.write({})["nvml"]
+            assert later["temperature_c"] == 71 and "activity" not in later
+        _settle(reader)
+    assert first["activity"]["unavailable"] == {"gpu_busy_pct": cause, "memory_activity_pct": cause}
+    assert len(warned) == 1
+    assert nvml.calls.count("activity") == 1 and attempts == ["stamp", "unlock"]

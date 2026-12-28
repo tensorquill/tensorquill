@@ -108,6 +108,7 @@ class HangingNvml(types.ModuleType):
 @pytest.fixture
 def fake_gpu(monkeypatch):
     """CUDA device 0 as `system.py` sees it, NVML faked, and both of T3's bounds far beyond any deadline."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setattr(torch.cuda, "memory_stats_as_nested_dict", lambda index: {
         "allocated_bytes": {"all": {"current": 1, "peak": 1}}, "reserved_bytes": {"all": {"current": 1}}})
     monkeypatch.setattr(torch.cuda, "get_device_properties",

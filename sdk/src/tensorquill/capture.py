@@ -1345,7 +1345,7 @@ class Session:
                 self._say_pinned_off(type(error).__name__ if message is None else message, now=True)
             else:
                 self._pinned_mode = self.pinned_flush = True
-        self._system = SystemReadings(self.device) if system else None
+        self._system = SystemReadings(self.device, run_id=self.run.run_id) if system else None
         self._data_timing = False
         self._data_timer_generation = 0
         self._timed_before_loaders = False
@@ -7575,11 +7575,12 @@ def init(
             that is not known: under `torch.compile` the calls are not counted.
         system: at each flush, add the CUDA caching allocator's counters (allocated,
             reserved and peak bytes, allocation retries and OOMs; host-side, no sync) and
-            NVML's temperature, SM clock, power, ECC counters, throttle reasons and Xid
-            events (`pip install nvidia-ml-py`), read on a thread of their own that the
-            writer waits for a bounded time, to the block's last record as `system`. A
-            reading that cannot be taken is written once as unavailable. Off by default
-            until its cost is measured on a GPU. See `system.py`.
+            the latest completed NVML reading to the block's last record as `system`.
+            A worker reads temperature, SM clock, power, ECC counters, throttle reasons
+            and Xid events (`pip install nvidia-ml-py`). It samples shared GPU busy time
+            and memory activity together at most once a second per device. The writer
+            never waits for a reading. The first CUDA flush requests one and a later
+            flush attaches it once. Off by default. See `system.py`.
         data_wait: record the host time this thread spends in `next()` on PyTorch
             `DataLoader`s during training as `data_wait`, with `step_time`, on each step
             (`session.watch_loaders()`). The Hugging Face and Lightning callbacks turn it

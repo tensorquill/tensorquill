@@ -494,8 +494,11 @@ ALLOWED = [
         ('system.py', '_import_pynvml', 'import pynvml', 1),
         ('system.py', 'Nvml._find_handle', 'uuid = getattr(torch.cuda.get_device_properties(index), "uuid", None)', 1),
         ('system.py', 'Nvml._find_handle', 'if not text.startswith(("GPU-", "MIG-")):', 1),
-        ('system.py', 'Nvml._find_handle', 'return nvml.nvmlDeviceGetHandleByUUID(text)', 1),
-        ('system.py', 'Nvml._find_handle', 'return nvml.nvmlDeviceGetHandleByIndex(nvml_index)', 1),
+        ('system.py', 'Nvml._find_handle', 'visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").lower().split(",")', 1),
+        ('system.py', 'Nvml._find_handle', 'handle = nvml.nvmlDeviceGetHandleByUUID(text)', 2),
+        ('system.py', 'Nvml._find_handle', 'except nvml.NVMLError as error:', 1),
+        ('system.py', 'Nvml._find_handle', 'get_uuid = getattr(nvml, "nvmlDeviceGetUUID", None)', 1),
+        ('system.py', '_Activity.read.query', 'rates = reader._nvml.nvmlDeviceGetUtilizationRates(reader._handle)', 1),
         ('system.py', 'Nvml.read', 'self._metric(out, "temperature_c", lambda: int(nvml.nvmlDeviceGetTemperature(handle, nvml.NVML_TEMPERATURE_GPU)))', 1),
         ('system.py', 'Nvml.read', 'self._metric(out, "sm_clock_mhz", lambda: int(nvml.nvmlDeviceGetClockInfo(handle, nvml.NVML_CLOCK_SM)))', 1),
         ('system.py', 'Nvml.read', 'self._metric(out, "power_w", lambda: nvml.nvmlDeviceGetPowerUsage(handle) / 1000.0)', 1),
@@ -505,9 +508,6 @@ ALLOWED = [
         ('system.py', 'Nvml.read', 'self._metric(out, "throttle", lambda: _throttle_names(self._reasons(nvml, handle)))', 1),
         ('system.py', 'Nvml._reasons', 'reasons = getattr(nvml, "nvmlDeviceGetCurrentClocksEventReasons", None)', 1),
         ('system.py', 'Nvml._reasons', 'reasons = nvml.nvmlDeviceGetCurrentClocksThrottleReasons', 1),
-    ]),
-    ('Torch device renumbering. Map visible GPU without UUID.', [
-        ('system.py', 'Nvml._find_handle', 'nvml_index = torch.cuda._get_nvml_device_index(index)', 1),
     ]),
     ('Native dump reader. Collective hang and desync evidence.', [
         ('collectives.py', 'analyze_flight_recorder', 'from torch.distributed.flight_recorder.components.builder import build_db', 1),

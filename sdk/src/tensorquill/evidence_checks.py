@@ -420,8 +420,11 @@ class _InputCounts:
                 self.skipped_only += bool(record.get("step_skipped"))
             counts["replica_spread"] += bool(_ev_common._held_spread_table(record))
             system = record.get("system")
-            for part in ("cuda", "nvml"):
-                counts[part] += isinstance(system, dict) and isinstance(system.get(part), dict)
+            if isinstance(system, dict):
+                counts["cuda"] += isinstance(system.get("cuda"), dict)
+                nvml = system.get("nvml")
+                # A delayed activity pair can follow its counters on a separate flush.
+                counts["nvml"] += isinstance(nvml, dict) and nvml.keys() != {"activity"}
             wait, took = _finite_number(record.get("data_wait")), _finite_number(record.get("step_time"))
             counts["data_wait"] += wait is not None and took is not None and took > 0 and wait >= 0
         return self

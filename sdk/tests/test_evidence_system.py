@@ -323,3 +323,37 @@ def test_a_throttle_reason_that_is_not_text_is_described_as_it_is():
     a reason that was not a string raised `TypeError`."""
     text = es.describe_system({"kind": "gpu_throttled", "step": 1, "reasons": [123, "hw_slowdown"]})
     assert text.startswith("GPU clocks throttled at step 1 (123, hw_slowdown)")
+
+
+def test_activity_only_delivery_adds_no_counter_history_to_the_rank():
+    from tensorquill.evidence import RankJudge, build_evidence, input_counts
+
+    counters = nvml(ecc=0)
+    activity = {"activity": {"version": 1, "gpu_busy_pct": 73, "memory_activity_pct": 0}}
+    refused = {"activity": {"version": 1, "unavailable": {"gpu_busy_pct": "unsupported"}}}
+    for parts, expected in (
+        ([counters], 1),
+        ([counters | activity], 1),
+        ([counters, activity], 1),
+        ([counters, refused], 1),
+        ([activity], 0),
+        ([counters, activity, counters], 2),
+        ([counters, nvml(ecc=1)], 2),
+        ([{}], 1),  # unchanged legacy input count
+    ):
+        records = nvml_run(*parts)
+        judge = RankJudge()
+        for row in records:
+            assert judge.feed([row]) == "ok"
+        evidence = judge.evidence()
+        assert input_counts(records)["nvml"] == expected
+        assert evidence["kind_checks"] == build_evidence(records)["kind_checks"]
+        for kind, minimum in (("hardware_errors", 2), ("gpu_throttled", 1)):
+            check = evidence["kind_checks"][kind]
+            assert check["records"] == expected
+            assert check["enough_history"] is (expected >= minimum)
+        assert any(i["kind"] == "hardware_errors" for i in evidence["incidents"]) == (
+            parts[-1].get("ecc_uncorrected") == 1)
+    stopped = build_evidence(nvml_run(counters, refused | {"unavailable": "worker stopped"}))
+    for kind in ("hardware_errors", "gpu_throttled"):
+        assert stopped["kind_checks"][kind]["value"] == "unavailable"
