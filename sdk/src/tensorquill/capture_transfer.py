@@ -67,6 +67,7 @@ class _Block:
     layers_not_read: Mapping[str, str] | None = None
     entropy: torch.Tensor | None = None
     scalar_records: list[dict[str, Any]] | None = None
+    measurements: Any = None
 
     def read_counters(self) -> None:
         """On the writer, settle a blocking flush's unpinned device counters before decoding."""
@@ -241,6 +242,7 @@ class _Pending:
     def __init__(self, kind: str, data: dict[str, Any], transfer: _Transfer, source: "_Pending | None" = None) -> None:
         self.kind, self.data, self.transfer, self.source = kind, data, transfer, source
         self.held: _Block | None = None
+        self.measurements = data.get("measurements")
         self.queued = False
         self.settled = False
 

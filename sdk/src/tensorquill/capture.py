@@ -118,6 +118,7 @@ from .sink import (
     write_end_marker,
     write_stop_notice,
 )
+from .measurements import _Buffer as _MeasurementBuffer
 from .system import SystemPart, SystemReadings
 from . import manifest as _manifest
 from . import probe_ranks as _probe_ranks
@@ -1332,6 +1333,7 @@ class Session:
     """One model's capture. Create it with `tensorquill.init`."""
 
     _closing_line: str | None = None
+    _measurements: _MeasurementBuffer | None = None
 
     def __init__(
         self,
@@ -1666,7 +1668,7 @@ class Session:
         self._late_traced: dict[str, Any] = {}
         self._scalar_records: list[dict[str, Any]] = []
         self._scalars_unread_said = False
-        self._scalar_seq = 0
+        self._scalar_seq = itertools.count()
         self._ring_probe: list[dict[str, Any] | None] = []
         self._probe_off_written = False
         self._data_step: DataStep | None = None
@@ -3303,6 +3305,34 @@ class Session:
             self._clip_writers = 0
             self._clip_recorded = False
 
+    def record_measurement(self, name: str, measurement: dict[str, Any], *, step: int | None = None) -> None:
+        """Report an observed value outside compiled code using plain Python data.
+
+        Supply kind and value, optionally source (default plain), version (1), units, cadence,
+        entity, numeric dimensions and metadata, population and reduction. Keep names and
+        labels short (64 characters) and public. Never include private IDs or text.
+
+        With an explicit step, a scalar gets its own sequenced row. Otherwise the last
+        training step released at the next flush carries the observation. No step means
+        no attachment. Keep observation times in the sample, event or paired span.
+        Calls retain list order (up to 32). A vector or matrix requires shape, distinct
+        axes, dtype, population, flat values and a boolean mask (None for masked values).
+        Distributions carry edges, counts, underflow, overflow, finite, nan, posinf and neginf.
+
+        Use read_measurements from tensorquill.measurements to check for omissions.
+        All added observations share 64 KiB per row, with up to 4096 values per array
+        and 128 histogram bins. The pending and queued inputs share a 512 KiB budget.
+        """
+        if _is_dynamo_compiling() or self._closed or self._stopped:
+            return
+        try:
+            if self._measurements is None:
+                self.__dict__.setdefault("_measurements", _MeasurementBuffer())
+            self._measurements.add(name, measurement, step, self, _from_signal_handler)
+        except Exception as error:  # noqa: BLE001
+            if _from_signal_handler(error):
+                raise
+
     def record_clip_call(
         self, norm: Any = None, *, algorithm: str = "custom", outcome: str = "completed",
         limit: float | None = None, norm_type: float | None = None, gradients: str | None = None,
@@ -3477,8 +3507,9 @@ class Session:
 
     @torch.compiler.disable
     def _log_at(self, step: Any, values: Mapping[str, Any], whole: bool = False) -> None:
-        """`log(values, step=step, whole=whole)`: one scalar-only record, its `seq` and `ts` taken at the call, after
-        every check. A call with no values writes nothing and takes no `seq`.
+        """`log(values, step=step, whole=whole)`: one scalar-only record, reserving `seq` and `ts` after
+        every check. A call with no values writes nothing and takes no `seq`. When concurrent structured
+        reports reach the writer first, it advances any overtaken sequence before writing.
 
         Always run eagerly: inside a compiled function it is one graph break, and neither the step, nor
         `seq`, nor the pending list is a guard, so a new step on every call compiles nothing again
@@ -3498,19 +3529,22 @@ class Session:
 
     def _append_scalar_record(self, step: int, converted: dict[str, Any], whole: bool = False) -> None:
         """Append one checked scalar-only record under the scalars lock."""
-        seq, self._scalar_seq = self._scalar_seq, self._scalar_seq + 1
-        self._scalar_records.append({
+        row = self._scalar_record(step, converted, whole)
+        (self._scalar_records if self._measurements is None else self._measurements.pending).append(row)
+
+    def _scalar_record(self, step: int, converted: dict[str, Any], whole: bool = False) -> dict[str, Any]:
+        return {
             "schema_version": SCALARS_SCHEMA_VERSION,
             "record": "scalars",
             "run_id": self.run.run_id,
             "rank": self.run.rank,
             "attempt": self.attempt,
             "step": step,
-            "seq": seq,
+            "seq": next(self._scalar_seq),
             "ts": time.time(),
             "scalars": converted,
             **({"whole": True} if whole else {}),
-        })
+        }
 
     @staticmethod
     def _scalar_values(items: Mapping[Any, Any]) -> dict[str, Any]:
@@ -5476,10 +5510,10 @@ class Session:
 
     def _put_scalar_records(self) -> None:
         """Queue the scalar-only records no block of steps took, in a block with no steps (`_decode`).
-        Nothing when none is pending: one test of a list. Never raises (BUG-03: it ran outside the
+        Nothing when none is pending. Never raises (BUG-03: it ran outside the
         guard `_flush` keeps, in `flush()` and `close()`): a value that fails as it is moved is left out
         by `_put`, and anything else that raises here stops capture, as a flush that raises does."""
-        if self._scalar_records and not self._stopped:
+        if not self._stopped and (self._scalar_records or (self._measurements and self._measurements.scalars)):
             try:
                 if self._pinned_mode:
                     self._hand_over(self._put_scalar_records_pinned)
@@ -5529,6 +5563,8 @@ class Session:
         held = None if item is None else self._queue.holds(item)
         if held is None and item is not None:
             self._queue_lost()
+        elif held and self._measurements is not None:
+            self._measurements.commit(item.measurements)
         elif not held:
             notes_said = ("_grad_why_written",) if self._pinned_mode else _NOTES_SAID
             for name, value in zip(_RING_STATE + notes_said, saved + said):
@@ -5775,7 +5811,7 @@ class Session:
             raw_data_rows, moves, from_signal=_from_signal_handler,
             pinned=self.pinned_flush and self._copier is not None and os.getpid() == self._pid,
         )
-        records = self._gather_scalar_records(moves) if include_records else None
+        records, observed = self._gather_scalar_records(moves, training=True) if include_records else (None, None)
         no_optimizer, grad_seen, weight_seen = self._ring_no_optimizer, self._ring_grad_seen, self._ring_weight_seen
         steps, lrs, stamps, waits, probes = (self._steps, self._ring_lr, self._ring_ts,
                                              self._ring_wait, self._ring_probe)
@@ -5787,7 +5823,8 @@ class Session:
             "scalars": scalars, "probes": probes, "stamps": stamps, "amps": amps, "data_rows": data_rows,
             "checkpoints": checkpoints, "waits": waits, "updates": updates, "update_seen": update_seen, "obs": obs,
             "obs_sig": obs_sig, "obs_seen": obs_seen, "scopes": scopes, "param_names": self.param_names,
-            "no_optimizer": no_optimizer, "records": records, "update_why": dict(self._updates_tracker.why),
+            "no_optimizer": no_optimizer, "records": records, "measurements": observed,
+            "update_why": dict(self._updates_tracker.why),
             "grad_why": self._new_grad_why(),
             "system": self._system.flush() if self._system is not None else None,
             "hook_refusals": ({name: found[0] for name, found in self._take_router_traced().items() if found}
@@ -5942,24 +5979,35 @@ class Session:
             return _Transfer(self._blocking_parts(moves))
         return _Transfer(layout, event=event, buffer=buffer, kept=kept, staging=staging, pool=self._pool)
 
-    def _gather_scalar_records(self, moves: _Moves) -> tuple[list[dict[str, Any]], Any] | None:
-        """`_put`'s scalar-only records, their tensors added to `moves` (None when none is pending)."""
-        if not self._scalar_records:
-            return None
-        locked = None
-        try:
-            locked = self._take()
-            pending, self._scalar_records = self._scalar_records, []
-        finally:
-            if locked:
-                self._give()
+    def _take_records(self, training: bool) -> tuple[list[dict[str, Any]], Any]:
+        """First use during a handoff must wait for the next cut with its preceding ordinary logs."""
+        active = self._measurements
+        pending = []
+        if self._scalar_records:
+            locked = None
+            try:
+                locked = self._take()
+                pending, self._scalar_records = self._scalar_records, []
+            finally:
+                if locked:
+                    self._give()
+        if active is None:
+            return pending, None
+        ordinary, observed = active.snapshot(training)
+        return (pending + ordinary if pending else ordinary), observed
+
+    def _gather_scalar_records(self, moves: _Moves, *, training: bool) -> tuple[Any, Any]:
+        """Take the records for a pinned block, adding any scalar tensors to `moves`."""
+        pending, observed = self._take_records(training)
+        if not pending:
+            return None, observed
         rows = [record["scalars"] for record in pending]
         if not any(isinstance(value, torch.Tensor) for row in rows for value in row.values()):
-            return pending, (rows, [])
+            return (pending, (rows, [])), observed
         try:
-            return pending, _scalars_gather(rows, moves)
+            return (pending, _scalars_gather(rows, moves)), observed
         except Exception:  # noqa: BLE001  as `_put`: each value on its own, one that fails left out (BUG-03)
-            return pending, (self._scalar_rows_one_by_one(pending), [])
+            return (pending, (self._scalar_rows_one_by_one(pending), [])), observed
 
     def _enqueue_pending(self, item: _Pending) -> None:
         item.queued = True
@@ -5992,10 +6040,10 @@ class Session:
     def _put_scalar_records_pinned(self) -> None:
         """`_put_scalar_records` on the pinned path: a block with no steps, its tensors moved as a flush's."""
         moves = _Moves()
-        records = self._gather_scalar_records(moves)
-        if records is not None:
+        records, observed = self._gather_scalar_records(moves, training=False)
+        if records is not None or observed is not None:
             transfer = self._launched = self._launch(moves)
-            self._enqueue_pending(_Pending("records", {"records": records}, transfer))
+            self._enqueue_pending(_Pending("records", {"records": records, "measurements": observed}, transfer))
 
     def _settle_refusals(self, counts: torch.Tensor | None, n: int, steps: Sequence[int],
                          hook_refusals: Mapping[str, tuple[str, str | None]]) -> dict[str, str]:
@@ -6211,7 +6259,7 @@ class Session:
         moves = _Moves()
         data = self._gather_held_release(held, moves)
         if self._pinned_mode:
-            data["records"] = self._gather_scalar_records(moves)
+            data["records"], data["measurements"] = self._gather_scalar_records(moves, training=True)
             transfer = self._launched = self._launch(moves)
             self._clear_ring_lists()
             self._enqueue_pending(_Pending("release", data, transfer, source=held["source"]))
@@ -6230,14 +6278,8 @@ class Session:
         """Hand a block to the writer thread, never waiting for it, attaching pending scalar-only records."""
         if self._stopped:
             return
-        if self._scalar_records:
-            locked = None
-            try:
-                locked = self._take()
-                pending, self._scalar_records = self._scalar_records, []
-            finally:
-                if locked:
-                    self._give()
+        pending, block.measurements = self._take_records(bool(block.steps))
+        if pending:
             rows = [record["scalars"] for record in pending]
             if any(isinstance(value, torch.Tensor) for row in rows for value in row.values()):
                 try:
@@ -6253,10 +6295,14 @@ class Session:
             return
         if self._close_blocks is not None:
             self._close_blocks.append(item)
+            if self._measurements is not None:
+                self._measurements.commit(item.measurements)
             return
         self._handing = item
         done = self._queue.offer(item, 0.0 if self._close_by is None else max(self._close_by - time.monotonic(), 0.0))
         if done == "put":
+            if self._measurements is not None:
+                self._measurements.commit(item.measurements)
             return
         if isinstance(item, _Pending):
             item.queued = False
@@ -6378,6 +6424,8 @@ class Session:
             source.transfer.drop()
         self._step_account.clear_on_stop()
         self._scalar_records = []
+        if self._measurements is not None:
+            self._measurements.discard()
         if not self._lock_gone:
             self._queue.offer(None)
         for undo in (lambda: _unwatch_clipping(self), lambda: datawait.unwatch(self), self._unwatch_mirror):
@@ -7030,7 +7078,14 @@ class Session:
     def _write_block(self, block: _Block) -> None:
         """Attach clipping observations only after all block-wide decisions, one bounded write at a time."""
         records = self._names.records(self._decode(block), self._checkpoint_names)
+        observed = getattr(block, "measurements", None)
+        if observed is not None:
+            observed.add_scalars(records, len(block.steps))
+        if len(records) > len(block.steps) and self._measurements is not None:
+            self._measurements.order(records, len(block.steps))
         if not block.steps or self._clip_details is None:
+            if observed is not None and block.steps:
+                observed.add_training(records[len(block.steps) - 1])
             self._sink.write(records)
             return
         seen = block.clip_seen
@@ -7048,6 +7103,8 @@ class Session:
                 record = {**record, "clipping": seen[i].record(_finite_or_text)}
                 seen[i] = bool(seen[i])
                 calls += count
+                if observed is not None and i == n - 1:
+                    observed.add_training(record)
             batch.append(record)
         self._sink.write(batch)
 
@@ -7076,6 +7133,8 @@ class Session:
                     try:
                         if isinstance(item, _Pending):
                             blocks = self._settle(item)
+                            if blocks:
+                                blocks[0].measurements = item.measurements
                         else:
                             item.read_counters()
                     except BaseException as error:  # noqa: BLE001
@@ -7096,9 +7155,12 @@ class Session:
                         try:
                             block.system = self._system.write(block.system)
                         except Exception:  # noqa: BLE001
-                            pass
+                            if type(block.system) is SystemPart:
+                                block.system = dict.copy(block.system)
                     try:
                         self._write_block(block)
+                        if block.measurements is not None:
+                            self._measurements.release(block.measurements)
                         cleaned = self._checkpoint_names.cleaned
                         said = self._names.news(cleaned) if self._names.cleaned or cleaned else None
                         if said:

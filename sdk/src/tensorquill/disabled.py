@@ -133,6 +133,9 @@ class DisabledSession:
     def record_grad_norm(self, norm: Any, *, whole: bool = False) -> None:
         return None
 
+    def record_measurement(self, name: str, measurement: dict[str, Any], *, step: int | None = None) -> None:
+        pass
+
     def record_clip_call(
         self, norm: Any = None, *, algorithm: str = "custom", outcome: str = "completed",
         limit: float | None = None, norm_type: float | None = None, gradients: str | None = None,

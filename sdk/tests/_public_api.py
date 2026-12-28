@@ -345,7 +345,7 @@ def interfaces(package, read=None):
             result[f"tq.UpdateRounding.{name}"] = Definition("method", file, method.name, method.lineno)
     for module, symbol in (("data", "dataset_info"), ("reply_endings", "reply_endings_for"),
                            ("resume_config", "build_config"), ("manifest", "sanitize_text"),
-                           ("manifest", "sanitize_url")):
+                           ("manifest", "sanitize_url"), ("measurements", "read_measurements")):
         file, node = _resolve(read, symbol, Path(module + ".py"))
         result[f"tq.{module}.{symbol}"] = Definition("helper", file, symbol, node.lineno)
     return result
