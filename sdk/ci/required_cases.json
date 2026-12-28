@@ -6775,7 +6775,15 @@
     "tests/test_system.py::test_device_activity_completed_reading_reports_lost_coordination[False-stamp]",
     "tests/test_system.py::test_device_activity_completed_reading_reports_lost_coordination[False-unlock]",
     "tests/test_system.py::test_device_activity_completed_reading_reports_lost_coordination[True-stamp]",
-    "tests/test_system.py::test_device_activity_completed_reading_reports_lost_coordination[True-unlock]"
+    "tests/test_system.py::test_device_activity_completed_reading_reports_lost_coordination[True-unlock]",
+    "tests/test_collector_safety.py::test_a_stalled_sink_keeps_detached_calls_and_the_last_written_step",
+    "tests/test_collector_safety.py::test_closing_with_a_pending_poll_does_not_block_another_observer",
+    "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[disabled-False]",
+    "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[disabled-True]",
+    "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[full-False]",
+    "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[full-True]",
+    "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[routers-False]",
+    "tests/test_collector_safety.py::test_collector_options_preserve_scaled_updates[routers-True]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
