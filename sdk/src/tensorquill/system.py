@@ -11,6 +11,8 @@ object to the last record of the block:
   belongs to the user. `alloc_retries` and `ooms` count since the session started (the
   allocator's counters are per process, and a batch-size finder may cause OOMs on purpose
   before training). `total` is the device's memory from its properties, read once.
+  Only the native `allocator_backend` supplies meaningful `inactive_split_bytes`
+  (non-releasable inactive blocks), from the same snapshot as `reserved`.
 - **NVML** (`"nvml"`), asked for by the writer thread and read through `pynvml` (the
   `nvidia-ml-py` package, the `nvml` extra) on a daemon thread of its own: temperature, SM
   clock, power and its limit, the volatile ECC counters, the current clock-event (throttle)
@@ -24,9 +26,18 @@ object to the last record of the block:
   attempt come from the enclosing record. The device alias is local to the run and
   `sample_id` orders samples in this observer's attempt. Failed values have reasons in
   `unavailable`. A missing sample says nothing about activity during that step.
+- **Shared counters** (`nvml.activity.counters`, version 1), on the same one-second
+  reservation. `energy_mj` and each `throttle_ns` are integer totals. Memory clock
+  is in MHz. `throttle_at_us` gives the driver's Unix timestamps in microseconds,
+  `observed_at` the poll completion in Unix seconds. `poll_id` counts actual polls,
+  excluding skipped asks. `lifetime` identifies an observed segment of one handle
+  within this attempt. It cannot prove there was no unobserved driver reset.
+  `activity.unavailable.coordination` flags failure to finish a poll reservation
+  after a measurement. It does not invalidate the returned readings.
 
-An unavailable reader or individual NVML counter is reported once and then left out.
-The activity query stops on unsupported or denied access or two consecutive failures.
+An unavailable reader or individual legacy NVML counter is reported once and then left out.
+Each activity query or optional counter stops on unsupported or denied access or two
+consecutive failures. Other counters keep their own coverage.
 
 A hung or slow driver call never holds the writer, and so never training: the writer never waits
 for NVML (the author's decision on L2). Every NVML call is made on the NVML thread
@@ -73,6 +84,15 @@ NVML_OPEN_SECONDS = 10.0
 XID_PER_READING = 64
 _NVML_ERROR_TIMEOUT = 10
 _ACTIVITY_FIELDS = ("gpu_busy_pct", "memory_activity_pct")
+# NVML clock-event counters, in ns. Older bindings assign 251–253 to the
+# last three symbols. Current drivers use those IDs for power smoothing.
+_THROTTLE_FIELDS = {
+    "sw_power_cap": ("NVML_FI_DEV_CLOCKS_EVENT_REASON_SW_POWER_CAP", 74),
+    "sync_boost": ("NVML_FI_DEV_CLOCKS_EVENT_REASON_SYNC_BOOST", 76),
+    "sw_thermal": ("NVML_FI_DEV_CLOCKS_EVENT_REASON_SW_THERM_SLOWDOWN", 269),
+    "hw_thermal": ("NVML_FI_DEV_CLOCKS_EVENT_REASON_HW_THERM_SLOWDOWN", 270),
+    "hw_power_brake": ("NVML_FI_DEV_CLOCKS_EVENT_REASON_HW_POWER_BRAKE_SLOWDOWN", 271),
+}
 
 
 def _activity_error(error: BaseException) -> str:
@@ -135,7 +155,7 @@ class CudaMemory:
                 stats = self._stats()
                 if not stats:
                     return None
-                return {
+                out = {
                     "device": self.index,
                     "allocated": int(stats["allocated_bytes"]["all"]["current"]),
                     "reserved": int(stats["reserved_bytes"]["all"]["current"]),
@@ -144,6 +164,17 @@ class CudaMemory:
                     "alloc_retries": int(stats.get("num_alloc_retries", 0)) - self._base_retries,
                     "ooms": int(stats.get("num_ooms", 0)) - self._base_ooms,
                 }
+                try:
+                    backend = torch.cuda.get_allocator_backend()
+                    if backend in ("native", "cudaMallocAsync"):
+                        out["allocator_backend"] = backend
+                    if backend == "native":
+                        split = stats["inactive_split_bytes"]["all"]["current"]
+                        if type(split) is int and 0 <= split <= out["reserved"]:
+                            out["inactive_split_bytes"] = split
+                except Exception:  # noqa: BLE001  optional statistics must not disable the allocator
+                    pass
+                return out
             except Exception as error:  # noqa: BLE001
                 self.unavailable = _reason(error)
         if self._reported:
@@ -166,6 +197,7 @@ class Nvml:
         self._device = device
         self._activity = activity
         self.uuid: str | None = None
+        self._reset = False
         self.failure = "driver_error"
         self._nvml: Any = None
         self._handle: Any = None
@@ -258,9 +290,15 @@ class Nvml:
                 return None
         return handle, text[:4] + text[4:].lower()
 
+    def _driver_error(self, error: BaseException) -> str:
+        # Uninitialized, driver not loaded, GPU lost, reset required.
+        if getattr(error, "value", None) in (1, 9, 15, 16):
+            self._reset = True
+        return _activity_error(error)
+
     def _fail(self, metric: str, error: BaseException) -> None:
         self._off.add(metric)
-        self._failed[metric] = _activity_error(error) if self._activity else _reason(error)
+        self._failed[metric] = self._driver_error(error) if self._activity else _reason(error)
 
     def _metric(self, out: dict[str, Any], metric: str, read: Any) -> None:
         if metric in self._off:
@@ -358,7 +396,7 @@ def _stamp(file: Any, when: float | None) -> None:
     file.truncate(8)
 
 
-def _poll_activity(query: Callable[[], tuple[Any, Any]], uuid: str) -> tuple[Any, Any] | None:
+def _poll_activity(query: Callable[[], dict[str, Any]], uuid: str) -> dict[str, Any] | None:
     """At most one outstanding pair per device across local observers sharing a user
     and temporary directory. Keep only a monotonic timestamp. A busy lock or a recent
     query skips this poll. Never query without coordination."""
@@ -402,13 +440,117 @@ def _poll_activity(query: Callable[[], tuple[Any, Any]], uuid: str) -> tuple[Any
             fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+class _DeviceCounters:
+    """One additional set of counters per coordinated device poll."""
+
+    def __init__(self) -> None:
+        self.poll_id = 0
+        self.lifetime = 1
+        self.off: set[str] = set()
+        self.failed: set[str] = set()
+
+    @property
+    def stopped(self) -> bool:
+        return len(self.off) == 2 + len(_THROTTLE_FIELDS)
+
+    def _fail(self, reader: Nvml, out: dict[str, Any], name: str, error: Exception) -> None:
+        cause = reader._driver_error(error)
+        out.setdefault("unavailable", {})[name] = cause
+        if name in self.failed or cause in ("denied", "unsupported"):
+            self.off.add(name)
+        self.failed.add(name)
+
+    def read(self, reader: Nvml, ask: _Ask, sample: dict[str, Any]) -> dict[str, Any]:
+        nvml, handle = reader._nvml, reader._handle
+        self.poll_id += 1
+        if reader._reset:
+            self.lifetime += 1
+            reader._reset = False
+        out: dict[str, Any] = {"version": 1, "poll_id": self.poll_id}
+
+        def before(name: str) -> bool:
+            """Publish immutable progress for a writer that times out during the next call."""
+            if ask.cancelled:
+                return False
+            partial = {**out, "observed_at": time.time(),
+                       "unavailable": {**out.get("unavailable", {}), name: "timeout"}}
+            ask.partial = {**sample, "counters": partial}
+            return True
+
+        for name, get in (
+            ("energy_mj", lambda: nvml.nvmlDeviceGetTotalEnergyConsumption(handle)),
+            ("memory_clock_mhz", lambda: nvml.nvmlDeviceGetClockInfo(handle, nvml.NVML_CLOCK_MEM)),
+        ):
+            if name in self.off:
+                continue
+            if not before(name):
+                return out
+            try:
+                value = get()
+                missing = (1 << (32 if name == "memory_clock_mhz" else 64)) - 1
+                if type(value) is not int or not 0 <= value < missing:
+                    raise ValueError
+                out[name] = value
+                self.failed.discard(name)
+            except Exception as error:  # noqa: BLE001
+                self._fail(reader, out, name, error)
+        if before("throttle_ns"):
+            self._durations(reader, out)
+        if not reader._reset:
+            out["lifetime"] = self.lifetime
+        out["observed_at"] = time.time()
+        return out
+
+    def _durations(self, reader: Nvml, out: dict[str, Any]) -> None:
+        nvml, handle = reader._nvml, reader._handle
+        fields = {}
+        for reason, (symbol, key) in _THROTTLE_FIELDS.items():
+            name = f"throttle_ns.{reason}"
+            if name in self.off:
+                continue
+            if getattr(nvml, symbol, None) != key:
+                self._fail(reader, out, name, AttributeError())
+            else:
+                fields[reason] = key
+        if not fields:
+            return
+        try:
+            values = nvml.nvmlDeviceGetFieldValues(handle, list(fields.values()))
+        except Exception as error:  # noqa: BLE001
+            for reason in fields:
+                self._fail(reader, out, f"throttle_ns.{reason}", error)
+            return
+        for index, (reason, key) in enumerate(fields.items()):
+            name = f"throttle_ns.{reason}"
+            try:
+                field = values[index]
+                if field.fieldId != key or type(field.nvmlReturn) is not int:
+                    raise ValueError
+                if field.nvmlReturn != 0:
+                    raise nvml.NVMLError(field.nvmlReturn)
+                if field.valueType != nvml.NVML_VALUE_TYPE_UNSIGNED_LONG_LONG:
+                    raise ValueError
+                total, stamp = field.value.ullVal, field.timestamp
+                if (type(total) is not int or not 0 <= total < (1 << 64) - 1
+                        or type(stamp) is not int or not 0 < stamp < 1 << 63):
+                    raise ValueError
+                out.setdefault("throttle_ns", {})[reason] = total
+                out.setdefault("throttle_at_us", {})[reason] = stamp
+                self.failed.discard(name)
+            except Exception as error:  # noqa: BLE001
+                self._fail(reader, out, name, error)
+
+
 class _Activity:
     """One observer. Keep no history or cached sample to repeat on a later flush."""
 
     def __init__(self, run_id: str) -> None:
         self.run_id = run_id
+        self.counters = _DeviceCounters()
         self.off = False
         self.errors = 0
+        self.rates_off = False
+        self.poll_errors = 0
         self.slow = False
         self.last: float | None = None
         self.warned: set[str] = set()
@@ -425,54 +567,88 @@ class _Activity:
             out["unavailable"] = dict.fromkeys(_ACTIVITY_FIELDS, failure)
         return out
 
-    def read(self, reader: Nvml, sequence: int) -> dict[str, Any] | None:
+    def requested(self) -> tuple[str, ...]:
+        """Snapshot the next outstanding fields before the worker can disable any of them."""
+        if self.off:
+            return ()
+        if not self.rates_off:
+            return _ACTIVITY_FIELDS
+        names = ["energy_mj", "memory_clock_mhz", *(f"throttle_ns.{reason}" for reason in _THROTTLE_FIELDS)]
+        return tuple(name for name in names if name not in self.counters.off)
+
+    def missed(self, uuid: str | None, sequence: int, cause: str, ask: _Ask) -> dict[str, Any]:
+        if ask.activity_requested == _ACTIVITY_FIELDS:
+            return self.sample(uuid, sequence, cause)
+        out = self.sample(uuid, sequence)
+        out["counters"] = {"version": 1, "unavailable": dict.fromkeys(ask.activity_requested, cause)}
+        return out
+
+    def read(self, reader: Nvml, sequence: int, ask: _Ask) -> dict[str, Any] | None:
         if self.off:
             return None
         uuid = reader.uuid
         if self.slow:
             self.off = True
-            return self.sample(uuid, sequence, "timeout")
+            return self.missed(uuid, sequence, "timeout", ask)
         if reader.unavailable is not None or uuid is None or uuid.startswith("MIG-"):
             self.off = True
-            return self.sample(uuid, sequence, reader.failure if reader.unavailable else "unsupported")
+            return self.missed(uuid, sequence, reader.failure if reader.unavailable else "unsupported", ask)
         now = time.monotonic()
         if self.last is not None and 0 <= now - self.last < 1:
             return None
-        observed_at = None
-        driver_failure = None
+        completed = None
 
-        def query() -> tuple[Any, Any]:
-            nonlocal observed_at, driver_failure
+        def query() -> dict[str, Any]:
+            nonlocal completed
             started = time.monotonic()
-            try:
-                rates = reader._nvml.nvmlDeviceGetUtilizationRates(reader._handle)
-            except Exception as error:  # noqa: BLE001  keep the refusal even if cleanup fails too
-                driver_failure = _activity_error(error)
-                raise
-            finally:
-                observed_at = time.time()
+            if self.rates_off:
+                out = self.sample(uuid, sequence)
+            else:
+                out = self._rates(reader, sequence)
+            if not self.counters.stopped:
+                out["counters"] = self.counters.read(reader, ask, out)
+                if self.rates_off and "unavailable" not in out:
+                    out["observed_at"] = out["counters"]["observed_at"]
             self.slow = time.monotonic() - started > NVML_SLOW_SECONDS
-            return getattr(rates, "gpu", None), getattr(rates, "memory", None)
+            self.off = self.rates_off and self.counters.stopped
+            completed = out
+            ask.partial = completed
+            return out
 
         try:
-            pair = _poll_activity(query, uuid)
+            result = _poll_activity(query, uuid)
         except Exception as error:  # noqa: BLE001
-            failure = driver_failure or _activity_error(error)
-            self.errors += 1
-            self.off = failure in ("denied", "unsupported") or self.errors >= 2
+            # A failed unlock or timestamp write cannot replace a completed driver's result.
+            failure = _activity_error(error)
+            self.poll_errors += 1
+            if completed is not None and not self.off:
+                missed = {**completed.get("unavailable", {}), "coordination": failure}
+                completed = {**completed, "unavailable": missed}
+            self.off = self.off or failure in ("denied", "unsupported") or self.poll_errors >= 2
             self.last = now
-            return self.sample(uuid, sequence, failure, observed_at)
-        if pair is None:
-            return None
-        self.last = now
-        out = self.sample(uuid, sequence, observed_at=observed_at)
-        for name, value in zip(_ACTIVITY_FIELDS, pair):
+            return completed or self.missed(uuid, sequence, failure, ask)
+        if result is not None:
+            self.last = now
+            self.poll_errors = 0
+        return result
+
+    def _rates(self, reader: Nvml, sequence: int) -> dict[str, Any]:
+        try:
+            rates = reader._nvml.nvmlDeviceGetUtilizationRates(reader._handle)
+        except Exception as error:  # noqa: BLE001
+            failure = reader._driver_error(error)
+            self.errors += 1
+            self.rates_off = failure in ("denied", "unsupported") or self.errors >= 2
+            return self.sample(reader.uuid, sequence, failure)
+        out = self.sample(reader.uuid, sequence)
+        for name, attr in zip(_ACTIVITY_FIELDS, ("gpu", "memory")):
+            value = getattr(rates, attr, None)
             if type(value) is int and 0 <= value <= 100:
                 out[name] = value
             else:
                 out.setdefault("unavailable", {})[name] = "driver_error"
         self.errors = self.errors + 1 if len(out.get("unavailable", {})) == 2 else 0
-        self.off = self.errors >= 2
+        self.rates_off = self.errors >= 2
         return out
 
 
@@ -484,14 +660,17 @@ class _Ask:
     """One reading the writer thread asks of the NVML thread. The writer never waits on it: it looks
     at `done` at its next flush (`SystemReadings._take`)."""
 
-    __slots__ = ("done", "reading", "activity", "activity_requested", "uuid", "off", "asked", "first")
+    __slots__ = ("done", "reading", "activity", "activity_requested", "uuid", "off", "asked", "first",
+                 "cancelled", "partial")
 
-    def __init__(self, first: bool, activity_requested: bool) -> None:
+    def __init__(self, first: bool, activity_requested: tuple[str, ...], uuid: str | None) -> None:
         self.done = threading.Event()
+        self.cancelled = False
+        self.partial: dict[str, Any] | None = None
         self.activity_requested = activity_requested
         self.reading: dict[str, Any] | None = None
         self.activity: dict[str, Any] | None = None
-        self.uuid: str | None = None
+        self.uuid = uuid
         self.off = False
         self.asked = time.monotonic()
         self.first = first
@@ -543,7 +722,11 @@ class SystemReadings:
         system = dict(system)
         if reading is not None:
             if self._activity is not None:
-                for cause in reading.get("activity", {}).get("unavailable", {}).values():
+                sample = reading.get("activity", {})
+                failures = {**sample.get("unavailable", {}), **sample.get("counters", {}).get("unavailable", {})}
+                if sample and self._stuck:
+                    failures["worker"] = "timeout"
+                for cause in failures.values():
                     if cause not in self._activity.warned:
                         self._activity.warned.add(cause)
                         warn_safely(f"TensorQuill: NVML device activity unavailable ({cause}).")
@@ -565,19 +748,23 @@ class SystemReadings:
         pending = self._pending
         if pending is not None:
             if not pending.done.is_set():
+                partial = pending.partial
+                counters = pending.take_counters()
+                uuid = pending.uuid
                 bound = NVML_OPEN_SECONDS if pending.first else NVML_SLOW_SECONDS
                 if time.monotonic() - pending.asked <= bound:
-                    return pending.take_counters()
+                    return counters
                 self._off = self._stuck = True
+                pending.cancelled = True
                 self._pending = None
                 self._asks.put(None)
                 label = "the first NVML reading, which opens NVML," if pending.first else "an NVML reading"
-                note = dict(pending.take_counters() or {})
+                note = dict(counters or {})
                 if isinstance(note.get("unavailable"), dict):
                     note["metric_unavailable"] = note["unavailable"]
                 note["unavailable"] = f"{label} took over {bound:g} s; NVML is off for this session"
                 if self._activity is not None and pending.activity_requested:
-                    note["activity"] = self._activity.sample(pending.uuid, self._sequence, "timeout")
+                    note["activity"] = partial or self._activity.missed(uuid, self._sequence, "timeout", pending)
                 return note
             self._pending = None
             reading = pending.take_counters()
@@ -600,7 +787,8 @@ class SystemReadings:
                 return {"unavailable": f"the NVML thread did not start: {_reason(error)}"}
             self._thread = thread
         self._sequence += 1
-        self._pending = _Ask(first, self._activity is not None and not self._activity.off)
+        requested = self._activity.requested() if self._activity is not None else ()
+        self._pending = _Ask(first, requested, pending.uuid if pending is not None else None)
         self._asks.put(self._pending)
         return reading
 
@@ -618,7 +806,7 @@ class SystemReadings:
                     ask.uuid = self.nvml.uuid
                     ask.reading = reading
                     if self._activity is not None and not self._closed and not self._stuck:
-                        ask.activity = self._activity.read(self.nvml, self._sequence)
+                        ask.activity = self._activity.read(self.nvml, self._sequence, ask)
                     ask.off = self.nvml.unavailable is not None and self.nvml._reported
                 finally:
                     ask.done.set()
@@ -643,6 +831,8 @@ class SystemReadings:
         if self._closed:
             return
         self._closed = True
+        if self._pending is not None:
+            self._pending.cancelled = True
         if self._thread is None:
             return
         if not self._off:

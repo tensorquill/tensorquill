@@ -46,6 +46,7 @@ def cuda(monkeypatch):
         raise AssertionError("torch.cuda.synchronize was called")
 
     monkeypatch.setattr(torch.cuda, "memory_stats_as_nested_dict", stats)
+    monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: None)
     monkeypatch.setattr(
         torch.cuda, "get_device_properties",
         lambda index: types.SimpleNamespace(total_memory=16 * GIB, uuid="1234-abcd"),
@@ -60,6 +61,13 @@ class FakeNvml(types.ModuleType):
 
     NVML_TEMPERATURE_GPU = 0
     NVML_CLOCK_SM = 1
+    NVML_CLOCK_MEM = 2
+    NVML_VALUE_TYPE_UNSIGNED_LONG_LONG = 3
+    NVML_FI_DEV_CLOCKS_EVENT_REASON_SW_POWER_CAP = 74
+    NVML_FI_DEV_CLOCKS_EVENT_REASON_SYNC_BOOST = 76
+    NVML_FI_DEV_CLOCKS_EVENT_REASON_SW_THERM_SLOWDOWN = 269
+    NVML_FI_DEV_CLOCKS_EVENT_REASON_HW_THERM_SLOWDOWN = 270
+    NVML_FI_DEV_CLOCKS_EVENT_REASON_HW_POWER_BRAKE_SLOWDOWN = 271
     NVML_MEMORY_ERROR_TYPE_CORRECTED = 0
     NVML_MEMORY_ERROR_TYPE_UNCORRECTED = 1
     NVML_VOLATILE_ECC = 0
@@ -74,6 +82,12 @@ class FakeNvml(types.ModuleType):
         super().__init__("pynvml")
         self.ecc = [0, 7]  # uncorrected, corrected
         self.reasons = 0x4 | 0x1  # power cap and idle
+        self.energy = 2**55 + 17
+        self.fields = {
+            key: types.SimpleNamespace(fieldId=key, nvmlReturn=0, valueType=3, timestamp=1_100_000_000,
+                                       value=types.SimpleNamespace(ullVal=value))
+            for key, value in zip((74, 76, 269, 270, 271), (111, 0, 333, 444, 555))
+        }
         self.xid: list[int] = []
         self.fail: dict[str, BaseException] = {}
         self.uuids: list[str] = []
@@ -113,8 +127,19 @@ class FakeNvml(types.ModuleType):
         return 71
 
     def nvmlDeviceGetClockInfo(self, handle, clock):
+        if clock == self.NVML_CLOCK_MEM:
+            self._call("memory_clock")
+            return 1215
         self._call("clock")
         return 1410
+
+    def nvmlDeviceGetTotalEnergyConsumption(self, handle):
+        self._call("energy")
+        return self.energy
+
+    def nvmlDeviceGetFieldValues(self, handle, ids):
+        self._call("fields")
+        return [self.fields[key] for key in ids]
 
     def nvmlDeviceGetPowerUsage(self, handle):
         self._call("power")
@@ -641,6 +666,14 @@ def test_device_activity_reaches_the_writer_once_with_the_observer_and_run_alias
             "version": 1, "device": aliases[-1], "source": "nvml", "scope": "shared",
             "sample_id": 1, "observed_at": clock[0] + 999.75, "clock": "unix_seconds", "window": None,
             "gpu_busy_pct": 0, "memory_activity_pct": 87,
+            "counters": {
+                "version": 1, "poll_id": 1, "lifetime": 1, "observed_at": clock[0] + 999.75,
+                "memory_clock_mhz": 1215, "energy_mj": 2**55 + 17,
+                "throttle_ns": {"sw_power_cap": 111, "sync_boost": 0, "sw_thermal": 333,
+                                "hw_thermal": 444, "hw_power_brake": 555},
+                "throttle_at_us": dict.fromkeys(
+                    ("sw_power_cap", "sync_boost", "sw_thermal", "hw_thermal", "hw_power_brake"), 1_100_000_000),
+            },
         }
         path = tmp_path / f"part-{len(aliases)}.jsonl"
         file_sink = tensorquill.JsonlSink(path)
@@ -658,6 +691,8 @@ def test_device_activity_reaches_the_writer_once_with_the_observer_and_run_alias
         clock[0] += 1
     assert aliases[0] == aliases[1] != aliases[2]
     assert len(calls) == 3 and threading.get_ident() not in calls
+    assert threading.get_ident() not in nvml.threads
+    assert all(nvml.calls.count(name) == 3 for name in ("fields", "energy", "memory_clock"))
 
 
 @pytest.fixture
@@ -735,7 +770,7 @@ def test_device_activity_failure_is_bounded_and_other_metrics_continue(activity,
     start, clock = activity
     error = FakeNvml.NVMLError(code)
     error.args = ("private driver text",)
-    nvml.fail["activity"] = error
+    nvml.fail.update(dict.fromkeys(("activity", "energy", "fields", "memory_clock"), error))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         reader = start()
@@ -1041,7 +1076,7 @@ def test_device_activity_delayed_dispatch_keeps_a_second_between_observers(activ
 
 def test_device_activity_denied_then_another_counter_times_out(activity, nvml):
     start, clock = activity
-    nvml.fail["activity"] = nvml.NVMLError(4)
+    nvml.fail.update(dict.fromkeys(("activity", "energy", "fields", "memory_clock"), nvml.NVMLError(4)))
     reader = start()
     _settle(reader)
     nvml.hang.add("temperature")
@@ -1224,7 +1259,7 @@ def test_device_activity_permanent_refusal_survives_cleanup_failure(
     import fcntl
 
     start, clock = activity
-    nvml.fail["activity"] = nvml.NVMLError(code)
+    nvml.fail.update(dict.fromkeys(("activity", "energy", "fields", "memory_clock"), nvml.NVMLError(code)))
     stamp = system_module._stamp
     flock = fcntl.flock
     attempts = []
@@ -1257,3 +1292,58 @@ def test_device_activity_permanent_refusal_survives_cleanup_failure(
     assert first["activity"]["unavailable"] == {"gpu_busy_pct": cause, "memory_activity_pct": cause}
     assert len(warned) == 1
     assert nvml.calls.count("activity") == 1 and attempts == ["stamp", "unlock"]
+
+
+@pytest.mark.parametrize("cleanup", ["stamp", "unlock"])
+@pytest.mark.parametrize("denied", [True, False])
+def test_device_activity_completed_reading_reports_lost_coordination(
+        activity, nvml, monkeypatch, cleanup, denied):
+    import fcntl
+
+    start, clock = activity
+    stamp, flock = system_module._stamp, fcntl.flock
+    cause, count = ("denied", 1) if denied else ("driver_error", 2)
+    failures = []
+
+    def fail():
+        if len(failures) < count and nvml.calls.count("activity") > len(failures):
+            failures.append(clock[0])
+            raise (PermissionError if denied else OSError)("private details")
+
+    def complete(file, when):
+        if when is not None and cleanup == "stamp":
+            fail()
+        stamp(file, when)
+
+    def unlock(fd, operation):
+        flock(fd, operation)
+        if operation == fcntl.LOCK_UN and cleanup == "unlock":
+            fail()
+
+    monkeypatch.setattr(system_module, "_stamp", complete)
+    monkeypatch.setattr(fcntl, "flock", unlock)
+    samples = []
+    with pytest.warns(RuntimeWarning, match=cause) as warned:
+        reader = start()
+        for _ in range(6):
+            _settle(reader)
+            clock[0] += 2
+            reading = reader.write({})["nvml"]
+            assert reading["temperature_c"] == 71 and "private" not in str(reading)
+            if "activity" in reading:
+                samples.append(reading["activity"])
+        _settle(reader)
+    assert len(warned) == 1 and "private" not in str(warned[0].message)
+    assert len(samples) == nvml.calls.count("activity") == count
+    for sample in samples:
+        assert sample["gpu_busy_pct"] == 52 and sample["counters"]["energy_mj"] == nvml.energy
+        assert sample["unavailable"] == {"coordination": cause}
+    clock[0] += 2
+    peer = start()
+    _settle(peer)
+    clock[0] += 2
+    result = _next_nvml(peer)
+    if "activity" not in result:
+        result = _next_nvml(peer)
+    assert "unavailable" not in result["activity"]
+    assert result["activity"]["counters"]["energy_mj"] == nvml.energy

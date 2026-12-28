@@ -8179,6 +8179,8 @@ def init(
         system: at each flush, add the CUDA caching allocator's counters (allocated,
             reserved and peak bytes, allocation retries and OOMs; host-side, no sync) and
             the latest completed NVML reading to the block's last record as `system`.
+            Where available, this includes the allocator backend, inactive split bytes
+            for the native allocator, shared energy, memory clock and throttle counters.
             A worker reads temperature, SM clock, power, ECC counters, throttle reasons
             and Xid events (`pip install nvidia-ml-py`). It samples shared GPU busy time
             and memory activity together at most once a second per device. The writer
