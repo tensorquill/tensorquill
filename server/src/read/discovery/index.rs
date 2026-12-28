@@ -1,0 +1,258 @@
+//! One bounded summary per immutable part. Many fields on a training part share
+//! the same first and last occurrence, so retain those coordinates only once.
+use object_store::path::Path;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::inventory::{listing, Inventory, Listing, Part};
+use super::{changed, hmac, records, Entries, Key, ReadError, Samples, Search, StoreReader, Views};
+use crate::storage::new_store_id;
+
+pub(super) const CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
+
+type Summary = BTreeMap<(Samples, Option<Samples>), Vec<Arc<Key>>>;
+type Saved = Result<Summary, &'static str>;
+pub(super) type Register = BTreeMap<Arc<Key>, Views>;
+
+pub(super) struct Run {
+    pub(super) name: String,
+    pub(super) generation: String,
+    pub(super) signing: hmac::Key,
+    pub(super) parts: BTreeMap<Path, (Part, Saved)>,
+    pub(super) sorted: Register,
+    pub(super) inventory: Inventory,
+    pub(super) gaps: Vec<Value>,
+    pub(super) missing: usize,
+    charged: usize,
+}
+
+impl Samples {
+    fn straddles(&self, cut: Option<i64>) -> bool {
+        cut.is_some_and(|step| self.first.is_some_and(|p| p.step < step) && self.last.is_some_and(|p| p.step >= step))
+    }
+}
+
+fn compatible(old: &Part, part: &Part, saved: &Saved) -> bool {
+    if (Part { cut: part.cut, ..*old }) != *part {
+        return false;
+    }
+    saved
+        .as_ref()
+        .is_ok_and(|groups| part.cut == old.cut || !groups.keys().any(|(all, _)| all.straddles(part.cut)))
+}
+
+fn charge(groups: &Summary, register: &Register) -> usize {
+    groups
+        .values()
+        .map(|keys| {
+            640 + keys.capacity() * size_of::<Arc<Key>>()
+                + keys
+                    .iter()
+                    .filter(|k| !register.contains_key(*k))
+                    .map(|k| k.cost())
+                    .sum::<usize>()
+        })
+        .sum()
+}
+
+fn merge(register: &mut Register, groups: &Summary, part: &Part) {
+    for ((all, prefix), keys) in groups {
+        for key in keys {
+            let item = register.entry(key.clone()).or_default();
+            item.all.merge(all);
+            if part.cut.is_none_or(|step| all.last.is_some_and(|p| p.step < step)) {
+                item.resolved.merge(all);
+            } else if all.straddles(part.cut) {
+                if let Some(prefix) = prefix {
+                    item.resolved.merge(prefix);
+                }
+            }
+        }
+    }
+}
+
+impl Run {
+    pub(super) fn new(name: String) -> Result<Self, ReadError> {
+        let secret = new_store_id().map_err(ReadError::internal)?;
+        Ok(Self {
+            name,
+            generation: String::new(),
+            signing: hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes()),
+            inventory: Inventory::default(),
+            parts: BTreeMap::new(),
+            sorted: Register::new(),
+            gaps: Vec::new(),
+            charged: 0,
+            missing: 0,
+        })
+    }
+
+    pub(super) fn cost(&self) -> usize {
+        self.charged + self.inventory.cost() + self.parts.len() * 512
+    }
+
+    fn reset(&mut self, now: Listing) -> Result<(), ReadError> {
+        self.generation = new_store_id().map_err(ReadError::internal)?;
+        self.parts
+            .retain(|p, (_, read)| read.is_ok() && now.get(p) == self.inventory.listing.get(p));
+        self.inventory.reset(now);
+        self.sorted.clear();
+        self.gaps.clear();
+        self.missing = 0;
+        Ok(())
+    }
+
+    pub(super) fn scanning(&self) -> bool {
+        !self.inventory.ready || self.parts.len() < self.inventory.parts.len()
+    }
+
+    pub(super) async fn read(
+        &mut self,
+        reader: &StoreReader,
+        search: &Search,
+        token: Option<&str>,
+    ) -> Result<String, ReadError> {
+        let now = listing(reader, &self.name).await?;
+        let retry = token.is_none()
+            && !self.gaps.is_empty()
+            && !self.scanning()
+            && self
+                .parts
+                .values()
+                .any(|(_, read)| matches!(read, Err("store_unavailable")));
+        if self.generation.is_empty() || now != self.inventory.listing || retry {
+            self.reset(now)?;
+        }
+        let mut offset = 0;
+        if let Some(token) = token {
+            offset = usize::from_str_radix(&token[..8], 16).map_err(|_| changed())?;
+            if self.token(search, offset) != token {
+                return Err(changed());
+            }
+            if offset >= super::SCANNING {
+                offset = 0
+            }
+        }
+        if self.scanning() {
+            self.advance(reader).await?;
+            let after = listing(reader, &self.name).await?;
+            if after != self.inventory.listing {
+                self.reset(after)?;
+                return Err(changed());
+            }
+        }
+        if let Some(rank) = search.rank {
+            if self.inventory.ready
+                && !self.inventory.parts.values().any(|p| p.scope.rank == rank)
+                && !reader.has_rank(&self.name, rank).await?
+            {
+                return Err(ReadError::new(404, "rank_not_found", "No measurements for this rank."));
+            }
+        }
+        Ok(self.page(search, offset))
+    }
+
+    async fn load(&self, reader: &StoreReader, path: &Path, part: &Part) -> Saved {
+        let meta = self.inventory.listing.get(path).ok_or("missing")?;
+        if meta.size != part.size {
+            return Err("unreadable");
+        }
+        if meta.size > MAX_PART_BYTES {
+            return Err("limit");
+        }
+        let bytes = super::inventory::fetch(reader, path, meta.size)
+            .await
+            .map_err(|_| "store_unavailable")?;
+        let mut entries = Entries::default();
+        records::read(bytes, &self.name, part, &mut entries)?;
+        let mut groups = Summary::new();
+        for (key, v) in entries.values {
+            let prefix = v.all.straddles(part.cut).then_some(v.resolved);
+            let shared = self
+                .sorted
+                .get_key_value(&key)
+                .map_or_else(|| Arc::new(key), |(k, _)| k.clone());
+            groups.entry((v.all, prefix)).or_default().push(shared);
+        }
+        Ok(groups)
+    }
+
+    async fn advance(&mut self, reader: &StoreReader) -> Result<(), ReadError> {
+        if !self.inventory.ready {
+            self.inventory.prepare(reader, &reader.run_dir(&self.name)).await?;
+            if !self.inventory.ready {
+                return Ok(());
+            }
+            self.charged = 0;
+            self.parts.retain(|p, (old, saved)| {
+                let Some(part) = self.inventory.parts.get(p) else {
+                    return false;
+                };
+                if !compatible(old, part, saved) {
+                    return false;
+                }
+                if let Ok(groups) = saved {
+                    self.charged += charge(groups, &self.sorted);
+                    merge(&mut self.sorted, groups, part);
+                }
+                true
+            });
+        }
+        let mut left = super::super::PARTS_AT_ONCE;
+        let mut bytes = 0;
+        for (path, part) in &self.inventory.parts {
+            if self.parts.contains_key(path) {
+                continue;
+            }
+            if bytes > 0 && part.size <= MAX_PART_BYTES && bytes + part.size > MAX_PART_BYTES {
+                break;
+            }
+            bytes += part.size.min(MAX_PART_BYTES);
+            let mut read = self.load(reader, path, part).await;
+            if let Ok(groups) = &read {
+                let cost = charge(groups, &self.sorted);
+                if self.charged + cost > CACHE_BYTES {
+                    read = Err("limit")
+                } else {
+                    self.charged += cost;
+                    merge(&mut self.sorted, groups, part);
+                }
+            }
+            if let Err(reason) = read {
+                self.missing += 1;
+                if self.gaps.len() < 100 {
+                    self.gaps.push(part.missing(reason));
+                }
+            }
+            self.parts.insert(path.clone(), (*part, read));
+            left -= 1;
+            if left == 0 {
+                break;
+            }
+        }
+        if !self.scanning() {
+            for (part, read) in self.parts.values() {
+                if read
+                    .as_ref()
+                    .is_ok_and(|groups| groups.values().flatten().any(|k| k.family == "column"))
+                {
+                    self.missing += 1;
+                    if self.gaps.len() < 100 {
+                        self.gaps.push(part.missing("unreadable"));
+                    }
+                }
+            }
+            self.inventory.add_requests(
+                &reader.run_dir(&self.name),
+                &self.name,
+                &mut self.sorted,
+                &mut self.gaps,
+                &mut self.missing,
+                &mut self.charged,
+            );
+        }
+        Ok(())
+    }
+}

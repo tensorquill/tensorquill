@@ -1,0 +1,447 @@
+//! Stored measurement discovery. A descriptor describes observations, never a judgment.
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use super::{blocking, Query, ReadError, StoreReader};
+
+/// One admitted scan, in MiB. Two listings, metadata and membership, a stored
+/// part, Parquet pages and projected arrays, JSON and summary scratch, reply.
+/// The body budget holds this estimate until the blocking worker exits.
+pub(crate) const DISCOVERY_WORK: usize = (64 + 128 + 64 + 256 + 128 + 8) * 1024 * 1024;
+
+mod device;
+mod index;
+mod inventory;
+mod records;
+mod requests;
+mod structured;
+use aws_lc_rs::hmac;
+use index::Run;
+use regex::Regex;
+use std::sync::{LazyLock, TryLockError};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+struct Scope {
+    rank: i32,
+    attempt: i64,
+}
+
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+struct Key {
+    family: &'static str,
+    name: String,
+    entity: Option<String>,
+    scope: Option<Scope>,
+    source: String,
+    kind: &'static str,
+    version: Option<i64>,
+    attachment: Option<&'static str>,
+    launch: Option<[u8; 32]>,
+    semantics: String,
+    status: &'static str,
+    reason: Option<&'static str>,
+}
+
+fn clean(text: &str) -> bool {
+    crate::manifest::label("measurement", text) == text
+}
+
+fn safe(text: &str) -> bool {
+    static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)\A(?:sample[_-]?[iİı][_-]?d(s)?|prompt|p[_-]?[iİı][_-]?d|",
+            r"host[_-]?name|path|url|password|secret)"
+        ))
+        .unwrap()
+    });
+    let bytes = text.as_bytes();
+    let boundary = |i: usize| {
+        i == 0
+            || i == bytes.len()
+            || b"_/.-".contains(&bytes[i - 1])
+            || b"_/.-".contains(&bytes[i])
+            || bytes[i].is_ascii_uppercase()
+                && (bytes[i - 1].is_ascii_lowercase()
+                    || bytes[i - 1].is_ascii_digit()
+                    || bytes[i - 1].is_ascii_uppercase() && bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase))
+    };
+    // Starts may overlap. The plural suffix can also start the next word.
+    let private = |(start, _)| {
+        boundary(start)
+            && PRIVATE.captures(&text[start..]).is_some_and(|hit| {
+                boundary(start + hit[0].len()) || hit.get(1).is_some_and(|s| boundary(start + s.start()))
+            })
+    };
+    clean(text) && !crate::manifest::secret_key(text, str::to_lowercase) && !text.char_indices().any(private)
+}
+
+fn alphabet(text: &str) -> bool {
+    static ALLOWED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[\pL\pN_./-]+\z").unwrap());
+    ALLOWED.is_match(text)
+}
+
+fn display_form(raw: &str) -> bool {
+    if raw.is_empty() || raw.chars().count() > 160 || raw.split('/').any(|s| matches!(s, "" | "." | "..")) {
+        return false;
+    }
+    let lower = raw.to_lowercase();
+    ![
+        "password",
+        "private_key",
+        "api_key",
+        "apikey",
+        "secret",
+        "prompt",
+        "sample_id",
+        "hostname",
+        "bearer",
+        "access_token",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+}
+
+// Older clip keys admitted Rust alphanumeric characters, including some combining
+// marks. Keep their identity distinct while applying the public alphabet on output.
+fn clip_property(raw: &str) -> bool {
+    display_form(raw) && raw.chars().all(|c| c.is_alphanumeric() || "_.-/".contains(c)) && clean(raw)
+}
+
+fn label(raw: &str) -> Option<&str> {
+    (display_form(raw) && alphabet(raw) && safe(raw)).then_some(raw)
+}
+
+// Only the reply copy is filtered. Keep array positions and hide an unsafe
+// dimension together with its value.
+fn display_property(value: &mut Value, omitted: &mut bool) {
+    match value {
+        Value::String(text) if label(text).is_none() => {
+            *value = Value::Null;
+            *omitted = true;
+        }
+        Value::Array(values) => {
+            for child in values {
+                display_property(child, omitted);
+            }
+        }
+        Value::Object(fields) => fields.retain(|key, child| {
+            if label(key).is_none() {
+                *omitted = true;
+                return false;
+            }
+            display_property(child, omitted);
+            true
+        }),
+        _ => {}
+    }
+}
+
+impl Key {
+    fn cost(&self) -> usize {
+        1024 + self.name.len() + self.source.len() + self.entity.as_ref().map_or(0, String::len) + self.semantics.len()
+    }
+
+    fn refused(mut self, reason: &'static str) -> Self {
+        self.status = match reason {
+            "disabled" => "disabled",
+            "inapplicable" => "inapplicable",
+            "pending" => "awaiting_sample",
+            "invalid" | "unsupported_version" | "refused" | "unreadable" => "unreadable",
+            _ => "unavailable",
+        };
+        self.reason = Some(reason);
+        self
+    }
+
+    fn new(scope: Scope, family: &'static str, name: &str) -> Self {
+        Self {
+            family,
+            name: name.into(),
+            entity: None,
+            scope: Some(scope),
+            source: "record".into(),
+            kind: "scalar",
+            version: None,
+            attachment: None,
+            launch: None,
+            semantics: "{}".into(),
+            status: "available",
+            reason: None,
+        }
+    }
+
+    /// Stable across scans and independent of display redaction. A lookup must
+    /// match both this original identity and the current snapshot generation.
+    fn id(&self, run: &str) -> String {
+        let raw = serde_json::to_vec(&(run, self)).expect("typed descriptor");
+        crate::proof::hex(&crate::proof::sha256(&raw))
+    }
+
+    fn item(&self, run: &str, samples: &Samples) -> Value {
+        let id = self.id(run);
+        let name = label(&self.name);
+        let entity = self.entity.as_deref().and_then(label);
+        let source = label(&self.source);
+        let mut omitted = name.is_none() || (self.entity.is_some() && entity.is_none()) || source.is_none();
+        let mut properties: BTreeMap<String, Value> =
+            serde_json::from_str(&self.semantics).expect("descriptor properties");
+        for (field, value) in &mut properties {
+            if field == "units" && matches!(value.as_str(), Some("%" | "")) {
+                continue;
+            }
+            display_property(value, &mut omitted);
+        }
+        let mut item = json!({"id":id, "family":self.family, "name":name, "entity":entity,"label_omitted":omitted,
+            "rank":self.scope.map(|s|s.rank), "attempt":self.scope.map(|s|s.attempt.to_string()),
+            "source":source, "attachment":self.attachment, "kind":self.kind, "version":self.version, "units":null,
+            "population":null, "cadence":null, "reduction":null, "status":self.status,
+            "reason":self.reason, "reader":if self.scope.is_none() {"manifest"} else {"record"}, "complete":self.reason.is_none(), "count":samples.count, "omitted":samples.omitted,
+            "first":samples.first.map(Position::json),"last":samples.last.map(Position::json)});
+        item.as_object_mut().unwrap().extend(properties);
+        item
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+enum Time {
+    Seconds(u64),
+    Span(i64, i64),
+    Ns(&'static str, i64),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+struct Position {
+    step: i64,
+    seq: Option<i64>,
+    ordinal: Option<u64>,
+    time: Option<Time>,
+    omitted: u64,
+}
+
+impl Position {
+    fn json(self) -> Value {
+        let mut p = json!({"step":self.step.to_string(),"seq":self.seq.map(|s|s.to_string()),"ordinal":self.ordinal});
+        match self.time {
+            Some(Time::Seconds(t)) => p["observed_at"] = json!(f64::from_bits(t)),
+            Some(Time::Span(a, b)) => {
+                p["start_ns"] = json!(a.to_string());
+                p["end_ns"] = json!(b.to_string());
+            }
+            Some(Time::Ns(k, t)) => p[k] = json!(t.to_string()),
+            None => (),
+        }
+        p
+    }
+}
+
+#[derive(Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Samples {
+    first: Option<Position>,
+    last: Option<Position>,
+    count: u64,
+    omitted: u64,
+}
+
+#[derive(Default)]
+struct Views {
+    all: Samples,
+    resolved: Samples,
+}
+
+impl Views {
+    fn add(&mut self, pos: Position, cutoff: Option<i64>) {
+        self.all.add(pos);
+        if cutoff.is_none_or(|step| pos.step < step) {
+            self.resolved.add(pos);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Entries {
+    values: BTreeMap<Key, Views>,
+    bytes: usize,
+}
+
+impl Entries {
+    fn add(&mut self, mut key: Key, pos: Position, cut: Option<i64>) {
+        key.attachment = Some(if pos.seq.is_some() { "scalar" } else { "training" });
+        if self.bytes > index::CACHE_BYTES {
+            return;
+        }
+        self.values
+            .entry(key)
+            .or_insert_with_key(|k| {
+                self.bytes += k.cost();
+                Views::default()
+            })
+            .add(pos, cut);
+    }
+}
+
+impl Samples {
+    fn merge(&mut self, other: &Self) {
+        if let (Some(first), Some(last)) = (other.first, other.last) {
+            self.first = Some(self.first.map_or(first, |p| p.min(first)));
+            self.last = Some(self.last.map_or(last, |p| p.max(last)));
+            self.count += other.count;
+            self.omitted = self.omitted.saturating_add(other.omitted);
+        }
+    }
+
+    fn add(&mut self, pos: Position) {
+        self.first = Some(self.first.map_or(pos, |old| old.min(pos)));
+        self.last = Some(self.last.map_or(pos, |old| old.max(pos)));
+        self.count += 1;
+        self.omitted = self.omitted.saturating_add(pos.omitted);
+    }
+}
+
+fn changed() -> ReadError {
+    ReadError::new(
+        409,
+        "view_changed",
+        "Measurement discovery changed. Start again without page_token.",
+    )
+}
+
+#[derive(Serialize)]
+struct Search {
+    q: String,
+    rank: Option<i32>,
+    attempt: Option<i64>,
+    limit: usize,
+}
+
+impl Search {
+    fn parse(query: &Query) -> Result<Self, ReadError> {
+        let bad = || ReadError::bad_parameter("measurements", "invalid search, rank, attempt, limit or page_token");
+        query
+            .only(&["q", "rank", "attempt", "limit", "page_token"])
+            .map_err(|_| bad())?;
+        let q = query.get("q").unwrap_or("");
+        let rank = query
+            .get("rank")
+            .map(super::parse_rank)
+            .transpose()
+            .map_err(|_| bad())?;
+        let attempt = query.int("attempt", None, i64::MIN, i64::MAX).map_err(|_| bad())?;
+        let limit = query.int("limit", Some(100), 1, 100).map_err(|_| bad())?.unwrap_or(100) as usize;
+        if q.chars().count() > 160
+            || (rank.is_none() && attempt.is_some())
+            || query
+                .get("page_token")
+                .is_some_and(|s| s.len() != 72 || !s.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err(bad());
+        }
+        Ok(Self {
+            q: q.to_lowercase(),
+            rank,
+            attempt,
+            limit,
+        })
+    }
+
+    fn matches(&self, key: &Key) -> bool {
+        self.rank.is_none_or(|r| key.scope.is_some_and(|s| s.rank == r))
+            && self.attempt.is_none_or(|a| key.scope.is_some_and(|s| s.attempt == a))
+            && (self.q.is_empty()
+                || [key.family, &key.name, key.entity.as_deref().unwrap_or(""), &key.source]
+                    .into_iter()
+                    .filter_map(label)
+                    .any(|s| s.to_lowercase().contains(&self.q)))
+    }
+}
+
+// Scan cursors represent progress only. They always enter sorted results at the first item.
+const SCANNING: usize = 1 << 31;
+impl Run {
+    fn token(&self, search: &Search, offset: usize) -> String {
+        let scope = serde_json::to_vec(&(&self.generation, search, offset)).expect("bounded search");
+        let tag = hmac::sign(&self.signing, &scope);
+        format!("{offset:08x}{}", hex::encode(tag.as_ref()))
+    }
+
+    fn page(&self, search: &Search, offset: usize) -> String {
+        let scanning = self.scanning();
+        let mut next =
+            scanning.then(|| self.token(search, SCANNING + self.inventory.scanned_docs() + self.parts.len()));
+        let mut items = Vec::new();
+        let mut used = 0;
+        if !scanning {
+            for (key, samples) in self
+                .sorted
+                .iter()
+                .filter_map(|(k, v)| {
+                    let samples = if search.attempt.is_some() { &v.all } else { &v.resolved };
+                    ((samples.count != 0 || k.scope.is_none()) && search.matches(k)).then_some((k, samples))
+                })
+                .skip(offset)
+            {
+                let mut item = key.item(&self.name, samples);
+                if !self.gaps.is_empty() {
+                    item["complete"] = Value::Bool(false);
+                }
+                used += item.to_string().len() + 1;
+                if items.len() == search.limit || used > 1900 * 1024 {
+                    next = Some(self.token(search, offset + items.len()));
+                    break;
+                }
+                items.push(item);
+            }
+        }
+        json!({
+            "generation": self.generation,
+            "membership":self.inventory.membership(),
+            "scan_complete": !scanning && self.gaps.is_empty(),
+            "scan_in_progress": scanning,
+            "scanned_documents": self.inventory.scanned_docs(),
+            "scanned_parts": if self.inventory.ready { self.parts.len() } else { 0 },
+            "total_parts": self.inventory.ready.then_some(self.inventory.parts.len()),
+            "items": items,
+            "next_page_token": next,
+            "missing_ranges": self.gaps,
+            "missing_omitted": self.missing.saturating_sub(self.gaps.len()),
+        })
+        .to_string()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Cache(std::collections::VecDeque<Run>);
+
+impl StoreReader {
+    /// Scan committed parts in bounded increments, then page their union in descriptor order.
+    pub(crate) async fn measurements(&self, run: &str, query: &Query) -> Result<String, ReadError> {
+        let search = Search::parse(query)?;
+        let token = query.get("page_token").map(str::to_string);
+        let reader = self.clone();
+        let name = run.to_owned();
+        let handle = tokio::runtime::Handle::current();
+        blocking(move || {
+            let mut cache = match reader.discovery.try_lock() {
+                Ok(cache) => cache,
+                Err(TryLockError::WouldBlock) => return Err(ReadError::busy(std::time::Duration::from_secs(1))),
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            };
+            let pos = cache.0.iter().position(|r| r.name == name);
+            let mut run = match pos.and_then(|i| cache.0.remove(i)) {
+                Some(r) => r,
+                None if token.is_some() => return Err(changed()),
+                None => Run::new(name)?,
+            };
+            let result = handle.block_on(run.read(&reader, &search, token.as_deref()));
+            cache.0.push_front(run);
+            while cache.0.len() > 1
+                && (cache.0.len() > 4 || cache.0.iter().map(Run::cost).sum::<usize>() > index::CACHE_BYTES)
+            {
+                cache.0.pop_back();
+            }
+            result
+        })
+        .await?
+    }
+}

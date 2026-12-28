@@ -74,6 +74,15 @@
 //! 4.5 MB with `MallocLargeCache=0`, Nov 28, 2026). Bodies are written in pieces of 1 MiB (`read::Pieces`), so
 //! the bodies themselves do not grow that cache.
 //!
+//! **Measurement discovery.** A scan reserves a conservative 648 MiB for its working set and reply in one
+//! acquisition. This estimate covers two listings, membership validation, a 64 MiB stored part, Parquet
+//! decoding, JSON and summary assembly. It is not a measurement of memory use. The default budget places
+//! the excess in the overdraft lane, leaving half the shared lane for smaller reads. A second scan waits
+//! for admission or returns busy. One blocking worker updates the reader's discovery cache at a time.
+//! Separately from the live read budget, the reader keeps up to four runs and evicts older runs above
+//! 32 MiB estimated cost. The active run can remain alone with up to 32 MiB each of estimated summaries,
+//! listing and source metadata, plus membership and index structures. Oversized parts leave explicit gaps.
+//!
 //! **Fairness, for one user on loopback.** No client is cut for another read's sake: a client that holds a share of
 //! the budget keeps it until its answer is written or the write timeout closes it. The one rule is that timeout: a
 //! connection whose writes wait is closed abortively (`SO_LINGER` 0, no FIN) `write_timeout` (30 s) after the later

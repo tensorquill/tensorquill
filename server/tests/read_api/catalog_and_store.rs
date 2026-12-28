@@ -699,6 +699,7 @@ async fn text_of(address: SocketAddr, path: &str) -> String {
 /// A store whose reads of the runs wait for a gate to open: a catalog built over it stays `building` until then.
 #[derive(Debug)]
 struct Gated {
+    prefix: &'static str,
     inner: Arc<dyn ObjectStore>,
     open: tokio::sync::watch::Receiver<bool>,
 }
@@ -749,7 +750,7 @@ impl ObjectStore for Gated {
     {
         let mut open = self.open.clone();
         Box::pin(async move {
-            if location.as_ref().starts_with("runs/") {
+            if location.as_ref().starts_with(self.prefix) {
                 let _ = open.wait_for(|open| *open).await;
             }
             self.inner.get_opts(location, options).await
@@ -807,6 +808,7 @@ async fn while_the_catalog_builds_the_store_answers_with_the_same_bodies() {
     two_runs(&store_dir, &Storage::new(local.clone(), "".into())).await;
     let (gate, open) = tokio::sync::watch::channel(false);
     let gated: Arc<dyn ObjectStore> = Arc::new(Gated {
+        prefix: "runs/",
         inner: local.clone(),
         open,
     });
@@ -1810,4 +1812,104 @@ async fn training_parts_distinguish_a_changed_prefix_from_ordinary_progress_on_b
         }
     }
     catalog.stop().await;
+}
+
+#[tokio::test]
+async fn measurement_scan_rechecks_the_revision_after_reading_while_another_search_gets_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let local: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
+    two_runs(dir.path(), &Storage::new(local.clone(), "".into())).await;
+    // Same byte length as the replacement. Only rechecking the revision can catch this race.
+    put(
+        dir.path(),
+        "runs/run-a/run.json",
+        &json!({"schema_version":1,"run_id":"run-a","capture":{"probe":false}}),
+    );
+    let (gate, open) = tokio::sync::watch::channel(false);
+    let gated = Arc::new(Gated {
+        prefix: "runs/",
+        inner: local,
+        open,
+    });
+    let address = listen(Api::new(config(), gated, "".into())).await;
+    let path = "/v1/runs/run-a/measurements";
+    let pending = tokio::spawn(get(address, path));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while gate.receiver_count() == 1 {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    let (code, reply) = get(address, path).await;
+    assert_eq!(code, 503);
+    assert_eq!(reply["error"]["code"], "busy");
+    put(
+        dir.path(),
+        "runs/run-a/run.json",
+        &json!({"schema_version":1,"run_id":"run-a","capture":{"system":true}}),
+    );
+    gate.send(true).unwrap();
+    let (code, reply) = pending.await.unwrap();
+    assert_eq!(code, 409);
+    assert_eq!(reply["error"]["code"], "view_changed");
+    let (code, reply) = get(address, path).await;
+    assert_eq!(code, 200);
+    assert_eq!(reply["items"][0]["status"], "awaiting_sample");
+}
+
+#[tokio::test]
+async fn measurement_reservation_outlives_a_disconnected_client_until_its_store_read_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let local: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
+    two_runs(dir.path(), &Storage::new(local.clone(), "".into())).await;
+    let (gate, open) = tokio::sync::watch::channel(false);
+    let cfg = HttpConfig {
+        busy_after: Duration::from_millis(100),
+        ..config()
+    };
+    let api = Arc::new(Api::new(
+        cfg,
+        Arc::new(Gated {
+            prefix: "runs/run-a/",
+            inner: local,
+            open,
+        }),
+        "".into(),
+    ));
+    let listener = http::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let _server = http::start(listener, api.clone()).unwrap();
+    let path = "/v1/runs/run-a/measurements";
+    let pending = tokio::spawn(get(address, path));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while gate.receiver_count() == 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    let held = api.budget_seen();
+    assert!(held.used + held.over >= 64 * 1024 * 1024 + 128 * 1024 * 1024);
+    assert_eq!(get(address, path).await.0, 503);
+    let (status, other) = tokio::time::timeout(
+        Duration::from_secs(5),
+        get(address, "/v1/runs/run-b/ranks/0/rows?columns=step&page_size=2"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 200, "{other}");
+    assert_eq!(other["stored_through"]["step"], 9);
+    assert_eq!(api.budget_seen().over, held.over);
+    gate.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while api.budget_seen().used + api.budget_seen().over > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(get(address, path).await.0, 200);
 }

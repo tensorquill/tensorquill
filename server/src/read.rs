@@ -42,6 +42,7 @@ mod buckets;
 mod catalog_index;
 mod cells;
 mod digest;
+mod discovery;
 mod error;
 mod hold;
 mod json;
@@ -60,6 +61,7 @@ pub use buckets::downsample;
 pub use catalog_index::{ranks_token, CatalogIndex};
 pub(crate) use digest::catalog_marks;
 pub use digest::{text_off_the_workers, DIGESTS_AT_ONCE, DIGESTS_AT_ONCE_BYTES};
+pub(crate) use discovery::DISCOVERY_WORK;
 pub use error::ReadError;
 pub use hold::{RowsPrepared, SeriesPrepared, SortHold, KEEP_BYTES, POINT_BYTES, SMALL_PART, SORTED_POINT_BYTES};
 pub use json::{Json, Pieces, PIECE};
@@ -142,6 +144,7 @@ pub struct StoreReader {
     root: Path,
     /// What the log was told of documents that cannot be read (`say_once`).
     said: Arc<Mutex<HashSet<String>>>,
+    discovery: Arc<Mutex<discovery::Cache>>,
 }
 
 impl StoreReader {
@@ -150,6 +153,7 @@ impl StoreReader {
             store,
             root,
             said: Arc::default(),
+            discovery: Arc::default(),
         }
     }
 

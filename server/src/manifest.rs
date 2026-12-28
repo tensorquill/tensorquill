@@ -34,6 +34,10 @@ fn marker(text: &str, depth: u8) -> Option<&'static str> {
 }
 
 fn secret(key: &str) -> bool {
+    secret_key(key, str::to_ascii_lowercase)
+}
+
+pub(crate) fn secret_key(key: &str, lowercase: fn(&str) -> String) -> bool {
     static ACRONYM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Z])([A-Z][a-z])").unwrap());
     static CAMEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z0-9])([A-Z])").unwrap());
     static SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new("[^a-z0-9]+").unwrap());
@@ -51,7 +55,7 @@ fn secret(key: &str) -> bool {
     let split = ACRONYM.replace_all(key, "${1}_${2}");
     let split = CAMEL.replace_all(&split, "${1}_${2}");
     for form in [key, &split] {
-        let lower = form.to_ascii_lowercase();
+        let lower = lowercase(form);
         let normalized = SEPARATOR.replace_all(&lower, "_");
         let normalized = normalized.trim_matches('_');
         if TRAINING.is_match(normalized) {

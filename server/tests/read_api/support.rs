@@ -16,6 +16,7 @@ use object_store::{
 #[derive(Debug, Default)]
 pub(crate) struct Counts {
     pub(crate) gets: AtomicUsize,
+    pub(crate) refuse_next_part: std::sync::atomic::AtomicBool,
     pub(crate) lists: AtomicUsize,
     pub(crate) puts: AtomicUsize,
     /// The folders listed one level deep, in order.
@@ -75,6 +76,14 @@ impl ObjectStore for Counting {
         Self: 'async_trait,
     {
         self.counts.gets.fetch_add(1, Ordering::SeqCst);
+        if location.extension() == Some("parquet") && self.counts.refuse_next_part.swap(false, Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(object_store::Error::Generic {
+                    store: "Test store",
+                    source: "transient read refusal".into(),
+                })
+            });
+        }
         self.inner.get_opts(location, options)
     }
 

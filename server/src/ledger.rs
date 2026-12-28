@@ -391,6 +391,47 @@ struct Entry {
     findings: Vec<Finding>,
 }
 
+/// Read-only projection for reconstructing membership from a bounded scan of
+/// numbered entries. The checkpoint chain and cumulative totals need the prefix.
+pub(crate) struct Membership {
+    pub n: u64,
+    pub base: u64,
+    pub checkpoint: Option<Totals>,
+    pub files: Vec<FileEntry>,
+}
+
+impl Membership {
+    pub fn read(bytes: &[u8], n: u64) -> Option<Self> {
+        let entry: Entry = serde_json::from_slice(bytes).ok()?;
+        if entry.ledger != LEDGER_VERSION || entry.n != n || n == 0 {
+            return None;
+        }
+        let base = match entry.kind {
+            EntryKind::Checkpoint if entry.folds == n - 1 && entry.totals.is_some() => match entry.prev? {
+                Some(prev) if prev > 0 && prev < n => prev,
+                None if n == 1 => 0,
+                _ => return None,
+            },
+            EntryKind::Delta
+                if entry.prev.is_none()
+                    && entry.totals.is_none()
+                    && entry.folds > 0
+                    && entry.folds < n
+                    && n - entry.folds < CHECKPOINT_EVERY =>
+            {
+                entry.folds
+            }
+            _ => return None,
+        };
+        Some(Self {
+            n,
+            base,
+            checkpoint: entry.totals,
+            files: entry.files,
+        })
+    }
+}
+
 /// An entry's writer as stored: the process's [`Writer`] and the token of the handle that wrote it, drawn at each
 /// [`Ledger::open`] (second review, Dec 5, 2026: two handles of one process shared the process's token, so a stale
 /// one took the other's entries as its own and listed a file again). Entries written before have no handle.

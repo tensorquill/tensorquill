@@ -1111,3 +1111,6 @@ async fn protocol_5s_typed_columns_are_read_by_the_series_and_written_in_order_b
         r#"{"rows":[{"run_id":"an-run","rank":0,"attempt":1,"step":0,"layers":{"z.block":{"mean":0.5,"std":1.0},"a.block":{"mean":-1.0,"std":2.0}},"moe_stats":{"router.0":{"routed_tokens":10,"entropy":0.25}},"lr":[0.001,9.0]}],"stored_through":{"attempt":1,"step":2},"held":null}"#
     );
 }
+
+#[path = "discovery.rs"]
+mod discovery;
