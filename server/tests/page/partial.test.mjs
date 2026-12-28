@@ -259,6 +259,28 @@ export const tests = {
     }
   },
 
+  "an unnamed layer gap remains beside measurements and incidents on a peer"() {
+    const gap = { check: "layers", coverage: "partial", modules: [], step: 0, reason: "selection gap" };
+    const checked = { value: "checked", records: 120, enough_history: true };
+    for (const kind of ["activation_spike", "activation_drift", "dead_activations"]) {
+      const mixed = [report(0, kind, checked, gap), report(1, kind, checked, {})];
+      const parts = L.checkedParts(mixed, []);
+      equal(parts.clear, ["grad_spike"]);
+      equal(parts.notChecked.map(item => [item.kind, item.value, item.ranks, item.reason]), [[kind, "partial", [0], gap.reason]]);
+      const hit = { kind, rank: 1, step: 121 };
+      const fired = L.checkedParts(mixed, [hit]);
+      equal(fired.clear, ["grad_spike"]);
+      equal(fired.fired, [{ kind, cls: "anomaly", reason: gap.reason }]);
+      const both = L.checkedParts([...mixed, report(2, kind, { ...checked, modules_not_judged: ["unused"] }, LAYERS)], [hit]);
+      check(both.fired[0].reason.includes(gap.reason) && both.fired[0].reason.includes(LAYERS.reason), kind);
+      const loss = { check: "columns_not_read", kinds: [kind], reason: "unread column" };
+      const incomplete = { ...mixed[0], not_checked: [gap, loss],
+        kind_checks: { ...mixed[0].kind_checks, [kind]: { value: "unavailable", reason: loss.reason } } };
+      const missed = L.checkedParts([incomplete, mixed[1]], [hit]).fired[0];
+      check(missed.reason.includes(gap.reason) && missed.reason.includes(loss.reason), kind + " keeps both gaps");
+    }
+  },
+
   "a kind judged in part on one rank and whole on another is named for that rank"() {
     const item = CASES.routers_not_judged;
     const parts = L.checkedParts([report(0, item.kind, item.check, item.entry), report(1, item.kind, { value: "checked" }, { check: "other" })], []);

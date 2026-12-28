@@ -6,7 +6,7 @@ gradient and moves; fake quantization disabled after preparation fails that proo
 when only the first layer's weight quantizer is disabled, which a walk from the loss alone would miss; observing the
 quantizers changes nothing training computes; two fresh processes started from one saved preparation and calibration
 state, capture off in one and on in the other, end equal in everything compared; capture's default selection reads
-the prepared layers, keeps a list of blocks as blocks, and watches the weight quantizers when they hold a learned scale;
+the prepared layers, keeps a list of blocks as blocks, and reads a prepared linear layer even with a learned scale;
 compiled, capture off and on trace alike with the default selection; an update interrupted by an error, under
 `python -W error`, reaches the caller unchanged, and capture closes its file as raised and leaves no thread; the
 driver names what is wrong with one run and every difference between two.
@@ -176,10 +176,49 @@ def test_full_capture_with_the_default_selection_reads_the_prepared_layers(tmp_p
         "checked"] * 3
 
 
-def test_the_default_selection_watches_the_weight_quantizers_when_they_hold_a_learned_scale(qat):
-    session = tensorquill.init(_prepared(qat, "range"), sink=tensorquill.MemorySink(), every=1, heartbeat_seconds=None)
-    session.close()
-    assert session.layer_names == ["fc1.weight_fake_quantizer", "fc2.weight_fake_quantizer"]
+def test_only_the_registered_prepared_type_owns_its_learned_quantizers(monkeypatch):
+    from types import ModuleType
+
+    model = _prepared(STAND_IN, "range")
+    api = ModuleType("torchao.quantization.qat")
+    monkeypatch.setitem(sys.modules, api.__name__, api)
+    with tensorquill.init(model, sink=tensorquill.MemorySink(), every=1, heartbeat_seconds=None) as session:
+        assert session.layer_names == ["fc1.weight_fake_quantizer", "fc2.weight_fake_quantizer"]
+    api.FakeQuantizedLinear = type(model.fc1)
+    for layers in (None, "all"):
+        with tensorquill.init(copy.deepcopy(model), sink=tensorquill.MemorySink(), layers=layers,
+                              every=1, heartbeat_seconds=None) as session:
+            assert session.layer_names == ["fc1", "fc2"]
+    with tensorquill.init(copy.deepcopy(model.fc1), sink=tensorquill.MemorySink(), heartbeat_seconds=None) as session:
+        assert session.layer_names == [type(model.fc1).__name__]
+    for layers in (["fc1.weight_fake_quantizer"], lambda name, _: name == "fc1.weight_fake_quantizer"):
+        with tensorquill.init(copy.deepcopy(model), sink=tensorquill.MemorySink(), layers=layers,
+                              heartbeat_seconds=None) as session:
+            assert session.layer_names == ["fc1.weight_fake_quantizer"]
+
+
+@pytest.mark.parametrize("qat", ["torchao"], indirect=True)
+def test_range_learning_records_the_prepared_outputs_by_default_and_by_name(tmp_path, qat):
+    model = _prepared(qat, "range")
+    rows = []
+    for layers in (None, "all", ["fc1", "fc2"]):
+        copy_of_model = copy.deepcopy(model)
+        sink = tensorquill.MemorySink()
+        with tensorquill.init(copy_of_model, sink=sink, layers=layers, auto_step=False, every=1,
+                              heartbeat_seconds=None) as session:
+            out = copy_of_model(qr.calibration_batch())
+            session.step()
+        rows.append(sink.records[0]["layers"])
+        assert list(rows[-1]) == ["fc1", "fc2"]
+        assert rows[-1]["fc2"]["abs_max"] == out.detach().abs().max().item()
+    assert rows[0] == rows[1] == rows[2]
+    seen = _compiled_off_and_on(model, tmp_path, "range")
+    assert seen["off"]["losses"] == seen["on"]["losses"]
+    assert seen["off"]["graph_breaks"] == seen["on"]["graph_breaks"]
+    assert seen["off"]["model_graphs"] == seen["on"]["model_graphs"]
+    assert seen["on"]["hooks_changed"] == []
+    assert qr.graph_problems(seen["off"], seen["on"]) + qr.compiled_again(seen["on"]) == []
+    assert (seen["on"]["records"], seen["on"]["records_without_layers"]) == (STEPS, [])
 
 
 class _Block(nn.Module):
@@ -246,6 +285,30 @@ class _BreakingLinear(qr.StandInQuantizedLinear):
         x = self.activation_fake_quantizer(x)
         torch._dynamo.graph_break()
         return torch.nn.functional.linear(x, self.weight_fake_quantizer(self.weight), self.bias)
+
+
+def test_prepared_layers_of_different_widths_keep_the_models_graphs(monkeypatch, tmp_path):
+    from types import ModuleType
+
+    api = ModuleType("torchao.quantization.qat")
+    monkeypatch.setitem(sys.modules, api.__name__, api)
+    for layer in (qr.StandInQuantizedLinear, _BreakingLinear):
+        torch.manual_seed(0)
+        model = Net()
+        api.FakeQuantizedLinear = layer
+        model.fc1 = layer(model.fc1, learned=True)
+        model.fc2 = layer(model.fc2, learned=True)
+        STAND_IN.calibrate(model, qr.calibration_batch())
+        seen = _compiled_off_and_on(model, tmp_path, layer.__name__)
+        off, on = seen["off"], seen["on"]
+        assert bool(off["graph_breaks"]) == (layer is _BreakingLinear)
+        assert off["graph_breaks"] == on["graph_breaks"]
+        assert off["model_graphs"] == on["model_graphs"]
+        assert off["losses"] == on["losses"]
+        assert on["hooks_changed"] == []
+        assert qr.graph_problems(off, on) + qr.compiled_again(on) == []
+        assert on["capture_graphs"] == []
+        assert (on["records"], on["records_without_layers"]) == (STEPS, [])
 
 
 def test_a_model_that_breaks_by_itself_compiles_alike_with_capture_off_and_on(tmp_path):

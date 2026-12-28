@@ -370,3 +370,80 @@ def test_compare_does_not_list_the_named_modules_as_a_series_not_compared(tmp_pa
     blocks, _ = capture(tmp_path / "b", TwoBranches(), 3, capture="full", layers="blocks")
     left_out = first_divergence(named, blocks).get("left_out") or {}
     assert "layers_named" not in (left_out.get("not_compared") or [])
+
+
+@pytest.mark.parametrize("layers", [None, "all", (), lambda *_: False], ids=["default", "all", "disabled", "filter"])
+def test_only_empty_automatic_layer_selection_is_unavailable(tmp_path, layers):
+    from tensorquill import evidence as ev
+    from tensorquill.divergence import first_divergence
+    from tensorquill.flight_rows import record_to_row, row_to_record
+    from test_judge_report import _j5
+
+    model = torch.nn.Identity()
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, run_id="empty", sink=sink, every=2, capture="full", layers=layers,
+                          auto_step=False, heartbeat_seconds=None, stack_seconds=None) as session:
+        for _ in range(3):
+            model(torch.ones(2))
+            session.step()
+    records = sink.records
+    assert len(records) == 3 and all(r["layers"] == {} for r in records)
+    auto = layers is None or layers == "all"
+    for record in records:
+        if auto:
+            assert type(record["layers_selected"]) is int and record["layers_selected"] == 0
+        else:
+            assert "layers_selected" not in record
+    rebuilt = [row_to_record(record_to_row(r)) for r in records]
+    evidence = tensorquill.build_evidence(rebuilt)
+    assert evidence == tensorquill.build_evidence(records)
+    assert {evidence["kind_checks"][k]["value"] for k in ev.LAYERS_NOT_READ_KINDS} == {
+        "unavailable" if auto else "not_configured"}
+    assert evidence["run_state"]["state"] == ("degraded" if auto else "healthy")
+    assert "layers_selected" not in first_divergence(records, records)["left_out"]["not_compared"]
+    assert _j5(tmp_path, records) == []
+
+
+def test_only_retained_training_rows_can_report_empty_layer_selection():
+    from tensorquill import evidence as ev
+    from test_rank_judge import _feed_all, _one_feed
+
+    old = {"run_id": "empty", "rank": 0, "attempt": 9, "step": 0, "layers": {}}
+    empty = dict(old, layers_selected=0)
+    scalar = dict(empty, schema_version=2, record="scalars", seq=1, step=77, scalars={"metric": 2.0})
+    assert ev.layers_not_read_not_checked([old, scalar]) is None
+    actual = dict(old, attempt=2, layers={"used": {"std": 1.0, "abs_max": 3.0, "zero_frac": 0.0}})
+    for records in ([old], [old, scalar], [empty, actual], [dict(old, layers_named=[])],
+                    *([dict(old, layers_selected=value)] for value in (None, False, 0.0, "0", 1))):
+        assert not any(item["check"] == "layers" for item in tensorquill.build_evidence(records).get("not_checked", []))
+        assert ev.layers_not_read_not_checked(iter(records)) is None
+    retained = [empty, scalar, dict(actual, step=1)]
+    gap = ev.layers_not_read_not_checked(iter(retained))
+    assert gap["coverage"] == "partial" and gap["modules"] == [] and "kinds" not in gap
+    assert gap in tensorquill.build_evidence(retained)["not_checked"]
+    assert _feed_all(retained, 1)[0] == _one_feed(retained)
+    records = [dict(empty, schema_version=1, seq=0), scalar, dict(actual, step=1, layers_not_read={"unused": "why"})]
+    assert _feed_all(records, 1)[0] == _one_feed(records)
+    evidence = tensorquill.build_evidence(records)
+    entry, = [item for item in evidence["not_checked"] if item["check"] == "layers"]
+    assert entry["step"] == 0 and entry["coverage"] == "partial" and "kinds" not in entry
+    assert "automatic layer selection found no modules to watch" in entry["reason"] and "unused: why" in entry["reason"]
+    for kind in ev.LAYERS_NOT_READ_KINDS:
+        check = evidence["kind_checks"][kind]
+        assert check["value"] == "checked" and check["modules_not_judged"] == ["unused"]
+
+
+def test_router_only_sessions_cannot_report_failed_full_capture():
+    from tensorquill import evidence as ev
+
+    for layers in (None, "all"):
+        model = torch.nn.Sequential(torch.nn.Identity())
+        sink = tensorquill.MemorySink()
+        with tensorquill.init(model, run_id="routers", sink=sink, capture="routers", layers=layers,
+                              routers={"0": 2}, auto_step=False, heartbeat_seconds=None) as session:
+            model(torch.eye(2))
+            session.step()
+        record, = sink.records
+        assert "layers_selected" not in record
+        checks = tensorquill.build_evidence(sink.records)["kind_checks"]
+        assert {checks[k]["value"] for k in ev.LAYERS_NOT_READ_KINDS} == {"not_configured"}

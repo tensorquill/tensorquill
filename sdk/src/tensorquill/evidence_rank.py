@@ -863,7 +863,10 @@ class RankJudge:
         if layers_unread is not None:
             not_checked.append(layers_unread)
         overflowed = self.layer_overflow.entry()
+        drift_coverage = self.activation.drift_coverage() if self.activation.std_overflows else None
         if overflowed is not None:
+            if drift_coverage is not None and not drift_coverage[1]:
+                overflowed["kinds"] = ["activation_drift"]
             not_checked.append(overflowed)
         unread_entries = self.unread_rows.entries(self.unread_columns)
         withheld = self.replica_drift.not_raised
@@ -905,6 +908,13 @@ class RankJudge:
         _ev_moe._name_starting_state(rank_checks, self.starts.starting())
         _ev_gradients.name_gradients_not_judged(rank_checks, not_checked)
         _ev_activations.name_modules_not_judged(rank_checks, not_checked)
+        if drift_coverage is not None:
+            missing_drift, kept = drift_coverage
+            drift = rank_checks["activation_drift"]
+            drift.update(records=kept, enough_history=kept >= drift["records_needed"])
+            if missing_drift:
+                unread = layers_unread["modules"] if layers_unread is not None else ()
+                drift["modules_not_judged"] = sorted(set(unread).union(missing_drift))
         _ev_moe.name_routers_not_judged(rank_checks, not_checked)
         self.data_stalled.name_not_judged(rank_checks, not_checked)
         below = self.stalled.below_precision(options["below_precision"])

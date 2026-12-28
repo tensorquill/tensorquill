@@ -38,6 +38,7 @@ from .probe import check_attention_readers, find_head, held_gathered_why, probe_
 from .sink import COMPRESS_ENV, COMPRESS_FORMS
 from . import manifest as _manifest
 from . import router_registry as _router_registry
+from . import readers as _readers
 from .identity import BOUNDS as _BOUNDS
 from .distributed import unwrap_local
 from .capture_stats import LayerFilter, _DTensor, _select_layers
@@ -449,7 +450,8 @@ def _plan_session(
     readers = check_attention_readers(attention_readers, probe, model)
     params = [(name, p) for name, p in model.named_parameters() if p.requires_grad]
     replicas = _select_replica_params(params, replica_params)
-    selected = _select_layers(model, layers, root=True)
+    prepared = _readers._prepared_linear_type()
+    selected = _select_layers(model, layers, root=True, prepared=prepared)
     modules = dict(model.named_modules())
     auto = None
     if isinstance(routers, str) and routers == "auto":
@@ -471,7 +473,7 @@ def _plan_session(
     probe_blocks: list[tuple[str, nn.Module]] = []
     head: tuple[str | None, str | None, str | None] = (None, None, None)
     if probe_fn is not None:
-        probe_blocks = _select_layers(model, "blocks")
+        probe_blocks = _select_layers(model, "blocks", prepared=prepared)
         head = find_head(model, probe_head, shown or (lambda n: n))
     entropy_refused: dict[str, str] = {}
     if token_entropy:

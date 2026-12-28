@@ -17631,7 +17631,7 @@
       "tests/test_qat_prepared.py::test_observe_stops_at_the_input_of_a_quantizer_whose_input_was_rounded_upstream",
       "tests/test_qat_prepared.py::test_observing_the_quantizers_changes_nothing_training_computes[stand-in]",
       "tests/test_qat_prepared.py::test_the_break_mode_shows_the_proof_refusing_every_quantizer_while_the_model_trains[stand-in]",
-      "tests/test_qat_prepared.py::test_the_default_selection_watches_the_weight_quantizers_when_they_hold_a_learned_scale[stand-in]",
+      "tests/test_qat_prepared.py::test_only_the_registered_prepared_type_owns_its_learned_quantizers",
       "tests/test_qat_prepared.py::test_the_digest_sees_a_value_a_switch_and_a_zero_point[stand-in]",
       "tests/test_qat_prepared.py::test_the_digest_sees_names_dtypes_and_shapes",
       "tests/test_qat_prepared.py::test_the_driver_compares_two_run_folders_and_exits_by_their_agreement",
@@ -20140,7 +20140,21 @@
       "tests/test_whole_norms_not_finite.py::test_a_whole_norm_too_large_for_a_float_is_an_infinity_in_strict_json",
       "tests/test_whole_norms_not_finite.py::test_representable_whole_norms_survive_the_scale_of_their_squares[square-overflows]",
       "tests/test_whole_norms_not_finite.py::test_representable_whole_norms_survive_the_scale_of_their_squares[sum-overflows]",
-      "tests/test_whole_norms_not_finite.py::test_representable_whole_norms_survive_the_scale_of_their_squares[tiny]"
+      "tests/test_whole_norms_not_finite.py::test_representable_whole_norms_survive_the_scale_of_their_squares[tiny]",
+      "tests/test_detector_rules_cases.py::test_a_wire_case_reads_as_the_page_says[automatic_selection_found_no_layers]",
+      "tests/test_overflowed_statistics.py::test_no_recent_usable_std_leaves_drift_unavailable_without_losing_the_peak[0-3]",
+      "tests/test_overflowed_statistics.py::test_no_recent_usable_std_leaves_drift_unavailable_without_losing_the_peak[110-10]",
+      "tests/test_overflowed_statistics.py::test_no_recent_usable_std_leaves_drift_unavailable_without_losing_the_peak[50-80]",
+      "tests/test_overflowed_statistics.py::test_recent_drift_coverage_is_per_module_and_tracks_the_retained_history",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/torchao.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/torchao.py-wheel]",
+      "tests/test_validation_capture_findings.py::test_only_empty_automatic_layer_selection_is_unavailable[all]",
+      "tests/test_validation_capture_findings.py::test_only_empty_automatic_layer_selection_is_unavailable[default]",
+      "tests/test_validation_capture_findings.py::test_only_empty_automatic_layer_selection_is_unavailable[disabled]",
+      "tests/test_validation_capture_findings.py::test_only_empty_automatic_layer_selection_is_unavailable[filter]",
+      "tests/test_validation_capture_findings.py::test_only_retained_training_rows_can_report_empty_layer_selection",
+      "tests/test_validation_capture_findings.py::test_router_only_sessions_cannot_report_failed_full_capture",
+      "tests/test_qat_prepared.py::test_prepared_layers_of_different_widths_keep_the_models_graphs"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -29589,7 +29603,7 @@
         "tests/test_qat_prepared.py::test_full_capture_with_the_default_selection_reads_the_prepared_layers[torchao]",
         "tests/test_qat_prepared.py::test_observing_the_quantizers_changes_nothing_training_computes[torchao]",
         "tests/test_qat_prepared.py::test_the_break_mode_shows_the_proof_refusing_every_quantizer_while_the_model_trains[torchao]",
-        "tests/test_qat_prepared.py::test_the_default_selection_watches_the_weight_quantizers_when_they_hold_a_learned_scale[torchao]",
+        "tests/test_qat_prepared.py::test_range_learning_records_the_prepared_outputs_by_default_and_by_name[torchao]",
         "tests/test_qat_prepared.py::test_the_digest_sees_a_value_a_switch_and_a_zero_point[torchao]",
         "tests/test_qat_prepared.py::test_the_state_holds_each_quantizer_switch_and_parameters_and_the_optimizer[torchao]",
         "tests/test_qat_prepared.py::test_two_fresh_processes_from_one_saved_state_end_equal_with_capture_off_and_on[torchao]"
@@ -29615,7 +29629,7 @@
         "tests/test_qat_prepared.py::test_full_capture_with_the_default_selection_reads_the_prepared_layers[torchao]",
         "tests/test_qat_prepared.py::test_observing_the_quantizers_changes_nothing_training_computes[torchao]",
         "tests/test_qat_prepared.py::test_the_break_mode_shows_the_proof_refusing_every_quantizer_while_the_model_trains[torchao]",
-        "tests/test_qat_prepared.py::test_the_default_selection_watches_the_weight_quantizers_when_they_hold_a_learned_scale[torchao]",
+        "tests/test_qat_prepared.py::test_range_learning_records_the_prepared_outputs_by_default_and_by_name[torchao]",
         "tests/test_qat_prepared.py::test_the_digest_sees_a_value_a_switch_and_a_zero_point[torchao]",
         "tests/test_qat_prepared.py::test_the_state_holds_each_quantizer_switch_and_parameters_and_the_optimizer[torchao]",
         "tests/test_qat_prepared.py::test_two_fresh_processes_from_one_saved_state_end_equal_with_capture_off_and_on[torchao]"
@@ -29641,7 +29655,7 @@
         "tests/test_qat_prepared.py::test_full_capture_with_the_default_selection_reads_the_prepared_layers[torchao]",
         "tests/test_qat_prepared.py::test_observing_the_quantizers_changes_nothing_training_computes[torchao]",
         "tests/test_qat_prepared.py::test_the_break_mode_shows_the_proof_refusing_every_quantizer_while_the_model_trains[torchao]",
-        "tests/test_qat_prepared.py::test_the_default_selection_watches_the_weight_quantizers_when_they_hold_a_learned_scale[torchao]",
+        "tests/test_qat_prepared.py::test_range_learning_records_the_prepared_outputs_by_default_and_by_name[torchao]",
         "tests/test_qat_prepared.py::test_the_digest_sees_a_value_a_switch_and_a_zero_point[torchao]",
         "tests/test_qat_prepared.py::test_the_state_holds_each_quantizer_switch_and_parameters_and_the_optimizer[torchao]",
         "tests/test_qat_prepared.py::test_two_fresh_processes_from_one_saved_state_end_equal_with_capture_off_and_on[torchao]"
@@ -29667,7 +29681,7 @@
         "tests/test_qat_prepared.py::test_full_capture_with_the_default_selection_reads_the_prepared_layers[torchao]",
         "tests/test_qat_prepared.py::test_observing_the_quantizers_changes_nothing_training_computes[torchao]",
         "tests/test_qat_prepared.py::test_the_break_mode_shows_the_proof_refusing_every_quantizer_while_the_model_trains[torchao]",
-        "tests/test_qat_prepared.py::test_the_default_selection_watches_the_weight_quantizers_when_they_hold_a_learned_scale[torchao]",
+        "tests/test_qat_prepared.py::test_range_learning_records_the_prepared_outputs_by_default_and_by_name[torchao]",
         "tests/test_qat_prepared.py::test_the_digest_sees_a_value_a_switch_and_a_zero_point[torchao]",
         "tests/test_qat_prepared.py::test_the_state_holds_each_quantizer_switch_and_parameters_and_the_optimizer[torchao]",
         "tests/test_qat_prepared.py::test_two_fresh_processes_from_one_saved_state_end_equal_with_capture_off_and_on[torchao]"

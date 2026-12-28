@@ -182,3 +182,15 @@ def _adapter_intent(check, module, path, params, value):
 
     read = _linear_target if check == "lora_target" else _embedding_row
     return read(module, path, params, value)
+
+
+def _prepared_linear_type():
+    from . import torchao
+
+    return torchao._prepared_linear_type()
+
+
+def _prepared_linear_hook(hook):
+    from . import torchao
+
+    return torchao._prepared_linear_hook(hook)

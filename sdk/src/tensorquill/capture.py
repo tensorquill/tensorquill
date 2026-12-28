@@ -120,6 +120,7 @@ from .sink import (
 from .system import SystemPart, SystemReadings
 from . import manifest as _manifest
 from . import probe_ranks as _probe_ranks
+from . import readers as _readers
 from . import resume_config as _resume_config
 from . import router_registry as _router_registry
 from . import capture_names as _names
@@ -986,6 +987,7 @@ class Session:
         checkpoint_readers: Any = None,
         router_readers: Any = None,
         _plan: _Plan | None = None,
+        _full_capture: bool = True,
         _beat_seconds: float | None = None,
         _names_given: Any = None,
     ) -> None:
@@ -1061,6 +1063,7 @@ class Session:
         self.layer_names = [name for name, _ in selected]
         by_name = layers is not None and not isinstance(layers, str) and not callable(layers)
         self._layers_named = list(self.layer_names) if by_name else []
+        self._no_layers_selected = _full_capture and not selected and (layers is None or isinstance(layers, str))
         modules = dict(model.named_modules())
         self._zero_buffers: dict[str, str] = {}
         self._routers = dict(plan.routers)
@@ -1467,11 +1470,13 @@ class Session:
             # Each handle is kept as its hook goes on, so a module that refuses its hook part of the way
             # leaves none behind: those already on are taken off as `init` fails.
             undo.append(lambda: [handle.remove() for handle in self._handles])
+            prepared = _readers._prepared_linear_type()
             for row, (_, module) in enumerate(plan.selected):
-                self._handles.append(module.register_forward_hook(
-                    _stats_hook(self._act, self._stat_idx, row, self._evaluating, self._layer_problems[row],
-                                self._held_forwards[row], self._layer_traced[row])
-                ))
+                hook = _stats_hook(self._act, self._stat_idx, row, self._evaluating, self._layer_problems[row],
+                                   self._held_forwards[row], self._layer_traced[row])
+                if type(module) is prepared:
+                    hook = _readers._prepared_linear_hook(hook)
+                self._handles.append(module.register_forward_hook(hook))
             for i, (name, spec) in enumerate(self._routers.items()):
                 self._handles.append(modules[name].register_forward_hook(
                     _router_hook(
@@ -6640,6 +6645,8 @@ class Session:
                 ),
                 "grad_norms": grad_norms,
             }
+            if self._no_layers_selected:
+                record["layers_selected"] = 0
             if grad is not None and weight_seen[i]:
                 rows = check_rows[i]
                 record["weight_norms"] = {
@@ -7281,10 +7288,12 @@ def init(
             layer parametrized through `torch.nn.utils.parametrize` (weight norm, spectral norm, an
             orthogonal weight, a parametrization of one's own) counts the parameters under its
             `parametrizations` as its own and is now selected as the plain layer would be; before,
-            it was not. Nothing inside `parametrizations` is selected. A module whose other
-            submodules hold parameters is not one: those submodules are summarized instead,
-            whatever they output (a weight quantizer holding a learned scale outputs the quantized
-            weight); give the layer's name to summarize its output. Under both, a model that is
+            it was not. Nothing inside `parametrizations` is selected. The prepared linear layer
+            recognized by the shipped reader is also watched as a whole, including when its
+            quantizer learns a scale. For other modules with parameterized children, give the
+            parent's name to summarize its output. When full capture automatically selects no
+            modules, each step records `layers_selected: 0` and evidence names the gap under
+            `not_checked`. Under both choices, a model that is
             itself one such module (an `nn.Linear` alone) is summarized under its class name
             (`"Linear"`; `"ParametrizedLinear"` when parametrized). A model wrapped by the first
             `FullyShardedDataParallel` without `use_orig_params` keeps each wrapped unit's
@@ -7854,6 +7863,7 @@ def init(
             frozen_check=frozen_check,
             frozen_samples=frozen_samples,
             _plan=plan,
+            _full_capture=mode == "full",
             _beat_seconds=heartbeat_seconds,
             _names_given=names,
         )

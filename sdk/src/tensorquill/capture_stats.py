@@ -419,20 +419,23 @@ def _holds_parameters_alone(module: nn.Module) -> bool:
     keeps no learned value). A module parametrized through `torch.nn.utils.parametrize` (weight norm, spectral norm,
     an orthogonal weight, a parametrization of the user's own) counts the parameters under its `parametrizations`
     container as its own, and that container is not one of its submodules here, so it is judged as the plain layer
-    would be. A module whose other submodules hold parameters is not one; those submodules are judged instead,
-    whatever they output (a weight quantizer holding a learned scale outputs the quantized weight)."""
+    would be. The caller handles prepared linear layers with learned scales separately."""
     container = module.parametrizations if parametrize.is_parametrized(module) else None
     own = any(True for _ in module.parameters(recurse=False)) or (
         container is not None and any(True for _ in container.parameters()))
     return own and not any(True for child in module.children() if child is not container for _ in child.parameters())
 
 
-def _leaf_layers(named: list[tuple[str, nn.Module]]) -> list[tuple[str, nn.Module]]:
+def _leaf_layers(named: list[tuple[str, nn.Module]], prepared: type | None = None) -> list[tuple[str, nn.Module]]:
     """The modules of `named` that hold parameters alone (`_holds_parameters_alone`), leaving out everything inside
-    a `parametrizations` container (each `ParametrizationList` torch registers and what it holds)."""
+    a `parametrizations` container. An exact prepared linear layer owns its helpers, including learned scales."""
     inside = {id(m) for _, module in named if isinstance(module, parametrize.ParametrizationList)
               for m in module.modules()}
-    return [(name, module) for name, module in named if id(module) not in inside and _holds_parameters_alone(module)]
+    if prepared is not None:
+        inside.update(id(m) for _, module in named if type(module) is prepared
+                      for m in module.modules() if m is not module)
+    return [(name, module) for name, module in named
+            if id(module) not in inside and (type(module) is prepared or _holds_parameters_alone(module))]
 
 
 def _block_layers(model: nn.Module) -> list[tuple[str, nn.Module]]:
@@ -486,27 +489,29 @@ def _block_layers(model: nn.Module) -> list[tuple[str, nn.Module]]:
     return blocks
 
 
-def _root_leaf(model: nn.Module) -> list[tuple[str, nn.Module]]:
+def _root_leaf(model: nn.Module, prepared: type | None = None) -> list[tuple[str, nn.Module]]:
     """A model that itself holds parameters while none of its submodules holds any (an `nn.Linear` alone,
     `_holds_parameters_alone`), named by its class (`_get_name()`, as sagemaker-debugger names the root
-    module), since `named_modules` names it `""`. Empty for any other model: one whose submodules hold
-    parameters has those observed instead."""
-    if _holds_parameters_alone(model):
+    module), since `named_modules` names it `""`. A prepared linear layer is also its own root,
+    even when a child holds a learned scale."""
+    if type(model) is prepared or _holds_parameters_alone(model):
         return [(model._get_name(), model)]
     return []
 
 
 def _select_layers(
-    model: nn.Module, layers: LayerFilter | Sequence[str] | str | None, *, root: bool = False
+    model: nn.Module, layers: LayerFilter | Sequence[str] | str | None, *, root: bool = False,
+    prepared: type | None = None,
 ) -> list[tuple[str, nn.Module]]:
     """The modules whose outputs are summarized. `root`: a model that is one leaf module is its own
     layer (`_root_leaf`) under `"blocks"` and `"all"`, for the statistics; module names and filters
     never see the root."""
     named = [(name, module) for name, module in model.named_modules() if name]
-    if layers is None or layers == "blocks":
-        return _block_layers(model) or _leaf_layers(named) or (_root_leaf(model) if root else [])
-    if layers == "all":
-        return _leaf_layers(named) or (_root_leaf(model) if root else [])
+    if layers is None or layers == "blocks" or layers == "all":
+        if type(model) is prepared:
+            return _root_leaf(model, prepared) if root else []
+        blocks = _block_layers(model) if layers != "all" else []
+        return blocks or _leaf_layers(named, prepared) or (_root_leaf(model) if root else [])
     if isinstance(layers, str):
         raise ValueError('layers must be "blocks", "all", a list of module names or a filter')
     if callable(layers):

@@ -358,3 +358,69 @@ def test_a_finite_gradient_whose_squares_overflow_float32_is_still_recorded_as_i
     records, evidence = capture_grads(tmp_path, torch.nn.Linear(64, 64), lambda g: torch.full_like(g, 1e18))
     assert records[-1]["grad_norms"]["weight"] in ("inf", math.inf)
     assert non_finite(evidence)[0]["gradients"] == ["weight"]
+
+
+@pytest.mark.parametrize("valid, lost", [(0, 3), (50, 80), (110, 10)])
+def test_no_recent_usable_std_leaves_drift_unavailable_without_losing_the_peak(tmp_path, valid, lost):
+    from test_judge_report import _j5
+
+    records = one_layer({s: layer(0.0, "inf", 2e10) for s in range(valid, valid + lost)},
+                        steps=valid + lost, usual=WIDE)
+    evidence = tensorquill.build_evidence(records)
+    check = evidence["kind_checks"]["activation_drift"]
+    assert check["value"] == "unavailable" and check["check"] == "layer_overflow"
+    assert check["modules_not_judged"] == ["blk"] and not check["enough_history"]
+    assert overflow_entry(evidence)["kinds"] == ["activation_drift"]
+    assert incidents_of(evidence, "activation_drift") == []
+    assert evidence["kind_checks"]["activation_spike"]["value"] == "checked"
+    assert evidence["kind_checks"]["dead_activations"]["value"] == "checked"
+    if valid >= 10:
+        assert incidents_of(evidence, "activation_spike")[0]["affected_steps"] == lost
+    assert _j5(tmp_path, records) == []
+    records[0]["layers_not_read"] = {"missing": "no tensor"}
+    evidence = tensorquill.build_evidence(records)
+    check = evidence["kind_checks"]["activation_drift"]
+    assert check["value"] == "unavailable" and check["modules_not_judged"] == ["blk", "missing"]
+    peer = tensorquill.build_evidence([dict(row, rank=1) for row in one_layer({}, steps=120, usual=WIDE)])
+    combined = ev.combine_rank_evidence({0: evidence, 1: peer})["kind_checks"]["activation_drift"]
+    assert combined["value"] == "unavailable" and combined["modules_not_judged"] == ["blk", "missing"]
+    assert combined["modules_not_judged_by_rank"] == {"0": ["blk", "missing"]}
+
+
+def test_recent_drift_coverage_is_per_module_and_tracks_the_retained_history():
+    from test_rank_judge import _feed_all, _one_feed
+
+    records = one_layer({s: WIDE_OVERFLOWED for s in range(110, 120)}, steps=121, usual=WIDE)
+    judge = ev.RankJudge()
+    for piece, expected in ((records[:119], "checked"), (records[119:120], "unavailable"), (records[120:], "checked")):
+        assert judge.feed(piece) == "ok"
+        evidence = judge.evidence()
+        assert evidence["kind_checks"]["activation_drift"]["value"] == expected
+        assert overflow_entry(evidence) is not None
+    assert judge.evidence() == tensorquill.build_evidence(records)
+    rollback = [*records[:120], dict(records[-1], attempt=2, step=110)]
+    assert _feed_all(rollback, 3)[0] == _one_feed(rollback)
+    assert overflow_entry(tensorquill.build_evidence(rollback)) is None
+    short = tensorquill.build_evidence([*records[:109], records[110]])["kind_checks"]["activation_drift"]
+    assert short["value"] == "checked" and short["records"] == 109 and not short["enough_history"]
+    for extra in ({}, {"zero_frac": None}):
+        stats = {"std": "inf", "abs_max": 1e18, **extra}
+        lost = one_layer({s: stats for s in range(110, 120)}, steps=120, usual=WIDE)
+        evidence = tensorquill.build_evidence(lost)
+        drift = evidence["kind_checks"]["activation_drift"]
+        assert drift["value"] == "unavailable" and not drift["enough_history"]
+        assert drift["modules_not_judged"] == ["blk"] and not incidents_of(evidence, "activation_spike")
+        assert _feed_all(lost, 7)[0] == _one_feed(lost)
+    mixed = records[:120]
+    mixed[0]["layers_not_read"] = {"missing": "no tensor"}
+    for row in mixed:
+        row["layers"]["peer"] = WIDE if row["step"] < 110 else layer(0.0, 4e9, 4e9)
+    evidence = tensorquill.build_evidence(mixed)
+    check = evidence["kind_checks"]["activation_drift"]
+    assert check["value"] == "checked" and check["enough_history"] and "kinds" not in overflow_entry(evidence)
+    assert check["modules_not_judged"] == ["blk", "missing"]
+    assert evidence["kind_checks"]["activation_spike"]["modules_not_judged"] == ["missing"]
+    assert incidents_of(evidence, "activation_drift")[0]["modules"][0]["module"] == "peer"
+    other = tensorquill.build_evidence([dict(row, rank=1) for row in one_layer({}, steps=120, usual=WIDE)])
+    combined = ev.combine_rank_evidence({0: evidence, 1: other})
+    assert combined["kind_checks"]["activation_drift"]["modules_not_judged_by_rank"] == {"0": ["blk", "missing"]}

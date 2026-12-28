@@ -635,6 +635,12 @@ def wire_cases():
     moe = lambda source: [{"step": i, "moe": {"r": [32] * 8}, "moe_top_k": {"r": 1}, **({"moe_source": {"r": source}} if i == 0 else {})} for i in range(3)]
     beat = lambda **more: {"run_id": "run", "rank": 0, "attempt": 1, "phase": "train", "capture_stopped": "sink_error", **more}
     return {
+        "automatic_selection_found_no_layers": {
+            "part": "wire", "says": "automatic layer selection found no modules on the recorded step",
+            "records": [{"step": 0, "layers": {}, "layers_selected": 0}],
+            "expected": {"not_checked": [{"check": "layers", "coverage": "none", "modules": [], "step": 0,
+                                          "kinds": kinds, "reason": "automatic layer selection found no modules to watch"}],
+                         "kind_checks": {kind: {"value": "unavailable"} for kind in kinds}}},
         "layers_not_read_some_modules": {
             "part": "wire", "says": "one module of two could not be read: coverage is partial, the activation kinds stay checked for what was read and name the module",
             "records": partial,

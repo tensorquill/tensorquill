@@ -645,7 +645,7 @@ ALLOWED = [
         ('capture.py', '_disabled_session', 'dist = sys.modules.get("torch.distributed")', 1),
     ]),
     ('Install the two permanent statistic hooks before tracing.', [
-        ('capture.py', 'Session._install', 'self._handles.append(module.register_forward_hook( _stats_hook(self._act, self._stat_idx, row, self._evaluating, self._layer_problems[row], self._held_forwards[row], self._layer_traced[row]) ))', 1),
+        ('capture.py', 'Session._install', 'self._handles.append(module.register_forward_hook(hook))', 1),
         ('capture.py', 'Session._install', 'self._handles.append(modules[name].register_forward_hook( _router_hook( self._counts[name], spec, self._router_problems[name], self._evaluating, self._held_forwards[len(plan.selected) + i], self._entropy.get(name), self._router_traced[name], custom=self._router_family is not None, ) ))', 1),
     ]),
     ('Identify the owner, replaced weights and overlap before attributing a write.', [

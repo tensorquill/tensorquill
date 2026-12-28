@@ -32,8 +32,8 @@ The rows (each one a separate claim):
 - `dynamic`: int8 activations per token, asymmetric, and int4 weights per group of 32, symmetric, their scales
   computed at every forward; capture's default selection.
 - `range`: the same, with the weights' scales learned (range learning), first set by `initialize_fake_quantizers` on
-  a seeded batch (the calibration, saved in `prepared.pt`). Capture is given `layers=["fc1", "fc2"]`: with its default,
-  it would watch the weight quantizers, which hold the learned scales and output the quantized weights.
+  a seeded batch (the calibration, saved in `prepared.pt`). Capture is given `layers=["fc1", "fc2"]` to watch the
+  same outputs on both the stand-in and the public prepared type.
 
 The proof is read without changing what training computes. A forward hook on each fake quantizer (a submodule a
 prepared layer holds as `weight_fake_quantizer` or `activation_fake_quantizer`, the names TorchAO's

@@ -159,6 +159,7 @@ export function checkedParts(reports, incidents, status, pending) {
   for (const gap of weighting?.not_checked || []) {
     weightGaps.add(reasonOf(gap) + " at step " + gap.step + (Array.isArray(gap.ranks) && gap.ranks.length ? " (" + rankList(gap.ranks) + ")" : ""));
   }
+  const activationKinds = ["activation_spike", "activation_drift", "dead_activations"];
   const firedKinds = new Map();
   for (const incident of incidents) if (!firedKinds.has(incident.kind)) firedKinds.set(incident.kind, classOf(incident));
   const kinds = new Map();
@@ -210,11 +211,20 @@ export function checkedParts(reports, incidents, status, pending) {
       laterLosses.push("Rank " + rank + " training loss " + loss.name + " = " + loss.value +
         " at step " + formatStep(loss.step) + (loss.step_skipped ? " (update skipped)" : ""));
     }
-    for (const entry of Array.isArray(report.not_checked) ? report.not_checked : []) {
+    const gaps = Array.isArray(report.not_checked) ? report.not_checked : [];
+    for (const entry of gaps) {
       if (weighting && entry?.check === "loss_weighting_participants") continue;
       if (entry?.check === "loss_weighting" || entry?.check === "loss_weighting_participants") weightGaps.add(reasonOf(entry));
       if (entry?.check === "training_loss") lossGaps.add(reasonOf(entry));
       for (const kind of Array.isArray(entry && entry.kinds) ? entry.kinds : []) if (kind !== PLAN_KIND) note(kind, rank, "not_checked", reasonOf(entry));
+    }
+    const layerGap = gaps.find(gap => gap?.check === "layers" && gap.coverage === "partial");
+    if (layerGap) for (const kind of activationKinds) {
+      const state = kinds.get(kind)?.values.get(rank);
+      if (state?.value === "checked") note(kind, rank, "partial", reasonOf(layerGap));
+      else if (state?.value === "unavailable" || state?.value === "not_checked") {
+        state.reason = [state.reason, reasonOf(layerGap)].filter(Boolean).join("; ");
+      }
     }
   });
   for (const kind of PACKED_KINDS) {
@@ -244,6 +254,10 @@ export function checkedParts(reports, incidents, status, pending) {
       if (kind === mismatch && weightGaps.size) entry.reason = [...weightGaps].join("; ");
       if (packedGaps.has(kind)) entry.reason = [...packedGaps.get(kind)].join("; ");
       if (kind === PLAN_KIND && planOpen.size) entry.reason = [...planOpen].join("; ");
+      if (activationKinds.includes(kind)) {
+        const gaps = [...values.values()].filter(v => ["partial", "unavailable", "not_checked"].includes(v.value));
+        if (gaps.length) entry.reason = [...new Set(gaps.map(v => v.reason || VALUE_WORDS[v.value] || "not checked"))].join("; ");
+      }
       fired.push(entry);
       continue;
     }

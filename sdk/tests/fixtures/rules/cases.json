@@ -3058,6 +3058,44 @@
    ],
    "says": "four probes: no trend, the block is absent"
   },
+  "automatic_selection_found_no_layers": {
+   "expected": {
+    "kind_checks": {
+     "activation_drift": {
+      "value": "unavailable"
+     },
+     "activation_spike": {
+      "value": "unavailable"
+     },
+     "dead_activations": {
+      "value": "unavailable"
+     }
+    },
+    "not_checked": [
+     {
+      "check": "layers",
+      "coverage": "none",
+      "kinds": [
+       "activation_spike",
+       "activation_drift",
+       "dead_activations"
+      ],
+      "modules": [],
+      "reason": "automatic layer selection found no modules to watch",
+      "step": 0
+     }
+    ]
+   },
+   "part": "wire",
+   "records": [
+    {
+     "layers": {},
+     "layers_selected": 0,
+     "step": 0
+    }
+   ],
+   "says": "automatic layer selection found no modules on the recorded step"
+  },
   "batch_plan_early_step": {
    "expected": {
     "incident": {

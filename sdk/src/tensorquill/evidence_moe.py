@@ -696,13 +696,14 @@ class _Said:
     the modules named in `layers=` that the capture watches (`layers_named`, with the step that said so) and every
     module a record carried, so that a named module no record carried is named too (validation finding, Dec 12, 2026)."""
 
-    __slots__ = ("field", "first", "read", "named", "seen")
+    __slots__ = ("field", "first", "read", "named", "seen", "empty_selection")
 
     def __init__(self, field: str) -> None:
         self.field = field
         self.first: dict[str, tuple[int, str]] = {}
         self.read = False
         self.named: dict[str, int] = {}
+        self.empty_selection: int | None = None
         self.seen: set[str] = set()
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "_Said":
@@ -713,6 +714,9 @@ class _Said:
                 entries = _ev_common.layer_entries(record)
                 self.read = self.read or bool(entries)
                 self.seen.update(str(name) for name, _ in entries)
+                selected = record.get("layers_selected")
+                if self.empty_selection is None and type(selected) is int and selected == 0:
+                    self.empty_selection = int(record["step"])
                 named = record.get("layers_named")
                 if isinstance(named, list):
                     for name in named:

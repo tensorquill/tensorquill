@@ -3,7 +3,7 @@
 collapse, uniform attention and logit growth (`detect_attention_anomalies`).
 
 Split from `evidence.py` on Dec 6, 2026, its code moved unchanged; `evidence.py` imports every name here again, so
-`tensorquill.evidence.<name>` still finds it. Of the evidence modules it imports `evidence_common`, `evidence_moe`,
+`tensorquill.evidence.<name>` still finds it. Of the evidence modules it imports `evidence_common`, `evidence_records`, `evidence_moe`,
 `evidence_steps`.
 It must not import `evidence`, nor a module after it in the order `evidence.py`'s docstring gives.
 """
@@ -15,6 +15,7 @@ import json
 from collections import deque
 from typing import Any, Iterable, Mapping
 
+from . import evidence_records as _ev_records
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
 from . import evidence_moe as _ev_moe
@@ -27,8 +28,13 @@ LAYERS_NOT_READ_KINDS = ("activation_spike", "activation_drift", "dead_activatio
 def layers_not_read_not_checked(records: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
     """The `layers` entry of `not_checked`: the modules the capture said it could not read, under
     `layers_not_read` (module to why), with `coverage` "partial" when some record carried layer
-    statistics and "none" when none did, and then the activation kinds under `kinds`."""
-    return layers_not_read_entry(_ev_moe._Said("layers_not_read").feed(records))
+    statistics and "none" when none did, and then the activation kinds under `kinds`.
+    `layers_selected: 0` reports empty automatic selection without inventing a module name.
+    Resolve replacement attempts over training rows before reading their selection notes."""
+    training, _ = _ev_records.set_apart_scalars(records)
+    retained = _ev_records.resolve_attempts(training)
+    retained.sort(key=lambda r: r["step"])
+    return layers_not_read_entry(_ev_moe._Said("layers_not_read").feed(retained))
 
 
 NEVER_READ = "no record carried its output: it was not called on any step recorded"
@@ -44,16 +50,23 @@ def layers_not_read_entry(said: "_ev_moe._Said") -> dict[str, Any] | None:
     for name, step in said.named.items():
         if name not in said.seen and name not in first:
             first[name] = (step, NEVER_READ)
-    if not first:
+    reasons = []
+    steps = [step for step, _ in first.values()]
+    if said.empty_selection is not None:
+        steps.append(said.empty_selection)
+        reasons.append("automatic layer selection found no modules to watch")
+    if not steps:
         return None
     names = sorted(first)
+    if names:
+        reasons.append("layer not read: " + "; ".join(f"{name}: {first[name][1]}" for name in names))
     return {
         "check": "layers",
         "coverage": "partial" if read else "none",
         **({} if read else {"kinds": list(LAYERS_NOT_READ_KINDS)}),
         "modules": names,
-        "reason": "layer not read: " + "; ".join(f"{name}: {first[name][1]}" for name in names),
-        "step": min(step for step, _ in first.values()),
+        "reason": "; ".join(reasons),
+        "step": min(steps),
     }
 
 
@@ -132,6 +145,7 @@ class _ActivationAnomalies:
     def __init__(self) -> None:
         self.history: dict[str, deque[tuple[float, float, float]]] = {}
         self.rows: dict[str, int] = {}
+        self.std_overflows: dict[str, int] = {}
         self.baselines: dict[str, float] = {}
         self.found: dict[str, dict[str, Any]] = {}
         self.counts: dict[str, int] = {}
@@ -158,8 +172,9 @@ class _ActivationAnomalies:
             spikes, drifts, dead = [], [], []
             for name, stats in _ev_common.layer_entries(record):
                 std, amax, zfrac = (_ev_system._number(stats.get(k)) for k in ("std", "abs_max", "zero_frac"))
-                if std is None and amax is not None and zfrac is not None and "std" in _ev_steps.overflowed_stats(stats):
-                    if rows.get(name, 0) >= _ev_common.ACT_MIN_HISTORY:
+                if std is None and amax is not None and "std" in _ev_steps.overflowed_stats(stats):
+                    self.std_overflows[name] = self.std_overflows.get(name, 0) + 1
+                    if zfrac is not None and rows.get(name, 0) >= _ev_common.ACT_MIN_HISTORY:
                         earlier = [p[1] for p in list(history[name])[-_ev_common.ACT_WINDOW:]]
                         base = _ev_system._median(earlier)
                         if base > 0 and amax >= _ev_common.ACT_SPIKE_FACTOR * base:
@@ -168,6 +183,8 @@ class _ActivationAnomalies:
                     continue
                 if std is None or amax is None or zfrac is None:
                     continue
+                if name in self.std_overflows:
+                    self.std_overflows[name] = 0
                 kept = history.get(name)
                 if kept is None:
                     kept = history[name] = deque(maxlen=_ev_common.ACT_WINDOW + _ev_common.ACT_RECENT)
@@ -206,6 +223,14 @@ class _ActivationAnomalies:
             self._report("activation_spike", record, _first_in_forward_pass_leads(spikes))
             self._report("activation_drift", record, drifts)
             self._report("dead_activations", record, dead)
+
+    def drift_coverage(self) -> tuple[list[str], int]:
+        """Modules with no usable std among their last ACT_RECENT observations and the longest
+        usable drift history of the others. Overflowed rows never enter the detector's deque."""
+        missing = {name for name, lost in self.std_overflows.items()
+                   if name not in self.rows or lost >= _ev_common.ACT_RECENT}
+        kept = max((count for name, count in self.rows.items() if name not in missing), default=0)
+        return sorted(str(name) for name in missing), kept
 
     def result(self) -> list[dict[str, Any]]:
         """The incidents `detect_activation_anomalies` returns for the records fed so far, new copies."""
