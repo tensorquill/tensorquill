@@ -181,7 +181,7 @@ def test_training_loss_isolated_on_error_and_close(monkeypatch):
     with warnings.catch_warnings(), tq.init(model, sink=sink, auto_step=False) as s:
         warnings.simplefilter("error")
         for bad in (True, "x", torch.ones(2), torch.ones(1, device="meta"), torch.tensor(1j),
-                    torch.sparse_coo_tensor([[0]], [1.], (1,), check_invariants=True)):
+                    torch.ones(1).to_sparse()):
             s.record_training_loss(1)
             s.record_training_loss(bad)
             s.record_training_loss(2)

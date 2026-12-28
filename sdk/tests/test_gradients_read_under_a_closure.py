@@ -826,7 +826,7 @@ def test_closure_steps_under_warnings_as_errors(tmp_path):
 
         with tensorquill.init(model, sink=sink, weights=False, layers=(), heartbeat_seconds=None, quiet=True):
             for _ in range(3):
-                lbfgs.step(closure)
+                lbfgs.step(lambda: closure().detach())  # PyTorch 2.8 casts the loss to float with grad enabled.
                 sgd.step(closure)
                 last.append(formed[-1])
         assert len(sink.records) == 3

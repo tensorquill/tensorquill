@@ -536,10 +536,11 @@ def test_clip_grad_norm_is_recorded_in_router_only_mode(toy_moe):
 
 def test_record_grad_norm_by_hand_and_spikes_without_per_parameter_norms(toy_moe):
     sink = tensorquill.MemorySink()
+    original = torch.nn.utils.clip_grad_norm_
     session = tensorquill.init(
         toy_moe, sink=sink, every=8, routers={"router": 4}, clip_norm=False, auto_step=False
     )
-    assert torch.nn.utils.clip_grad_norm_.__module__ == "torch.nn.utils.clip_grad"
+    assert torch.nn.utils.clip_grad_norm_ is original
     for step in range(30):
         session.record_grad_norm(40.0 if step == 25 else 1.0 + 0.01 * (step % 3))  # Megatron-style float
         session.step()
