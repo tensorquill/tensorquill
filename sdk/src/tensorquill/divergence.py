@@ -597,7 +597,8 @@ def first_divergence(
 
     exact = [e["_first_exact"] for e in judged.values() if e.get("_first_exact") is not None]
     if exact:
-        result["first_exact_difference"] = {"step": min(exact), "series": sum(1 for s in exact if s == min(exact))}
+        first = min(exact)
+        result["first_exact_difference"] = {"step": first, "series": exact.count(first)}
 
     with_early = [e for e in judged.values() if "_ratio" in e]
     if not with_early:

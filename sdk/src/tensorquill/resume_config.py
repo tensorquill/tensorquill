@@ -487,17 +487,19 @@ def _candidates(target: Path, rank: int) -> list[tuple[int, Path]]:
     if own.is_file():
         return [(int(rank), own)]
     folder, prefix = (target, SIDECAR_STEM) if target.is_dir() else (target.parent, f"{target.name}.{SIDECAR_STEM}")
-    found = []
+    first = None
     try:
         for entry in folder.iterdir():
             name = entry.name
             if name.startswith(prefix) and name.endswith(".json"):
                 number = name[len(prefix):-len(".json")]
                 if number.isdigit() and len(number) < 8:
-                    found.append((int(number), entry))
+                    candidate = int(number), entry
+                    if first is None or candidate < first:
+                        first = candidate
     except OSError:
         return []
-    return sorted(found)[:1]
+    return [first] if first is not None else []
 
 
 def _reject(_: str) -> Any:

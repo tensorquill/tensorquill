@@ -236,21 +236,20 @@ class _RepeatedSteps:
             order = list(steps)
             start = lowest[(rank, order[0])]
             place = order.index(attempt)
-            restarted = [a for a in order[1:] if lowest[(rank, a)] <= start]
-            if attempt in restarted and any(step in steps[a] for a in order[:place]):
+            if place and lowest[pair] <= start and any(step in steps[a] for a in order[:place]):
                 self.shared.add(step)
-            if any(step in steps[a] for a in restarted if order.index(a) > place):
+            elif any(lowest[rank, a] <= start and step in steps[a] for a in order[place + 1:]):
                 self.shared.add(step)
         return self
 
     def _work_out(self) -> None:
         shared: set[int] = set()
-        for steps in self.attempts.values():
+        for rank, steps in self.attempts.items():
             order = list(steps)
-            start = min(steps[order[0]])
+            start = self.lowest[rank, order[0]]
             earlier = set(steps[order[0]])
             for attempt in order[1:]:
-                if min(steps[attempt]) <= start:
+                if self.lowest[rank, attempt] <= start:
                     shared |= steps[attempt] & earlier
                 earlier |= steps[attempt]
         self.shared, self.stale = shared, False

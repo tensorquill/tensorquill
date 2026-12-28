@@ -323,12 +323,13 @@ pub fn run_status(
         "world_size": world_size,
         "missing_ranks": missing,
         "summary": summary,
-        "ranks": ranks,
+        "ranks": null,
     });
+    status["ranks"] = Value::Array(ranks);
     if missing_count > missing.len() {
         status["missing_ranks_omitted"] = json!(missing_count - missing.len());
     }
-    status["incidents"] = json!(incidents(&status));
+    status["incidents"] = Value::Array(incidents(&status));
     status["abandoned"] = json!(
         !config.abandon.is_zero()
             && !members.is_empty()
@@ -338,9 +339,6 @@ pub fn run_status(
     );
     // A lost member remains visible for liveness. A later return still belongs
     // to the retry already in progress, even across another server restart.
-    status["restart"] = json!(members
-        .iter()
-        .map(|(rank, p)| p.carry(*rank, now, latest))
-        .collect::<Vec<_>>());
+    status["restart"] = Value::Array(members.iter().map(|(rank, p)| p.carry(*rank, now, latest)).collect());
     status
 }

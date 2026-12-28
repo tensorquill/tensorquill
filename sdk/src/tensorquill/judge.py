@@ -1377,9 +1377,11 @@ def _within_cap(made: dict[str, Any]) -> tuple[dict[str, Any], bytes, bool]:
     for smaller in (_ac.not_sent(probe), None):
         replica = {**made["replica"], "probe": smaller} if smaller is not None else {
             k: v for k, v in made["replica"].items() if k != "probe"}
-        if len(_object_body({**made, "replica": replica})) <= INTAKE_CAP:
-            out = {**made, "replica": replica}
-            return out, _object_body(out), True
+        out = {**made, "replica": replica}
+        candidate = _object_body(out)
+        if len(candidate) <= INTAKE_CAP:
+            return out, candidate, True
+        del candidate
     return stub, body, False
 
 

@@ -367,10 +367,10 @@ class _AttentionAnomalies:
                             }
                         length += 1
                         series.runs[kind] = (index, length, onset)
-                        if length >= _ev_common.ATTN_SUSTAIN:
-                            steps = affected.setdefault(kind, set())
-                            steps.update(probe_steps[index - length + 1 : index + 1])
-                        if length == _ev_common.ATTN_SUSTAIN:
+                        if length > _ev_common.ATTN_SUSTAIN:
+                            affected[kind].add(step)
+                        elif length == _ev_common.ATTN_SUSTAIN:
+                            affected.setdefault(kind, set()).update(probe_steps[index - length + 1 : index + 1])
                             hit = {"module": module, "value": onset["value"], "baseline": onset["baseline"]}
                             if kind == "attention_uniform":
                                 hit["rise"] = onset["value"] - onset["baseline"]

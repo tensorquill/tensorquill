@@ -29,137 +29,106 @@ pub const STREAM_COST: usize = 4 * STREAM_PIECE + RESERVE_FLOOR_BYTES;
 /// A stored JSON document written compact as it is read: the white space between its tokens left out,
 /// every other byte as stored (a number, a string's escapes, a key named twice), so its text is the
 /// document's own. With `behind`, its top-level `behind` is written `true` at its place, or last.
+#[derive(Default)]
 pub(super) struct Compactor {
     behind: bool,
     in_string: bool,
     escape: bool,
     depth: usize,
-    /// At the top level: a key is next, or being read (its bytes); the last key read; members so far.
     expect_key: bool,
-    key: Option<Vec<u8>>,
-    last_key: Vec<u8>,
-    members: usize,
+    /// Remaining literal bytes while a top-level key could still be "behind".
+    key: Option<&'static [u8]>,
+    matched: bool,
+    members: bool,
     wrote_behind: bool,
-    /// The top-level value being passed over (a stored `behind` written `true`), and its nesting.
     skipping: bool,
-    skip_depth: usize,
 }
 
 impl Compactor {
     pub(super) fn new(behind: bool) -> Self {
         Self {
             behind,
-            in_string: false,
-            escape: false,
-            depth: 0,
-            expect_key: false,
-            key: None,
-            last_key: Vec::new(),
-            members: 0,
-            wrote_behind: false,
-            skipping: false,
-            skip_depth: 0,
+            ..Self::default()
         }
     }
 
     pub(super) fn feed(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+        self.scan(bytes, |byte| out.push(byte));
+    }
+
+    /// Emits the selected form and counts the original compact bytes, including skipped values.
+    fn scan(&mut self, bytes: &[u8], mut emit: impl FnMut(u8)) -> usize {
+        let mut plain = bytes.len();
         for &byte in bytes {
-            if self.skipping && !self.skip(byte) {
-                continue;
-            }
             if self.in_string {
-                out.push(byte);
+                if !self.skipping {
+                    emit(byte);
+                }
                 if self.escape {
                     self.escape = false;
                 } else if byte == b'\\' {
                     self.escape = true;
                 } else if byte == b'"' {
                     self.in_string = false;
-                    if let Some(key) = self.key.take() {
-                        self.last_key = key;
-                        self.members += 1;
+                    if self.key.take() == Some(b"") {
+                        self.matched = true;
                     }
                     continue;
                 }
-                if let Some(key) = self.key.as_mut() {
-                    key.push(byte);
+                if let Some(rest) = self.key {
+                    self.key = rest.strip_prefix(&[byte]);
                 }
                 continue;
             }
+            if matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
+                plain -= 1;
+                continue;
+            }
+            if self.depth == 1 && matches!(byte, b',' | b'}') {
+                self.skipping = false;
+                if byte == b'}' && self.behind && !self.wrote_behind {
+                    if self.members {
+                        emit(b',');
+                    }
+                    b"\"behind\":true".iter().copied().for_each(&mut emit);
+                    self.wrote_behind = true;
+                }
+            }
+            if !self.skipping {
+                emit(byte);
+            }
             match byte {
-                b' ' | b'\t' | b'\n' | b'\r' => {}
                 b'"' => {
                     self.in_string = true;
-                    if self.depth == 1 && self.expect_key {
-                        self.key = Some(Vec::new());
+                    if self.depth == 1 && self.expect_key && !self.skipping {
+                        self.key = Some(b"behind");
+                        self.matched = false;
+                        self.members = true;
                         self.expect_key = false;
                     }
-                    out.push(byte);
                 }
                 b'{' | b'[' => {
                     self.depth += 1;
                     if self.depth == 1 && byte == b'{' {
                         self.expect_key = true;
                     }
-                    out.push(byte);
                 }
-                b'}' | b']' => {
-                    if self.depth == 1 && byte == b'}' && self.behind && !self.wrote_behind {
-                        out.extend_from_slice(if self.members > 0 {
-                            b",\"behind\":true".as_slice()
-                        } else {
-                            b"\"behind\":true".as_slice()
-                        });
-                        self.wrote_behind = true;
-                    }
+                b'}' | b']' if !self.skipping || self.depth > 1 => {
                     self.depth = self.depth.saturating_sub(1);
-                    out.push(byte);
                 }
-                b':' => {
-                    out.push(byte);
-                    if self.depth == 1 && self.behind && self.last_key == b"behind" {
-                        out.extend_from_slice(b"true");
+                b':' if !self.skipping => {
+                    if self.depth == 1 && self.behind && self.matched {
+                        b"true".iter().copied().for_each(&mut emit);
                         self.wrote_behind = true;
                         self.skipping = true;
-                        self.skip_depth = 0;
                     }
-                    self.last_key.clear();
+                    self.matched = false;
                 }
-                b',' => {
-                    out.push(byte);
-                    if self.depth == 1 {
-                        self.expect_key = true;
-                    }
-                }
-                _ => out.push(byte),
+                b',' if self.depth == 1 => self.expect_key = true,
+                _ => {}
             }
         }
-    }
-
-    /// One byte of the value passed over; true when it ends the value (a `,` or the `}` at the top
-    /// level), and the byte is then written as any other.
-    fn skip(&mut self, byte: u8) -> bool {
-        if self.in_string {
-            if self.escape {
-                self.escape = false;
-            } else if byte == b'\\' {
-                self.escape = true;
-            } else if byte == b'"' {
-                self.in_string = false;
-            }
-            return false;
-        }
-        match byte {
-            b'"' => self.in_string = true,
-            b'{' | b'[' => self.skip_depth += 1,
-            b'}' | b']' if self.skip_depth > 0 => self.skip_depth -= 1,
-            b'}' | b',' if self.skip_depth == 0 => {
-                self.skipping = false;
-                return true;
-            }
-            _ => {}
-        }
-        false
+        plain
     }
 }
 
@@ -187,22 +156,17 @@ struct CheckedDocument {
 /// A reader that counts, as it reads, the compact text of what it reads, without and with `behind`.
 struct Counting<R> {
     inner: R,
-    plain: Compactor,
     behind: Compactor,
     plain_length: u64,
     behind_length: u64,
-    scratch: Vec<u8>,
 }
 
 impl<R: std::io::Read> std::io::Read for Counting<R> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(out)?;
-        self.scratch.clear();
-        self.plain.feed(&out[..n], &mut self.scratch);
-        self.plain_length += self.scratch.len() as u64;
-        self.scratch.clear();
-        self.behind.feed(&out[..n], &mut self.scratch);
-        self.behind_length += self.scratch.len() as u64;
+        let mut emitted = 0;
+        self.plain_length += self.behind.scan(&out[..n], |_| emitted += 1) as u64;
+        self.behind_length += emitted;
         Ok(n)
     }
 }
@@ -379,11 +343,9 @@ impl StoreReader {
             let parse = |reader: &mut dyn std::io::Read| -> Result<(Json, u64, u64), serde_json::Error> {
                 let mut counting = Counting {
                     inner: reader,
-                    plain: Compactor::new(false),
                     behind: Compactor::new(true),
                     plain_length: 0,
                     behind_length: 0,
-                    scratch: Vec::with_capacity(DOCUMENT_BUFFER),
                 };
                 let top = {
                     let mut buffered = std::io::BufReader::with_capacity(DOCUMENT_BUFFER, &mut counting);

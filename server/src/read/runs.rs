@@ -70,49 +70,25 @@ pub(super) fn category_of(entry: &Json) -> &str {
     entry.get("category").and_then(Json::as_str).unwrap_or_default()
 }
 
-/// A report's incidents as the catalog keeps them: the first entry of each kind and category, in the report's order,
-/// each with its category.
-fn incident_rows(rank: i32, report: &Json) -> Vec<(RankIncident, String)> {
-    let mut seen = BTreeSet::new();
-    let mut rows = Vec::new();
-    for entry in report.get("incidents").and_then(Json::as_array).unwrap_or(&[]) {
-        let Some(kind) = entry.get("kind").and_then(Json::as_str) else {
-            continue;
-        };
-        let category = category_of(entry).to_string();
-        if !seen.insert((kind.to_string(), category.clone())) {
-            continue;
-        }
-        let row = RankIncident {
-            rank,
-            kind: kind.to_string(),
-            class: string_of(Some(entry), "class"),
-            step: integer_of(Some(entry), "step"),
-            entry_json: entry.text(),
-        };
-        rows.push((row, category));
-    }
-    rows
+/// The digest kept the first entry per kind and category in report order.
+fn incident_rows(report: &Json) -> &[Json] {
+    report.get("incidents").and_then(Json::as_array).unwrap_or(&[])
 }
 
-fn incident_order((incident, category): &(RankIncident, String)) -> (bool, i64, i32, String, String) {
-    (
-        incident.step.is_none(),
-        incident.step.unwrap_or(0),
-        incident.rank,
-        incident.kind.clone(),
-        category.clone(),
-    )
+fn incident_order(rank: i32, entry: &Json) -> (bool, i64, i32, &str, &str) {
+    let step = integer_of(Some(entry), "step");
+    let kind = entry.get("kind").and_then(Json::as_str).unwrap_or_default();
+    (step.is_none(), step.unwrap_or(0), rank, kind, category_of(entry))
 }
 
-fn report_summary(report: &Json, rank: i32) -> ReportSummary {
+fn report_summary(report: &Json) -> ReportSummary {
     ReportSummary {
         attempt: integer_of(Some(report), "attempt"),
         last_step: integer_of(Some(report), "last_step"),
         steps: integer_of(Some(report), "steps"),
         rebuilds: integer_of(Some(report), "rebuilds"),
         written_ms: None,
-        incidents: incident_rows(rank, report).len() as u64,
+        incidents: incident_rows(report).len() as u64,
     }
 }
 
@@ -125,7 +101,7 @@ fn rank_summary(rank: i32, entry: Option<&Json>, report: Option<&Json>) -> RankS
         last_step: integer_of(entry, "last_step"),
         end_state: text_of(entry, "ended"),
         host: string_of(entry, "host"),
-        report: report.map(|report| report_summary(report, rank)),
+        report: report.map(report_summary),
     }
 }
 
@@ -200,17 +176,14 @@ fn run_summary(
 ) -> RunSummary {
     let mut incidents_by_class: BTreeMap<String, u64> = BTreeMap::new();
     let mut kind_checks: BTreeMap<String, u64> = BTreeMap::new();
-    let mut first: Option<(RankIncident, String)> = None;
+    let mut first: Option<(i32, &Json)> = None;
     for (rank, report) in reports {
-        for incident in incident_rows(*rank, report) {
+        for entry in incident_rows(report) {
             *incidents_by_class
-                .entry(incident.0.class.clone().unwrap_or_default())
+                .entry(string_of(Some(entry), "class").unwrap_or_default())
                 .or_default() += 1;
-            if first
-                .as_ref()
-                .is_none_or(|known| incident_order(&incident) < incident_order(known))
-            {
-                first = Some(incident);
+            if first.is_none_or(|(other, known)| incident_order(*rank, entry) < incident_order(other, known)) {
+                first = Some((*rank, entry));
             }
         }
         if let Some(Json::Obj(checks)) = report.get("kind_checks") {
@@ -230,9 +203,9 @@ fn run_summary(
         ranks: ranks as u64,
         status_written_ms: status.written_ms,
         incidents_by_class,
-        first_incident: first.map(|(first, _)| FirstIncident {
-            rank: first.rank,
-            entry_json: first.entry_json,
+        first_incident: first.map(|(rank, entry)| FirstIncident {
+            rank,
+            entry_json: entry.text(),
         }),
         kind_checks,
     }
@@ -500,21 +473,23 @@ impl StoreReader {
         let Some(ranks) = self.ranks_of(run_id, &status).await? else {
             return Ok(None);
         };
-        let mut incidents: Vec<(RankIncident, String)> = self
-            .reports(run_id, ranks)
-            .await?
+        let reports = self.reports(run_id, ranks).await?;
+        let mut entries: Vec<_> = reports
             .iter()
-            .flat_map(|(rank, report)| incident_rows(*rank, report))
+            .flat_map(|(rank, report)| incident_rows(report).iter().map(move |entry| (*rank, entry)))
             .collect();
-        incidents.sort_by_key(|(incident, category)| {
-            (
-                incident.rank,
-                incident.step.is_none(),
-                incident.step.unwrap_or(0),
-                incident.kind.clone(),
-                category.clone(),
-            )
-        });
-        Ok(Some(incidents.into_iter().map(|(incident, _)| incident).collect()))
+        entries.sort_by_key(|&(rank, entry)| (rank, incident_order(rank, entry)));
+        Ok(Some(
+            entries
+                .into_iter()
+                .map(|(rank, entry)| RankIncident {
+                    rank,
+                    kind: string_of(Some(entry), "kind").unwrap_or_default(),
+                    class: string_of(Some(entry), "class"),
+                    step: integer_of(Some(entry), "step"),
+                    entry_json: entry.text(),
+                })
+                .collect(),
+        ))
     }
 }
