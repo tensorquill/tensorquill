@@ -364,10 +364,10 @@ async fn run_path(api: &Api, run_id: &str, rest: &[&str], query: &Query) -> Resu
             )
             .await
         }
-        ["measurements"] => {
+        ["measurements"] | ["measurements", "read"] => {
             api.read(
                 || async { Ok((crate::read::DISCOVERY_WORK, ())) },
-                |(), _| async { Ok(Answer::json(reader.measurements(run_id, query).await?)) },
+                |(), _| async { Ok(Answer::json(reader.measurements(run_id, query, rest.len() == 2).await?)) },
             )
             .await
         }

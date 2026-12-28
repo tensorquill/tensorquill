@@ -10,7 +10,7 @@ use super::{changed, hmac, records, Entries, Key, ReadError, Samples, Search, St
 use crate::storage::new_store_id;
 
 pub(super) const CACHE_BYTES: usize = 32 * 1024 * 1024;
-const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
 
 type Summary = BTreeMap<(Samples, Option<Samples>), Vec<Arc<Key>>>;
 type Saved = Result<Summary, &'static str>;
@@ -35,7 +35,12 @@ impl Samples {
 }
 
 fn compatible(old: &Part, part: &Part, saved: &Saved) -> bool {
-    if (Part { cut: part.cut, ..*old }) != *part {
+    if (Part {
+        cut: part.cut,
+        order: part.order,
+        ..*old
+    }) != *part
+    {
         return false;
     }
     saved

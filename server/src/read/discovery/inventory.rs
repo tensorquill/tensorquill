@@ -19,6 +19,7 @@ pub(super) struct Part {
     pub size: u64,
     pub rows: Option<u64>,
     pub cut: Option<i64>,
+    pub order: usize,
 }
 
 impl Part {
@@ -320,6 +321,7 @@ impl Inventory {
                             size: f.bytes,
                             rows: Some(f.rows),
                             cut: None,
+                            order: 0,
                         };
                         if parts.insert(location, part).is_some_and(|old| old != part) {
                             return Err(ReadError::unreadable(path, "conflicting ledger entries"));
@@ -350,6 +352,7 @@ impl Inventory {
                     size: meta.size,
                     rows: None,
                     cut: None,
+                    order: 0,
                 },
             );
         }
@@ -376,12 +379,14 @@ impl Inventory {
                 .into_iter()
                 .map(|a| (a, first.get(&a).copied().flatten()))
                 .collect::<Vec<_>>();
-            for (attempt, cut) in super::super::rank_view::cutoffs(&sequence) {
-                cuts.insert(Scope { rank, attempt }, cut);
+            let limits = super::super::rank_view::cutoffs(&sequence);
+            for (position, (attempt, _)) in sequence.into_iter().enumerate() {
+                cuts.insert(Scope { rank, attempt }, (position, limits[&attempt]));
             }
         }
         for part in parts.values_mut() {
-            part.cut = cuts[&part.scope].filter(|step| part.scalar || *step <= part.last);
+            part.order = cuts[&part.scope].0;
+            part.cut = cuts[&part.scope].1.filter(|step| part.scalar || *step <= part.last);
         }
         Ok(parts)
     }

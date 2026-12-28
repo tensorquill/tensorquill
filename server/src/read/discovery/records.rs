@@ -18,8 +18,8 @@ use parquet::arrow::{
     ProjectionMask,
 };
 
-/// Keep the presence of ordinary integer scalars even outside f64 range.
-/// A null placeholder cannot validate a mirrored structured value.
+/// Retain the original decimal for a wide scalar. Neither it nor a null placeholder
+/// can validate a mirrored structured number.
 fn extras(text: &str, extra: &mut Map<String, Value>, wide: &mut BTreeSet<String>) -> bool {
     let Ok(fields) = serde_json::from_str::<BTreeMap<String, &RawValue>>(text) else {
         return false;
@@ -43,8 +43,10 @@ fn extras(text: &str, extra: &mut Map<String, Value>, wide: &mut BTreeSet<String
                         {
                             if digits.len() <= 4300 {
                                 wide.insert(name.clone());
+                                Value::String(raw.get().to_owned())
+                            } else {
+                                Value::Null
                             }
-                            Value::Null
                         } else {
                             serde_json::from_str(raw.get()).unwrap_or_default()
                         };
@@ -105,8 +107,50 @@ fn as_views(field: &arrow::datatypes::FieldRef) -> arrow::datatypes::FieldRef {
 }
 
 pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) -> Result<(), &'static str> {
+    scan(
+        bytes,
+        run,
+        part,
+        None,
+        |_| Ok(true),
+        |key, pos, facts, _| {
+            let unknown = matches!(key.family, "measurement" | "clipping") && facts.omitted.is_none();
+            entries.add(key, pos, part.cut, unknown);
+            if entries.bytes > super::index::CACHE_BYTES {
+                return Err("limit");
+            }
+            Ok(true)
+        },
+    )
+}
+
+/// The validated observation supplied alongside its descriptor. Unknown counts
+/// stay unknown unless the enclosing format and the count both pass validation.
+pub(super) struct Facts<'a> {
+    pub value: &'a Value,
+    pub omitted: Option<u64>,
+    pub skipped: Option<bool>,
+}
+
+impl<'a> Facts<'a> {
+    pub fn new(value: &'a Value) -> Self {
+        Self {
+            value,
+            omitted: None,
+            skipped: None,
+        }
+    }
+}
+
+pub(super) fn scan(
+    bytes: Bytes,
+    run: &str,
+    part: &Part,
+    projection: Option<(&Key, usize)>,
+    include: impl Fn(Position) -> Result<bool, &'static str>,
+    mut visit: impl FnMut(Key, Position, Facts, usize) -> Result<bool, &'static str>,
+) -> Result<(), &'static str> {
     let scope = part.scope;
-    let cut = part.cut;
     let names = [
         "run_id",
         "attempt",
@@ -164,7 +208,14 @@ pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) 
     {
         return Err("limit");
     }
-    let projection = ProjectionMask::columns(builder.parquet_schema(), names);
+    let skip = projection.map_or(0, |(_, n)| n);
+    let selected = projection.map(|(key, _)| key);
+    let projection = ProjectionMask::columns(
+        builder.parquet_schema(),
+        names
+            .into_iter()
+            .filter(|name| selected.is_none_or(|k| wanted(k, name))),
+    );
     for group in builder.metadata().row_groups() {
         let mut values = 0;
         let mut page_bytes = 0;
@@ -190,10 +241,11 @@ pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) 
     };
     let reader = builder
         .with_projection(projection)
+        .with_offset(skip)
         .with_batch_size(SCAN_BATCH_ROWS)
         .build()
         .map_err(|_| "unreadable")?;
-    let mut count = 0;
+    let mut count = skip as u64;
     let mut range = (i64::MAX, i64::MIN);
     for batch in reader {
         let batch = batch.map_err(|_| "unreadable")?;
@@ -221,6 +273,7 @@ pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) 
             {
                 return Err("unreadable");
             }
+            let index = count as usize;
             count += 1;
             let coordinate = seq.unwrap_or(step);
             range = (range.0.min(coordinate), range.1.max(coordinate));
@@ -231,6 +284,9 @@ pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) 
                 time: None,
                 omitted: 0,
             };
+            if !include(pos)? {
+                continue;
+            }
             let mut row = Map::new();
             let mut extra = Map::new();
             let mut wide = BTreeSet::new();
@@ -245,8 +301,15 @@ pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) 
                     serde_json::to_writer(&mut work, &Cell(column.as_ref(), at)).map_err(|_| "limit")?;
                 }
                 if name == "extra_json" {
-                    if !text(column.as_ref(), at).is_some_and(|s| extras(s, &mut extra, &mut wide)) {
-                        entries.add(Key::new(scope, "column", name).refused("unreadable"), pos, cut);
+                    if !text(column.as_ref(), at).is_some_and(|s| extras(s, &mut extra, &mut wide))
+                        && !visit(
+                            Key::new(scope, "column", name).refused("unreadable"),
+                            pos,
+                            Facts::new(&Value::Null),
+                            index,
+                        )?
+                    {
+                        return Ok(());
                     }
                     continue;
                 }
@@ -256,7 +319,16 @@ pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) 
                         Some(v) => {
                             row.insert(key.into(), v);
                         }
-                        _ => entries.add(Key::new(scope, "column", name).refused("unreadable"), pos, cut),
+                        _ => {
+                            if !visit(
+                                Key::new(scope, "column", name).refused("unreadable"),
+                                pos,
+                                Facts::new(&Value::Null),
+                                index,
+                            )? {
+                                return Ok(());
+                            }
+                        }
                     }
                 } else {
                     row.insert(if name == "moe_counts" { "moe" } else { name }.into(), value);
@@ -277,13 +349,19 @@ pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) 
                     row.insert(name, v);
                 }
             }
-            from_record(Value::Object(row), &wide, scope, pos, cut, entries);
-            if entries.bytes > super::index::CACHE_BYTES {
-                return Err("limit");
+            let row = Value::Object(row);
+            let mut more = Ok(true);
+            from_record(&row, &wide, scope, pos, &mut |key, position, source| {
+                if more == Ok(true) {
+                    more = visit(key, position, source, index);
+                }
+            });
+            if !more? {
+                return Ok(());
             }
         }
     }
-    if range != (part.first, part.last) || part.rows.is_some_and(|n| n != count) {
+    if (skip == 0 && range != (part.first, part.last)) || part.rows.is_some_and(|n| n != count) {
         return Err("unreadable");
     }
     Ok(())
@@ -333,16 +411,15 @@ fn spread(mut key: Key, value: &Value, row: &Value, rank: i32) -> Key {
 }
 
 fn from_record(
-    row: Value,
+    row: &Value,
     wide: &BTreeSet<String>,
     scope: Scope,
     pos: Position,
-    cut: Option<i64>,
-    entries: &mut Entries,
+    emit: &mut impl FnMut(Key, Position, Facts),
 ) {
     let empty = Map::new();
     let scalars = row["scalars"].as_object().unwrap_or(&empty);
-    if row.get("measurements").is_some() && structured::collect(&row, scope, pos, cut, scalars, entries) {
+    if row.get("measurements").is_some() && structured::collect(row, scope, pos, scalars, emit) {
         return;
     }
     let key = |family, name: &str| {
@@ -350,15 +427,19 @@ fn from_record(
         k.version = row["record_version"].as_i64();
         k
     };
-    let mut add = |k: Key| entries.add(k, pos, cut);
+    // Carry the exact validated value for numeric fields. A dynamic name can also name a sibling field.
+    let mut add = |k: Key, v: &Value| emit(k, pos, Facts::new(v));
     for (name, value) in scalars {
         let mut k = key("scalar", name);
         k.semantics = population(&row["whole"]);
-        add(if number(value) || wide.contains(name) {
-            k
-        } else {
-            k.refused("unreadable")
-        });
+        add(
+            if number(value) || wide.contains(name) {
+                k
+            } else {
+                k.refused("unreadable")
+            },
+            value,
+        );
     }
     if pos.seq.is_some() {
         return;
@@ -388,13 +469,14 @@ fn from_record(
             } else {
                 k.refused("unreadable")
             },
+            value,
         );
     }
     if let Some(values) = row["lr"].as_array() {
         for (group, lr) in values.iter().enumerate() {
             let mut k = key("training", "lr");
             k.entity = Some(group.to_string());
-            add(if number(lr) { k } else { k.refused("unreadable") });
+            add(if number(lr) { k } else { k.refused("unreadable") }, lr);
         }
     }
     if let Some(loss) = row.get("training_loss") {
@@ -404,9 +486,9 @@ fn from_record(
         if name.trim().is_empty() || !loss["contributions"].as_i64().is_some_and(|v| v > 0) || !number(&loss["value"]) {
             k = k.refused("invalid");
         }
-        add(k);
+        add(k, loss);
     } else if row["training_loss_requested"] == true {
-        add(key("backward", "training_loss").refused("unavailable"))
+        add(key("backward", "training_loss").refused("unavailable"), row)
     }
     for column in [
         "grad_norms",
@@ -461,7 +543,7 @@ fn from_record(
                 "grads_not_read" => key("parameter", "grad_norms").refused("refused"),
                 "update_not_read" => key("parameter", "update_rms").refused("refused"),
                 "weights_not_read" => key("parameter", "weight_norms").refused("refused"),
-                "replica_spread" => spread(key("replica", column), value, &row, scope.rank),
+                "replica_spread" => spread(key("replica", column), value, row, scope.rank),
                 _ => {
                     let k = key("parameter", column);
                     if number(value) {
@@ -472,7 +554,7 @@ fn from_record(
                 }
             };
             k.entity = Some(entity.clone());
-            add(k);
+            add(k, value);
         }
     }
     for (column, family) in [
@@ -496,14 +578,14 @@ fn from_record(
                     k.kind = "summary";
                     k.entity = Some(entity.clone());
                     k.semantics = properties.to_string();
-                    add(k.refused(if v["held"] == true { "held" } else { "not_run" }));
+                    add(k.refused(if v["held"] == true { "held" } else { "not_run" }), v);
                 }
                 if column == "token_entropy" {
                     if v["mean"].is_null() && v["tokens"] == 0 {
                         let mut k = key("router", "token_entropy");
                         k.entity = Some(entity.clone());
                         k.semantics = properties.to_string();
-                        add(k.refused(if v["held"] == true { "held" } else { "no_tokens" }));
+                        add(k.refused(if v["held"] == true { "held" } else { "no_tokens" }), v);
                     } else {
                         match v.get("scoring").map(Value::as_str) {
                             Some(Some("sigmoid")) => properties["scoring"] = json!("sigmoid"),
@@ -511,7 +593,7 @@ fn from_record(
                             _ => {
                                 let mut k = key("router", "token_entropy");
                                 k.entity = Some(entity.clone());
-                                add(k.refused("invalid"));
+                                add(k.refused("invalid"), v);
                                 continue;
                             }
                         }
@@ -535,10 +617,11 @@ fn from_record(
                 );
                 k.entity = Some(entity.clone());
                 k.semantics = properties.to_string();
-                add(if number(value) { k } else { k.refused("invalid") });
+                add(if number(value) { k } else { k.refused("invalid") }, value);
             }
         }
     }
+    let mut add = |k| emit(k, pos, Facts::new(row));
     for column in [
         "data",
         "checkpoint",
@@ -551,6 +634,12 @@ fn from_record(
         if row.get(column).is_some() {
             let mut k = key("training", column);
             k.kind = "summary";
+            if column == "step_skipped_part" {
+                let part = &row[column];
+                if !matches!((part["skipped"].as_i64(),part["of"].as_i64()),(Some(n),Some(of)) if n>0 && n<of) {
+                    k = k.refused("invalid");
+                }
+            }
             add(k);
         }
     }
@@ -560,13 +649,12 @@ fn from_record(
     if let Some(data) = row.get("replica") {
         scheduled_replica(key("replica", "replica"), data, scope.rank, &mut add);
     }
-    probe(&row, scope, &mut add);
-    let mut emit = |k: Key, p: Position| entries.add(k, p, cut);
+    probe(row, scope, &mut add);
     if let Some(system) = row.get("system") {
-        super::device::collect(system, scope, pos, &mut emit);
+        super::device::collect(system, scope, pos, |k, p| emit(k, p, Facts::new(row)));
     }
     if let Some(data) = row.get("clipping") {
-        clips(data, &row, scope, pos, emit);
+        clips(data, row, scope, pos, emit);
     }
 }
 
@@ -759,7 +847,8 @@ fn probe(row: &Value, scope: Scope, add: &mut impl FnMut(Key)) {
     }
 }
 
-fn clips(data: &Value, row: &Value, scope: Scope, pos: Position, mut add: impl FnMut(Key, Position)) {
+fn clips(data: &Value, row: &Value, scope: Scope, pos: Position, emit: &mut impl FnMut(Key, Position, Facts)) {
+    let mut add = |k, p| emit(k, p, Facts::new(&Value::Null));
     let mut key = Key::new(scope, "clipping", "calls");
     key.version = data["version"].as_i64();
     key.kind = "calls";
@@ -797,15 +886,27 @@ fn clips(data: &Value, row: &Value, scope: Scope, pos: Position, mut add: impl F
     {
         incomplete = Some("invalid");
     }
+    let mut add = |k, p, value: &Value| {
+        emit(
+            k,
+            p,
+            Facts {
+                value,
+                omitted,
+                skipped: row["step_skipped"].as_bool(),
+            },
+        )
+    };
     for call in calls {
         let mut k = key.clone();
         k.reason = incomplete.or_else(|| omitted.filter(|m| *m > 0).map(|_| "omitted"));
+        k.comparison = super::clip_comparison(call);
         let mut properties = json!({"cadence":"call"});
         if omitted.is_none() {
             properties["omitted"] = Value::Null;
         }
         for field in ["scope", "algorithm", "dtype", "source_version"] {
-            if let Some(text) = call[field].as_str().filter(|s| super::clip_property(s)) {
+            if let Some(text) = call[field].as_str() {
                 properties[field] = json!(text);
             }
         }
@@ -830,6 +931,7 @@ fn clips(data: &Value, row: &Value, scope: Scope, pos: Position, mut add: impl F
                 ordinal: call["ordinal"].as_u64(),
                 ..pos
             },
+            call,
         );
     }
     if let Some(reason) = incomplete {
@@ -843,8 +945,31 @@ fn clips(data: &Value, row: &Value, scope: Scope, pos: Position, mut add: impl F
                 omitted: omitted.unwrap_or(0),
                 ..pos
             },
+            &Value::Null,
         );
     } else if let Some(omitted) = omitted.filter(|n| *n > 0) {
-        add(key.refused("omitted"), Position { omitted, ..pos });
+        add(key.refused("omitted"), Position { omitted, ..pos }, &Value::Null);
+    }
+}
+
+fn wanted(key: &Key, name: &str) -> bool {
+    if matches!(
+        name,
+        "run_id" | "attempt" | "rank" | "step" | "seq" | "record_version" | "extra_json"
+    ) {
+        return true;
+    }
+    match key.family {
+        "scalar" | "measurement" => matches!(name, "scalars" | "system_json"),
+        "layer" => name == "layers",
+        "parameter" => name == key.name,
+        "training" => name == key.name || name.strip_suffix("_json") == Some(&key.name),
+        "system" => name == "system_json",
+        "probe" => matches!(name, "probe_json" | "probe_maps" | "probe_histograms"),
+        "router" => matches!(name, "moe_counts" | "moe_top_k" | "moe_stats"),
+        "clipping" => matches!(name, "clip_grad_norm" | "step_skipped"),
+        "replica" => name == "replica_spread",
+        "column" => name == key.name,
+        _ => false,
     }
 }

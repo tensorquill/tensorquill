@@ -2121,3 +2121,6 @@ async fn ordinary_labels_distinguish_combining_marks_from_letters_and_numbers() 
         assert!(items.iter().any(|i| i["name"] == name && i["label_omitted"] == false));
     }
 }
+
+#[path = "measurement_read.rs"]
+mod measurement_read;

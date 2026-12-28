@@ -16,6 +16,9 @@ use object_store::{
 #[derive(Debug, Default)]
 pub(crate) struct Counts {
     pub(crate) gets: AtomicUsize,
+    pub(crate) stop_next_part: std::sync::atomic::AtomicBool,
+    pub(crate) stopped: tokio::sync::Notify,
+    pub(crate) resume: tokio::sync::Notify,
     pub(crate) refuse_next_part: std::sync::atomic::AtomicBool,
     pub(crate) lists: AtomicUsize,
     pub(crate) puts: AtomicUsize,
@@ -82,6 +85,13 @@ impl ObjectStore for Counting {
                     store: "Test store",
                     source: "transient read refusal".into(),
                 })
+            });
+        }
+        if location.extension() == Some("parquet") && self.counts.stop_next_part.swap(false, Ordering::SeqCst) {
+            return Box::pin(async move {
+                self.counts.stopped.notify_one();
+                self.counts.resume.notified().await;
+                self.inner.get_opts(location, options).await
             });
         }
         self.inner.get_opts(location, options)

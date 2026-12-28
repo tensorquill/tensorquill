@@ -14,6 +14,7 @@ pub(crate) const DISCOVERY_WORK: usize = (64 + 128 + 64 + 256 + 128 + 8) * 1024 
 mod device;
 mod index;
 mod inventory;
+mod projection;
 mod records;
 mod requests;
 mod structured;
@@ -39,6 +40,8 @@ struct Key {
     version: Option<i64>,
     attachment: Option<&'static str>,
     launch: Option<[u8; 32]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comparison: Option<&'static str>,
     semantics: String,
     status: &'static str,
     reason: Option<&'static str>,
@@ -103,10 +106,57 @@ fn display_form(raw: &str) -> bool {
     .any(|word| lower.contains(word))
 }
 
-// Older clip keys admitted Rust alphanumeric characters, including some combining
-// marks. Keep their identity distinct while applying the public alphabet on output.
-fn clip_property(raw: &str) -> bool {
-    display_form(raw) && raw.chars().all(|c| c.is_alphanumeric() || "_.-/".contains(c)) && clean(raw)
+fn clip_source(source: &str) -> bool {
+    matches!(source, "torch" | "manual" | "explicit" | "custom" | "accelerate")
+}
+
+fn clip_scope(v: &Value) -> bool {
+    matches!(v.as_str(), Some("rank" | "whole"))
+}
+
+/// A recorded difference is meaningful only for the population actually compared.
+fn clip_comparison(call: &Value) -> Option<&'static str> {
+    let source = call["source"].as_str()?;
+    if !clip_source(source)
+        || source == "manual"
+        || call["outcome"] != "completed"
+        || !clip_scope(&call["scope"])
+        || call["gradients"] != "present"
+        || call["parameters"].as_array().is_some_and(Vec::is_empty)
+        || !call["changed"].is_boolean()
+    {
+        return None;
+    }
+    ["sample", "all"].into_iter().find(|s| call["comparison"] == *s)
+}
+
+/// Unknown private fields are indistinguishable from absence on lookup.
+/// Recognized but withheld fields can report unsupported evidence.
+fn clip_field(field: &str, v: &Value, comparison: Option<&str>) -> Option<bool> {
+    Some(match field {
+        "source" => v.as_str().is_some_and(clip_source),
+        "source_version" => v.as_str().is_some_and(|s| {
+            s.len() <= 32
+                && s.split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        }),
+        "dtype" => matches!(v.as_str(), Some("float32" | "float64" | "float16" | "bfloat16")),
+        "algorithm" => matches!(v.as_str(), Some("value" | "norm" | "custom")),
+        "scope" => clip_scope(v),
+        "ordinal" => v.as_i64().is_some_and(|i| i > 0),
+        "optimizer" | "group" => v.as_u64().is_some_and(|n| n < 1 << 31),
+        "parameters" => v
+            .as_array()
+            .is_some_and(|a| a.len() <= 64 && a.iter().all(|v| v.as_i64().is_some_and(|n| n >= 0))),
+        "coefficient" | "norm" | "norm_type" | "limit" => {
+            structured::number(v) && v.as_i64().is_none_or(|i| i.unsigned_abs() <= 1 << 53)
+        }
+        "changed" | "comparison" => comparison.is_some(),
+        "outcome" => matches!(v.as_str(), Some("completed" | "attempted" | "failed" | "norm_only")),
+        "unscale" => matches!(v.as_str(), Some("before" | "after" | "not_scaled")),
+        "gradients" => matches!(v.as_str(), Some("present" | "none")),
+        _ => return None,
+    })
 }
 
 fn label(raw: &str) -> Option<&str> {
@@ -166,6 +216,7 @@ impl Key {
             version: None,
             attachment: None,
             launch: None,
+            comparison: None,
             semantics: "{}".into(),
             status: "available",
             reason: None,
@@ -179,17 +230,31 @@ impl Key {
         crate::proof::hex(&crate::proof::sha256(&raw))
     }
 
+    fn display_source(&self) -> Option<&str> {
+        if self.family == "clipping" && !clip_source(&self.source) {
+            return None;
+        }
+        label(&self.source)
+    }
+
     fn item(&self, run: &str, samples: &Samples) -> Value {
         let id = self.id(run);
         let name = label(&self.name);
         let entity = self.entity.as_deref().and_then(label);
-        let source = label(&self.source);
+        let source = self.display_source();
         let mut omitted = name.is_none() || (self.entity.is_some() && entity.is_none()) || source.is_none();
         let mut properties: BTreeMap<String, Value> =
             serde_json::from_str(&self.semantics).expect("descriptor properties");
         for (field, value) in &mut properties {
             if field == "units" && matches!(value.as_str(), Some("%" | "")) {
                 continue;
+            }
+            if self.family == "clipping"
+                && !matches!(field.as_str(), "cadence" | "omitted")
+                && clip_field(field, value, self.comparison) != Some(true)
+            {
+                *value = Value::Null;
+                omitted = true;
             }
             display_property(value, &mut omitted);
         }
@@ -199,6 +264,9 @@ impl Key {
             "population":null, "cadence":null, "reduction":null, "status":self.status,
             "reason":self.reason, "reader":if self.scope.is_none() {"manifest"} else {"record"}, "complete":self.reason.is_none(), "count":samples.count, "omitted":samples.omitted,
             "first":samples.first.map(Position::json),"last":samples.last.map(Position::json)});
+        if let Some(comparison) = self.comparison {
+            item["comparison"] = json!(comparison);
+        }
         item.as_object_mut().unwrap().extend(properties);
         item
     }
@@ -236,12 +304,27 @@ impl Position {
     }
 }
 
-#[derive(Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Samples {
     first: Option<Position>,
     last: Option<Position>,
     count: u64,
-    omitted: u64,
+    omitted: Option<u64>,
+}
+
+impl Default for Samples {
+    fn default() -> Self {
+        Self {
+            first: None,
+            last: None,
+            count: 0,
+            omitted: Some(0),
+        }
+    }
+}
+
+fn sum_omissions(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    a?.checked_add(b?)
 }
 
 #[derive(Default)]
@@ -251,10 +334,10 @@ struct Views {
 }
 
 impl Views {
-    fn add(&mut self, pos: Position, cutoff: Option<i64>) {
-        self.all.add(pos);
+    fn add(&mut self, pos: Position, cutoff: Option<i64>, unknown: bool) {
+        self.all.add(pos, unknown);
         if cutoff.is_none_or(|step| pos.step < step) {
-            self.resolved.add(pos);
+            self.resolved.add(pos, unknown);
         }
     }
 }
@@ -266,7 +349,7 @@ struct Entries {
 }
 
 impl Entries {
-    fn add(&mut self, mut key: Key, pos: Position, cut: Option<i64>) {
+    fn add(&mut self, mut key: Key, pos: Position, cut: Option<i64>, unknown: bool) {
         key.attachment = Some(if pos.seq.is_some() { "scalar" } else { "training" });
         if self.bytes > index::CACHE_BYTES {
             return;
@@ -277,7 +360,7 @@ impl Entries {
                 self.bytes += k.cost();
                 Views::default()
             })
-            .add(pos, cut);
+            .add(pos, cut, unknown);
     }
 }
 
@@ -287,15 +370,15 @@ impl Samples {
             self.first = Some(self.first.map_or(first, |p| p.min(first)));
             self.last = Some(self.last.map_or(last, |p| p.max(last)));
             self.count += other.count;
-            self.omitted = self.omitted.saturating_add(other.omitted);
+            self.omitted = sum_omissions(self.omitted, other.omitted);
         }
     }
 
-    fn add(&mut self, pos: Position) {
+    fn add(&mut self, pos: Position, unknown: bool) {
         self.first = Some(self.first.map_or(pos, |old| old.min(pos)));
         self.last = Some(self.last.map_or(pos, |old| old.max(pos)));
         self.count += 1;
-        self.omitted = self.omitted.saturating_add(pos.omitted);
+        self.omitted = sum_omissions(self.omitted, (!unknown).then_some(pos.omitted));
     }
 }
 
@@ -349,10 +432,15 @@ impl Search {
         self.rank.is_none_or(|r| key.scope.is_some_and(|s| s.rank == r))
             && self.attempt.is_none_or(|a| key.scope.is_some_and(|s| s.attempt == a))
             && (self.q.is_empty()
-                || [key.family, &key.name, key.entity.as_deref().unwrap_or(""), &key.source]
-                    .into_iter()
-                    .filter_map(label)
-                    .any(|s| s.to_lowercase().contains(&self.q)))
+                || [
+                    key.family,
+                    &key.name,
+                    key.entity.as_deref().unwrap_or(""),
+                    key.display_source().unwrap_or(""),
+                ]
+                .into_iter()
+                .filter_map(label)
+                .any(|s| s.to_lowercase().contains(&self.q)))
     }
 }
 
@@ -411,17 +499,19 @@ impl Run {
 }
 
 #[derive(Default)]
-pub(super) struct Cache(std::collections::VecDeque<Run>);
+pub(super) struct Cache(std::collections::VecDeque<Run>, projection::Pending);
 
 impl StoreReader {
     /// Scan committed parts in bounded increments, then page their union in descriptor order.
-    pub(crate) async fn measurements(&self, run: &str, query: &Query) -> Result<String, ReadError> {
-        let search = Search::parse(query)?;
+    pub(crate) async fn measurements(&self, run: &str, query: &Query, project: bool) -> Result<String, ReadError> {
+        let search = if project { None } else { Some(Search::parse(query)?) };
+        let query = query.clone();
         let token = query.get("page_token").map(str::to_string);
         let reader = self.clone();
         let name = run.to_owned();
         let handle = tokio::runtime::Handle::current();
-        blocking(move || {
+        let (cancel, request) = tokio::sync::watch::channel(());
+        let result = blocking(move || {
             let mut cache = match reader.discovery.try_lock() {
                 Ok(cache) => cache,
                 Err(TryLockError::WouldBlock) => return Err(ReadError::busy(std::time::Duration::from_secs(1))),
@@ -430,10 +520,18 @@ impl StoreReader {
             let pos = cache.0.iter().position(|r| r.name == name);
             let mut run = match pos.and_then(|i| cache.0.remove(i)) {
                 Some(r) => r,
-                None if token.is_some() => return Err(changed()),
+                None if project || token.is_some() => return Err(changed()),
                 None => Run::new(name)?,
             };
-            let result = handle.block_on(run.read(&reader, &search, token.as_deref()));
+            let result = match search {
+                Some(search) => handle.block_on(run.read(&reader, &search, token.as_deref())),
+                None => handle.block_on(async {
+                    tokio::select! {
+                        _=cancel.closed()=>Err(changed()),
+                        answer=projection::read(&reader,&run,&query,&mut cache.1,&cancel)=>answer,
+                    }
+                }),
+            };
             cache.0.push_front(run);
             while cache.0.len() > 1
                 && (cache.0.len() > 4 || cache.0.iter().map(Run::cost).sum::<usize>() > index::CACHE_BYTES)
@@ -442,6 +540,8 @@ impl StoreReader {
             }
             result
         })
-        .await?
+        .await?;
+        drop(request);
+        result
     }
 }

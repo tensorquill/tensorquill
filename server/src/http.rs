@@ -82,6 +82,9 @@
 //! Separately from the live read budget, the reader keeps up to four runs and evicts older runs above
 //! 32 MiB estimated cost. The active run can remain alone with up to 32 MiB each of estimated summaries,
 //! listing and source metadata, plus membership and index structures. Oversized parts leave explicit gaps.
+//! A measurement projection uses the same admission. Between requests the reader retains at most four
+//! unfinished point or overview reads, each with one candidate below 2 MiB or up to 1,024 numeric
+//! buckets. Row and tile continuations keep no measurements in the server.
 //!
 //! **Fairness, for one user on loopback.** No client is cut for another read's sake: a client that holds a share of
 //! the budget keeps it until its answer is written or the write timeout closes it. The one rule is that timeout: a

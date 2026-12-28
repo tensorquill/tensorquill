@@ -1,6 +1,6 @@
 //! The optional measurements object. Keep valid siblings when a producer supplies
 //! an unsupported version, a malformed shape or a refusal.
-use super::{Entries, Key, Position, Scope, Time};
+use super::{records::Facts, Key, Position, Scope, Time};
 use serde_json::{json, Map, Value};
 
 /// Only the extension is restricted to signed 64-bit integers. Reject a wide
@@ -128,7 +128,7 @@ fn shape(item: &Value, n: usize) -> Option<()> {
     valid.then_some(())
 }
 
-fn increasing(left: &Value, right: &Value) -> bool {
+pub(super) fn increasing(left: &Value, right: &Value) -> bool {
     fn compare(n: i64, f: f64) -> std::cmp::Ordering {
         i128::from(n)
             .cmp(&(f as i128))
@@ -363,12 +363,11 @@ pub(super) fn collect(
     row: &Value,
     scope: Scope,
     pos: Position,
-    cut: Option<i64>,
     scalars: &Map<String, Value>,
-    out: &mut Entries,
+    out: &mut impl FnMut(Key, Position, Facts),
 ) -> bool {
     let data = &row["measurements"];
-    let mut add = |key, ordinal, time| out.add(key, Position { ordinal, time, ..pos }, cut);
+    let mut add = |key, ordinal, time| out(key, Position { ordinal, time, ..pos }, Facts::new(&Value::Null));
     let invalid = |why| Key::new(scope, "measurement", "measurements").refused(why);
     if !attached(row, scope, pos) {
         add(invalid("invalid"), None, None);
@@ -394,17 +393,28 @@ pub(super) fn collect(
         add(invalid("invalid"), None, None);
         return false;
     }
+    let omitted = Some(overflow + omissions.len() as u64);
+    let mut add = |key, ordinal, time, entry: &Value| {
+        out(
+            key,
+            Position { ordinal, time, ..pos },
+            Facts {
+                omitted,
+                ..Facts::new(entry)
+            },
+        )
+    };
     let mut mirrored = false;
     let mut left = remaining(row, overflow);
     let mut separator = 0;
     for (i, entry) in entries.iter().enumerate() {
         let Some(key) = read(entry, scope, pos.seq.is_some(), scalars) else {
-            add(invalid("invalid"), Some(i as u64), None);
+            add(invalid("invalid"), Some(i as u64), None, &Value::Null);
             continue;
         };
         let size = encoded(entry) + separator;
         if size > left {
-            add(invalid("byte_limit"), Some(i as u64), None);
+            add(invalid("byte_limit"), Some(i as u64), None, &Value::Null);
             continue;
         }
         separator = 1;
@@ -417,13 +427,13 @@ pub(super) fn collect(
                 .find_map(|k| Some(Time::Ns(k, value[k].as_i64()?))),
         };
         mirrored = pos.seq.is_some() && key.status == "available";
-        add(key, Some(i as u64), time);
+        add(key, Some(i as u64), time, entry);
     }
     separator = 0;
     for (i, omitted) in omissions.iter().enumerate() {
         let size = encoded(omitted) + separator;
         if size > left {
-            add(invalid("byte_limit"), Some(i as u64), None);
+            add(invalid("byte_limit"), Some(i as u64), None, &Value::Null);
             continue;
         }
         separator = 1;
@@ -432,16 +442,20 @@ pub(super) fn collect(
             omission(omitted, scope).unwrap_or_else(|| invalid("invalid")),
             Some(i as u64),
             None,
+            &Value::Null,
         );
     }
     if overflow > 0 {
-        out.add(
+        out(
             invalid("omitted"),
             Position {
                 omitted: overflow,
                 ..pos
             },
-            cut,
+            Facts {
+                omitted,
+                ..Facts::new(&Value::Null)
+            },
         );
     }
     mirrored

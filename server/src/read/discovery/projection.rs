@@ -1,0 +1,638 @@
+//! Project one catalog identity out of the committed parts of its discovery generation.
+use super::{changed, inventory, records, Key, Position, Query, ReadError, Run, StoreReader};
+mod envelope;
+mod extract;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+fn invalid() -> ReadError {
+    ReadError::bad_parameter("measurements", "invalid measurement selector or range")
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Selection<'a> {
+    run: &'a str,
+    id: &'a str,
+    generation: &'a str,
+    rank: i32,
+    attempt: Option<i64>,
+    mode: &'a str,
+    buckets: i128,
+    limit: usize,
+    latest: bool,
+    field: Option<&'a str>,
+    index: Option<usize>,
+    ordinal: Option<u64>,
+    seq: Option<i64>,
+    open_from: bool,
+    open_to: bool,
+    from: i128,
+    to: i128,
+}
+
+impl<'a> Selection<'a> {
+    fn parse(q: &'a Query, run: &'a str) -> Result<Self, ReadError> {
+        q.only(&[
+            "id",
+            "generation",
+            "rank",
+            "mode",
+            "step",
+            "attempt",
+            "resolution",
+            "seq",
+            "field",
+            "index",
+            "ordinal",
+            "from_step",
+            "to_step",
+            "limit",
+            "page_token",
+            "buckets",
+        ])
+        .map_err(|_| invalid())?;
+        let token = |name, n| {
+            q.get(name)
+                .filter(|s| s.len() == n && s.bytes().all(|c| c.is_ascii_hexdigit()))
+                .ok_or_else(invalid)
+        };
+        let id = token("id", 64)?;
+        let generation = token("generation", 32)?;
+        let rank = super::super::parse_rank(q.get("rank").ok_or_else(invalid)?).map_err(|_| invalid())?;
+        let mode = q.get("mode").ok_or_else(invalid)?;
+        let (from, to) = match mode {
+            "point" if q.get("from_step").is_none() && q.get("to_step").is_none() && q.get("limit").is_none() => {
+                let n = i128::from(
+                    q.int("step", None, i64::MIN, i64::MAX)
+                        .map_err(|_| invalid())?
+                        .ok_or_else(invalid)?,
+                );
+                (n, n + 1)
+            }
+            "rows" | "overview" | "tile" if q.get("step").is_none() => {
+                let (a, b) = q.steps().map_err(|_| invalid())?;
+                (
+                    i128::from(a.unwrap_or(i64::MIN)),
+                    b.map(i128::from).unwrap_or(i128::from(i64::MAX) + 1),
+                )
+            }
+            _ => return Err(invalid()),
+        };
+        if (mode != "overview" && q.get("buckets").is_some()) || (mode == "overview" && q.get("limit").is_some()) {
+            return Err(invalid());
+        }
+        let buckets = i128::from(q.int("buckets", Some(1024), 1, 1024).map_err(|_| invalid())?.unwrap());
+        let limit = q.int("limit", Some(256), 1, 256).map_err(|_| invalid())?.unwrap() as usize;
+        let attempt = q.int("attempt", None, i64::MIN, i64::MAX).map_err(|_| invalid())?;
+        let seq = q.int("seq", None, 0, i64::MAX).map_err(|_| invalid())?;
+        let field = q.get("field");
+        let index = q
+            .int("index", None, 0, i64::MAX)
+            .map_err(|_| invalid())?
+            .map(|n| n as usize);
+        let ordinal = q
+            .int("ordinal", None, 0, i64::MAX)
+            .map_err(|_| invalid())?
+            .map(|n| n as u64);
+        if field.is_some_and(|f| super::structured::label(f).is_none() || index.is_some()) {
+            return Err(invalid());
+        }
+        let latest = match q.get("resolution") {
+            None | Some("exact") => false,
+            Some("latest_scalar")
+                if mode == "point" && seq.is_none() && ordinal.is_none() && field.is_none() && index.is_none() =>
+            {
+                true
+            }
+            _ => return Err(invalid()),
+        };
+        Ok(Self {
+            run,
+            id,
+            generation,
+            rank,
+            attempt,
+            mode,
+            buckets,
+            limit,
+            latest,
+            field,
+            index,
+            ordinal,
+            seq,
+            open_from: q.get("from_step").is_none(),
+            open_to: q.get("to_step").is_none(),
+            from,
+            to,
+        })
+    }
+
+    fn validate(&self, key: &Key) -> Result<(), ReadError> {
+        let scope = key.scope.ok_or_else(invalid)?;
+        if scope.rank != self.rank || self.attempt.is_some_and(|a| a != scope.attempt) {
+            return Err(invalid());
+        }
+        if self.latest && (key.family != "scalar" || key.status != "available") {
+            return Err(invalid());
+        }
+        if self.index.is_some() && !matches!(key.kind, "matrix" | "vector")
+            || self.field.is_some()
+                && !(matches!(key.kind, "summary" | "distribution")
+                    || key.family == "clipping"
+                    || key.family == "measurement" && matches!(key.kind, "sample" | "span" | "event"))
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn eligible(&self, key: &Key, part: &inventory::Part) -> bool {
+        self.from < self.to
+            && part.scope.rank == self.rank
+            && (self.latest || Some(part.scope) == key.scope && part.scalar == (key.attachment == Some("scalar")))
+            && self.attempt.is_none_or(|a| a == part.scope.attempt)
+            && (self.attempt.is_some() || part.cut.is_none_or(|cut| self.from < i128::from(cut)))
+            && if part.scalar {
+                self.seq.is_none_or(|seq| (part.first..=part.last).contains(&seq))
+            } else {
+                self.seq.is_none()
+                    && i128::from(part.first) < self.to
+                    && i128::from(part.last) >= self.from
+                    && (self.attempt.is_some() || part.cut.is_none_or(|c| part.first < c))
+            }
+    }
+
+    fn competing_column(&self, key: &Key, k: &Key) -> bool {
+        self.mode == "point"
+            && key.status == "available"
+            && (k.family == "column"
+                && k.name == "extra_json"
+                && matches!(key.family, "scalar" | "measurement" | "clipping" | "backward")
+                || key.family == "scalar"
+                    && k.family == "scalar"
+                    && k.name == key.name
+                    && k.status == "unreadable"
+                    && k.semantics == key.semantics)
+    }
+
+    fn includes(&self, p: Position) -> bool {
+        (self.from..self.to).contains(&i128::from(p.step)) && self.seq.is_none_or(|seq| p.seq == Some(seq))
+    }
+
+    fn matches(&self, key: &Key, candidate: &Key) -> bool {
+        if !self.latest {
+            return key == candidate;
+        }
+        candidate
+            .scope
+            .is_some_and(|s| s.rank == self.rank && self.attempt.is_none_or(|a| s.attempt == a))
+            && candidate.family == key.family
+            && candidate.name == key.name
+            && candidate.entity == key.entity
+            && candidate.source == key.source
+            && candidate.semantics == key.semantics
+            && candidate.status == "available"
+    }
+}
+
+fn extent(from: i128, to: i128) -> Value {
+    json!({"from_step":from.to_string(),"to_step":to.to_string()})
+}
+
+const BODY: usize = 2 * 1024 * 1024;
+
+#[derive(Default, Clone, Copy, serde::Deserialize, Serialize)]
+struct Cursor {
+    part: usize,
+    row: usize,
+    entry: usize,
+    serial: u64,
+    expert: usize,
+}
+
+impl Cursor {
+    fn token(self, run: &Run, q: &Selection) -> String {
+        let bytes = serde_json::to_vec(&(q, self)).unwrap();
+        let tag = super::hmac::sign(&run.signing, &bytes);
+        format!(
+            "{}{}",
+            hex::encode(serde_json::to_vec(&self).unwrap()),
+            hex::encode(tag.as_ref())
+        )
+    }
+
+    fn start(token: Option<&str>, run: &Run, q: &Selection) -> Result<Self, ReadError> {
+        let Some(token) = token else {
+            return Ok(Self::default());
+        };
+        if !(66..=512).contains(&token.len()) || !token.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
+        let data = hex::decode(&token[..token.len() - 64]).map_err(|_| changed())?;
+        let cursor: Self = serde_json::from_slice(&data).map_err(|_| changed())?;
+        if cursor.token(run, q) != token {
+            return Err(changed());
+        }
+        Ok(cursor)
+    }
+}
+
+#[derive(Default)]
+struct Page {
+    items: Vec<Box<serde_json::value::RawValue>>,
+    used: usize,
+    actual: Option<(i128, i128)>,
+    status: Option<String>,
+    omitted: Option<u64>,
+    redacted: usize,
+    support_gap: Option<Value>,
+}
+
+impl Page {
+    fn observe(&mut self, item: &Value, pos: Position, at: Cursor) {
+        let omitted = item
+            .get("omitted")
+            .map_or(Some(0), |v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
+        let measured = item["status"] == "available";
+        self.redacted +=
+            usize::from(item["projection_omitted"] == true || (!measured && item["status"] != "no_sample"));
+        if at.entry == 0 && at.expert == 0 {
+            self.omitted = super::sum_omissions(self.omitted, omitted);
+        }
+        if measured || matches!(self.status.as_deref(), None | Some("no_sample")) {
+            self.status = item["status"].as_str().map(str::to_owned);
+        }
+        if !measured {
+            if self.support_gap.is_none() {
+                let mut gap = pos.json();
+                for field in ["attempt", "ordinal", "status", "reason", "displaced"] {
+                    if let Some(v) = item.get(field) {
+                        gap[field] = v.clone();
+                    }
+                }
+                self.support_gap = Some(gap);
+            }
+            return;
+        }
+        let n = i128::from(pos.step);
+        let (lo, hi) = self.actual.get_or_insert((n, n + 1));
+        *lo = (*lo).min(n);
+        *hi = (*hi).max(n + 1);
+    }
+
+    fn add(&mut self, mut item: Value, pos: Position, at: Cursor, space: usize) -> bool {
+        extract::precise(&mut item);
+        let mut text = serde_json::value::to_raw_value(&item).unwrap();
+        if text.get().len() + 1 > space {
+            item = json!({"step":item["step"],"seq":item["seq"],"ordinal":item["ordinal"],"attempt":item["attempt"],
+                "status":"omitted","reason":"byte_limit","projection_omitted":true,"omitted":item["omitted"]});
+            text = serde_json::value::to_raw_value(&item).unwrap();
+        }
+        if self.used + text.get().len() + 1 > space {
+            return false;
+        }
+        self.used += text.get().len() + 1;
+        self.items.push(text);
+        self.observe(&item, pos, at);
+        true
+    }
+
+    fn finish(self, mut reply: Value, token: Option<String>) -> Result<String, ReadError> {
+        reply["actual"] = self.actual.map_or(Value::Null, |(a, b)| extent(a, b));
+        reply["status"] = json!(self.status.as_deref().unwrap_or(if token.is_some() {
+            "scanning"
+        } else if reply["complete"] == true {
+            "no_sample"
+        } else {
+            "unavailable"
+        }));
+        reply["next_page_token"] = json!(token);
+        reply["omitted"] = json!(self.omitted);
+        reply["projection_omitted"] = json!(self.redacted);
+        if reply["mode"] == "overview" {
+            reply["support_gap"] = json!(self.support_gap);
+        }
+        reply["complete"] = json!(
+            matches!(self.status.as_deref(), None | Some("available" | "no_sample"))
+                && reply["complete"] == true
+                && reply["next_page_token"].is_null()
+                && self.redacted == 0
+                && self.omitted == Some(0)
+        );
+        extract::precise(&mut reply);
+        #[derive(Serialize)]
+        struct Reply {
+            #[serde(flatten)]
+            header: Value,
+            items: Vec<Box<serde_json::value::RawValue>>,
+        }
+        let text = serde_json::to_string(&Reply {
+            header: reply,
+            items: self.items,
+        })
+        .map_err(ReadError::internal)?;
+        if text.len() > BODY {
+            return Err(ReadError::too_large("measurement response", text.len() as u64, BODY));
+        }
+        Ok(text)
+    }
+}
+
+fn header(run: &Run, q: &Selection, key: &Key) -> Value {
+    let views = &run.sorted[key];
+    let mut descriptor = key.item(
+        &run.name,
+        if q.attempt.is_some() {
+            &views.all
+        } else {
+            &views.resolved
+        },
+    );
+    let complete = run.gaps.is_empty() && key.reason.is_none();
+    descriptor["complete"] = json!(complete);
+    json!({"id":q.id,"rank":q.rank,"generation":run.generation,"descriptor":descriptor,
+        "mode":q.mode,"resolution":if q.latest{"latest_scalar"}else{"exact"},"history":if q.attempt.is_some(){"historical"}else{"resolved"},
+        "requested":extent(q.from,q.to),"complete":complete,"missing_ranges":run.gaps,
+        "missing_omitted":run.missing.saturating_sub(run.gaps.len()),"thinned":false})
+}
+
+#[derive(Default)]
+struct Accumulator {
+    page: Page,
+    best: Option<(bool, usize, Option<i64>)>,
+    winner: Option<String>,
+    uncertain: Option<(bool, usize, Option<i64>)>,
+    ambiguous: bool,
+    envelope: envelope::Envelope,
+}
+
+impl Accumulator {
+    fn gap(&mut self, part: &inventory::Part, seq: Option<i64>) {
+        self.uncertain = self.uncertain.max(Some((part.scalar, part.order, seq)));
+    }
+
+    /// Match the ordinary scalar series. Only an explicit merge may displace an earlier candidate.
+    fn candidate(&mut self, part: &inventory::Part, p: Position, key: &Key, q: &Selection) -> bool {
+        let priority = (part.scalar, part.order, p.seq);
+        if self.best.is_some_and(|previous| previous > priority) {
+            return false;
+        }
+        if self.best != Some(priority) {
+            self.best = Some(priority);
+            self.winner = Some(key.id(q.run));
+            self.page = Page {
+                omitted: Some(0),
+                ..Page::default()
+            };
+            self.ambiguous = false;
+        }
+        true
+    }
+}
+
+/// Rows and tiles resume from the signed cursor alone. A whole-query result
+/// retains its single winning point or compact buckets until the final part.
+#[derive(Default)]
+pub(super) struct Pending {
+    scans: std::collections::VecDeque<(String, Accumulator)>,
+    serial: u64,
+}
+
+pub(super) async fn read(
+    reader: &StoreReader,
+    run: &Run,
+    query: &Query,
+    pending: &mut Pending,
+    cancel: &tokio::sync::watch::Sender<()>,
+) -> Result<String, ReadError> {
+    let request = Selection::parse(query, &run.name)?;
+    let mut q = request;
+    let start = Cursor::start(query.get("page_token"), run, &q)?;
+    if run.scanning()
+        || q.generation != run.generation
+        || inventory::listing(reader, &run.name).await? != run.inventory.listing
+    {
+        return Err(changed());
+    }
+    let (key, _) = run
+        .sorted
+        .iter()
+        .find(|(k, _)| k.id(&run.name) == q.id)
+        .ok_or_else(changed)?;
+    q.validate(key)?;
+    let mut reply = header(run, &q, key);
+    let mut more_experts = None;
+    let mut band = 0..0;
+    if q.mode == "tile" {
+        if key.status != "available"
+            || !matches!(key.family, "measurement" | "router")
+            || key.kind != "vector"
+            || reply["descriptor"]["axes"] != json!(["expert"])
+            || q.index.is_some()
+            || q.field.is_some()
+        {
+            return Err(invalid());
+        }
+        let experts = reply["descriptor"]["shape"][0].as_u64().ok_or_else(invalid)? as usize;
+        band = start.expert..(start.expert + 128).min(experts);
+        reply["total_experts"] = json!(experts);
+        reply["expert_from"] = json!(band.start);
+        reply["expert_to"] = json!(band.end);
+        if band.end < experts {
+            more_experts = Some(Cursor {
+                expert: band.end,
+                ..Cursor::default()
+            });
+        }
+    }
+    extract::precise(&mut reply);
+    let overhead = reply.to_string().len() + 2048;
+    if overhead + 512 >= BODY {
+        return Err(ReadError::too_large("measurement descriptor", overhead as u64, BODY));
+    }
+    let aggregate = matches!(q.mode, "overview" | "point");
+    if q.mode == "overview" {
+        reply["requested_buckets"] = json!(q.buckets);
+        let views = &run.sorted[key];
+        let samples = if q.attempt.is_some() {
+            &views.all
+        } else {
+            &views.resolved
+        };
+        if let Some(p) = samples.first.filter(|_| q.open_from) {
+            q.from = i128::from(p.step);
+        }
+        if let Some(p) = samples.last.filter(|_| q.open_to) {
+            q.to = i128::from(p.step) + 1;
+        }
+    }
+    let mut result = if let Some(token) = query.get("page_token").filter(|_| aggregate) {
+        let ix = pending.scans.iter().position(|(t, _)| t == token).ok_or_else(changed)?;
+        pending.scans.remove(ix).unwrap().1
+    } else {
+        Accumulator {
+            page: Page {
+                omitted: Some(0),
+                ..Page::default()
+            },
+            ..Accumulator::default()
+        }
+    };
+    let mut bytes = 0;
+    let mut n = 0;
+    let mut next = None;
+
+    for (i, (path, (_, saved))) in run.parts.iter().enumerate().skip(start.part) {
+        // Reused summaries can predate a cutoff that left a whole part on one side.
+        let part = &run.inventory.parts[path];
+        if !q.eligible(key, part) {
+            continue;
+        }
+        let Ok(groups) = saved else {
+            if q.mode == "point" {
+                result.gap(part, part.scalar.then_some(part.last));
+            }
+            continue;
+        };
+        if !groups.iter().any(|((samples, _), keys)| {
+            samples.last.is_some_and(|p| i128::from(p.step) >= q.from)
+                && samples.first.is_some_and(|p| {
+                    i128::from(p.step) < q.to && (q.attempt.is_some() || part.cut.is_none_or(|cut| p.step < cut))
+                })
+                && keys.iter().any(|k| q.matches(key, k) || q.competing_column(key, k))
+        }) {
+            continue;
+        }
+        bytes += part.size;
+        n += 1;
+        if n > super::super::PARTS_AT_ONCE || bytes > super::index::MAX_PART_BYTES {
+            next = Some(Cursor {
+                part: i,
+                expert: start.expert,
+                ..Cursor::default()
+            });
+            break;
+        }
+        if cancel.is_closed() {
+            return Err(changed());
+        }
+        let body = inventory::fetch(reader, path, part.size).await?;
+        let skip = if i == start.part { start.row } else { 0 };
+        let mut at = Cursor {
+            part: i,
+            row: skip,
+            expert: start.expert,
+            ..Cursor::default()
+        };
+        records::scan(
+            body,
+            &run.name,
+            part,
+            Some((key, skip)),
+            |p| {
+                if cancel.is_closed() {
+                    return Err("canceled");
+                }
+                Ok(q.includes(p) && (q.attempt.is_some() || part.cut.is_none_or(|c| p.step < c)))
+            },
+            |mut k: Key, p, row, idx| {
+                k.attachment = Some(if p.seq.is_some() { "scalar" } else { "training" });
+                if q.competing_column(key, &k) {
+                    result.gap(part, p.seq);
+                }
+                if !q.matches(key, &k) || q.ordinal.is_some_and(|o| p.ordinal != Some(o)) {
+                    return Ok(true);
+                }
+                if idx != at.row {
+                    at.row = idx;
+                    at.entry = 0;
+                }
+                if i == start.part && idx == start.row && at.entry < start.entry {
+                    at.entry += 1;
+                    return Ok(true);
+                }
+                if q.latest && !result.candidate(part, p, &k, &q) {
+                    return Ok(true);
+                }
+                if q.mode == "point" && !result.page.items.is_empty() {
+                    result.ambiguous = true;
+                    return Ok(q.latest);
+                }
+                let mut item = extract::item(&k, p, row, &q);
+                item["displaced"] = json!(part.cut.is_some_and(|c| p.step >= c));
+                if q.mode == "tile" {
+                    for field in ["value", "mask"] {
+                        if let Some(values) = item.get_mut(field).and_then(Value::as_array_mut) {
+                            *values = values.get(band.clone()).ok_or("unreadable")?.to_vec();
+                        }
+                    }
+                }
+                if q.mode == "overview" {
+                    if item["status"] == "available" && !result.envelope.add(&item, p, &q) {
+                        item["status"] = json!("unsupported");
+                    }
+                    result.page.observe(&item, p, at);
+                    at.entry += 1;
+                    return Ok(true);
+                }
+                if result.page.items.len() == q.limit || !result.page.add(item, p, at, BODY - overhead) {
+                    next = Some(at);
+                    return Ok(false);
+                }
+                at.entry += 1;
+                Ok(true)
+            },
+        )
+        .map_err(ReadError::store)?;
+        if next.is_some() || (result.ambiguous && !q.latest) {
+            break;
+        }
+    }
+    if inventory::listing(reader, &run.name).await? != run.inventory.listing {
+        return Err(changed());
+    }
+    if let Some(mut cursor) = next.filter(|_| aggregate) {
+        pending.serial = pending.serial.wrapping_add(1);
+        cursor.serial = pending.serial;
+        let token = cursor.token(run, &request);
+        pending.scans.truncate(3);
+        pending.scans.push_front((token.clone(), result));
+        return Page::default().finish(reply, Some(token));
+    }
+    if result.uncertain.is_some() && result.uncertain >= result.best {
+        return Page {
+            status: Some("unavailable".to_owned()),
+            ..Page::default()
+        }
+        .finish(reply, None);
+    }
+    let Accumulator {
+        mut page,
+        winner,
+        envelope,
+        ambiguous,
+        ..
+    } = result;
+    if let Some(winner) = winner {
+        let (k, _) = run
+            .sorted
+            .iter()
+            .find(|(k, _)| k.id(&run.name) == winner)
+            .ok_or_else(changed)?;
+        reply = header(run, &q, k);
+    }
+    if q.mode == "overview" {
+        envelope.finish(&q, &mut page, &mut reply);
+    }
+    if q.mode == "point" && page.status.as_deref() == Some("no_sample") {
+        page.items.clear();
+        page.actual = None;
+    }
+    if ambiguous {
+        page = Page {
+            status: Some("ambiguous".to_owned()),
+            ..Page::default()
+        };
+    }
+    page.finish(reply, next.or(more_experts).map(|c| c.token(run, &q)))
+}
