@@ -314,6 +314,7 @@ def test_the_server_classes_every_incident_and_an_observation_leaves_both_health
 
     run = twa.Run(tmp_path, *twa.FAST, *QUICK_STATUS)
     senders = [run.keep_open(rank, throttled(twa, rank)) for rank in (0, 1)]
+    twa.settled(run, {0: (1, 59), 1: (1, 59)})
     found = wait_for_reasons(twa, run, "healthy", ["observations"])
     report = json.loads(run.report_file(1).read_text())
     assert [(i["kind"], i["class"]) for i in report["incidents"]] == [("gpu_throttled", "observation")]
@@ -328,6 +329,7 @@ def test_the_server_classes_every_incident_and_an_observation_leaves_both_health
     with run.file(0).open("a") as file:
         file.write("".join(json.dumps({**r, "rank": 0}) + "\n" for r in twa.steady(120, spike=(100, 9.0))[60:]))
     run.wait_for(0, twa.steady(120)[-1])
+    twa.settled(run, {0: (1, 119), 1: (1, 59)})
     found = wait_for_reasons(twa, run, "healthy", ["observations"])
     assert [(r["code"], r["kinds"]) for r in found["reasons"]] == [("observations", ["grad_spike", "gpu_throttled"])]
     report = json.loads(run.report_file(0).read_text())
@@ -354,6 +356,7 @@ def test_a_cross_rank_observation_only_python_sees_leaves_the_states_equal(tmp_p
 
     run = twa.Run(tmp_path, *twa.FAST, *QUICK_STATUS)
     senders = [run.keep_open(rank, throttled(twa, 0, peak_gib=peak)) for rank, peak in ((0, 3.0), (1, 6.0))]
+    twa.settled(run, {0: (1, 59), 1: (1, 59)})
     found = wait_for_state(run, "healthy")
     assert found["reasons"] == []  # the server's run state has no comparison of memory across ranks
     evidence, _ = twa.look(run, tmp_path / "a")
