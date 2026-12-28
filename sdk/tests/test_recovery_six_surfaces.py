@@ -322,7 +322,7 @@ def _interrupted(browser, address: str) -> dict:
         page.close()
 
 
-def _mcp(path: Path, cwd: Path, steps: tuple = (), summary: bool = False) -> dict:
+def _mcp(path: Path, cwd: Path, steps: tuple = (), summary: bool = False, provenance: bool = False) -> dict:
     """The MCP server over `path`: the incident list walked page by page to its end by its own continuations, the
     status of every rank, and the step context of rank 0 at each of `steps` (step, attempt)."""
     from test_mcp_server import Client
@@ -340,6 +340,8 @@ def _mcp(path: Path, cwd: Path, steps: tuple = (), summary: bool = False) -> dic
         out["status"] = client.call("get_all_ranks_status")
         if summary:
             out["summary"] = client.call("get_run_summary")
+        if provenance:
+            out["summary_with_provenance"] = client.call("get_run_summary", include_provenance=True)
         for step, attempt in steps:
             out["context"][(step, attempt)] = client.call("get_step_context", step=step, rank=0, attempt=attempt)
     finally:
@@ -462,7 +464,7 @@ def _folder(case: str, folder: Path, browser, attempts: dict) -> dict:
                 encoding="utf-8"))["capture"]
         got["mcp"] = _mcp(store / "runs" / RUN, folder, tuple(
             (EXPECTED["late"]["probe_from_step"], attempts[(0, session)]) for session in (1, 2)),
-            summary=case in (*MORE, "names"))
+            summary=case in (*MORE, "names"), provenance=case == "drift")
     finally:
         server.stop()
     return got
@@ -877,7 +879,8 @@ def test_the_machines_of_two_attempts_on_every_surface_that_gives_the_setup(runs
     got, want = runs["drift"], EXPECTED["drift"]
     newest, earlier = want["machines"][str(want["newest_session"])], want["machines"]["1"]
     if surface in ("report", "mcp"):
-        hardware = (got["report"] if surface == "report" else got["mcp"]["summary"])["provenance"]["hardware"]
+        summary = got["report"] if surface == "report" else got["mcp"]["summary_with_provenance"]
+        hardware = summary["provenance"]["hardware"]
         assert _machine(hardware) == newest
         assert [_machine(before["hardware"]) for before in hardware["attempt_drift"]["value"]] == [earlier]
     elif surface == "http":
