@@ -66,10 +66,8 @@ from .mcp_source import Source, ToolError, _integer, _judged_rank
 LIMIT = _mcp_incidents.MAX_INCIDENTS
 
 PROJECTION_SENTENCE = (
-    "A projection of the sealed report `tensorquill report` writes for this path as of `snapshot.generated_at_utc`:"
-    " `snapshot` names that report, not this reply, which is not sealed again. Values are the report's own but the counts;"
-    " `projection`"
-    " says what is cut or left out. A later call can give a later snapshot."
+    "`snapshot` names this path's sealed `tensorquill report` at `snapshot.generated_at_utc`."
+    " This unsealed projection adds counts and lists cuts. Later snapshots may differ."
 )
 _RECORDS_FOLDER = (
     " A folder of records files is read whole by `tensorquill report <folder>` on the command line and by"
@@ -86,7 +84,7 @@ _APART = ("Incidents of the run as a whole that the report of this rank holds an
           " list; get_incident with each `get_incident` finds it.")
 _SECTIONS = ("learning_and_numerics", "data_and_batch", "performance_and_system", "checkpoints_and_evaluations")
 _NOT_ANSWERED = ("expert_load", "expert_load_by_rank")
-_TOO_LONG = "too long for one reply"
+_TOO_LONG = "size limit"
 _LAST_RESORT = ("co_occurring_steps", *_SECTIONS, "next_checks", "attempts", "coverage", "provenance",
                 "incidents_note", "recompute", "progress")
 
@@ -291,11 +289,11 @@ def _projected(source: Source, report: Mapping[str, Any], rank: int | None, incl
     incidents = body.pop("incidents")
     body.pop("evidence_pointers", None)
     left_out = [
-        {"path": "evidence_pointers", "reason": "each incident listed carries its own get_incident call",
+        {"path": "evidence_pointers", "reason": "get_incident per entry",
          "count": len(report.get("evidence_pointers") or ())},
-        {"path": "incidents[].guidance", "reason": "get_incident gives an incident in full",
+        {"path": "incidents[].guidance", "reason": "via get_incident",
          "count": sum(1 for i in incidents if i.get("guidance") is not None)},
-        {"path": "incidents[].record", "reason": "get_incident gives an incident in full", "count": len(incidents)}]
+        {"path": "incidents[].record", "reason": "via get_incident", "count": len(incidents)}]
     for section in _SECTIONS:
         carried = (body.get(section) or {}).get("carried")
         for key in [key for key in _NOT_ANSWERED if isinstance(carried, dict) and key in carried]:
@@ -492,11 +490,11 @@ def get_run_summary(source: Source, arguments: Mapping[str, Any],
     state = reply.pop("_state")
     clean = sent or (lambda payload: payload)
     if not provenance:
-        _omit_provenance(reply, bool(include), "Pass include_provenance=true for the remaining provenance.")
+        _omit_provenance(reply, bool(include), "use include_provenance=true")
     elif fits is not None:
         if fits(clean(reply)):
             return reply
-        _omit_provenance(reply, bool(include), "Full provenance is too long for one reply.")
+        _omit_provenance(reply, bool(include), _TOO_LONG)
     if fits is None:
         return reply
     return _cut(reply, state, fits, clean)

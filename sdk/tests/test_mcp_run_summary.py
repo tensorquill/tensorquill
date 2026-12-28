@@ -443,6 +443,19 @@ def test_what_is_never_cut_survives_the_generic_cut(storm, tmp_path, monkeypatch
     assert reply["incidents_returned"] + reply["incidents_omitted"] == len(document["incidents"])
     if reply["incidents_omitted"]:
         assert reply["incidents_continuation"]["offset"] == reply["incidents_returned"]
+    if case in ("storm", "ranks") and margin == 512 and request_id == 46_000:
+        for arguments in ({}, {"include_config": True}):
+            params = {"name": "get_run_summary", "arguments": arguments}
+            wire = mcp_server.call_tool(source, "r" * request_id, params, margin)
+            assert len(mcp_protocol._line(wire)) + 1 + margin <= mcp_protocol.MAX_ANSWER_BYTES
+            assert wire["result"]["isError"] is False
+            actual = json.loads(wire["result"]["content"][0]["text"])
+            assert "truncated" not in actual, arguments
+            assert actual["incidents_note"] and not actual["incidents"]
+            assert any("parts" in entry for entry in actual["projection"]["left_out"])
+            for key in NEVER_CUT:
+                if key != "projection":
+                    assert actual[key] == reply[key], key
 
 
 # --- decision 2: a kept report, proven for its kind ----------------------------------------------------------------
