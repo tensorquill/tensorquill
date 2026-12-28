@@ -6425,7 +6425,9 @@
     "tests/test_system.py::test_device_activity_timeout_with_metric_error_marks_all_lost_checks",
     "tests/test_system.py::test_device_activity_unresolved_gpu_and_mig_keep_the_last_lookup_error_without_an_alias[3-unsupported]",
     "tests/test_system.py::test_device_activity_unresolved_gpu_and_mig_keep_the_last_lookup_error_without_an_alias[4-denied]",
-    "tests/test_system.py::test_device_activity_unresolved_gpu_and_mig_keep_the_last_lookup_error_without_an_alias[999-driver_error]"
+    "tests/test_system.py::test_device_activity_unresolved_gpu_and_mig_keep_the_last_lookup_error_without_an_alias[999-driver_error]",
+    "tests/test_clipping_records.py::test_excluded_clipping_preserves_outer_markers_and_leaves_no_inner_marker[False]",
+    "tests/test_clipping_records.py::test_excluded_clipping_preserves_outer_markers_and_leaves_no_inner_marker[True]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

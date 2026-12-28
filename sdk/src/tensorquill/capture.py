@@ -2694,8 +2694,9 @@ class Session:
         neither is something that cannot be read as a list (None, a number): the marker then records nothing, and
         the session says why once, in a warning that never raises and names the line that called `before_clip`. A clip the function makes through
         `torch.nn.utils.clip_grad_norm_` is still recorded by torch's own watch. On a closed session, or one whose
-        capture stopped, nothing is checked and the marker records nothing."""
-        if self._closed_call("before_clip()"):
+        capture stopped, nothing is checked and the marker records nothing. The same holds
+        for markers created inside `not_a_step()`."""
+        if self._not_a_step is not None or self._closed_call("before_clip()"):
             return _ClipMarker(None)
         if not isinstance(parameters, torch.Tensor):
             try:

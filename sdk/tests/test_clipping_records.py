@@ -386,6 +386,24 @@ def one_rank():
             dist.destroy_process_group()
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_excluded_clipping_preserves_outer_markers_and_leaves_no_inner_marker(enabled):
+    model = nn.Linear(1, 1)
+    sink = MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, enabled=enabled) as session:
+        outer = session.before_clip(model.weight)
+        with session.not_a_step():
+            session.record_grad_norm(7)
+        outer.record(3)
+        session.step()
+        with session.not_a_step():
+            with session.not_a_step():
+                inner = session.before_clip(model.weight)
+        inner.record(4)
+        session.step()
+    assert [row.get("clip_grad_norm") for row in sink.records] == ([3, None] if enabled else [])
+
+
 def _norm_as(placement: str):
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import DTensor, Partial, Replicate
