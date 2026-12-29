@@ -3,7 +3,6 @@ import { cursorCenter, formatNumber, histogram, plotAxes, stepAtPixel } from "./
 import { compactNumber, countRatio, visibleTrace, matrixDisplay, expertScale, rankPositions, histogramHeights } from "./logic/grid.js";
 
 /** @import { ExpertColumn, ExpertPage, RankDot, Trace, TraceGuide } from "../../types/chart" */
-/** @import { PanelItem, RecordDescriptor } from "../../types/measurements" */
 /** @import { StepRange } from "../../types/selection" */
 
 const LEFT = 64;
@@ -108,9 +107,9 @@ export function rankPlot(dots) {
 
 /**
  * @param {HTMLElement} place
- * @param {"distribution" | "matrix"} key
- * @param {RecordDescriptor} item
- * @param {PanelItem | undefined} sample
+ * @param {"distribution" | "matrix" | "attention"} key
+ * @param {import("./logic/grid.js").DisplayShape} item
+ * @param {import("./logic/grid.js").DisplaySample | undefined} sample
  */
 export function drawLocal(place, key, item, sample) {
   const chart = s("svg", { width: "100%", height: 128, "aria-hidden": "true" });
@@ -137,14 +136,17 @@ export function drawLocal(place, key, item, sample) {
     const display = matrixDisplay(item, sample);
     if (display) {
       const { cells: matrix, high, clipped } = display;
+      const pooled = key === "attention";
       matrix.forEach((row, r) => row.forEach(({ value, y, outside }, c) => {
-        labels.push("Row " + (r + 1) + " · column " + (c + 1) + " · " + compactNumber(value) + (outside ? " · Outside scale" : ""));
+        const shown = pooled && value === "masked" ? "Unavailable" : compactNumber(value);
+        labels.push("Row " + (r + 1) + " · column " + (c + 1) + " · " + shown + (outside ? " · Outside scale" : ""));
         marks.push(s("rect", { class: "grid-cell", x: (100 * c / row.length) + "%", y: (100 * r / matrix.length) + "%",
           width: (100 / row.length) + "%", height: (100 / matrix.length) + "%",
           fill: outside ? "var(--cursor)" : Number.isFinite(y) ? y < 0 ? "var(--third)" : "var(--compare)" : "url(#hatch)",
           "fill-opacity": Number.isFinite(y) ? 0.2 + Math.abs(y) / high * 0.8 : 1 }));
       }));
-      footer = "−" + formatNumber(high) + " to +" + formatNumber(high) + " · Hatched cells masked or nonfinite";
+      footer = pooled ? "0 to " + formatNumber(high) + " · Hatched cells unavailable" :
+        "−" + formatNumber(high) + " to +" + formatNumber(high) + " · Hatched cells masked or nonfinite";
       if (display.outside) footer += " · Solid ink outside scale";
       if (clipped) footer += " · Top left " + matrix.length + " × " + matrix[0].length;
     }

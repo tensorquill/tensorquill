@@ -4,7 +4,7 @@
 /** @typedef {(state: Selection) => void} Listener */
 
 import { apiPath, queryPath, read } from "./api.js";
-import { answersObservation, storedTip, trainingRow, displacedBasis, inspectionBasis, selectUpdate } from "./logic/selection.js";
+import { answersObservation, matchesFinding, storedTip, trainingRow, displacedBasis, inspectionBasis, selectUpdate } from "./logic/selection.js";
 
 // The run retains its selection. Only the mounted view owns work and subscriptions.
 /**
@@ -123,7 +123,7 @@ export function inspection(owner, ctx, clock = globalThis) {
     if (!wait) {
       const previous = current().previous ?? current().pin;
       publish(action === "pin" && load && point ? { ...next, pin: { ...point, pending: true },
-        previous: point.occurrence && previous?.at != null ? previous : undefined } : next);
+        previous: matchesFinding(point, ctx.place?.selection) && previous?.at != null ? previous : undefined } : next);
     }
     if (!load || !point) return;
     checking = point;

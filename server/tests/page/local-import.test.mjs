@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { localProbeTables } from "../../ui/js/logic/probes.js";
 import { createHash } from "node:crypto";
-import { inspectLocal, localMatch } from "../../ui/js/logic/local.js";
+import { inspectLocal, localMatch, localPanel } from "../../ui/js/logic/local.js";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const bytes = (value) => new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value));
@@ -38,6 +39,48 @@ function researchRow(family, data) {
 }
 
 export const tests = {
+  "a fused gap preserves the observed nonfinite output but supplies no trace transition"() {
+    const row = { rank: 0, step: "4", attempt: "1", kind: "operations", state: "observed", cycle: 2,
+      backend: "eager", version: "2.6.0", device: "cpu", device_index: 0, start: "0", end: "9", unit: "ms",
+      data: { context: { layer: 2, mode: "eval", dtype: "float32", shape: [2], stage: "activation", sampled: 2 },
+        operations: [{ order: 1, operation: 4, at: "1", input: "finite", output: "nonfinite", fused: true },
+          { order: 0, operation: 3, at: "0", input: "finite", output: "finite", fused: false }] },
+      result: { first_nonfinite: { operation: 4, order: 1, at: "1" }, transition: null, gaps: ["fused"] } };
+    const tables = localProbeTables({ source_kind: "traces", payload: [row] });
+    const observed = tables.find((t) => t.columns.includes("First observed operation"));
+    assert.deepEqual(observed.rows[0].slice(-4), [4, 1, "1 ms", "Unavailable"]);
+    assert.deepEqual(tables.find((t) => t.columns.includes("Operation")).rows.map((r) => r[3]), [0, 1]);
+  },
+  async "validated representation, scale and recurrent results retain measured zeros and suppress unsupported deltas"() {
+    const names = "input mask layer axes heads reader version sampling positions device stage".split(" ");
+    const probe = { ...Object.fromEntries(names.map((key) => [key, digest(key)])), mode: "train", dtype: "float32",
+      shape: [8, 8], rows: 4, features: 2, valid: 4, first_step: "7" };
+    const result = async (family, data) => (await inspect(researchRow(family, { probe, ...data }))).payload[0].result;
+    const axes = { centered_energy: [2, 2], nonzero: 4, mean_cosine: -1 / 3, mean_l2: 1 };
+    assert.deepEqual(await result("representation", axes), { sampled: true, effective_rank: 2, variance: .5, pairs: 6 });
+    assert.deepEqual(await result("representation", { ...axes, centered_energy: [0, 0], mean_cosine: 1 }),
+      { sampled: true, effective_rank: null, variance: 0, pairs: 6 });
+    const qk = { q_stage: digest("q"), k_stage: digest("k"), alpha: -.5, q_rms: 1, k_rms: 1, dimension: 4 };
+    assert.equal((await result("attention", qk)).estimated_scale, -1);
+    assert.equal((await result("attention", { ...qk, q_stage: null })).estimated_scale, null);
+    assert.equal((await result("attention", { ...qk, alpha: 1e308, q_rms: 1e308, k_rms: 1e-310 })).estimated_scale, 1.9999999999999938e306);
+    assert.equal((await result("inactivity", { probe: { ...probe, features: 8 }, always_zero: 2 })).inactive_share, .25);
+    const state = { sequence: digest("s"), segment: digest("first"), index: "2", state_rms: 2,
+      previous_segment: digest("first"), previous_index: "1", change_rms: 3 };
+    assert.equal((await result("recurrent", state)).change_rms, 3);
+    assert.equal((await result("recurrent", { ...state, previous_segment: digest("reset") })).change_rms, null);
+    assert.equal((await result("recurrent", { ...state, previous_index: "0" })).change_rms, null);
+    const subject = await inspect(researchRow("recurrent", { probe, ...state, change_rms: 912,
+      previous_segment: digest("reset") }));
+    const { tables, preview } = localPanel({ subject, match: "separate" }, { run: "trial", view: "model" });
+    const stateRows = tables.find((t) => t.columns.includes("State RMS")).rows;
+    assert.ok(stateRows[0].includes(2));
+    const support = tables.find((t) => t.columns.includes("Valid rows"));
+    assert.ok(support.rows[0].includes("unavailable"));
+    assert.ok(!JSON.stringify(tables).includes("912"));
+    assert.ok(!JSON.stringify(tables).includes(probe.input));
+    assert.ok(!preview.includes(state.sequence));
+  },
   async "a local finding at the same tip needs an independently selected training history"() {
     const first = await inspect(report());
     const later = await inspect(report("late part"));
@@ -517,7 +560,11 @@ export const tests = {
       device: "cpu", device_index: 0, unit: "ms", clock: 0, start: "3", end: "8", state: "observed", omitted: 0, data, result };
     Object.assign(doc, { source_kind: "traces", coverage: [{ rank: 0, state: "observed", windows: 1 }],
       omissions: { windows: 0 }, payload: [row] });
-    await inspect(doc);
+    const subject = await inspect(doc);
+    const panel = localPanel({ subject, match: "separate" }, { run: "trial", view: "model" });
+    const bins = panel.tables.find((t) => t.rows.some((r) => r.includes("[0, 2]") && r.includes(1)));
+    assert.deepEqual(bins.histograms[0].sample.value, { edges: [-15, 0, 2], counts: [1, 1], finite: 4,
+      underflow: 1, overflow: 1, nan: 0, posinf: 0, neginf: 1 });
     for (const patch of [{ bins: [0, 2] }, { under: 0, over: 2 }, { overflow: 0 }, { clipped: 0 }, { subnormal: 1 }, { zeroed: 0 }]) {
       row.result = { ...result, ...patch };
       await assert.rejects(inspect(doc));

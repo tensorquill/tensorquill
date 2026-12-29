@@ -367,6 +367,28 @@ export const tests = {
       assert.equal(stored(tip).state, "unavailable");
     }
   },
+  "only the mounted finding restores a dated pin or reveals clipping on navigation": onOpenPage(async (page) => {
+    const { ctx, view, pin, body } = await mountedInspector(page, () => discovery("a"));
+    const finding = { key: "rank0:grad_spike:190~attempt=2", address: "rank0:grad_spike:190", rank: 0 };
+    ctx.place = { selection: finding };
+    view.element.open = false;
+    view.update();
+    pin("190", { occurrence: "record/0/2/layer" });
+    const load = (occurrence) => ctx.inspect.choose("pin", { run: "evidence", rank: 0, occurrence,
+      sample: { attempt: "2", step: "250" } }, async () => null);
+    await load("probe/0/2/1/7");
+    assert.equal(ctx.inspect.current().pin.sample.step, "250");
+    assert.equal(view.element.open, false);
+    pin("190", { occurrence: finding.key });
+    await page.until(body, () => "incident pin did not reveal its evidence");
+    await load(finding.address);
+    assert.equal(ctx.inspect.current().pin.sample.step, "190");
+    assert.equal(ctx.inspect.current().pin.stale, true);
+    view.element.open = false;
+    ctx.place.selection = { ...finding, lost: true };
+    pin("286", { occurrence: finding.key });
+    assert.equal(view.element.open, false);
+  }),
   "hidden and unverified switches discard the previous pin body immediately": onOpenPage(async (page) => {
     const { state, view, pin, body } = await mountedInspector(page, () => discovery("a"));
     view.update();

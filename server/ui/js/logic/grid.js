@@ -1,8 +1,11 @@
 /** @import { Rank, RowsPage } from "../../../types/api" */
 /** @import { RunData } from "../../../types/app" */
-/** @import { ChartKey, ExpertColumn, MatrixDisplay, RankDot, TraceMark } from "../../../types/chart" */
+/** @import { ChartKey, DisplayMark, ProbeMark, ExpertColumn, MatrixDisplay, RankDot, TraceMark } from "../../../types/chart" */
 /** @import { Bucket, CatalogQuery, ChartSlot, Count, Descriptor, DiscoveryPage, DiscoveryQuery, Extremum, GridTraining, GridTrainingResult, Measurement, MeasurementPage, MeasurementQuery, MeasurementRange, MetricEntry, PanelItem, PanelPage, PanelReading, ReadableEntry, RecordDescriptor, SamplePage, TilePage } from "../../../types/measurements" */
 /** @import { InspectionPoint, StepRange } from "../../../types/selection" */
+/** @import { ProbeSeries } from "../../../types/probes" */
+/** @typedef {Pick<PanelItem, "value" | "mask">} DisplaySample */
+/** @typedef {Pick<Descriptor, "shape">} DisplayShape */
 /** @typedef {[string, Count]} Bin */
 
 import { partsChanged } from "./reports.js";
@@ -91,7 +94,7 @@ export function compactNumber(value) {
   return value.slice(0, 10) + "… (" + digits + " digits)";
 }
 
-/** @param {ChartKey} key @param {PanelItem | Extremum} sample */
+/** @param {ChartKey} key @param {PanelItem | Extremum | ProbeMark["sample"]} sample */
 function reading(key, sample) {
   if (sample.status && sample.status !== "available") return { y: null, flag: sample.status };
   const raw = sample.value;
@@ -121,10 +124,12 @@ export function selectedAmount(key, item, sample) {
   return key === "imbalance" ? expertColumn(item, sample).peak : reading(key, sample).y;
 }
 
-/** @param {ChartKey} key @param {MeasurementPage} page @returns {TraceMark[]} */
+/** @overload @param {ChartKey} key @param {MeasurementPage} page @returns {TraceMark[]} */
+/** @overload @param {ProbeSeries["key"]} key @param {ProbeSeries} page @returns {ProbeMark[]} */
+/** @param {ChartKey} key @param {MeasurementPage | (ProbeSeries & {mode?:never})} page @returns {DisplayMark[]} */
 export function traceMarks(key, page) {
-  /** @type {TraceMark[]} */
-  const marks = key === "imbalance" && page.mode !== "overview" ? expertColumns(page).map(({ step, sample, peak, idle }) =>
+  /** @type {DisplayMark[]} */
+  const marks = key === "imbalance" && page.mode !== "overview" ? expertColumns(/** @type {SamplePage | TilePage} */ (page)).map(({ step, sample, peak, idle }) =>
     ({ step, sample, y: peak, flag: idle ? "No traffic" : peak == null && page.mode !== "tile" ? "Incomplete population" : "" }))
     : page.mode === "overview" ? page.items.map((bucket) => bucketMark(key, bucket))
     : page.items.map((sample) => ({ step: sample.step, sample, ...reading(key, sample) }));
@@ -173,7 +178,7 @@ export function histogramHeights(bins) {
   return bins.map(([, n]) => countRatio(n, high));
 }
 
-/** @param {PanelItem | undefined} sample @returns {{ bins: Bin[], tails: Bin[] } | null} */
+/** @param {DisplaySample | undefined} sample @returns {{ bins: Bin[], tails: Bin[] } | null} */
 export function histogram(sample) {
   const value = sample?.value;
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -233,7 +238,7 @@ export function expertScale(columns) {
   return columns.reduce((high, column) => BigInt(column.max) > BigInt(high) ? column.max : high, /** @type {Count} */ (0));
 }
 
-/** @param {Descriptor | undefined} item @param {PanelItem | undefined} sample */
+/** @param {DisplayShape | undefined} item @param {DisplaySample | undefined} sample */
 export function matrixCells(item, sample) {
   if (!item?.shape || !Array.isArray(sample?.value)) return null;
   const [height, width] = item.shape;
@@ -246,7 +251,7 @@ export function matrixCells(item, sample) {
     }));
 }
 
-/** @param {Descriptor} item @param {PanelItem | undefined} sample @returns {MatrixDisplay | null} */
+/** @param {DisplayShape} item @param {DisplaySample | undefined} sample @returns {MatrixDisplay | null} */
 export function matrixDisplay(item, sample) {
   const rows = matrixCells(item, sample);
   if (!rows || !item.shape) return null;
@@ -436,7 +441,7 @@ function resolveReading(page, point) {
   return stepReading(singles, sample, complete && !page.thinned);
 }
 
-/** @param {readonly TraceMark[]} marks @param {StepRange} range */
+/** @param {readonly DisplayMark[]} marks @param {StepRange} range */
 export function visibleTrace(marks, range) {
   return marks.filter((mark) => mark.range
     ? Number(mark.actual.from_step) >= range.first && Number(mark.actual.to_step) <= range.last + 1
@@ -445,7 +450,7 @@ export function visibleTrace(marks, range) {
 
 /**
  * @param {ChartKey} key
- * @param {readonly TraceMark[]} marks
+ * @param {readonly DisplayMark[]} marks
  * @param {StepRange} range
  * @param {number} width
  * @param {number | null} [population]
@@ -465,8 +470,10 @@ export function plotAxes(key, marks, range, width, population) {
   const scale = Math.max(Math.abs(low), Math.abs(high)) || 1;
   /** @param {number} value */
   const y = (value) => low === high ? 0.5 : (high / scale - value / scale) / (high / scale - low / scale);
-  const mid = low / 2 + high / 2;
-  const levels = high === low ? [low] : [low, low < 0 && high > 0 ? 0 : mid, high];
+  const mid = low < 0 && high > 0 ? 0 : low / 2 + high / 2;
+  const position = y(mid);
+  // One eighth of the 144px scale leaves 18px between 12px labels.
+  const levels = high === low ? [low] : Math.min(position, 1 - position) < 1 / 8 ? [low, high] : [low, mid, high];
   const gap = Math.max(84, Math.max(String(first).length, String(last).length) * 10);
   return { low, high, x: /** @param {number} step */ (step) => (step - first + 0.5) / (last - first + 1), y, levels,
     ticks: niceTicks(first, last, Math.max(1, Math.floor(width / gap))) };

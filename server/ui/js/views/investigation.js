@@ -8,7 +8,7 @@ import { loadInvestigation } from "../investigation-data.js";
 import { investigationDisplay, inspectionStatus } from "../logic/investigation.js";
 import { POLL_MS } from "../shell.js";
 import { partRetryDelay } from "../logic/freshness.js";
-import { sameObservation } from "../logic/selection.js";
+import { matchesFinding, sameObservation } from "../logic/selection.js";
 import { utcText } from "../logic/words.js";
 
 /** @param {string} text */
@@ -138,7 +138,7 @@ export function investigation(ctx, state) {
   on(retry, "click", () => { summary.focus(); pause(); refresh(); });
   on(element, "toggle", () => { state.evidenceOpen = element.open; refresh(); });
   const stop = ctx.inspect.watch(({ pin }) => {
-    const reveal = pin?.occurrence && !pin.stale && ready && !matches(pin, key);
+    const reveal = ready && !pin?.stale && matchesFinding(pin, ctx.place?.selection) && !matches(pin, key);
     if (reveal) element.open = true;
     summary.textContent = pin ? "Clipping and device activity · Step " + pin.sample.step : "";
     refresh();

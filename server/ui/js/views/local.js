@@ -1,21 +1,60 @@
 /** @import { RunRoute } from "../../../types/app" */
 /** @import { LocalState, LocalTable } from "../../../types/local" */
 import { h, on } from "../dom.js";
+import { drawLocal } from "../grid.js";
 import { localFiles } from "../local.js";
 import { localPanel, shareView } from "../logic/local.js";
+
+/**
+ * @typedef {{page?:number, open?:boolean, reveal?:(index:number) => void}} TableControls
+ */
 
 /** @param {string} label @param {() => void} act @param {Record<string, string>} [props] @returns {HTMLButtonElement} */
 function button(label, act, props) {
   return on(h("button", { type: "button", ...props }, label), "click", act);
 }
 
-/** @param {LocalTable} data @param {boolean} open */
-function table({ title, columns, rows }, open) {
+/** @param {Parameters<typeof drawLocal>[1]} kind @param {string} title @param {Parameters<typeof drawLocal>[2]} item @param {Parameters<typeof drawLocal>[3]} sample */
+export function localPlot(kind, title, item, sample) {
+  const plot = h("div", { class: "grid-plot", role: "group", tabindex: 0, "aria-label": title + " · use arrow keys" });
+  const move = drawLocal(plot, kind, item, sample);
+  return on(plot, "keydown", /** @param {KeyboardEvent} e */ (e) => {
+    const columns = item.shape?.[1] ?? 0;
+    /** @type {Record<string,number>} */
+    const offsets = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns };
+    const delta = offsets[e.key];
+    if (move && delta) {
+      e.preventDefault();
+      move(delta);
+    }
+  });
+}
+
+/** @param {NonNullable<LocalTable["histograms"]>} histograms */
+function exponentPlots(histograms) {
+  const choose = h("select", { "aria-label": "Exponent histogram" },
+    histograms.map(({ label }) => h("option", null, label)));
+  const holder = h("div");
+  function show() {
+    const data = histograms[choose.selectedIndex ?? 0];
+    holder.replaceChildren(localPlot("distribution", data.label, {}, data.sample));
+  }
+  on(choose, "change", show);
+  show();
+  return h("div", { class: "probe-exponents" }, choose, holder);
+}
+
+/**
+ * @param {Omit<LocalTable,"rows"> & {rows:(LocalTable["rows"][number][number] | Node | null | undefined)[][]}} data
+ * @param {boolean} [open]
+ * @param {TableControls} [controls]
+ */
+export function table({ title, columns, rows, histograms }, open, controls) {
   const body = h("tbody");
   let page = 0;
   const pageSize = 100;
-  const prev = button("Previous", () => show(page - 1));
-  const next = button("Next", () => show(page + 1));
+  const prev = button("Previous", () => show(page - 1), controls && { id: "probe-previous" });
+  const next = button("Next", () => show(page + 1), controls && { id: "probe-next" });
   const range = h("span", { role: "status" });
   const scroll = h("div", { class: "local-scroll", tabindex: 0, role: "region", "aria-label": title },
     h("table", { "aria-label": title }, h("thead", null, h("tr", null, columns.map((col) => h("th", { scope: "col" }, col)))), body));
@@ -24,17 +63,29 @@ function table({ title, columns, rows }, open) {
     const active = document.activeElement;
     scroll.scrollTop = 0;
     page = index;
+    if (controls) controls.page = page;
     const start = pageSize * page;
     body.replaceChildren(...rows.slice(start, start + pageSize).map((row) =>
-      h("tr", null, row.map((cell) => h("td", null, cell)))));
+      h("tr", null, row.map((cell) => h("td", null, cell instanceof Number ? String(cell) : cell)))));
     prev.disabled = !page;
     next.disabled = start + pageSize >= rows.length;
     if (active === next && next.disabled) prev.focus({ preventScroll: true });
     if (active === prev && prev.disabled) next.focus({ preventScroll: true });
     range.textContent = (start + 1) + "–" + Math.min(start + pageSize, rows.length) + " of " + rows.length;
   }
-  show(0);
-  return h("details", { open }, h("summary", null, title), scroll,
+  show(Math.min(controls?.page ?? 0, Math.max(0, Math.ceil(rows.length / pageSize) - 1)));
+  if (controls) controls.reveal = (index) => {
+    const target = Math.floor(index / pageSize);
+    if (target !== page) show(target);
+    const row = body.children[index % pageSize];
+    if (!scroll.clientHeight) return;
+    const bounds = row.getBoundingClientRect();
+    const top = /** @type {HTMLTableCellElement} */ (scroll.querySelector("th")).getBoundingClientRect().bottom;
+    const bottom = scroll.getBoundingClientRect().bottom;
+    if (bounds.top < top) scroll.scrollTop += bounds.top - top;
+    else if (bounds.bottom > bottom) scroll.scrollTop += bounds.bottom - bottom;
+  };
+  return h("details", { open }, h("summary", controls && { id: "probe-list-toggle" }, title), histograms?.length ? exponentPlots(histograms) : null, scroll,
     rows.length > pageSize ? h("div", { class: "local-actions" }, prev, range, next) : null);
 }
 

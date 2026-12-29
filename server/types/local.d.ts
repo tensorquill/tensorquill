@@ -335,13 +335,20 @@ type ResearchBase = {
   id: string; rank: number; step: string;
   outcome: "complete" | Incomplete | ComparisonState | "historical" | "partial" | "failed" | "unscored" | "unlinked" | "incompatible_baseline";
 };
+export type ProbeResults = {
+  representation: { sampled: boolean; pairs: number; variance: number; effective_rank: number | null };
+  attention: { sampled: boolean; estimated_scale: number | null };
+  inactivity: { sampled: boolean; inactive_share: number };
+  recurrent: { sampled: boolean; change_rms: LocalNumber | null };
+};
 export type ResearchRow<K extends keyof ResearchData = keyof ResearchData> = ResearchBase & {
-  [P in K]: { family: P; status: "complete"; data: ResearchData[P] }
+  [P in K]: { family: P; status: "complete"; data: ResearchData[P] } &
+    (P extends keyof ProbeResults ? { result: ProbeResults[P] } : { result?: never })
 }[K];
 export type LocalResearch = Observations & {
   source_kind: "research";
   basis: LocalReport;
-  payload: Array<ResearchRow | ResearchBase & { family: keyof ResearchData; status: Incomplete; data: Pick<ProbeData, "probe" | "reason"> | null }>;
+  payload: Array<ResearchRow | ResearchBase & { family: keyof ResearchData; status: Incomplete; result?: never; data: Pick<ProbeData, "probe" | "reason"> | null }>;
   coverage: Array<{ rank: number; state: ReadingState; omitted: number; records: number }>;
 };
 export type LocalDocument = LocalReport | LocalResearch | LocalTraces | LocalDevices | LocalOperations;
@@ -394,7 +401,12 @@ export type LocalAggregate = Partial<Omit<LocalReportPreview, "omissions">> & Pi
   basis?: LocalAggregate;
 };
 
-export type LocalTable = { title: string; columns: string[]; rows: (string | number)[][] };
+export type LocalTable = {
+  title: string;
+  columns: string[];
+  rows: (string | number | Number)[][];
+  histograms?: { label: string; sample: { value: import("./probes").Distribution } }[];
+};
 export type LocalChoice = [LocalRole, string, LocalDocument | undefined];
 export type LocalPanel = {
   status: string;

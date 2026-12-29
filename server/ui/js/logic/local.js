@@ -1,5 +1,6 @@
 /** @import { RunRoute } from "../../../types/app" */
 /** @import { LocalDocument, LocalReport, LocalIdentity, LocalRelation, LocalState, LocalTable, LocalPanel, LocalChoice, LocalAggregate, LocalReportPreview, ObservationDocument, Observation } from "../../../types/local" */
+import { localProbeTables } from "./probes.js";
 import { validateTraces } from "./local-traces.js";
 import { validateResearch } from "./local-research.js";
 import { validateOperations } from "./local-operations.js";
@@ -230,6 +231,7 @@ function summaryTables(input) {
     });
     table("Local observations", ["Rank", "Step", "Source", "State"], rows);
   }
+  tables.push(...localProbeTables(input));
   const report = doc.basis ?? doc;
   if (isReport(report)) {
     const c = report.coverage;

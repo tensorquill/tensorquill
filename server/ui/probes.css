@@ -1,0 +1,41 @@
+.probes { margin-block: 24px; }
+.probe-results { min-inline-size: 0; margin: 0; border: 0; padding: 0; }
+.probes :is(h3,h4) { margin: 0 0 4px; font-weight: 600; font-size: var(--s-body); }
+.probes p:empty, .probes .grid-list:empty { display: none; }
+.probes[aria-busy="true"] .probe-results:empty { min-height: 10rem; }
+.probes select { width: 100%; max-width: 100%; text-overflow: ellipsis; margin: 4px 0 12px; }
+.probes :is(.grid-panel, .probe-detail) { min-width: 0; overflow-wrap: anywhere; }
+.probe-split { display: grid; gap: 24px; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.probe-readout { min-width: 0; }
+.probes .probe-readout > p { min-height: 2.4rem; margin: 0; padding-block: 10px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.probes .grid-panel > .grid-bar { display: block; }
+.probes .grid-value { display: block; min-height: 1.4em; color: var(--secondary); font-weight: 500; }
+.probes .probe-detail th { white-space: nowrap; }
+.probes .probe-split > details .local-scroll { max-height: 56vh; }
+@media (min-width: 981px) and (min-height: 620px) {
+  .probe-split > details { align-self: start; position: sticky; top: 12px; }
+}
+.probes [aria-pressed="true"] { background: var(--selected); text-decoration: underline; text-underline-offset: .2em; }
+.probes tr:has([aria-pressed="true"]) { background: var(--selected); }
+.probes tr:hover { background: var(--hover); }
+.probes .probe-split > details td { padding: 4px 8px; }
+.probes .probe-split > details th { padding-inline: 8px; }
+.probes .probe-split > details button { min-width: 40px; min-height: 40px; }
+.probes :is(td, dd, option) { unicode-bidi: isolate; }
+.probes .probe-split > details td:last-child { color: var(--secondary); }
+.probes dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin: 8px 0 16px; gap: 4px 12px; font-size: var(--s-small); }
+.probes dt { color: var(--secondary); }
+.probes dd { margin: 0; font-weight: 600; text-align: right; }
+.probes .probe-detail td:not(:first-child), .probes .probe-detail th:not(:first-child) { text-align: right; }
+.probe-compare, .probe-import { padding-top: 12px; border-top: 1px solid var(--rule); }
+.probe-import { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; color: var(--secondary); font-size: var(--s-small); }
+@media (max-width: 980px) {
+  .probe-split { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
+.probe-exponents select { max-width: 100%; margin-bottom: 12px; }
+.probe-exponents .grid-plot { max-width: 48rem; }
+.probe-zoom { margin: 4px 0 12px; font-size: var(--s-small); }
+.probe-zoom input { width: 9em; min-height: 40px; }
+.probe-zoom > label:first-child { margin-right: 0; }
+.probe-zoom #probe-commit { margin-right: auto; }
+.probe-results[aria-disabled] :is(button,select,input,.grid-plot) { cursor: not-allowed; }

@@ -126,10 +126,22 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
         }
         "replica" if name != "replica" => row.clone(),
         "replica" => row["replica"]["params"][entity]["fp"].clone(),
+        "probe" if matches!(name.as_str(), "head" | "attention") => {
+            let summary = if name == "head" {
+                &row["probe"]["head"]
+            } else {
+                &row["probe"]["attention"][entity]
+            };
+            let Some(value) = super::records::probe_summary(summary, name == "head") else {
+                out["status"] = json!("unreadable");
+                return out;
+            };
+            value
+        }
         "probe" if name == "histogram" => {
             let h = row["probe"].get("histograms").unwrap_or(&row["probe_histograms"]);
             fields(&h[entity], &mut out, |k, v| {
-                k == "counts" || matches!(k, "lo" | "hi" | "nonfinite") && structured::number(v)
+                k == "counts" || matches!(k, "lo" | "hi" | "finite" | "nonfinite") && structured::number(v)
             })
         }
         "probe" if name == "map" && row["probe_maps"].get(entity).is_some() => {

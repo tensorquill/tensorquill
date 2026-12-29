@@ -1,4 +1,4 @@
-/** @import { RunBase } from "../../../types/app" */
+/** @import { RunBase, SavedFinding } from "../../../types/app" */
 /** @import { AllAttemptsSeriesPage, Rank, RowsPage } from "../../../types/api" */
 /** @import { Descriptor, Measurement, SamplePage } from "../../../types/measurements" */
 /** @import { InspectionBasis, InspectionPoint, Peer, Sample, Selection, SelectionAction, StepRange, StepReading } from "../../../types/selection" */
@@ -58,6 +58,13 @@ export function inspectionLabel({ pin, preview, following }) {
   const where = point.sample.seq == null ? "" : " · Seq " + point.sample.seq;
   const state = point.pending ? "Checking" : point.stale ? "Previous selection" : point.displaced ? "Displaced" : following ? "Following" : "Pinned";
   return state + " · Rank " + point.rank + " · Attempt " + point.sample.attempt + " · Step " + point.sample.step + where + when;
+}
+
+/** @param {InspectionPoint | null | undefined} point @param {SavedFinding | null | undefined} finding */
+export function matchesFinding(point, finding) {
+  return !!point?.occurrence && !!finding && !finding.lost &&
+    (finding.rank == null || point.rank === finding.rank) &&
+    (point.occurrence === finding.key || point.occurrence === finding.address);
 }
 
 // A finding address and a zoom range belong to the view. Inspection belongs to the run.

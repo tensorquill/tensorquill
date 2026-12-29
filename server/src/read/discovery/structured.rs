@@ -172,6 +172,60 @@ fn same_number(a: &Value, b: &Value) -> bool {
     a == b || same_integer(a, b) || same_integer(b, a)
 }
 
+// The page cannot distinguish 4.0 from 4 after parsing JSON. Keep the
+// producer's integer requirement for identity, dimensions and population.
+fn probe_integers(item: &Value) -> bool {
+    let valid = |fields: &Value, all: bool| {
+        fields.as_object().is_none_or(|m| {
+            m.iter().all(|(k, v)| {
+                let integer = all
+                    || matches!(
+                        k.as_str(),
+                        "observed_step"
+                            | "order"
+                            | "fingerprint"
+                            | "mask_id"
+                            | "mask_digest"
+                            | "cohort"
+                            | "sampled"
+                            | "masked"
+                            | "input_dtype"
+                            | "zeros"
+                            | "finite"
+                            | "nan"
+                            | "posinf"
+                            | "neginf"
+                            | "head"
+                            | "rows"
+                            | "query_len"
+                            | "key_len"
+                            | "valid_rows"
+                            | "rich_rows"
+                            | "masked_rows"
+                            | "invalid_rows"
+                            | "q_stage"
+                            | "k_stage"
+                            | "head_dim"
+                            | "vocab"
+                            | "positions"
+                            | "overflow_positions"
+                            | "nonfinite_positions"
+                            | "calls"
+                            | "reference"
+                            | "outcome"
+                            | "cause"
+                    );
+                !integer || v.is_i64()
+            })
+        })
+    };
+    valid(&item["dimensions"], true)
+        && valid(&item["metadata"], false)
+        && item["value"]
+            .as_array()
+            .is_none_or(|calls| calls.iter().all(|v| valid(v, false)))
+}
+
 fn read(item: &Value, scope: Scope, scalar: bool, scalars: &Map<String, Value>) -> Option<Key> {
     let name = checked_label(item["name"].as_str()?, true)?;
     let source = item["source"].as_str().and_then(label)?;
@@ -258,6 +312,9 @@ fn read(item: &Value, scope: Scope, scalar: bool, scalars: &Map<String, Value>) 
         if let Some(val) = value.get(field) {
             properties.insert(field.into(), val.clone());
         }
+    }
+    if source == "probe" && matches!(key.kind, "calls" | "distribution") && !probe_integers(item) {
+        return Some(key.refused("invalid"));
     }
     key.semantics = Value::Object(properties).to_string();
     Some(key)

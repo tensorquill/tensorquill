@@ -181,6 +181,7 @@ interface Explanation {
 }
 
 export interface NotChecked extends Explanation {
+  overflowed?: Record<string, { step: number; stats: string[]; abs_max: number }>;
   kinds?: string[];
   category?: string;
   step?: number;

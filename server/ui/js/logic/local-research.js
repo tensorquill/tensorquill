@@ -1,4 +1,4 @@
-/** @import { LocalResearch, ResearchRow, ResearchData, ProbeData, LocalReport, LocalWindow, SavedCheckpoint, LocalScore, LocalNumber } from "../../../types/local" */
+/** @import { LocalResearch, ResearchRow, ResearchData, ProbeResults, ProbeData, LocalReport, LocalWindow, SavedCheckpoint, LocalScore, LocalNumber } from "../../../types/local" */
 import { KIND_CLASS } from "./kinds.js";
 import { count, digest, envelope, equal, field, keys, list, long, numeric, one, quotient, ranks, real, same, sameNumber, utc, windows, requireValid as check } from "./local-json.js";
 import { validateReport } from "./local-report.js";
@@ -124,12 +124,30 @@ function evaluations(d) {
   }
 }
 
+/** @param {unknown} alpha @param {unknown} q @param {unknown} k @param {number} dimension */
+export function attentionScale(alpha, q, k, dimension) {
+  const product = units(alpha) * units(q) * units(k) * units(Math.sqrt(dimension));
+  const value = magnitude(product, unit ** 4n);
+  return product < 0n ? -value : value;
+}
+
+/**
+ * @overload
+ * @param {keyof ProbeResults} family
+ * @param {ProbeData} d
+ * @param {LocalWindow} window
+ * @param {bigint} step
+ * @param {true} complete
+ * @returns {ProbeResults[keyof ProbeResults]}
+ */
+/** @overload @param {string} family @param {ProbeData} d @param {LocalWindow} window @param {bigint} step @param {false} complete @returns {void} */
 /**
  * @param {string} family
  * @param {ProbeData} d
  * @param {LocalWindow} window
  * @param {bigint} step
  * @param {boolean} complete
+ * @returns {ProbeResults[keyof ProbeResults] | undefined}
  */
 function probe(family, d, window, step, complete) {
   const p = d.probe;
@@ -149,18 +167,16 @@ function probe(family, d, window, step, complete) {
     return;
   }
   check(p.valid);
+  const sampled = p.rows !== p.shape[0] || p.features !== p.shape[1];
   if (family === "inactivity") {
     keys(d, "probe always_zero");
-    count(d.always_zero, p.features);
-    return true;
+    return { sampled, inactive_share: count(d.always_zero, p.features) / p.features };
   } else if (family === "attention") {
     keys(d, "probe q_stage k_stage alpha dimension q_rms k_rms");
     for (const stage of [d.q_stage, d.k_stage]) if (stage !== null) digest(stage);
     real(d.alpha);
     check(d.dimension !== undefined && count(d.dimension, maximum) && real(d.q_rms) >= 0 && real(d.k_rms) >= 0);
-    if (!d.q_stage || !d.k_stage) return false;
-    magnitude(units(d.alpha) * units(d.q_rms) * units(d.k_rms) * units(Math.sqrt(d.dimension)), unit ** 4n);
-    return true;
+    return { sampled, estimated_scale: d.q_stage && d.k_stage ? attentionScale(d.alpha, d.q_rms, d.k_rms, d.dimension) : null };
   } else if (family === "recurrent") {
     keys(d, "probe sequence segment index state_rms previous_segment previous_index change_rms");
     references(d, "sequence segment");
@@ -170,9 +186,10 @@ function probe(family, d, window, step, complete) {
     else {
       digest(d.previous_segment);
       long(d.previous_index);
-      if (d.change_rms !== null) check(real(d.change_rms) >= 0);
+      if (d.change_rms !== null) check(d.change_rms !== undefined && real(d.change_rms) >= 0);
     }
-    return d.change_rms !== null && d.previous_segment === d.segment && long(d.previous_index) + 1n === long(d.index);
+    const consecutive = d.previous_segment === d.segment && long(d.previous_index) + 1n === long(d.index);
+    return { sampled, change_rms: consecutive ? d.change_rms : null };
   } else {
     keys(d, "probe centered_energy nonzero mean_cosine mean_l2");
     const n = count(d.nonzero, p.valid);
@@ -192,7 +209,11 @@ function probe(family, d, window, step, complete) {
         spread <= Math.sqrt(p.valid * (p.valid - 1)) * (1 + tolerance));
     }
     if (n >= 2) check(real(d.mean_cosine) >= (total ? -1 / (n - 1) : 1) - tolerance && real(d.mean_cosine) <= 1 + tolerance);
-    return total && n >= 2;
+    const shares = total ? energy.map((x) => x / scale / total) : [];
+    return {
+      sampled, pairs: n ? n * (n - 1) / 2 : 0, variance: scale * (total / (p.valid * p.features)),
+      effective_rank: total ? Math.exp(-shares.reduce((s, v) => v ? s + v * Math.log(v) : s, 0)) : null,
+    };
   }
 }
 
@@ -373,7 +394,8 @@ function validateResearch(doc) {
       one(row.status, ["refused", "skipped", "unavailable", "incompatible", "requested"]);
       if (d !== null) probe(one(family, probes), d, window, step, false);
     } else if (family === "representation" || family === "attention" || family === "inactivity" || family === "recurrent") {
-      if (!probe(family, d, window, step, true)) row.outcome = "unavailable";
+      row.result = probe(family, d, window, step, true);
+      if (Object.values(row.result).includes(null) || row.family === "representation" && row.result.pairs === 0) row.outcome = "unavailable";
       projected += family === "representation" ? 5 : 3;
     } else if (family === "save") {
       save(d);

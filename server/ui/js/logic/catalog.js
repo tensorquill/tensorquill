@@ -19,6 +19,8 @@ function label(value) {
   return value;
 }
 
+export { label as metricLabel };
+
 /** @param {string | number | null | undefined} value */
 const isolate = (value) => value && "\u2068" + value + "\u2069";
 /** @param {unknown} value */

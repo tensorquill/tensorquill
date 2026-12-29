@@ -763,6 +763,87 @@ fn frozen(mut key: Key, data: &Value) -> Key {
     key
 }
 
+// Error text, discovery notes and module names are not part of a numeric summary.
+pub(super) fn probe_summary(summary: &Value, head: bool) -> Option<Value> {
+    let mut kept = serde_json::Map::new();
+    let unread = head && summary.get("not_read").is_some();
+    if head
+        && (unread && summary["positions"].as_u64().is_some_and(|n| n > 0)
+            || ["vocab", "calls"].iter().any(|k| summary[*k].as_u64() == Some(0)))
+    {
+        return None;
+    }
+    let mut heads = None;
+    let masked = summary["masked_rows"].as_u64().unwrap_or(0);
+    let excluded = masked.checked_add(summary["invalid_rows"].as_u64().unwrap_or(0))?;
+    let rows = summary["rows"].as_u64();
+    if !head && rows.is_some_and(|n| excluded > n) {
+        return None;
+    }
+    for (key, value) in summary.as_object()? {
+        let valid = match (head, key.as_str()) {
+            (true, "not_read") => {
+                kept.insert(key.clone(), Value::Bool(true));
+                continue;
+            }
+            (true, "input_dtype" | "weight_dtype") => {
+                matches!(value.as_str(), Some("float16" | "bfloat16" | "float32" | "float64"))
+            }
+            (true, "positions" | "overflow_positions" | "nonfinite_positions" | "vocab" | "calls")
+            | (false, "rows" | "masked_rows" | "invalid_rows" | "query_len" | "key_len") => value.is_u64(),
+            (true, "mean" | "norm" | "log_z" | "gap" | "gap_relative") => {
+                key == "gap_relative" && value.is_null()
+                    || !unread
+                        && summary["positions"].as_u64() != Some(0)
+                        && value
+                            .as_f64()
+                            .is_some_and(|n| n >= 0. || matches!(key.as_str(), "mean" | "log_z"))
+            }
+            (false, "entropy" | "entropy_share" | "max_logit") => {
+                let values = value.as_array()?;
+                (1..=4096).contains(&values.len())
+                    && *heads.get_or_insert(values.len()) == values.len()
+                    && values.iter().all(|n| {
+                        if let Some(x) = n.as_f64() {
+                            // A finite visible score can share its row with a NaN.
+                            if key == "max_logit" {
+                                rows != Some(masked)
+                            } else {
+                                rows != Some(excluded) && x >= 0. && (key != "entropy_share" || x <= 1.00001)
+                            }
+                        } else {
+                            n == "nan" || key == "max_logit" && n == "-inf"
+                        }
+                    })
+            }
+            _ => continue,
+        };
+        if !valid {
+            return None;
+        }
+        kept.insert(key.clone(), value.clone());
+    }
+    (!kept.is_empty()).then_some(Value::Object(kept))
+}
+
+fn probe_bins(value: &Value) -> Option<usize> {
+    let counts = value["counts"].as_array()?;
+    let mass = counts.iter().try_fold(0u64, |sum, n| sum.checked_add(n.as_u64()?))?;
+    let (lo, hi) = (value["lo"].as_f64()?, value["hi"].as_f64()?);
+    // Constant float32 input fills the middle bin. At large magnitudes
+    // both half-unit offsets can round back to the same float64 value.
+    let constant = lo == hi
+        && f64::from(lo as f32) == lo
+        && lo - 0.5 == lo
+        && lo + 0.5 == hi
+        && counts.get(counts.len() / 2).and_then(Value::as_u64) == Some(mass);
+    ((1..=128).contains(&counts.len())
+        && (lo < hi || lo == hi && mass == 0 || constant)
+        && value["nonfinite"].is_u64()
+        && value.get("finite").is_none_or(|v| v.as_u64() == Some(mass)))
+    .then_some(counts.len())
+}
+
 fn probe(row: &Value, scope: Scope, add: &mut impl FnMut(Key)) {
     let key = |family, name: &str| {
         let mut k = Key::new(scope, family, name);
@@ -799,9 +880,27 @@ fn probe(row: &Value, scope: Scope, add: &mut impl FnMut(Key)) {
             return;
         }
         add(k);
+        if let Some(head) = probe.get("head") {
+            let mut summary = key("probe", "head");
+            summary.kind = "summary";
+            summary.entity = head["module"].as_str().map(str::to_owned);
+            add(if probe_summary(head, true).is_some() {
+                summary
+            } else {
+                summary.refused("invalid")
+            });
+        }
     }
     if let Some(attention) = row["probe"]["attention"].as_object() {
         for (entity, head) in attention {
+            let mut summary = key("probe", "attention");
+            summary.kind = "summary";
+            summary.entity = Some(entity.clone());
+            let valid = probe_summary(head, false).is_some();
+            let map = row["probe_maps"].get(entity).or_else(|| head.get("map"));
+            if valid || map.is_none() || head.as_object().is_some_and(|obj| obj.keys().any(|k| k != "map")) {
+                add(if valid { summary } else { summary.refused("invalid") });
+            }
             let mut descriptor = |name: &str, kind, shape: Option<Value>| {
                 let mut k = key("probe", name);
                 k.kind = kind;
@@ -813,23 +912,34 @@ fn probe(row: &Value, scope: Scope, add: &mut impl FnMut(Key)) {
                 }
                 add(k);
             };
-            if let Some(grid) = row["probe_maps"].get(entity).or_else(|| head.get("map")) {
+            if let Some(grid) = map {
                 let shape = grid.as_array().and_then(|rows| {
                     let n = rows.first()?.as_array()?.len();
-                    (n > 0
-                        && rows
-                            .iter()
-                            .all(|r| r.as_array().is_some_and(|v| v.len() == n && v.iter().all(number))))
+                    let excluded = head["masked_rows"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .checked_add(head["invalid_rows"].as_u64().unwrap_or(0))?;
+                    let supported = head["rows"].as_u64().is_none_or(|n| n > excluded);
+                    (rows.len() <= 128
+                        && (1..=256).contains(&n)
+                        && head["query_len"].as_u64().is_none_or(|k| rows.len() as u64 <= k)
+                        && head["key_len"].as_u64().is_none_or(|k| n as u64 <= k)
+                        && rows.iter().all(|r| {
+                            r.as_array().is_some_and(|v| {
+                                v.len() == n
+                                    && v.iter().all(|x| {
+                                        x.as_f64()
+                                            .is_some_and(|x| x == 0. || supported && (0.0..=1.00001).contains(&x))
+                                    })
+                            })
+                        }))
                     .then(|| json!([rows.len(), n]))
                 });
                 descriptor("map", "matrix", shape);
             }
             for stat in ["entropy_share", "max_logit"] {
                 if let Some(values) = head.get(stat) {
-                    let shape = values
-                        .as_array()
-                        .filter(|v| !v.is_empty() && v.iter().all(number))
-                        .map(|v| json!([v.len()]));
+                    let shape = values.as_array().filter(|_| valid).map(|v| json!([v.len()]));
                     descriptor(stat, "vector", shape);
                 }
             }
@@ -844,11 +954,8 @@ fn probe(row: &Value, scope: Scope, add: &mut impl FnMut(Key)) {
             let mut k = key("probe", "histogram");
             k.kind = "distribution";
             k.entity = Some(entity.clone());
-            if let Some(counts) = histogram["counts"]
-                .as_array()
-                .filter(|v| !v.is_empty() && v.iter().all(Value::is_u64))
-            {
-                k.semantics = json!({"shape":[counts.len()]}).to_string();
+            if let Some(bins) = probe_bins(histogram) {
+                k.semantics = json!({"shape":[bins]}).to_string();
             } else {
                 k = k.refused("invalid");
             }

@@ -1755,3 +1755,203 @@ async fn investigation_omitted_owner_is_distinct_from_invalid_factor_inputs() {
     assert_eq!(rows["items"][0]["factor_inputs_invalid"], false);
     assert_eq!(rows["items"][1]["factor_inputs_invalid"], true);
 }
+
+#[tokio::test]
+async fn recorded_probe_heads_and_attention_expose_numeric_support_without_notes() {
+    let store = store();
+    let head = json!({"positions":2,"nonfinite_positions":1,"vocab":32,"calls":1,"input_dtype":"float32",
+        "weight_dtype":"bfloat16","mean":-1.0,"norm":4.0,"log_z":3.0,"gap":0.1,"gap_relative":null});
+    let attention = json!({"rows":6,"masked_rows":2,"invalid_rows":1,"query_len":3,"key_len":4,
+        "entropy":[0.0,"nan"],"entropy_share":[0.0,"nan"],"max_logit":[1.0,"-inf"]});
+    let mut probe = json!({"head":head,"attention":{"block":attention}});
+    probe["head"]["module"] = json!("output");
+    probe["head"]["found_by"] = json!("private-note");
+    probe["attention"]["block"]["unused"] = json!({"secret":"private-note"});
+    extra(&store, 1, 3, json!({"probe":probe})).await;
+    extra(
+        &store,
+        1,
+        4,
+        json!({"probe":{"head":{"module":"output","not_read":"private-note","positions":0,
+        "nonfinite_positions":1,"overflow_positions":2,"calls":1,"vocab":32}}}),
+    )
+    .await;
+    extra(
+        &store,
+        1,
+        5,
+        json!({"probe":{"head":{"module":"output","mean":"private-note"},
+        "attention":{"block":{"entropy":[1.0,"private-note"]}}}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "q=probe", 200).await;
+    assert!(!page.to_string().contains("private-note"));
+    let pick = |name: &str, status: &str| {
+        let item = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name && v["status"] == status)
+            .unwrap();
+        descriptor_selector(&page, item)
+    };
+    for (name, expected) in [("attention", attention), ("head", head)] {
+        let q = pick(name, "available");
+        let reply = read(address, &format!("{q}&mode=point&step=3"), 200).await;
+        assert!(!reply.to_string().contains("private-note"));
+        assert_eq!(reply["items"][0]["value"], expected);
+        let q = pick(name, "unreadable");
+        let bad = read(address, &format!("{q}&mode=point&step=5"), 200).await;
+        assert!(!bad.to_string().contains("private-note"));
+        assert_eq!(bad["items"][0]["status"], "unreadable");
+    }
+    let q = pick("head", "available");
+    let reply = read(address, &format!("{q}&mode=point&step=4"), 200).await;
+    assert!(!reply.to_string().contains("private-note"));
+    assert_eq!(
+        reply["items"][0]["value"],
+        json!({"positions":0,"nonfinite_positions":1,"overflow_positions":2,"calls":1,"vocab":32,"not_read":true})
+    );
+}
+
+#[tokio::test]
+async fn probe_identity_and_counts_require_integer_tokens_before_browser_decoding() {
+    let store = store();
+    raw_extra(&store, 1, 2, r#"{"measurements":{"version":1,"entries":[
+        {"source":"probe","name":"head","kind":"calls","entity":"ok","version":1,"metadata":{"observed_step":4,"order":0},"value":[{"outcome":0,"cause":0}]},
+        {"source":"probe","name":"head","kind":"calls","entity":"float","version":1,"metadata":{"observed_step":4.0,"order":0},"value":[{"outcome":0,"cause":0}]},
+        {"source":"probe","name":"head","kind":"calls","entity":"order","version":1,"metadata":{"observed_step":4,"order":0e0},"value":[{"outcome":0,"cause":0}]},
+        {"source":"probe","name":"head","kind":"calls","entity":"count","version":1,"metadata":{"observed_step":4,"order":0},"value":[{"outcome":0,"cause":0.0}]},
+        {"source":"probe","name":"activation","kind":"calls","entity":"input","version":1,"metadata":{"fingerprint":4e0},"value":[]}
+    ],"omissions":[],"overflow":0}}"#.into()).await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "q=probe", 200).await;
+    let items = page["items"].as_array().unwrap();
+    for entity in ["ok", "float", "order", "count", "input"] {
+        let item = items.iter().find(|v| v["entity"] == entity).unwrap();
+        let expected = if entity == "ok" { "available" } else { "unreadable" };
+        assert_eq!(item["status"], expected);
+        let q = descriptor_selector(&page, item);
+        let result = read(address, &format!("{q}&mode=point&step=2"), 200).await;
+        assert_eq!(result["items"][0]["status"], expected);
+        if entity != "ok" {
+            assert!(result["items"][0].get("value").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn probe_summary_inconsistency_is_withheld_without_losing_a_sibling() {
+    let store = store();
+    extra(
+        &store,
+        1,
+        5,
+        json!({"probe":{"head":{"positions":0,"nonfinite_positions":1,"vocab":3,"calls":1,"gap":0.1},
+        "attention":{"wide":{"entropy":[0.3,0.2],"max_logit":[1.0]},
+        "masked":{"rows":2,"masked_rows":2,"invalid_rows":1,"entropy":[0.0]},
+        "mapbad":{"map":[[1.0,-0.1]]},
+        "zero":{"rows":2,"masked_rows":1,"invalid_rows":1,"entropy":["nan"],"map":[[0,0]]},
+        "positive":{"rows":1,"masked_rows":1,"map":[[1,0]]},"old":{"max_logit":[1.0,2.0]}},
+        "histograms":{"reversed":{"lo":2.0,"hi":1.0,"counts":[1,2],"nonfinite":0},
+        "mass":{"lo":0.0,"hi":1.0,"counts":[1,1],"finite":1,"nonfinite":0},
+        "empty":{"lo":0.0,"hi":0.0,"counts":[0,0],"nonfinite":3}}}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "q=probe", 200).await;
+    for (name, entity, status) in [
+        ("head", Value::Null, "unreadable"),
+        ("attention", json!("wide"), "unreadable"),
+        ("attention", json!("masked"), "unreadable"),
+        ("map", json!("mapbad"), "unreadable"),
+        ("map", json!("zero"), "available"),
+        ("attention", json!("zero"), "available"),
+        ("map", json!("positive"), "unreadable"),
+        ("histogram", json!("mass"), "unreadable"),
+        ("histogram", json!("reversed"), "unreadable"),
+        ("histogram", json!("empty"), "available"),
+        ("attention", json!("old"), "available"),
+    ] {
+        let item = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name && v["entity"] == entity)
+            .unwrap();
+        assert_eq!(item["status"], status, "{item}");
+        let q = descriptor_selector(&page, item);
+        let reply = read(address, &format!("{q}&mode=point&step=5"), 200).await;
+        assert_eq!(reply["items"][0]["status"], status);
+    }
+}
+
+#[tokio::test]
+async fn probe_visible_logit_survives_an_invalid_query_without_entropy_or_probability() {
+    let store = store();
+    let attention = json!({"rows":1,"masked_rows":0,"invalid_rows":1,"query_len":1,"key_len":2,
+        "entropy":["nan"],"entropy_share":["nan"],"max_logit":[1.0]});
+    let mut probe = json!({"attention":{"input":attention,
+        "masked":{"rows":1,"masked_rows":1,"invalid_rows":0,"max_logit":[1.0]},
+        "unsupported":{"rows":1,"masked_rows":0,"invalid_rows":1,"entropy":[0.0]}}});
+    probe["attention"]["input"]["map"] = json!([[0., 0.]]);
+    extra(&store, 1, 5, json!({"probe":probe})).await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "q=probe", 200).await;
+    for (entity, name, value) in [
+        ("input", "attention", attention),
+        ("input", "max_logit", json!([1.0])),
+        ("input", "map", json!([[0., 0.]])),
+        ("masked", "attention", Value::Null),
+        ("unsupported", "attention", Value::Null),
+    ] {
+        let item = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == name && i["entity"] == entity)
+            .unwrap();
+        let status = if value.is_null() { "unreadable" } else { "available" };
+        assert_eq!(item["status"], status, "{item}");
+        let q = descriptor_selector(&page, item);
+        let reply = read(address, &format!("{q}&mode=point&step=5"), 200).await;
+        assert_eq!(reply["items"][0]["status"], status);
+        assert_eq!(reply["items"][0]["value"], value);
+    }
+}
+
+#[tokio::test]
+async fn probe_constant_histogram_retains_center_mass_when_half_width_rounds_away() {
+    let store = store();
+    let x = 2f64.powi(54);
+    let mut histograms = json!({});
+    for (name, v, bins) in [
+        ("positive", x, [0, 0, 2, 0]),
+        ("negative", -x, [0, 0, 2, 0]),
+        ("wrong_bin", x, [0, 2, 0, 0]),
+        ("ordinary", 1., [0, 0, 2, 0]),
+    ] {
+        histograms[name] = json!({"lo":v, "hi":v, "counts":bins, "nonfinite":1});
+    }
+    extra(&store, 1, 5, json!({"probe":{"histograms":histograms}})).await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "q=probe", 200).await;
+    for name in ["positive", "negative", "wrong_bin", "ordinary"] {
+        let item = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "histogram" && i["entity"] == name)
+            .unwrap();
+        let valid = matches!(name, "positive" | "negative");
+        let status = if valid { "available" } else { "unreadable" };
+        assert_eq!(item["status"], status, "{item}");
+        let q = descriptor_selector(&page, item);
+        let reply = read(address, &format!("{q}&mode=point&step=5"), 200).await;
+        assert_eq!(reply["items"][0]["status"], status);
+        if valid {
+            assert_eq!(reply["items"][0]["value"], histograms[name]);
+        }
+    }
+}

@@ -188,17 +188,22 @@ export type ChartKey =
   | "progress" | "duration" | "spread"
   | "experts" | "entropy" | "imbalance";
 
-export type TraceMark = { step: string; flag?: string; join?: boolean } & (
-  | { sample: Measurement | Extremum; y: number | null; text?: string; range?: never; low?: never; high?: never }
-  | (Pick<Bucket, "range" | "actual" | "count"> & { sample?: never; y: null; low?: number | null; high?: number | null })
-);
+type Mark = { step: string; flag?: string; join?: boolean };
+type SampleMark<S> = Mark & {
+  sample: S; y: number | null; text?: string; range?: never; low?: never; high?: never;
+};
+export type TraceMark = SampleMark<Measurement | Extremum> | (Mark & Pick<Bucket, "range" | "actual" | "count"> & {
+  sample?: never; y: null; low?: number | null; high?: number | null;
+});
+export type ProbeMark = SampleMark<import("./probes").ProbeSeries["items"][number] & { displaced?: never }>;
+export type DisplayMark = TraceMark | ProbeMark;
 
 export interface Trace {
   key: ChartKey;
-  marks: TraceMark[];
+  marks: DisplayMark[];
   range: StepRange;
   spans: readonly StepRange[];
-  experts?: { first: number; end: number };
+  experts?: { first: number; end: number } | null;
   population?: number | null;
 }
 

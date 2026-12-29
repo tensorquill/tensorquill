@@ -9,7 +9,10 @@ import { listenReads, loadRun, withReads } from "../run-data.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
 import { chartGrid } from "./grid.js";
 import { metricCatalog } from "./catalog.js";
+import { modelProbes } from "./probes.js";
 
+/** @type {WeakMap<HTMLElement, ReturnType<typeof modelProbes>>} */
+const models = new WeakMap();
 /** @import { AreaRoute, Context, RunData, Stale, WorkspaceContext } from "../../../types/app" */
 /** @import { CheckParts, Incident } from "../../../types/evidence" */
 /** @typedef {ReturnType<typeof lastKnown>} Known */
@@ -26,6 +29,7 @@ export async function render(target, route, ctx, again) {
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, title: route.run }]);
   if (!again && !target.childElementCount) loading(target, "Reading run " + route.run + " ...");
   follow(target, route, ctx);
+  models.get(target)?.begin();
   let data;
   try {
     data = await loadRun(route.run, { attempts: true, current: ctx.current, signal: ctx.signal,
@@ -37,6 +41,10 @@ export async function render(target, route, ctx, again) {
   }
   if (!ctx.current() || !data) return;
   ctx.workspace?.(data);
+  if (route.view === "model") {
+    if (!models.has(target)) models.set(target, modelProbes(route.run, ctx));
+    models.get(target)?.refresh(data);
+  }
   if (route.view === "curves") {
     if (!catalogs.has(target)) {
       const grid = chartGrid(route.run, ctx);
@@ -72,6 +80,7 @@ function follow(target, route, ctx) {
   ctx.onTeardown(listenReads(route.run, () => {
     if (!ctx.current() || !lastDrawn || lastDrawn.target !== target || lastDrawn.data.runId !== route.run || lastDrawn.stale) return;
     const data = withReads(lastDrawn.data);
+    models.get(target)?.reports(data);
     if (JSON.stringify(signature(data)) === lastDrawn.signature) return;
     const restart = !data.readsOn && data.pending && readsOn(route.run, data.summary.state, data.status, data.ranks, true, data.pending);
     if (restart) data.readsOn = true;
@@ -87,6 +96,7 @@ function follow(target, route, ctx) {
 /** @param {HTMLElement} target @param {RunData} data @param {AreaRoute} route @param {Stale | null} stale @param {Set<string | null> | null} [restored] */
 export function draw(target, data, route, stale, restored) {
   const known = lastKnown(stale, Date.now());
+  if (known.stale) models.get(target)?.stale();
   catalogs.get(target)?.grid.update(known.stale ? { ...data, old: true } : data);
   const live = known.live(liveCoverage(data));
   /** @type {Set<string | null>} */
@@ -94,7 +104,7 @@ export function draw(target, data, route, stale, restored) {
   for (const fold of /** @type {NodeListOf<HTMLDetailsElement>} */ (target.querySelectorAll("details.related"))) {
     if (fold.open) expanded.add(fold.getAttribute("data-fold"));
   }
-  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target)));
+  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target), models.get(target)));
   if (typeof data.readAt === "number") {
     for (const line of target.querySelectorAll(".freshness")) {
       line.setAttribute("data-read-ms", String(data.readAt));
@@ -126,8 +136,8 @@ export function signature(data) {
     data.readsOn, data.pending, data.stepsChanged, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old), data.notRead];
 }
 
-/** @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog */
-function build(data, route, live, known, expanded, catalog) {
+/** @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog @param {ReturnType<typeof modelProbes> | undefined} model */
+function build(data, route, live, known, expanded, catalog, model) {
   const parts = checkedParts(data.reports, data.incidents, data.status, data.pending);
   /** @type {HTMLElement[]} */
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
@@ -154,6 +164,7 @@ function build(data, route, live, known, expanded, catalog) {
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
   if (data.progress !== null) out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));
+  if (model) out.push(model.element);
   if (catalog) out.push(catalog.grid.element, catalog.catalog.element);
   out.push(...areaParts(data, route, known, expanded, parts));
   return out;

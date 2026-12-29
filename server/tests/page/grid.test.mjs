@@ -122,6 +122,15 @@ export const tests = {
     const one = grid.plotAxes("mean", marks, { first: 0, last: 0 }, 600);
     assert.deepEqual(one.ticks, [0]);
     assert.equal(one.x(0), 0.5);
+    for (const [low, high] of [[-0.4762, 0.02369], [-0.02369, 0.4762], [-1, 1]]) {
+      const signed = grid.plotAxes("mean", [{ y: low }, { y: 0 }, { y: high }], extent, 550);
+      assert.deepEqual([signed.low, signed.high], [low, high]);
+      assert.ok(Math.abs(signed.y(0) - high / (high - low)) < 1e-12);
+      for (const [i, level] of signed.levels.entries()) {
+        if (i) assert.ok(144 * (signed.y(signed.levels[i - 1]) - signed.y(level)) >= 18);
+      }
+      if (low === -high) assert.ok(signed.levels.includes(0));
+    }
     const window = grid.zoomRange(extent, "286", 1);
     assert.ok(window.first > 0 && window.first <= 286 && window.last >= 286 && window.last <= 320);
     assert.deepEqual(grid.zoomRange(window, "286", -1, extent), extent);
