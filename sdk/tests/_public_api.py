@@ -373,6 +373,8 @@ def interfaces(package, read=None):
                            ("evidence_continuity", "Restoration"), ("evidence_continuity", "read_continuity"),
                            ("offline_devices", "export_devices"), ("offline_devices", "read_devices"),
                            ("offline_devices", "scope_devices"),
+                           ("offline_research", "export_research"), ("offline_research", "read_research"),
+                           ("offline_research", "scope_research"),
                            ("evidence_host", "read_host"),
                            ("capture_host", "HostMonitor"), ("capture_host", "HostSubscription"),
                            ("capture_host", "HostTicks"), ("capture_host", "ProcessTicks"),
