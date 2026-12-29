@@ -300,6 +300,7 @@ for the separate hardware checks.
 | Identify a backward loss | `s.record_training_loss(loss, loss_name="train/loss", log=False)` after each successful backward. Pass None to discard the group. | — | H and A use the ordinary Accelerator input, including H in the [TRL LoRA recipe](#trl-sfttrainer-with-lora). L pairs backward events for a single optimizer. O uses the stock total. Each accepts a custom name or opt-out. T logs a scalar only. | `tests/test_training_loss.py::test_training_loss_belongs_to_the_completed_update` |
 | Read the training objective | `tq.training_loss(record)` returns the local sum, name and contribution count or the reason it was unavailable. | — | Core. Independent of scalar logs and evaluation. | `tests/test_training_loss.py::test_training_loss_is_independent_of_scalar_delivery` |
 | Attach a structured measurement | `s.record_measurement(name, measurement, step=None)` accepts plain Python data. | `tq.measurements.read_measurements(record)` | Loop | `tests/test_measurements.py::test_a_late_sample_keeps_its_own_time_and_repeated_keys_across_flight` |
+| Inspect a fixed input | `tq.capture_probes.ProbeInputs(s.record_measurement)` accepts replay samples and supplied summaries. | `tq.evidence_probes.read_probe_inputs(record)` returns `ProbeEvidence`. | Loop | `tests/test_probe_inputs.py::test_a_sample_keeps_the_final_edge_and_exact_mass_after_a_delayed_flush` |
 | Record consumed batches and update outcomes | `tq.capture_inputs.TrainingInputs(s.record_measurement)` provides `microbatch`, `update` and `coverage`. | `tq.evidence_inputs.read_training_inputs(record)` returns `InputEvidence`. | Loop | `tests/test_training_inputs.py::test_only_the_consuming_update_owns_a_carried_tail` |
 | Time a host operation or batch | `tq.capture_phases.PhaseRecorder(s.record_measurement, rank=rank, process=observer)` provides `span`, `record` and `loader`. | `tq.evidence_phases.read_phases` returns `PhaseEvidence` with `timing`. | Loop | `tests/test_phase_events.py::test_timing_the_actual_fetch_and_update_never_redraws_or_changes_training` |
 | Sample host and process resources | `tq.capture_host.HostMonitor` provides `subscribe` and `close`. A `HostSubscription` has its own `close`. The built-in `LinuxHostSource` provides `host`, `process`, `filesystem` and `device`, returning `HostTicks`, `ProcessTicks`, `Filesystem` and `DeviceTicks` respectively. | `tq.evidence_host.read_host(name, entry)` | Loop | `tests/test_capture_host.py::test_host_tick_fractions_use_all_states_except_idle_and_wait` |
@@ -744,6 +745,12 @@ An event or sample carries flat fields and its observation time in monotonic nan
 New inline data shares a 64 KiB limit per row. A refused entry can leave valid entries beside it. Pending and queued values share 512 KiB of storage for encoded inputs, charged in KiB units. Explicit scalars reserve three additional units each for their separate rows.
 
 Import `read_measurements` from `tensorquill.measurements` and pass it one loaded record. Inspect `state`, ordered `entries`, `omissions` and the `overflow` count before interpreting a value. Missing or unreadable data gives no estimate. Repeated names retain their order and source.
+
+### Fixed-input probes
+
+Pass the session’s `record_measurement` method to `ProbeInputs` from `tensorquill.capture_probes`. Use `sample` on a CPU tensor in an explicit replay. Use `summary` for measurements you already have on the host. For a fused operation whose inputs are unavailable, use `omit` to record the reason. Keep the fingerprint, mask, layer and sampling settings alongside the observation. Supply only opaque identifiers that you can share.
+
+Read the captured record with `read_probe_inputs` from `tensorquill.evidence_probes`. Each `ProbeObservation` carries its original step even if it arrived on a later update. Compare only matching inputs at the same stage. Check each `ProbeOmission` and the row’s overflow count before interpreting a gap. Use `comparable` to check whether two observations can be compared. For observations on different ranks, supply the same opaque `cohort` only when the launch and group are known to match. Percentiles from samples use the finite values, including zeros. Exponent bins count finite nonzero values and keep zeros and nonfinite values separate.
 
 ### Training inputs
 
@@ -1395,6 +1402,7 @@ From 0.1.0 these are public, for an integration written by someone else as for a
 - the readers: the classes under `tensorquill.readers`, the readers of `tensorquill.probe` and `tensorquill.capture_updates`, and the router registry `tensorquill.router_registry`, with their options and fields;
 - the integrations under `tensorquill.integrations` (`lightning`, `huggingface`, `accelerator`, `olmo_core`, `torchtitan`), at those paths;
 - the monitor, subscription and reading sources and types in `tensorquill.capture_host` listed above, and `tensorquill.evidence_host.read_host`
+- the replay and summary recorder `tensorquill.capture_probes.ProbeInputs` and `tensorquill.evidence_probes.read_probe_inputs`, which returns `ProbeEvidence` with `ProbeObservation` entries
 - the training input recorder `tensorquill.capture_inputs.TrainingInputs` and the reader `tensorquill.evidence_inputs.read_training_inputs` with its `InputEvidence` result
 - the host timing recorder `tensorquill.capture_phases.PhaseRecorder` and the reader `tensorquill.evidence_phases.read_phases` with its `PhaseEvidence.timing` method
 - `FileOrigin`, `Occurrence`, `RankWindow`, `rank_report`, `export_summary`, `read_summary` and `scope_summary` in `tensorquill.offline`
