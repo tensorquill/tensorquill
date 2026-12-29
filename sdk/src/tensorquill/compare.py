@@ -596,40 +596,41 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fil
 
 
 def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows_read=None) -> dict[str, Any]:
-    from .evidence_all_ranks import _discover_rank_folders, _ranks_without_folder
-    from .evidence_status import (_comparison_pending, _detection, _report_evidence, _stale_rank_comparison,
-                                  _report_with_setup_order, _without_comparison, read_status_once, read_watchdog)
+    from . import evidence_report_store as _ev_store
+    from . import evidence_status as _ev_status
     from .evidence_thresholds import applied_thresholds
     from . import evidence_batch as _ev_batch
     from . import evidence_rank as _ev_rank
-    from .evidence_records import load_records
+    from . import evidence_records as _ev_records
 
     folder = Path(run["path"])
-    folders = _discover_rank_folders(folder)
+    store = _ev_store._store_look(folder)
+    folders, looked = store["folders"], store["status"]
+    if rows_read is not None:
+        rows_read["status"] = looked
+        rows_read["selections"] = {n: store["looks"][n]["selection"] for n in folders}
     if not folders:
         raise _runs_find.RunLookupError(
             f"run {run['run_id']} at {folder} has no rank=<n> folder yet: nothing to compare")
-    expected = _ranks_without_folder(folders, read_watchdog(folder / "watchdog.json")) if rank is None else {}
-    if rank is None and len(folders) + len(expected) > 1:
-        return _open_store_all_ranks(run, folder, folders, read_parts, rows_read)
+    if rank is None and len(store["looks"]) > 1:
+        return _open_store_all_ranks(run, folder, folders, read_parts, rows_read, looked=store)
     picked = rank if rank in folders else min(folders) if rank is None or len(folders) == 1 else None
     if picked is None:
         raise _runs_find.RunLookupError(f"run {run['run_id']} has no rank {rank}: its store holds ranks "
                                    f"{', '.join(map(str, sorted(folders)))}")
-    from . import evidence_report_store as _ev_store
-
-    look = _report_with_setup_order(folders[picked])
-    if look["state"] == "current":
-        store = _ev_store._store_look(folder)
-        look = store["adjusted"].get(picked, look)
+    look = store["adjusted"][picked]
     if rows_read is not None and picked == 0:
         rows_read["setup_order"] = _ev_store._setup_order(look)
-    earlier = _earlier_attempt_reason(folder, folders, picked) if look["state"] == "current" else None
-    if earlier is not None:
-        return _unread_store_rank(run, folder, folders, picked, earlier)
+    if read_parts and picked in store["unreadable"]:
+        why = _unreadable_order_reason(look)
+        return _unread_store_rank(run, folder, folders, picked, looked, why, refused=True)
     if look["state"] == "current":
-        looked, current = store["status"], store["comparison"]
-        evidence = _report_evidence(folders[picked], look, current)
+        detection = store["current"][picked]
+        if detection["state"] == _ev_status.EARLIER_ATTEMPT:
+            return _unread_store_rank(run, folder, folders, picked, looked,
+                                      f"{_ev_status.EARLIER_ATTEMPT}: {detection['reason']}")
+        current = store["comparison"]
+        evidence = _ev_status._report_evidence(folders[picked], look, current)
         last = look["report"].get("last_step")
         judged = "the server's report (incidents.json), with the thresholds the server applied; no part was read"
     elif not read_parts:
@@ -639,23 +640,24 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows
             f"`python -m tensorquill compare` does")
     else:
         applied = applied_thresholds(look["report"]) if isinstance(look.get("report"), Mapping) else {}
-        end = _ev_batch.ended_entry(read_status_once(folder / "watchdog.json"), picked) or _ev_batch.STILL_OPEN
+        end = _ev_batch.ended_entry(looked, picked) or _ev_batch.STILL_OPEN
         try:
-            records = load_records(folder, rank=picked, all_attempts=True)
+            records = _ev_records._ordered_records(folder, picked, look["selection"])
+        except _ev_records._SelectionChanged as error:
+            return _unread_store_rank(run, folder, folders, picked, looked, str(error), refused=True)
         except _PartNotRead as error:
-            return _unread_store_rank(run, folder, folders, picked,
+            return _unread_store_rank(run, folder, folders, picked, looked,
                                       f"{look['state']}: {look['reason']}; its parts could not be read here ({error})")
         except MalformedRecordError:
             raise
         except (OSError, ValueError, ImportError) as error:
-            return _unread_store_rank(run, folder, folders, picked,
+            return _unread_store_rank(run, folder, folders, picked, looked,
                                       f"{look['state']}: {look['reason']}; its parts could not be read here ({error})")
         if not records:
-            return _unread_store_rank(run, folder, folders, picked,
+            return _unread_store_rank(run, folder, folders, picked, looked,
                                       f"{look['state']}: {look['reason']}; its parts hold no record")
-        looked = read_status_once(folder / "watchdog.json")
-        stale = _stale_rank_comparison(looked, _detection(look, "python", picked))
-        current = _without_comparison(looked) if stale else looked
+        stale = _ev_status._stale_rank_comparison(looked, _ev_status._detection(look, "python", picked))
+        current = _ev_status._without_comparison(looked) if stale else looked
         evidence = _ev_rank._build_evidence(records, None, watchdog=current if current is not None else {},
                                    run_manifest=run.get("manifest") or {}, end=end, **applied)
         last = _last_step(records)
@@ -665,8 +667,8 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows
         if rows_read is not None:
             rows_read["rank_records"] = {picked: records}
     if current is not looked:
-        _comparison_pending(evidence["run_state"], looked)
-    stop = _store_rank_stop(folder, picked)
+        _ev_status._comparison_pending(evidence["run_state"], looked)
+    stop = _ev_status.capture_stopped_in(looked, [picked]).get(picked)
     return {
         "evidence": evidence, "last_step": last if _is_step(last) else None,
         "read_from": {"path": str(folder), "kind": "server store", "rank": picked, "ranks": sorted(folders),
@@ -689,42 +691,23 @@ def _unknown_said(combined: Mapping[str, Any], rank: int) -> str:
     return "not judged: the all-ranks rules left it out, and gave no reason"
 
 
-def _store_rank_stop(folder: Path, rank: int) -> dict[str, Any] | None:
-    """The stop of one rank of a store whose capture stopped, as the server's status says it
-    (`evidence.capture_stopped_in`), else None."""
-    from .evidence_status import capture_stopped_in, read_watchdog
+def _unreadable_order_reason(look):
+    from . import evidence_report_store as _ev_store
 
-    return capture_stopped_in(read_watchdog(folder / "watchdog.json"), [rank]).get(rank)
-
-
-def _earlier_attempt_reason(folder: Path, folders: Mapping[int, Path], rank: int) -> str | None:
-    """`earlier_attempt: why` when the server's status shows that rank `rank`'s current report
-    was judged by an earlier attempt (`evidence._not_current_by_status`, the all-ranks view's
-    rule, L6), else None."""
-    from .evidence_status import EARLIER_ATTEMPT, _not_current_by_status, read_server_report, read_watchdog
-    from .evidence_records import _whole_attempt
-
-    status = read_watchdog(folder / "watchdog.json")
-    if status is None or rank not in folders:
-        return None
-    look = read_server_report(folders[rank])
-    if look["state"] != "current":
-        return None
-    found = _not_current_by_status(status, {rank: _whole_attempt((look.get("report") or {}).get("attempt"))},
-                                   {rank: look.get("stored_order")})
-    return f"{EARLIER_ATTEMPT}: {found[rank]}" if rank in found else None
+    if look["state"] in (*_ev_store._NOT_JUDGED, "other_thresholds"):
+        return f"{look['state']}: {look['reason']}"
+    return f"earlier_attempt: {_ev_store._ORDER_UNREADABLE}"
 
 
 def _unread_store_rank(run: Mapping[str, Any], folder: Path, folders: Mapping[int, Path], picked: int,
-                       why: str) -> dict[str, Any]:
+                       status: Mapping[str, Any] | None, why: str, *, refused=False) -> dict[str, Any]:
     """One rank of a store whose report is not current and whose parts cannot be read here (no
     `pyarrow`, a torn part): unknown, with why, as the all-ranks path leaves such a rank. Its
     evidence is the all-ranks rules' over no judged rank: no incident of its own, what was
     checked not stated, the run state unknown; the server's status still counts."""
     from .evidence_all_ranks import combine_rank_evidence
-    from .evidence_status import read_status_once
 
-    combined = combine_rank_evidence({}, status=read_status_once(folder / "watchdog.json"), status_expected=True,
+    combined = combine_rank_evidence({}, status=status, status_expected=True,
                                      unknown_ranks={picked: why})
     return {
         "evidence": _all_ranks_run(combined), "last_step": None,
@@ -733,26 +716,27 @@ def _unread_store_rank(run: Mapping[str, Any], folder: Path, folders: Mapping[in
                       **({"capture_stopped": dict(combined["capture_stopped"]),
                           **({"judged_to_stop": dict(combined["judged_to_stop"])} if combined.get("judged_to_stop") else {})} if combined.get("capture_stopped") else {}),
                       "judged_by": f"nothing: rank {picked} is not judged ({why})"},
-        "records": {"path": str(folder), "rank": picked},
+        "records": {"path": str(folder), "rank": picked, **({"not_read": {picked: why}} if refused else {})},
     }
 
 
 def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping[int, Path],
-                          read_parts: bool, rows_read=None) -> dict[str, Any]:
+                          read_parts: bool, rows_read=None, *, looked=None) -> dict[str, Any]:
     """Every rank of a run in a server's store: the all-ranks view (`all_ranks_evidence`),
     which reads each rank's report and the status and opens no part. A rank whose report is
     not current is in no value there. With `read_parts`, such a rank's parts are read and
     judged here, as for one rank, and the ranks are put together by the same rules
     (`combine_rank_evidence`); a rank whose parts cannot be read (no `pyarrow`, a torn part)
     stays unknown, with why."""
-    from .evidence_status import _report_evidence, read_server_report
+    from .evidence_status import _report_evidence
     from . import evidence_report_store as _ev_store
     from .evidence_all_ranks import _combine_rank_evidence
     from .evidence_thresholds import applied_thresholds
     from .evidence_rank import build_evidence
-    from .evidence_records import load_records
+    from . import evidence_records as _ev_records
 
-    looked = _ev_store._store_look(folder)
+    if looked is None:
+        looked = _ev_store._store_look(folder)
     if rows_read is not None and 0 in folders:
         rows_read["setup_order"] = _ev_store._setup_order(looked["looks"].get(0, {}))
     view = looked["view"]
@@ -774,16 +758,19 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
         unknown = {n: why for n, why in reasons.items() if n not in folders}
         orders: dict[int, Any] = {}
         for number in sorted(folders):
-            look = looked["adjusted"].get(number) or read_server_report(folders[number])
+            look = looked["adjusted"][number]
             orders[number] = look.get("stored_order")
+            if number in looked["unreadable"]:
+                unknown[number] = not_read[number] = _unreadable_order_reason(look)
+                continue
             if look["state"] == "current":
                 report = look["report"]
-                per_rank[number] = {**_report_evidence(folders[number], look, status), "last_step": report.get("last_step")}
+                per_rank[number] = {**_report_evidence(folders[number], look, looked["comparison"]), "last_step": report.get("last_step")}
                 memory[number] = report.get("memory")
                 continue
             applied = applied_thresholds(look["report"]) if isinstance(look.get("report"), Mapping) else {}
             try:
-                records = load_records(folder, rank=number, all_attempts=True)
+                records = _ev_records._ordered_records(folder, number, look["selection"])
             except _PartNotRead as error:
                 unknown[number] = not_read[number] = (f"{look['state']}: {look['reason']}; its parts could not be read "
                                                       f"here ({error})")
@@ -797,7 +784,7 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
             if not records:
                 unknown[number] = not_read[number] = f"{look['state']}: {look['reason']}; its parts hold no record"
                 continue
-            per_rank[number] = {**build_evidence(records, watchdog=status if status is not None else folder / "watchdog.json",
+            per_rank[number] = {**build_evidence(records, watchdog=looked["comparison"] if status is not None else {},
                                                  run_manifest=run.get("manifest") or {}, **applied),
                                 "last_step": _last_step(records)}
             judged_here.append(number)
@@ -818,8 +805,7 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
     unknown_now = list(combined.get("unknown_ranks") or ())
     for number in unknown_now:
         if not unknown.get(number):
-            unknown[number] = (reasons.get(number) or _earlier_attempt_reason(folder, folders, number)
-                               or _unknown_said(combined, number))
+            unknown[number] = reasons.get(number) or _unknown_said(combined, number)
     return {
         "evidence": _all_ranks_run(combined), "last_step": last.get("max") if isinstance(last, Mapping) else None,
         "read_from": {"path": str(folder), "kind": "server store", "rank": None,
@@ -901,7 +887,7 @@ def open_run(wanted: str | Path, source: str | Path | None = None, project: str 
     return _open_run(wanted, source, project, rank, paths, read_parts, {})
 
 
-def _open_run(wanted, source, project, rank, paths, read_parts, listings):
+def _open_run(wanted, source, project, rank, paths, read_parts, listings, *, keep_selection=False):
     from . import evidence_report as _ev_report
     from . import evidence_report_runs as _report_runs
 
@@ -970,9 +956,11 @@ def _open_run(wanted, source, project, rank, paths, read_parts, listings):
         starts_differ=_starts_differ(_ev_provenance.numerical_settings(run.get("manifest"))), evidence=opened["evidence"])
 
     read = opened["read_from"].get("rank") if rank is not None else None
-    dropped = _store_dropped(Path(run["path"]), read) if run["source"] != "local" else None
-    refused = _store_refused(Path(run["path"]), read) if run["source"] != "local" else None
-    not_newer = _store_not_newer(Path(run["path"]), read) if run["source"] != "local" else None
+    if keep_selection and "selections" in rows:
+        opened["_selections"] = rows["selections"]
+    dropped = _store_dropped(rows.get("status"), read)
+    refused = _store_refused(rows.get("status"), read)
+    not_newer = _store_not_newer(rows.get("status"), read)
     return {"run_id": run["run_id"], "manifest": run.get("manifest"),
             "block": _manifest.run_block(run["run_id"], run.get("manifest")), **opened,
             **({"dropped_rows": dropped} if dropped is not None else {}),
@@ -990,11 +978,10 @@ def _store_setup_records(opened, rows):
     """Reports supply judgments. Scan the training histories one checked part at a time, in store order."""
     from . import evidence_batch as _ev_batch
     from . import evidence_records as _ev_records
-    from . import evidence_status as _ev_status
 
     read = opened["read_from"]
     folder = Path(read["path"])
-    status = _ev_status.read_status_once(folder / "watchdog.json")
+    status = rows["status"]
     for number in sorted(_setup_ranks(read)):
         rows["run_ends"][number] = _ev_batch.ended_entry(status, number)
         if number in rows.get("rank_records", {}):
@@ -1002,11 +989,14 @@ def _store_setup_records(opened, rows):
             continue
         seen = False
         try:
-            for part in _ev_records._parquet_parts(folder, number):
+            for part in _ev_records._parquet_parts(folder, number, selection=rows["selections"][number]):
                 records = _ev_records.load_records(part, rank=number, all_attempts=True)
                 if records:
                     seen = True
                     yield from records
+        except _ev_records._SelectionChanged as error:
+            opened["records"].setdefault("not_read", {})[number] = str(error)
+            rows["unread_ranks"][number] = "read_error"
         except _PartNotRead:
             rows["unread_ranks"][number] = "read_error"
         except MalformedRecordError:
@@ -1034,19 +1024,14 @@ def _held_among_several(source: Path, wanted: Any, error: Exception) -> Exceptio
     )
 
 
-def _store_dropped(folder: Path, rank: int | None) -> dict[str, Any] | None:
+def _store_dropped(status: Mapping[str, Any] | None, rank: int | None) -> dict[str, Any] | None:
     """The rows a store run's server dropped, for a null key or an unsupported schema version
     (`runs.dropped_rows`, from its `watchdog.json`; L22, lane AA5, Nov 20, 2026): the whole
     run's, or with `rank` (the rank
     read) that rank's alone, in the same shape. None when none was dropped (of that rank), so such a run's result
     is as before. An upper bound: a batch sent again after a lost acknowledgement is counted
     again. Never raises."""
-    from .evidence_status import read_watchdog
-
-    try:
-        dropped = _runs_not_stored.dropped_rows(read_watchdog(folder / "watchdog.json"))
-    except (OSError, ValueError):
-        return None
+    dropped = _runs_not_stored.dropped_rows(status)
     if dropped is None or rank is None:
         return dropped
     mine = [item for item in dropped["ranks"] if item.get("rank") == rank]
@@ -1060,17 +1045,12 @@ def _store_dropped(folder: Path, rank: int | None) -> dict[str, Any] | None:
             "upper_bound": True, "note": note}
 
 
-def _store_refused(folder: Path, rank: int | None) -> dict[str, Any] | None:
+def _store_refused(status: Mapping[str, Any] | None, rank: int | None) -> dict[str, Any] | None:
     """The batches a store run's server refused whole (`runs.refused_batches`, from its
     `watchdog.json`; RS10, lane AB5, Nov 20, 2026): the whole run's, or with `rank` (the rank
     read) that rank's alone, in the same shape. None when none was refused (of that rank).
     Never added to `_store_dropped`. Never raises."""
-    from .evidence_status import read_watchdog
-
-    try:
-        refused = _runs_not_stored.refused_batches(read_watchdog(folder / "watchdog.json"))
-    except (OSError, ValueError):
-        return None
+    refused = _runs_not_stored.refused_batches(status)
     if refused is None or rank is None:
         return refused
     mine = [item for item in refused["ranks"] if item.get("rank") == rank]
@@ -1081,18 +1061,13 @@ def _store_refused(folder: Path, rank: int | None) -> dict[str, Any] | None:
             "note": refused["note"]}
 
 
-def _store_not_newer(folder: Path, rank: int | None) -> dict[str, Any] | None:
+def _store_not_newer(status: Mapping[str, Any] | None, rank: int | None) -> dict[str, Any] | None:
     """The rows a store run's server received and did not store because their step was not above
     one it had kept for their attempt (`runs.rows_not_newer`, from its `watchdog.json`; L30,
     WAVE_AE_CONTRACT.md, section 6): the whole run's, or with `rank` (the rank read) that rank's
     alone, in the same shape with the note of its own counts. None when there are none (of that
     rank), so such a run's result is as before. Never added to `_store_dropped`. Never raises."""
-    from .evidence_status import read_watchdog
-
-    try:
-        found = _runs_not_stored.rows_not_newer(read_watchdog(folder / "watchdog.json"))
-    except (OSError, ValueError):
-        return None
+    found = _runs_not_stored.rows_not_newer(status)
     if found is None or rank is None:
         return found
     mine = [item for item in found["ranks"] if item.get("rank") == rank]
@@ -1767,11 +1742,16 @@ def where_runs_part(opened: list[Mapping[str, Any]], labels: list[str], *, read_
     if ranks[0] != ranks[1]:
         return {"state": "ranks_differ", "detail": f"where the two runs part compares one rank of each run, and rank {ranks[0]} of "
                 f"{labels[0]} and rank {ranks[1]} of {labels[1]} were read"}
+    for label, run in zip(labels, opened):
+        if why := run["records"].get("not_read", {}).get(ranks[0]):
+            return {"state": "no_answer", "detail": f"{label} rank {ranks[0]}: {why}"}
     from .divergence import divergence_summary, first_divergence
 
     try:
         read = [_step_records(run["records"].get("paths") or run["records"]["path"], run["records"]["rank"], run)
                 for run in opened]
+    except _ev_records._SelectionChanged as error:
+        return {"state": "no_answer", "detail": str(error)}
     except _PartNotRead as error:
         return {"state": "no_records", "detail": f"the step records could not be read for where the runs part ({error})"}
     except MalformedRecordError:
@@ -1790,6 +1770,29 @@ def where_runs_part(opened: list[Mapping[str, Any]], labels: list[str], *, read_
         "series": kept, "series_agreeing": len(series) - len(kept),
         **({"unfinished_lines_left_out": left_out} if left_out else {}),
     }
+
+
+def _step_selection(run, path: Path, rank: int):
+    """Use the run's selection. A separate call on public open_run results can verify their surviving marks."""
+    from . import evidence_status as _ev_status
+
+    if "_selections" in run:
+        return run["_selections"][rank]
+    folder = path / f"rank={rank}"
+    look = _ev_status._report_with_setup_order(folder)
+    if look["order_unreadable"]:
+        raise _ev_records._SelectionChanged(_unreadable_order_reason(look))
+    evidence = run["evidence"]
+    own = next((r for r in evidence.get("ranks", ()) if r["rank"] == rank), evidence)
+    previous = own.get("detection", {})
+    if previous.get("state") in ("current", _ev_status.CAPTURE_STOPPED_LOOK):
+        marks = _ev_status._detection(look, "server", rank)
+        count = previous.get("report_training_parts")
+        if ((count is not None and count != look["selection"].training)
+                or any(key in previous and previous[key] != marks.get(key)
+                       for key in ("stored_attempt", "stored_last_step", "attempt_order"))):
+            raise _ev_records._SelectionChanged(f"{folder}: the training parts or attempt order changed since opening the run")
+    return look["selection"]
 
 
 def _step_records(path: str | Path | list[str], rank: int,
@@ -1812,6 +1815,9 @@ def _step_records(path: str | Path | list[str], rank: int,
     scalar-only point would otherwise come after the newer attempt's records and stand (BUG-20)."""
     from .evidence_records import _load_counted, resolve_attempts_across, run_of
 
+    if run and run["read_from"]["kind"] == "server store":
+        selection = _step_selection(run, Path(path), rank)
+        return _in_stream_order(_ev_records._ordered_records(Path(path), rank, selection, scalars=True)), False
     several = isinstance(path, (list, tuple))
     parts = path if several else [path]
     per_file: list[list[dict[str, Any]]] = []
@@ -2005,7 +2011,8 @@ def compare_runs(*runs: str | Path, source: str | Path | None = None, project: s
         raise _runs_find.RunLookupError("compare needs at least two runs")
     with _ev_budget():
         listings = {}
-        opened = [_open_run(wanted, source, project, rank, paths, read_parts, listings) for wanted in runs]
+        opened = [_open_run(wanted, source, project, rank, paths, read_parts, listings, keep_selection=True)
+                  for wanted in runs]
     seen: dict[tuple[str, str], int] = {}
     for index, run in enumerate(opened):
         key = (str(run["run_id"]), run["read_from"]["path"])

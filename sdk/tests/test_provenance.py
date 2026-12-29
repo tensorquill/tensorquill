@@ -784,11 +784,12 @@ def test_a_stale_rank_keeps_its_reason_without_a_read_error_when_comparison_leav
             assert setup["datasets"]["reason_code"] == "not_checked"
             assert setup["datasets"]["detail"] == "stored parts not opened"
 
-    def read_part(source, *, rank, **kwargs):
+    def read_part(source, rank, orders=None, **kwargs):
         if rank == 1:
             raise OSError("torn part")
         return [{"step": 9, "rank": rank, "attempt": 1}]
 
+    monkeypatch.setattr(evidence_records, "_ordered_records", read_part)
     monkeypatch.setattr(evidence_records, "load_records", read_part)
     compared = tq.compare_runs("mixed", "other", source=store)
     assert "torn part" in compared["runs"][0]["read_from"]["unknown_why"][1]

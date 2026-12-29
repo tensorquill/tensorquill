@@ -722,12 +722,17 @@ def _status_clock_cell(view: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def _store_row(run: Mapping[str, Any]) -> dict[str, Any]:
     """From each rank's `incidents.json`, the names of the newest parts and `watchdog.json`."""
-    from .evidence_status import _report_evidence, read_server_report, read_watchdog
-    from .evidence_all_ranks import all_ranks_evidence
+    from . import evidence_status as _ev_status
+    from . import evidence_report_store as _ev_store
 
     folder = Path(run["path"])
     row: dict[str, Any] = {}
-    status = read_watchdog(folder / "watchdog.json")
+    try:
+        store = _ev_store._store_look(folder)
+    except (OSError, ValueError) as error:
+        row["evidence"] = {"state": "unreadable", "detail": str(error)}
+        return row
+    view, status = store["view"], store["status"]
     dropped = dropped_rows(status)
     if dropped is not None:
         row["dropped_rows"] = dropped
@@ -737,11 +742,6 @@ def _store_row(run: Mapping[str, Any]) -> dict[str, Any]:
     not_newer = rows_not_newer(status)
     if not_newer is not None:
         row["rows_not_newer"] = not_newer
-    try:
-        view = all_ranks_evidence(folder)
-    except (OSError, ValueError) as error:
-        row["evidence"] = {"state": "unreadable", "detail": str(error)}
-        return row
     judged = view.get("judged_ranks") or []
     if (clock := _status_clock_cell(view)) is not None:
         row["status_clock"] = clock
@@ -764,9 +764,9 @@ def _store_row(run: Mapping[str, Any]) -> dict[str, Any]:
         row["below_precision"] = below
     basis = judged or list(view.get("judged_to_stop_ranks") or ())
     if basis:
-        look = read_server_report(folder / f"rank={basis[0]}")
+        look = store["adjusted"][basis[0]]
         if look["state"] == "current":
-            rank_evidence = _report_evidence(folder / f"rank={basis[0]}", look, read_watchdog(folder / "watchdog.json"))
+            rank_evidence = _ev_status._report_evidence(folder / f"rank={basis[0]}", look, store["comparison"])
             checked = _kinds_checked(rank_evidence.get("kind_checks"))
             if checked is not None:
                 row["kinds_checked"] = {**checked, "rank": basis[0]}

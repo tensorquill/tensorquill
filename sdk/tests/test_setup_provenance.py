@@ -965,7 +965,7 @@ def test_scalar_only_setup_survives_the_no_training_refusal(tmp_path, layout, ot
 
 @pytest.mark.parametrize("family", ["part", "scalars"])
 def test_unlisted_parts_cannot_confirm_current_setup_even_when_parts_stay_closed(tmp_path, family):
-    from tensorquill import compare, evidence_report_store, evidence_status
+    from tensorquill import compare, evidence_report_store, evidence_status, mcp_server, mcp_summary
     from test_stored_judgment_report import A1, A2, NOW, make_case
 
     folder = make_case(tmp_path, "current")
@@ -985,7 +985,8 @@ def test_unlisted_parts_cannot_confirm_current_setup_even_when_parts_stay_closed
         opened = compare.open_run(folder.name, source=tmp_path / "store", read_parts=False)
         assert opened["last_step"] == 12480
         assert report["progress"]["judged_place"] == {"attempt": A2, "step": 12480}
-        return [result["provenance"]["setup_provenance"] for result in (report, opened)]
+        summary = mcp_summary.get_run_summary(mcp_server.Source(folder), {"include_provenance": True})
+        return [result["provenance"]["setup_provenance"] for result in (report, opened, summary)]
 
     for facts in readers():
         assert facts["comparisons"][0]["fields"]["dirty"] == "same"
@@ -1185,7 +1186,11 @@ def test_a_recomputed_scalar_span_can_disprove_the_training_rows_setup_order(tmp
 
     def read(decoded):
         # Supply decoded rows at the Parquet boundary, keeping the real report and training judge.
-        monkeypatch.setattr(evidence_records, "load_records", lambda *args, **kwargs: decoded)
+        def ordered(path, rank, orders, *, scalars):
+            assert path == folder / "rank=0" and rank == 0 and scalars
+            return decoded
+
+        monkeypatch.setattr(evidence_records, "_ordered_records", ordered)
         reading = evidence_report_store._one_reading(folder, True)
         report = evidence_report_store._document(folder, None, reading, NOW, [], True)
         assert report["progress"]["judged_place"] == {"attempt": A2, "step": 12480}

@@ -780,8 +780,9 @@ def _attempt_keys(chosen: Mapping[str, Any], attempt: int, kind: str, inside: li
                   " attempt, so a training step written again is not stored and cannot be read here; a logged value"
                   " is kept by its sequence number.")
     if history["order"] == "numeric":
-        words += (" The store has no readable record of the order its attempts arrived in, so they are ordered by"
-                  " number, a start time on the training host's clock, which need not be the order they ran in.")
+        from .mcp_source import _NUMERIC_ORDER
+
+        words += " " + _NUMERIC_ORDER
     elif history["order"] == "numeric_then_first_seen":
         words += " Attempts stored before the store recorded their order are ordered by number."
     if kind == "router":

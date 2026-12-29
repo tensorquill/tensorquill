@@ -84,6 +84,10 @@ def _store_target(path: Path, said: str | None = None) -> tuple[Path, int | None
     examined is `evidence_report._Refused` naming `said`, the path as the user typed it."""
     path = Path(path)
     said = str(path) if said is None else said
+    try:
+        path = _ev_records._store_directory(path)
+    except OSError as error:
+        raise _ev_report._Refused(f"{said} could not be examined ({error.strerror})") from None
     rank = _ev_records.rank_number(path.name)
     run = path.parent if rank is not None else path
     if run.parent.name != "runs" or not _ev_report._is_kind(run, said) or not _ev_report._is_kind(path, said):
@@ -213,12 +217,14 @@ def _stored_text(folder: Path, revision: Any) -> dict[str, Any] | None:
     return {"report": report, "written_at_utc": _utc(mtime)} if isinstance(report, dict) else None
 
 
-def _store_rules(folders: Mapping[int, Path], looks: Mapping[int, Mapping[str, Any]]) -> dict[str, Any]:
+def _store_rules(folders: Mapping[int, Path], looks: Mapping[int, Mapping[str, Any]],
+                 status=None, *, memory=None) -> dict[str, Any]:
     """The report's two rules on one look at every rank of a store's run folder: when the current ranks' reports were
     judged under different thresholds, every current rank is `other_thresholds`, with the thresholds of each group;
     otherwise a current rank whose `attempts.json` is there but cannot be read is `earlier_attempt`, with why. Gives
     the looks with the rules applied (`adjusted`), those ranks (`unreadable`) and whether the thresholds disagree
-    (`disagree`). Every reader of a store's ranks takes its looks through here."""
+    (`disagree`). The status determines which reports still apply to the run and its comparison.
+    A rejected judgment cannot supply a later wait for a replacement."""
     unreadable = _unreadable_orders(folders, looks)
     current = {n: look for n, look in looks.items() if look["state"] == "current"}
     groups = _ev_thresholds._thresholds_by_rank({n: _ev_thresholds.applied_thresholds(look["report"])
@@ -231,16 +237,25 @@ def _store_rules(folders: Mapping[int, Path], looks: Mapping[int, Mapping[str, A
                     " different thresholds: " + "; ".join(
                         f"ranks {g['rank_ranges']}: " + ", ".join(f"{k} {v!r}" for k, v in g["thresholds"].items())
                         for g in groups)}
-        elif look["state"] == "current" and n in unreadable:
-            look = {**look, "state": _ev_status.EARLIER_ATTEMPT, "reason": _ORDER_UNREADABLE}
+        if n in unreadable:
+            if look["state"] in (*_NOT_JUDGED, "other_thresholds"):
+                look = {**look, "reason": f"{look['reason']}, and {_ORDER_UNREADABLE}"}
+            elif look["state"] == "current":
+                look = {**look, "state": _ev_status.EARLIER_ATTEMPT, "reason": _ORDER_UNREADABLE}
         adjusted[n] = look
-    return {"adjusted": adjusted, "unreadable": unreadable, "disagree": disagree}
+    current = _ev_all_ranks._earlier_attempt_looks(adjusted, status)
+    if memory is not None:
+        for n, look in current.items():
+            if look["state"] in (_ev_status.EARLIER_ATTEMPT, "other_thresholds") and (
+                    n in memory and memory[n].last_current_look is looks[n]):
+                memory[n].reset()
+    return {"adjusted": adjusted, "unreadable": unreadable, "disagree": disagree, "current": current,
+            "comparison": _ev_all_ranks._comparison_for_looks(status, current)}
 
 
 def _unreadable_orders(folders: Mapping[int, Path], looks: Mapping[int, Mapping[str, Any]]) -> set[int]:
-    """The ranks whose `attempts.json` is there but could not be read."""
-    return {n for n, look in looks.items() if n in folders and look.get("stored_order") is None
-            and os.path.lexists(folders[n] / _ev_records.ATTEMPT_ORDER_FILE)}
+    """An observed order read failure, including a malformed file that has since been replaced."""
+    return {n for n, look in looks.items() if n in folders and look.get("order_unreadable")}
 
 
 def _as_the_report_says(view: dict[str, Any], folders: Mapping[int, Path], looks: Mapping[int, Mapping[str, Any]],
@@ -282,10 +297,8 @@ def _store_look(run: Path, rank: int | None = None, *, watchdog: str | Path | No
     status = _ev_status.read_status_once(_ev_all_ranks._all_ranks_status_file(run, watchdog))
     folders, looks, _ = _ev_all_ranks._look_at_ranks(run, status, {}, dict(thresholds or {}),
                                                      _ev_status.REPORT_GRACE_SECONDS)
-    ruled = _store_rules(folders, looks)
-    adjusted = ruled["adjusted"]
-    current = _ev_all_ranks._earlier_attempt_looks(adjusted, status)
-    ruled["comparison"] = _ev_all_ranks._comparison_for_looks(status, current)
+    ruled = _store_rules(folders, looks, status)
+    adjusted, current = ruled["adjusted"], ruled["current"]
     if rank is not None:
         folders = {n: folder for n, folder in folders.items() if n == rank}
         adjusted = {n: look for n, look in adjusted.items() if n == rank}
@@ -293,9 +306,46 @@ def _store_look(run: Path, rank: int | None = None, *, watchdog: str | Path | No
     other = dict(other) if other else {"traincheck": None, "flight_recorder": None, "flight_recorder_prefix": None}
     view = _ev_all_ranks._all_ranks_whole(run, folders, current, status, _ev_status._status_age(status), other,
                                           ruled=ruled)
-    return {"view": view, "status": status, "comparison": ruled["comparison"],
+    return {"view": view, "status": status, "comparison": ruled["comparison"], "current": current,
             "looks": looks, "adjusted": adjusted, "unreadable": ruled["unreadable"],
             "disagree": ruled["disagree"], "folders": folders}
+
+
+def _selected_folders(folder):
+    """Establish membership before a selected or peer reading can update the watcher."""
+    number = _ev_records.rank_number(folder.name)
+    for _ in range(2):
+        folders = _ev_all_ranks._discover_rank_folders(folder.parent)
+        if folders.get(number) == folder:
+            return folders
+    raise _ev_records._SelectionChanged(f"{folder}: the selected rank could not be listed")
+
+
+def _selected_rules(folder, folders, status, *, memory=None, grace=0, selected=None):
+    folders, looks, _ = _ev_all_ranks._look_at_ranks(
+        folder.parent, status, memory if memory is not None else {}, {}, grace, folders=folders,
+        selected=(folder, selected) if selected is not None else None)
+    return _store_rules(folders, looks, status, memory=memory)
+
+
+def _judgment_records(source, rank, status, attempt_order=None):
+    """A direct judgment uses one listing of each report and its order for rows, guidance and comparison."""
+    folder = _ev_records._rank_folder(source, rank)
+    if folder is None:
+        return _ev_records._ordered_records(source, rank), status, None
+    folder = _ev_records._store_directory(folder)
+    number = _ev_records.rank_number(folder.name)
+    for attempt in range(2):
+        rules = _selected_rules(folder, _selected_folders(folder), status)
+        if number in rules["unreadable"] and not (attempt_order or {}).get((folder.parent.name, number)):
+            raise _ev_report._Refused(f"cannot recompute rank {number}: {_ORDER_UNREADABLE}")
+        look = rules["current"][number]
+        try:
+            records = _ev_records._ordered_records(source, rank, look["selection"])
+            return records, rules["comparison"], look
+        except _ev_records._SelectionChanged as error:
+            if attempt:
+                raise _ev_report._Refused(str(error)) from None
 
 
 def _one_reading(run: Path, recompute: bool, rank: int | None = None) -> dict[str, Any]:
@@ -308,18 +358,20 @@ def _one_reading(run: Path, recompute: bool, rank: int | None = None) -> dict[st
     reading = {"view": look["view"], "status": look["status"], "looks": look["adjusted"], "texts": texts,
                "unreadable": look["unreadable"], "disagree": look["disagree"], "folders": folders}
     if recompute:
+        if failed := sorted(set(folders) & look["unreadable"]):
+            raise _ev_report._Refused(f"cannot recompute rank {failed[0]}: {_ORDER_UNREADABLE}")
         reading["comparison"] = look["comparison"]
-        reading["recomputed"] = {n: _recompute_rank(n, folders[n]) for n in sorted(folders)}
+        reading["recomputed"] = {n: _recompute_rank(n, folders[n], looks[n]) for n in sorted(folders)}
     return reading
 
 
-def _recompute_rank(rank: int, folder: Path) -> dict[str, Any]:
+def _recompute_rank(rank: int, folder: Path, look) -> dict[str, Any]:
     """One rank's parts judged here, as the report of a records file judges a rank's records: every attempt's rows,
     rolled back or not, in the rank's stored order of attempts (`load_records` with `all_attempts`, which reads the
     parts in the order the judge reads them), so that each incident is named in the attempt the judge named it in."""
     from . import evidence_report_runs as _ev_report_runs
 
-    every = _ev_records.load_records(folder, rank=rank, all_attempts=True, scalars=True)
+    every = _ev_records._ordered_records(folder, rank, look["selection"], scalars=True)
     training, _ = _ev_records.set_apart_scalars(every)
     evidence, judge = _ev_report._judged(training, rank=rank, path=None, end=None, run_manifest=None)
     return {"evidence": evidence, "parts": _ev_report_runs._rank_parts(rank, every, training, judge, 0),
@@ -384,7 +436,7 @@ def _compared(rank: int, stored: Mapping[str, Any] | None, found: Mapping[str, A
 
 
 def _store_document(path: Path, *, generated_at_utc: str, recompute: bool = False,
-                    said: str | None = None) -> tuple[dict[str, Any], list[str]]:
+                    said: str | None = None, observed=None) -> tuple[dict[str, Any], list[str]]:
     """The sealed report of the run whose store folder is `path` (a run folder, or one rank's folder: that rank's
     folder, with the run's status whole and the thresholds of the run's current ranks),
     and the places of what changed during the second reading too. `_Refused`, naming `said` (the path as the user
@@ -405,12 +457,19 @@ def _store_document(path: Path, *, generated_at_utc: str, recompute: bool = Fals
         except ImportError:
             raise _ev_report._Refused(_NO_PYARROW) from None
     changed: list[str] = []
-    for _ in range(2):
+    for attempt in range(2):
         before = _store_stamps(run)
-        reading = _one_reading(run, recompute, rank)
+        try:
+            reading = _one_reading(run, recompute, rank)
+        except _ev_records._SelectionChanged as error:
+            if attempt:
+                raise _ev_report._Refused(str(error)) from None
+            continue
         changed = _changed(before, _store_stamps(run))
         if not changed:
             break
+    if observed is not None:
+        observed.update(before)
     return _document(run, rank, reading, generated_at_utc, changed, recompute), changed
 
 

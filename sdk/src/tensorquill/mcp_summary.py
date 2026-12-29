@@ -151,7 +151,7 @@ def _readings(source: Source, rank: int | None) -> tuple[int | None, Source | No
     return (rank if rank is not None else own), Source(where)
 
 
-def _sealed(source: Source, rank: int | None) -> dict[str, Any]:
+def _sealed(source: Source, rank: int | None, *, observed=None) -> dict[str, Any]:
     """The sealed report of the path `source` reads, of `rank` when given, by the command's own builder."""
     kind, where, own = source.locate()
     if kind == "store":
@@ -163,7 +163,8 @@ def _sealed(source: Source, rank: int | None) -> dict[str, Any]:
         chosen = _readings(source, rank)[0]
         folder = where if chosen is None else where / f"rank={chosen}"
         try:
-            return _ev_report_store._store_document(folder, generated_at_utc=_now(), said=str(folder))[0]
+            return _ev_report_store._store_document(folder, generated_at_utc=_now(), said=str(folder),
+                                                    observed=observed)[0]
         except _ev_report._Refused as error:
             raise ToolError(str(error)) from None
         except (OSError, ValueError) as error:
@@ -350,11 +351,19 @@ def _projected(source: Source, report: Mapping[str, Any], rank: int | None, incl
         provenance["config"] = _config(provenance["config"], include)
     run_source = _readings(source, rank)[1]
     entries, pagination, changed = _kept_sequence(source, rank)
-    pairs, alone = _pair(incidents, entries)
+    kind, where, _ = source.locate()
+    linked = True
+    if kind != "store":
+        sealed = source._kept.get(("summary", kind, str(where), rank))
+        pages = source._kept.get(("summary-sequence", kind, str(where), rank))
+        # A valid transient report may outlive the bytes whose incidents it described.
+        linked = (sealed is not None and pages is not None and sealed[0].get(where) == pages[0].get(where)
+                  and sealed[0].current(source, where) and pages[0].current(source, where))
+    pairs, alone = _pair(incidents, entries) if linked else ({}, [])
     apart: list[dict[str, Any]] = []
     gone: set[int] = set()
     ids: dict[int, Any] = {}
-    matched = not changed and len(pairs) == len(entries)
+    matched = linked and not changed and len(pairs) == len(entries)
     if alone:
         run_entries = [e for e in _sequence(run_source, None)[0] if e.get("on_ranks") == "the run as a whole"]
         found, still = _pair([incidents[i] for i in alone], run_entries)
@@ -377,7 +386,7 @@ def _projected(source: Source, report: Mapping[str, Any], rank: int | None, incl
         listed = [_compact(incidents[pairs[at]], entry["id"], rank if rank is not None else incidents[pairs[at]]["rank"])
                   for at, entry in enumerate(entries)]
     else:
-        listed = [_compact(i, ids.get(at, i.get("id")), rank if rank is not None else i.get("rank"))
+        listed = [_compact(i, ids.get(at, i.get("id")) if linked else None, rank if rank is not None else i.get("rank"))
                   for at, i in enumerate(incidents) if at not in gone]
     reply: dict[str, Any] = {
         "projection": {"of": body.get("artifact_kind"), "sentence": PROJECTION_SENTENCE, "cut": [],
@@ -531,7 +540,12 @@ def get_run_summary(source: Source, arguments: Mapping[str, Any],
     if include is not None and not isinstance(include, bool):
         raise ToolError("`include_config` must be true or false.")
     rank = _readings(source, rank)[0]
-    reply = _projected(source, _sealed(source, rank), rank, bool(include))
+    kind, where, _ = source.locate()
+    observed = {}
+    report = _sealed(source, rank, observed=observed)
+    reply = _projected(source, report, rank, bool(include))
+    if kind == "store" and observed != _ev_report_store._store_stamps(where):
+        raise ToolError("The source changed while matching incidents to the report. Call get_run_summary again.")
     state = reply.pop("_state")
     clean = sent or (lambda payload: payload)
     if not provenance:

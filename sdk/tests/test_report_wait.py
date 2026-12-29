@@ -145,3 +145,151 @@ def test_a_rank_inside_its_wait_reads_as_its_last_current_report_when_another_ra
         assert written[2]["judged_ranks"] == [0, 1, 2]
     final = json.loads(out.read_text())
     assert final["judged_ranks"] == [0, 1, 2] and detection(final, 1)["state"] == "current"
+
+
+@pytest.mark.parametrize("selection", ["run", "selected", "folder", "all"])
+@pytest.mark.parametrize("failure", ["retry", "persistent"])
+def test_an_unfinished_rank_listing_cannot_spend_the_report_wait(tmp_path, monkeypatch, selection, failure):
+    import os
+    from tensorquill import evidence_watch
+
+    run = hand_run(tmp_path, 1)
+    folder = run / "rank=0"
+    rank = {"all": "all", "selected": 0}.get(selection)
+    source = folder if selection == "folder" else run
+    output = tmp_path / "out.json"
+    seen = []
+    failed = []
+    real = os.scandir
+
+    def scan(path):
+        if path == run and len(seen) == 1 and (failure == "persistent" or not failed):
+            failed.append(True)
+            raise PermissionError("listing delayed")
+        return real(path)
+
+    def current():
+        view = json.loads(output.read_bytes())
+        if selection == "all":
+            view = view["ranks"][0]
+        return view["detection"]
+
+    def between(_):
+        seen.append(current())
+        if len(seen) == 1:
+            (folder / "attempt=1/part-60-69.parquet").touch()
+
+    monkeypatch.setattr(os, "scandir", scan)
+    monkeypatch.setattr(evidence_watch.time, "sleep", between)
+    ev.watch(source, output, rank=rank, polls=3, interval=0, report_grace=3600)
+    assert failed and seen[0]["state"] == "current"
+    if failure == "persistent":
+        assert seen[1]["state"] == "unreadable"
+    else:
+        assert seen[1]["report_last_step"] == 59
+    recovered = current()
+    assert recovered["report_last_step"] == 59
+    if selection == "all":
+        assert recovered["judged"] and recovered["state"] == "current"
+
+
+def test_default_watch_announces_a_new_peer_only_on_a_completed_look(tmp_path, monkeypatch, capsys):
+    import os
+    import sys
+    from tensorquill import evidence_watch
+
+    run = hand_run(tmp_path, 1)
+    output = tmp_path / "latest.json"
+    seen = []
+    scan = os.scandir
+
+    def denied(folder):
+        if folder == run and len(seen) == 1:
+            raise PermissionError("run busy")
+        return scan(folder)
+
+    def between(_):
+        seen.append(json.loads(output.read_bytes())["detection"]["state"])
+        announced = "several ranks here; reading rank 0" in capsys.readouterr().out
+        assert announced == (len(seen) == 3)
+        if len(seen) == 1:
+            (run / "rank=1").mkdir()
+        if len(seen) == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(sys, "argv", ["tensorquill", str(run), "--watch", "-o", str(output), "--interval", "0"])
+    monkeypatch.setattr(evidence_watch.time, "sleep", between)
+    monkeypatch.setattr(os, "scandir", denied)
+    ev.main()
+    assert seen == ["current", "unreadable", "current"]
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_unknown_store_membership_retains_expected_listed_and_counted_ranks(tmp_path, monkeypatch, warm):
+    import os
+    from tensorquill import evidence_watch
+
+    run = hand_run(tmp_path, 1)
+    output = tmp_path / "latest.json"
+    status = run / "watchdog.json"
+    seen = []
+    scan = os.scandir
+
+    def publish():
+        updated = json.loads(status.read_bytes())
+        updated.update(world_size=2, missing_ranks=[1, 5], missing_ranks_omitted=2, written_at_ms=2000)
+        updated["ranks"].append(dict(updated["ranks"][0], rank=4))
+        status.write_text(json.dumps(updated))
+
+    def denied(folder):
+        if folder == run and len(seen) == int(warm):
+            raise OSError("run busy")
+        return scan(folder)
+
+    def between(_):
+        seen.append(json.loads(output.read_bytes()))
+        if warm and len(seen) == 1:
+            publish()
+
+    if not warm:
+        publish()
+    monkeypatch.setattr(os, "scandir", denied)
+    monkeypatch.setattr(evidence_watch.time, "sleep", between)
+    ev.watch(run, output, rank="all", interval=0, polls=2 + int(warm))
+    blocked = seen[-1]
+    assert blocked["unknown_ranks"] == list(range(6))
+    assert blocked["run_state"]["state"] == "unknown"
+    assert not blocked.get("incident_groups")
+    assert all(r["detection"]["state"] == "unreadable" for r in blocked["ranks"])
+    repaired = json.loads(output.read_bytes())
+    assert repaired["unknown_ranks"] == [1, 2, 3, 4, 5]
+    assert repaired["ranks"][0]["detection"]["state"] == "current"
+
+
+@pytest.mark.parametrize("source", ["folder", "shortcut", "dot", "explicit", "default"])
+def test_watch_only_announces_a_rank_chosen_by_default(tmp_path, monkeypatch, capsys, source):
+    import sys
+    from tensorquill import evidence_watch
+
+    run = hand_run(tmp_path, 2)
+    selected = run / "rank=1"
+    shortcut = tmp_path / "choice"
+    shortcut.symlink_to(selected, target_is_directory=True)
+    monkeypatch.chdir(selected)
+    path = {"folder": selected, "shortcut": shortcut, "dot": Path(".")}.get(source, run)
+    flags = ["--rank", "1"] if source == "explicit" else []
+    output = tmp_path / "current.json"
+    observed = []
+
+    def between(_):
+        view = json.loads(output.read_bytes())
+        announced = "several ranks here; reading rank 0" in capsys.readouterr().out
+        observed.append((view["rank"], announced))
+        if len(observed) == 2:
+            raise KeyboardInterrupt
+        write_status(run, ["silent", "silent"])
+
+    monkeypatch.setattr(sys, "argv", ["tensorquill", str(path), "--watch", "--interval", "0", "-o", str(output), *flags])
+    monkeypatch.setattr(evidence_watch.time, "sleep", between)
+    ev.main()
+    assert observed == ([(0, True), (0, False)] if source == "default" else [(1, False), (1, False)])

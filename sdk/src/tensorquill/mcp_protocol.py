@@ -7,7 +7,7 @@ calls `call_tool`.
 Divided out of `mcp_server.py` on Dec 6, 2026, moved without a change: `tensorquill.mcp_server` still gives every name
 defined here.
 
-Imports: the standard library and, of the package, `evidence_common`, `manifest`, `jsontext`, `mcp_source`,
+Imports: the standard library and, of the package, `evidence_common`, `evidence_records`, `manifest`, `jsontext`, `mcp_source`,
 `mcp_series`, `mcp_incidents` and `mcp_tools`. It must not import `mcp_server`, which imports it.
 """
 
@@ -26,6 +26,7 @@ from typing import Any, Callable, Mapping
 from . import evidence_common as _ev_common
 from . import manifest as _manifest
 from .jsontext import loads as _json_loads
+from . import evidence_records as _ev_records
 from .mcp_source import ToolError, Source, _CALL
 from .mcp_series import get_series
 from .mcp_incidents import get_incident, list_incidents
@@ -495,7 +496,7 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
                           lambda text: _safe(text, _own_paths(source), names))
                   if handler is get_series else handler(source, arguments))
         return _tool_reply(request_id, _text(fitted(answer)), False)
-    except ToolError as error:
+    except (ToolError, _ev_records._SelectionChanged) as error:
         return _tool_error(request_id, _private_words(name, str(error), _own_paths(source), names), margin)
     except (Exception, SystemExit) as error:
         traceback.print_tb(error.__traceback__, file=sys.stderr)

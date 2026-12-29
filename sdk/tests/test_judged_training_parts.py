@@ -602,3 +602,386 @@ def test_a_pending_comparison_names_the_previous_result_without_reinstating_it(t
         assert detail.count(" of attempt ") == 20 and detail.endswith("and 2 more")
         assert all(held["kind_checks"][k]["value"] != "checked"
                    for k in ("replica_drift", "duplicate_batches", "replica_activation_mismatch"))
+
+
+def test_whole_norms_wait_for_the_same_training_parts_even_at_an_unchanged_tip(tmp_path, monkeypatch):
+    kept = Store(tmp_path, monkeypatch, [*_resumed(0), *_resumed(1)])
+    kept.restart()
+    source = mcp_source.Source(kept.run)
+
+    def readings():
+        path = tmp_path / "view.json"
+        ev.watch(kept.run, path, rank="all", polls=1)
+        return ev.all_ranks_evidence(kept.run), mcp_status.get_all_ranks_status(source, {}), json.loads(path.read_text())
+
+    old = kept.read(OBJECT)["replica"]
+    for view in readings():
+        assert view["whole_norms"]["groups"][0]["weights"]["params"]["w"]["whole"] == 10.0
+    add(kept, row(10, 12))
+    kept.restart(looks=1, refuse=lambda name, _: (503, "later", "later") if name == OBJECT else None)
+    for view in readings():
+        assert "whole_norms" not in view
+    kept.restart()
+    new = kept.read(OBJECT)["replica"]
+    assert new["covers"] == old["covers"] and new["training_parts"] == {"0": 3, "1": 2}
+    for view in readings():
+        assert view["whole_norms"] == new["whole_norms"]
+
+
+@pytest.mark.parametrize("peer", [False, True])
+def test_a_damaged_order_cannot_make_a_displaced_clean_attempt_the_basis_of_a_comparison(tmp_path, monkeypatch, peer):
+    records = [row(1, 5, grad_norm="nan")] + [row(2, s, scalars={"loss": 1.0}) for s in range(40)]
+    if peer:
+        records.append(row(3, 5, rank=1))
+    kept = Store(tmp_path, monkeypatch, records)
+    other = Store(tmp_path / "reference", monkeypatch, records)
+    other.restart()
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    order(kept, 1, 2)
+    kept.restart()
+    (kept.run / "rank=0/attempts.json").write_text("{")
+    run = compare.open_run("r", source=kept.folder)
+    assert run["read_from"].get("unknown_ranks") == [0]
+    assert run["read_from"]["unknown_why"][0].startswith("earlier_attempt:")
+    assert run["read_from"]["judged_ranks"] == ([1] if peer else [])
+    assert run["evidence"]["run_state"]["state"] == "unknown"
+    selected = compare.compare_runs(kept.run, other.run, rank=0)["divergence"]
+    assert selected["state"] == "no_answer" and "earlier_attempt" in selected["detail"]
+    if peer:
+        whole = compare.compare_runs(kept.run, other.run)["divergence"]
+        assert whole["ranks_compared"] == [1] and set(whole["ranks_not_read"]) == {0}
+    order(kept, 1, 2)
+    assert not compare.open_run("r", source=kept.folder)["read_from"].get("unknown_ranks")
+    assert compare.compare_runs(kept.run, other.run, rank=0)["divergence"]["state"] == "no_divergence"
+
+
+def test_a_cold_watch_cannot_judge_the_numeric_fallback_after_a_rollback(tmp_path, monkeypatch):
+    kept = Store(tmp_path, monkeypatch, [row(9, 5), row(2, 5, grad_norm="nan")])
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    order(kept, 9, 2)
+    kept.restart()
+    path = kept.run / "rank=0/attempts.json"
+    path.write_text("{")
+    out = tmp_path / "rank.json"
+    ev.watch(kept.run, out, rank=0, polls=1)
+    held = json.loads(out.read_text())
+    assert held["run_state"]["state"] == "unknown"
+    assert held["freshness"]["why"] == "earlier_attempt" and not held.get("kind_checks")
+    order(kept, 9, 2)
+    ev.watch(kept.run, out, rank=0, polls=1)
+    assert [i["kind"] for i in json.loads(out.read_text())["incidents"]] == ["repeated_steps", "non_finite"]
+
+
+@pytest.mark.parametrize("state", ["missing", "unreadable", "unusable", "other_thresholds"])
+def test_an_unreadable_order_cannot_supply_a_fallback_judgment(tmp_path, monkeypatch, state):
+    kept = Store(tmp_path, monkeypatch, [row(2, 5, grad_norm="nan"), row(9, 6)])
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    order(kept, 2, 9)
+    kept.restart()
+    rank = kept.run / "rank=0"
+    (rank / "attempts.json").write_text("{")
+    path = rank / "incidents.json"
+    if state == "missing":
+        path.unlink()
+    elif state != "other_thresholds":
+        path.write_text("{" if state == "unreadable" else "{}")
+    options = {"drift_tolerance": 0.0156} if state == "other_thresholds" else {}
+
+    def watch(**kwargs):
+        out = tmp_path / "rank.json"
+        ev.watch(kept.run, out, rank=0, polls=1, **options, **kwargs)
+        return json.loads(out.read_text())
+
+    held = watch()
+    assert held["detection"]["state"] == state
+    assert held["run_state"]["state"] == "unknown" and not held.get("kind_checks") and not held["incidents"]
+    assert any(r["code"] == "report_not_current" and "no current report" in r["detail"]
+               for r in held["run_state"]["reasons"])
+    assert held["detection"]["stored_attempt"] == 9
+    judged = state == "other_thresholds"
+    assert held["freshness"] == {"why": "thresholds_changed" if judged else "nothing_judged", "current": False,
+                                 "judged_to_step": 6 if judged else None, "records_to_step": 6}
+    assert ("report_attempt" in held["detection"]) == judged
+    direct = watch(server_reports=False, attempt_order={("r", 0): [2, 9]})
+    order(kept, 2, 9)
+    assert watch()["incidents"] == direct["incidents"] and any(i["kind"] == "non_finite" for i in direct["incidents"])
+
+
+@pytest.mark.parametrize("change", ["tolerance", "overflow", "version", "settings", "report", "partial", "both"])
+def test_a_comparison_requires_the_settings_of_its_covered_reports(tmp_path, monkeypatch, change):
+    kept = Store(tmp_path, monkeypatch, [*_resumed(0), *_resumed(1)])
+    kept.restart()
+    root = kept.run
+    status = kept.read(OBJECT)
+    replica = status["replica"]
+    if change == "tolerance":
+        replica["tolerance"] = 0.01
+    elif change == "overflow":
+        replica["made_with"]["drift_tolerance"] = 10**390
+    elif change == "version":
+        replica["v"] = True
+    elif change == "settings":
+        replica["made_with"]["whole_norms"] = True
+    else:
+        for n in range(2 if change == "both" else 1):
+            path = root / f"rank={n}/incidents.json"
+            report = json.loads(path.read_bytes())
+            if change == "report":
+                report["judge_revision"] = 999
+            else:
+                report["thresholds"]["drift_tolerance"] = 0.01
+            path.write_text(json.dumps(report))
+    kept.write(OBJECT, status)
+    view = ev.all_ranks_evidence(root)
+    assert "whole_norms" not in view and view["run_state"]["state"] != "healthy"
+    assert "whole_norms" not in mcp_status.get_all_ranks_status(mcp_source.Source(root), {})
+    if change != "partial":
+        assert view["judged_ranks"] == [0, 1]
+    path = tmp_path / "all.json"
+    ev.watch(root, path, rank="all", polls=1)
+    assert "whole_norms" not in json.loads(path.read_text())
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_a_recomputing_watch_follows_order_changes_without_a_new_part(tmp_path, monkeypatch, reverse):
+    from tensorquill import evidence_watch
+
+    kept = Store(tmp_path, monkeypatch, [row(9, 5), row(2, 5, grad_norm="nan")])
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    first, second = ((2, 9), (9, 2)) if reverse else ((9, 2), (2, 9))
+    order(kept, *first)
+    path = kept.run / "rank=0/attempts.json"
+    actions = iter([lambda: order(kept, *second), lambda: path.write_text("{"), lambda: order(kept, *second)])
+    monkeypatch.setattr(evidence_watch.time, "sleep", lambda _: next(actions)())
+    seen = []
+    ev.watch(kept.run, tmp_path / "out.json", rank=0, polls=4, interval=0, server_reports=False,
+             on_update=lambda answer, _: seen.append(answer))
+    assert [any(i["kind"] == "non_finite" for i in s["incidents"]) for s in seen] == [
+        not reverse, reverse, False, reverse]
+    assert seen[2]["run_state"]["state"] == "unknown" and not seen[2].get("kind_checks")
+    assert seen[2]["freshness"]["why"] == "nothing_judged"
+
+
+@pytest.mark.parametrize("cli", [False, True])
+def test_a_direct_judgment_does_not_clear_a_comparison_with_stale_settings(tmp_path, monkeypatch, cli):
+    from test_batch_plan_end_races import command
+
+    kept, _, status = _comparison_store(tmp_path, monkeypatch, False)
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+
+    def read():
+        return command(kept.run, "--rank", "0") if cli else ev.build_evidence(kept.run, rank=0)
+
+    assert read()["run_state"]["state"] == "healthy"
+    status["replica"]["made_with"]["drift_tolerance"] = 0.01
+    kept.write(OBJECT, status)
+    assert read()["run_state"]["state"] == "unknown"
+
+
+@pytest.mark.parametrize("rank", [0, "all"])
+def test_an_ineligible_report_cannot_become_the_verified_prefix_during_grace(tmp_path, monkeypatch, rank):
+    from tensorquill import evidence_watch
+
+    kept = Store(tmp_path, monkeypatch, [row(2, 5), row(9, 5, grad_norm="nan")])
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    order(kept, 2, 9)
+    kept.restart()
+    (kept.run / "rank=0/attempts.json").write_text("{")
+
+    def repair_order(_):
+        order(kept, 2, 9)
+        (kept.run / "rank=0/incidents.json").unlink()
+
+    monkeypatch.setattr(evidence_watch.time, "sleep", repair_order)
+    seen = []
+    ev.watch(kept.run, tmp_path / "out.json", rank=rank, polls=2, interval=0, report_grace=3600,
+             on_update=lambda answer, _: seen.append(answer))
+    assert seen[0]["run_state"]["state"] == "unknown"
+    if rank == "all":
+        assert seen[-1]["ranks_by_state"] == {"missing": [0]} and not seen[-1]["incident_groups"]
+    else:
+        assert seen[-1]["detection"]["source"] == "python"
+        assert "non_finite" in {i["kind"] for i in seen[-1]["incidents"]}
+
+
+def test_a_supplied_order_can_resolve_the_rank_when_the_stored_order_cannot(tmp_path, monkeypatch):
+    kept = Store(tmp_path, monkeypatch, [row(2, 5), row(9, 5, grad_norm="nan")])
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    order(kept, 2, 9)
+    kept.restart()
+    (kept.run / "rank=0/attempts.json").write_text("{")
+    out = tmp_path / "rank.json"
+    for ranked, expected in (([2, 9], True), ([9, 2], False)):
+        ev.watch(kept.run, out, rank=0, polls=1, attempt_order={("r", 0): ranked})
+        result = json.loads(out.read_text())
+        assert result["detection"]["source"] == "python"
+        assert any(i["kind"] == "non_finite" for i in result["incidents"]) == expected
+
+
+@pytest.mark.parametrize("number", [0, 1])
+@pytest.mark.parametrize("key, value", [
+    ("judge_revision", 999), ("judge_revision", None), ("judge_revision", True),
+    ("drift_tolerance", None), ("drift_tolerance", 10**390), ("drift_tolerance", True),
+    ("overload_threshold", 10**390), ("starve_ratio", 10**390),
+], ids=["unknown_revision", "no_revision", "typed_revision", "assumed", "overflow", "boolean", "overload", "ratio"])
+def test_recombination_requires_the_original_mark_and_an_applied_tolerance(tmp_path, monkeypatch, number, key, value):
+    kept = Store(tmp_path, monkeypatch, [*_resumed(0), *_resumed(1)])
+    kept.restart()
+    status = kept.read(OBJECT)
+    path = kept.run / f"rank={number}/incidents.json"
+    original = path.read_bytes()
+    damaged = json.loads(original)
+    fields = damaged if key == "judge_revision" else damaged["thresholds"]
+    if value is None:
+        del fields[key]
+    else:
+        fields[key] = value
+    for contents, repaired in [(json.dumps(damaged).encode(), False), (original, True)]:
+        path.write_bytes(contents)
+        supported = repaired or key in ("overload_threshold", "starve_ratio")
+        reports = {}
+        for n in (0, 1):
+            folder = kept.run / f"rank={n}"
+            look = ev.read_server_report(folder)
+            reports[n] = ev._report_evidence(folder, look, status)
+            detection = reports[n]["detection"]
+            if repaired or n != number:
+                assert detection.get("report_judge_revision") == JUDGE_REVISION
+            elif key != "judge_revision":
+                assert key in detection["thresholds_assumed"]
+        combined = ev.combine_rank_evidence({n: json.loads(json.dumps(r)) for n, r in reports.items()}, status=status)
+        assert ("batch_plan" in combined) is supported
+        direct = ev.all_ranks_evidence(kept.run)
+        assert direct["judged_ranks"] == [0, 1]
+        assert ("whole_norms" in direct) is supported
+        assert ("whole_norms" in mcp_status.get_all_ranks_status(mcp_source.Source(kept.run), {})) is supported
+
+
+@pytest.mark.parametrize("mode", ["direct", "watch", "threshold"])
+def test_new_rows_under_the_same_tip_cannot_keep_an_older_comparison(tmp_path, monkeypatch, mode):
+    kept, _, _ = _comparison_store(tmp_path, monkeypatch, True, fingerprints=False)
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    original = evidence_records._parquet_parts
+    inserted = []
+
+    def select(*args, **kwargs):
+        if not inserted:
+            inserted.append(add(kept, row(2, 2, grad_norm="nan")))
+        return original(*args, **kwargs)
+
+    def read():
+        if mode == "direct":
+            view = ev.build_evidence(kept.run, rank=0)
+        else:
+            options = {"server_reports": False} if mode == "watch" else {"starve_window": 20}
+            output = tmp_path / "held.json"
+            ev.watch(kept.run, output, polls=1, interval=0, rank=0, **options)
+            view = json.loads(output.read_bytes())
+        return {(i["kind"], i["step"]) for i in view["incidents"]}
+
+    assert ("duplicate_batches", 3) in read()
+    monkeypatch.setattr(evidence_records, "_parquet_parts", select)
+    during = read()
+    assert inserted and ("non_finite", 2) in during
+    assert ("duplicate_batches", 3) not in during
+    assert during == read()
+
+
+@pytest.mark.parametrize("first,last", [(2, 9), (9, 2)])
+@pytest.mark.parametrize("stage", ["judgment", "setup", "divergence"])
+def test_rejected_order_cannot_be_reopened_to_compare_steps(tmp_path, monkeypatch, first, last, stage):
+    inputs = [row(first, 5, grad_norm="nan")] + [row(last, s, scalars={"loss": 1.0}) for s in range(40)]
+    kept, other = (Store(p, monkeypatch, inputs) for p in (tmp_path, tmp_path / "other"))
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    for store in (kept, other):
+        order(store, first, last)
+        store.restart()
+    if stage == "judgment":
+        (kept.run / "rank=0/incidents.json").unlink()
+    original = evidence_records._parquet_parts
+    damage = []
+
+    def change(folder, *args, **kwargs):
+        if (not damage and (folder == kept.run or kept.run in folder.parents)
+                and (stage != "divergence" or kwargs.get("scalars"))):
+            damage.append((kept.run / "rank=0/attempts.json").write_text("{"))
+        return original(folder, *args, **kwargs)
+
+    def state():
+        return compare.compare_runs(kept.run, other.run, rank=0)["divergence"]["state"]
+
+    assert state() == "no_divergence"
+    monkeypatch.setattr(evidence_records, "_parquet_parts", change)
+    observed = state()
+    assert damage and observed == "no_answer"
+    assert state() == "no_answer"
+    order(kept, first, last)
+    assert state() == "no_divergence"
+
+
+def test_an_unidentified_part_ends_grace_even_if_the_report_is_missing(tmp_path, monkeypatch):
+    kept, _, _ = _comparison_store(tmp_path, monkeypatch, True, fingerprints=False)
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    rank = kept.run / "rank=0"
+    report = rank / "incidents.json"
+    original = report.read_bytes()
+    bad = rank / "attempt=1/part-unknown.parquet"
+    readings = []
+
+    def update(evidence, path):
+        readings.append((evidence["run_state"]["state"], {i["kind"] for i in evidence["incidents"]}))
+        if len(readings) == 1:
+            report.unlink()
+            bad.write_text(json.dumps(row(1, 1)) + "\n")
+        elif len(readings) == 2:
+            bad.unlink()
+            report.write_bytes(original)
+
+    ev.watch(kept.run, tmp_path / "out.json", rank=0, interval=0, polls=3, report_grace=3600, on_update=update)
+    assert readings == [("unhealthy", {"duplicate_batches"}), ("unknown", set()), ("unhealthy", {"duplicate_batches"})]
+
+
+@pytest.mark.parametrize("rank", [0, None])
+def test_a_later_divergence_read_respects_the_opened_report_marks(tmp_path, monkeypatch, rank):
+    rows = [row(2, s, rank=n, scalars={"loss": 1.0}) for s in range(40) for n in (0, 1)]
+    kept, other = (Store(p, monkeypatch, rows) for p in (tmp_path, tmp_path / "other"))
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    for store in (kept, other):
+        order(store, 2)
+        store.restart()
+    opened = [compare.open_run(store.run, rank=rank) for store in (kept, other)]
+
+    def divergence():
+        return compare.where_runs_part(opened, ["A", "B"])
+
+    assert divergence()["state"] == "no_divergence"
+    added = add(kept, row(2, 15))
+    changed = divergence()
+    if rank is None:
+        assert changed["ranks_compared"] == [1] and 0 in changed["ranks_not_read"]
+    else:
+        assert changed["state"] == "no_answer"
+    added.unlink()
+    assert divergence()["state"] == "no_divergence"
+
+
+def test_a_failed_owner_listing_cannot_supply_a_comparison(tmp_path, monkeypatch):
+    import os
+
+    kept, _, _ = _comparison_store(tmp_path, monkeypatch, True, fingerprints=False)
+    monkeypatch.setattr(evidence_records, "_read_part", judge._read_records)
+    scan = os.scandir
+    failed = []
+
+    def blocked(folder):
+        if folder == kept.run:
+            failed.append(folder)
+            raise OSError("temporarily unavailable")
+        return scan(folder)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(os, "scandir", blocked)
+        with pytest.raises(ValueError):
+            ev.build_evidence(kept.run, rank=0)
+        assert failed
+    assert "duplicate_batches" in {i["kind"] for i in ev.build_evidence(kept.run, rank=0)["incidents"]}

@@ -375,8 +375,7 @@ def _named_attempt(entry: Mapping[str, Any], rank: int) -> Any:
     return batch["attempt"] if isinstance(batch, Mapping) and type(batch.get("attempt")) is int else None
 
 
-def _incidents(source: Source, rank: int, attempt: Any, step: int, stands: bool) -> tuple[list[dict[str, Any]], int]:
-    opened = source.open(rank)
+def _incidents(opened: Mapping[str, Any], rank: int, attempt: Any, step: int, stands: bool) -> tuple[list[dict[str, Any]], int]:
     listed = []
     for entry in _entries(opened):
         incident = entry["incident"]
@@ -429,12 +428,11 @@ def _flag(arguments: Mapping[str, Any], name: str) -> bool:
     return value
 
 
-def _not_judged(source: Source, rank: int, step: int) -> str | None:
+def _not_judged(opened: Mapping[str, Any], rank: int, step: int) -> str | None:
     """The sentence for a step the incidents this answer read do not reach: a store's rank whose judged report stops
     below the step, that has none, or whose report is not current (the run's view gives none of its incidents), or
     saved evidence, which does not say through which step it judged; None for
     evidence built from the records this answer read."""
-    opened = source.open(rank)
     tail = " so this step's incidents are not known, and the empty list is not a finding that the step is clean."
     if opened["shape"] == "all_ranks":
         detection = _rank_entry(opened["evidence"], rank).get("detection") or {}
@@ -448,8 +446,8 @@ def _not_judged(source: Source, rank: int, step: int) -> str | None:
             return (f"Rank {rank}'s stored report is not current ({detection.get('state')}): none of its incidents is"
                     " given as the run's," + tail)
         return None
-    if source.locate()[0] == "evidence":
-        return (f"The incidents here are those of the saved evidence {source.path}, which does not say through which"
+    if opened["source"]["kind"] == "evidence":
+        return (f"The incidents here are those of the saved evidence {opened['source']['path']}, which does not say through which"
                 f" step it judged, and the records beside it can be newer than it; step {step} may not be judged,"
                 + tail)
     return None
@@ -693,11 +691,14 @@ def get_step_context(source: Source, arguments: Mapping[str, Any],
     if more:
         answer["evaluations_at_step_omitted"] = more
     stands = not located.get("rolled_back")
-    incidents, more = _incidents(source, picked, chosen, step, stands)
+    opened = source.open(picked)
+    if not source._records_current(Path(origin["records"]), picked, resolved):
+        raise ToolError("The records changed while looking up incidents. Call get_step_context again.")
+    incidents, more = _incidents(opened, picked, chosen, step, stands)
     answer["incidents_at_step"] = incidents
     if more:
         answer["incidents_at_step_omitted"] = more
-    unjudged = None if not stands else _not_judged(source, picked, step)
+    unjudged = None if not stands else _not_judged(opened, picked, step)
     if unjudged is not None and not incidents:
         answer["incidents_note"] = unjudged
     if not stands:

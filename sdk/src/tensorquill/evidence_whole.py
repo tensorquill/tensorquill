@@ -34,7 +34,7 @@ from . import evidence_status as _ev_status
 
 WHOLE_CHECK = "whole_norms"
 LABEL_KEY = "slices"
-WHOLE_VERSION = 1
+WHOLE_VERSION = _ev_status._WHOLE_VERSION
 STEPS_HELD = 128
 """Steps of each rank the judge holds to pair with the other ranks' (`RankSlices`)."""
 BY_RANK_MOST = 65_536

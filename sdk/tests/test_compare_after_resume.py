@@ -73,21 +73,14 @@ def test_e2_a_resumed_rank_of_a_local_run_of_several_ranks_ends_where_its_resolv
 
 
 def fake_parts(monkeypatch, by_folder_rank: dict[tuple[str, int], list[dict] | Exception]) -> None:
-    """`load_records` on a store's run folder gives these records (every attempt), or raises. `scalars`
-    is taken and passed on as `load_records` takes it: without it, scalar-only records are set apart."""
-    real = evidence_records.load_records
-
-    def load(source, *, rank=None, all_attempts=False, scalars=False):
-        path = Path(source) if isinstance(source, (str, Path)) else None
-        if path is None or not path.is_dir():
-            return real(source, rank=rank, all_attempts=all_attempts, scalars=scalars)
+    """Provide every attempt at the shared part reader, before the caller resolves or filters the rows."""
+    def read(path, rank, selection=None, *, scalars=False):
         found = by_folder_rank[(path.name, rank)]
         if isinstance(found, Exception):
             raise found
-        found = list(found) if scalars else ev.set_apart_scalars(found)[0]
-        return found if all_attempts else ev.resolve_attempts(found)
+        return list(found) if scalars else ev.set_apart_scalars(found)[0]
 
-    monkeypatch.setattr(evidence_records, "load_records", load)
+    monkeypatch.setattr(evidence_records, "_ordered_records", read)
 
 
 def test_e2_a_resumed_rank_read_from_a_stores_parts_ends_where_its_resolved_records_end(tmp_path, monkeypatch):
@@ -129,17 +122,17 @@ def test_cli08_a_rank_that_fails_only_when_part_4_reads_it_does_not_end_part_4_f
         ("base", 0): records(120, run="base"), ("base", 1): records(120, run="base", rank=1),
         ("after", 0): records(120, run="after", drift_from=70), ("after", 1): records(120, run="after", rank=1),
     })
-    real = evidence_records.load_records
+    real = evidence_records._ordered_records
 
-    def flaky(source, *, rank=None, all_attempts=False, scalars=False):
+    def flaky(source, rank, selection=None, *, scalars=False):
         # Part 4's read is the one with the scalar-only records (`scalars=True`); opening the run
         # reads every attempt without them. (Wave AO: part 4 now reads every attempt too, to take
         # the stream's attempt order before resolving, BUG-20.)
         if scalars and rank == 1 and Path(source).name == "after":
             raise OSError("the part went away")
-        return real(source, rank=rank, all_attempts=all_attempts, scalars=scalars)
+        return real(source, rank, selection, scalars=scalars)
 
-    monkeypatch.setattr(evidence_records, "load_records", flaky)
+    monkeypatch.setattr(evidence_records, "_ordered_records", flaky)
     part = tensorquill.compare_runs("base", "after", source=root)["divergence"]
     assert part["state"] == "diverged" and part["ranks_compared"] == [0]
     assert "the part went away" in part["ranks_not_read"][1] and "rank 1" in part["detail"]

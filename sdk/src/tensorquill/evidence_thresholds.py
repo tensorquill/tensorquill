@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from typing import Any, Mapping
 
 from . import evidence_common as _ev_common
+from . import evidence_system as _ev_system
 from . import evidence_weights as _ev_weights
 
 
@@ -33,11 +35,12 @@ def _threshold_problem(name: str, value: Any) -> str | None:
     tolerances finite and at least 0 (a whole number is one), the two windows whole and at
     least 1. A bool is none of these (JSON's `true` is not a number)."""
     if name in ("overload_threshold", "drift_tolerance", "starve_ratio"):
-        number = isinstance(value, (int, float)) and not isinstance(value, bool)
-        if not number or not math.isfinite(value) or value < 0:
+        if _ev_system._number(value) is None or value < 0:
             return f"{name} must be a finite number of at least 0, got {value!r}"
     elif name in ("starve_window", "update_window"):
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        if not _count(value):
+            if isinstance(value, int) and value > sys.maxsize:
+                return f"{name} must be at most {sys.maxsize}, got {value!r}"
             return f"{name} must be at least 1 and a whole number, got {value!r}"
     elif name == "below_precision" and (not isinstance(value, str) or value not in _ev_weights.BELOW_PRECISION_VALUES):
         return f"below_precision must be one of {', '.join(_ev_weights.BELOW_PRECISION_VALUES)}, got {value!r}"
@@ -65,7 +68,7 @@ def _given_thresholds(options: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _count(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= sys.maxsize
 
 
 def _read_thresholds(report: Mapping[str, Any] | None) -> tuple[dict[str, Any], list[str]]:
@@ -77,7 +80,7 @@ def _read_thresholds(report: Mapping[str, Any] | None) -> tuple[dict[str, Any], 
     read: set[str] = set()
     for name in ("overload_threshold", "drift_tolerance", "starve_ratio"):
         value = listed.get(name)
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+        if _ev_system._number(value) is not None and value >= 0:
             out[name] = value
             read.add(name)
     for name in ("starve_window", "update_window"):
@@ -137,7 +140,10 @@ def _same_threshold(asked: Any, applied: Any) -> bool:
     text may come back one unit in the last place apart, which is the same threshold."""
     numbers = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (asked, applied))
     if numbers and (isinstance(asked, float) or isinstance(applied, float)):
-        return math.isclose(asked, applied, rel_tol=1e-12, abs_tol=0.0)
+        try:
+            return math.isclose(asked, applied, rel_tol=1e-12, abs_tol=0.0)
+        except OverflowError:
+            return False
     return _same_value(asked, applied)
 
 

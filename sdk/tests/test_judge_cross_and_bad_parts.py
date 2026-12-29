@@ -498,9 +498,17 @@ def test_a_change_of_drift_tolerance_makes_the_object_again_though_its_covers_st
            "both reports at the new tolerance")
     time.sleep(0.6)
     assert server.status()["replica"]["tolerance"] == first  # the object left behind
+    pending = ev.all_ranks_evidence(server.folder(0).parent)
+    assert pending["judged_ranks"] == [0, 1]
+    assert pending["kind_checks"]["replica_drift"]["value"] != "checked"
+    assert pending["run_state"]["state"] != "healthy"
+    assert not any(i["kind"] == "replica_drift" for i in pending["run_incidents"])
     three = server.judge(thresholds={"drift_tolerance": then})
     _looks(three, lambda: _object_right(server, then), "the object made again at the new tolerance", server=server)
     replica = server.status()["replica"]
+    repaired = ev.all_ranks_evidence(server.folder(0).parent)
+    assert repaired["kind_checks"]["replica_drift"]["value"] == "checked"
+    assert any(i["kind"] == "replica_drift" for i in repaired["run_incidents"]) == (then < 1e-3)
     assert replica["made_with"]["drift_tolerance"] == then
     assert len([i for i in replica["replica_drift"] if i["source"] == "replica"]) == (1 if then < 1e-3 else 0)
 

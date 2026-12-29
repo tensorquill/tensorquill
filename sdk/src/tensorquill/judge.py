@@ -111,7 +111,7 @@ BUILD_HINT = (f"cargo build --release --manifest-path server/Cargo.toml and set 
 PROTOCOL = 8
 # Reserve two values per revision. The second tells a report sent without its batches to fit the receiver's cap
 # from a report that lost them later. A change in judgment must advance both marks together.
-_JUDGE_REVISION = 9
+_JUDGE_REVISION = _ev_status._JUDGE_REVISION
 _WITHOUT_BATCHES = _JUDGE_REVISION + 1
 _PROTOCOL_TIMEOUT = 10.0
 _answers: dict[tuple[str, int, int, str], tuple[int, str] | str] = {}
@@ -457,15 +457,7 @@ def _held_view(made: dict[str, Any], per_rank: Mapping[int, Mapping[str, Any]],
     """The all-ranks document composed in memory by the all-ranks reader's own composing function
     (`combine_rank_evidence`) from the evidence the judge holds for each rank in this pass, current at the mark the
     object covers, and the status it read in this pass with `made`'s keys in place of its own. Nothing is read."""
-    covers = made["replica"].get("covers") or {}
-    counts = made["replica"].get("training_parts") or {}
-    ranks = {}
-    for rank, evidence in per_rank.items():
-        own = copy.deepcopy(dict(evidence))
-        if (mark := covers.get(str(rank))) is not None:
-            own["detection"] = {"state": "current", "report_attempt": mark[0], "report_last_step": mark[1],
-                                "report_training_parts": counts.get(str(rank))}
-        ranks[rank] = own
+    ranks = copy.deepcopy(dict(per_rank))
     now = {**copy.deepcopy(dict(status or {})), **{key: copy.deepcopy(made[key])
                                                     for key in ("duplicate_batches", "ranks_compared", "replica")}}
     return _ev_all_ranks.combine_rank_evidence(ranks, status=now, status_expected=True)
@@ -486,8 +478,8 @@ def _guided(made: dict[str, Any], per_rank: Mapping[int, Mapping[str, Any]],
 
 
 def _held_evidence(state: Any) -> dict[str, Any] | None:
-    """The evidence the rank's last report was made from (`Judge.report`), with the server's own not_checked entries
-    that report adds; None when the rank has no judge or no report of it was made. Nothing is built again here."""
+    """The rank's accepted evidence and report marks with the server's additional not_checked entries.
+    None if the rank has no judge or its replacement was not accepted. Nothing is built again here."""
     if state.judge is None or state.held is None:
         return None
     evidence = dict(state.held)
@@ -794,11 +786,17 @@ def _report_revision(report: Mapping[str, Any]) -> int:
     return _JUDGE_REVISION
 
 
+def _marked_report(document: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The same revision for the transmitted report and its held evidence, including reduced batches."""
+    if document.get("judge_revision") == _JUDGE_REVISION and _report_revision(document) == _WITHOUT_BATCHES:
+        return {**document, "judge_revision": _WITHOUT_BATCHES}
+    return document
+
+
 def report_body(document: Mapping[str, Any]) -> bytes:
     """A report or a cross-rank object as the bytes of one PUT: strict JSON in UTF-8, made safe by `wire_safe`."""
-    if document.get("judge_revision") == _JUDGE_REVISION and _report_revision(document) == _WITHOUT_BATCHES:
-        document = {**document, "judge_revision": _WITHOUT_BATCHES}
-    return json.dumps(wire_safe(document), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    return json.dumps(wire_safe(_marked_report(document)), ensure_ascii=False, allow_nan=False,
+                      separators=(",", ":")).encode("utf-8")
 
 
 _OBSERVATION_KEYS = ("v", "launch", "group", "device", "projection", "signature", "params", "unread", "settings")
@@ -1417,8 +1415,8 @@ class _Rank:
     `"start_over"`, whether a report is still to be handed over, and the parts its judge raised on (`bad`, with
     each one's size and time then: tried again once either changes). `waits_end` is whether its last report has a
     comparison of its batch plan that the rank's end settles, `end` the end its report is made with, and `end_seen` one
-    that names a step not judged yet, given one more look for its part (`Judge._reported_at_end`). `held` is the
-    evidence its last report was made from."""
+    that names a step not judged yet, given one more look for its part (`Judge._reported_at_end`). `held` passes
+    evidence from `Judge.report` to the sender. Between looks it holds only accepted evidence with its report marks."""
 
     __slots__ = ("judge", "cross", "read", "rebuilds", "pending", "skipped", "skipped_at", "bad", "waits_at",
                  "waits_end", "matched_total_only", "end", "end_seen", "held")
@@ -1865,7 +1863,10 @@ class Judge:
         from its first part. That look reads each part of the run twice: once to judge the rank or to give a rank's
         share, and once for the remake. A rank with a report still to hand over or a part it waits at keeps
         everything, so that both are tried again as before. The lines said for the run and those ranks are forgotten
-        with them."""
+        with them. While a report still to be handed over could supply missing guidance, keep its
+        peers until the comparison can be sent again."""
+        if any(self.ranks[run, rank].pending for rank in self.runs[run].unguided):
+            return
         del self.runs[run]
         self.batch_waits.pop(run, None)
         self.end_waits.discard(run)
@@ -2084,6 +2085,7 @@ class Judge:
 
     def _report(self, run: str, rank: int, folder: Path, state: _Rank) -> None:
         where = f"run {run} rank {rank}"
+        state.held = None
         try:
             made = self.report(folder, state)
         except _Stopped:
@@ -2092,6 +2094,8 @@ class Judge:
             self._say(("evidence", run, rank), f"{where}: its evidence could not be built ({type(error).__name__}:"
                       f" {error}); tried again at the next look")
             return
+        finally:
+            evidence, state.held = state.held, None
         self._said.pop(("evidence", run, rank), None)
         if made is not None and "batch_plan" in made:
             state.waits_end = _ev_batch.waits_for_end(made, verify_total=state.end is None)
@@ -2133,6 +2137,12 @@ class Judge:
                 return
         if status == 204:
             state.pending = False
+            if evidence is not None:
+                look = {"report": _marked_report(made), "state": "current", "reason": None}
+                applied, assumed = _ev_thresholds._read_thresholds(made)
+                detection = {**_ev_status._detection(look, "server", rank),
+                             "thresholds": applied, "thresholds_assumed": assumed}
+                state.held = {**evidence, "detection": detection}
             self._said.pop(("put", run, rank), None)
             if (held := self.runs.get(run)) is not None and rank in held.unguided:
                 self.dirty.add(run)
@@ -2152,9 +2162,7 @@ class Judge:
         """What the cross-rank functions read besides the records (`compare_replicas`'s `tolerance`, the judge's
         `drift_tolerance`; `detect_duplicate_batches`'s window, a constant), and the judge's revision: part of the
         object's mark."""
-        return {"drift_tolerance": self.tolerance, "duplicate_window": DUPLICATE_WINDOW, "columns_not_read": 8,
-                "numerical_settings": 2, "activation_compare": 1, "loss_weighting": 1, "batch_plan": 1,
-                "whole_norms": _ev_whole.WHOLE_VERSION, "judge_revision": _JUDGE_REVISION}
+        return _ev_status._comparison_settings(self.tolerance)
 
     def _object_covers_reports(self, run: str, run_folder: Path) -> bool:
         """At the first look: whether the run's status holds a cross-rank object whose mark is what this judge would

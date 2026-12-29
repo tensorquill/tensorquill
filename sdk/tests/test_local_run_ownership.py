@@ -3962,3 +3962,45 @@ def test_a_split_rank_can_end_with_a_scalar_without_moving_any_ranks_progress(tm
     assert row["end"].get("capture_stopped_ranks", []) == ([] if closed else [2])
     assert 3 in row["end"]["not_closed_ranks"]
     assert compare.open_run("y", tmp_path, rank=2)["last_step"] == 7
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("boundary", ["report", "list"])
+def test_a_transient_incident_cannot_link_to_a_new_attempt_at_the_same_step(tmp_path, monkeypatch, saved, boundary):
+    from tensorquill import mcp_server, mcp_summary
+    from test_mcp_bounded_replies import rank_evidence
+
+    path = rank_evidence(tmp_path, incidents=1, layers=1) if saved else tmp_path / "trial.rank0.jsonl"
+
+    def write(attempt):
+        if saved:
+            body = json.loads(path.read_text())
+            body["incidents"][0]["attempt"] = attempt
+            path.write_text(json.dumps(body))
+        else:
+            path.write_text(json.dumps(dict(_row("trial", 0, 5, loss="nan"), attempt=attempt)) + "\n")
+
+    write(9)
+    source = mcp_server.Source(path)
+    original = mcp_summary._Inputs.current
+    moved = []
+
+    pending = iter([boundary == "report", boundary == "list"])
+
+    def publish(inputs, reader, file):
+        if next(pending, False):
+            moved.append(file)
+            write(2)
+        return original(inputs, reader, file)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mcp_summary._Inputs, "current", publish)
+        transient = mcp_summary.get_run_summary(source, {})
+    assert moved == [path]
+    assert transient["incidents"][0]["attempt"] == 9
+    assert not transient["incidents_sequence"]["matches_list_incidents"]
+    assert "get_incident" not in transient["incidents"][0]
+    assert transient["incidents_continuation"]["cursor"] is None
+    recovered = mcp_summary.get_run_summary(source, {})
+    assert recovered["incidents"][0]["attempt"] == 2 and recovered["incidents"][0]["get_incident"]
+    assert recovered["incidents_sequence"]["matches_list_incidents"]

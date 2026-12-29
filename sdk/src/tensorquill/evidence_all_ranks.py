@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -47,16 +46,27 @@ ALL_RANKS_VIEW_VERSION = 1
 
 def _discover_rank_folders(source: Path) -> dict[int, Path]:
     """The `rank=<n>` folders directly under a run folder, by rank number."""
-    found: dict[int, Path] = {}
-    try:
-        with os.scandir(source) as entries:
-            for entry in entries:
-                number = _ev_records.rank_number(entry.name)
-                if number is not None and entry.is_dir():
-                    found[number] = Path(entry.path)
-    except OSError:
-        return {}
-    return found
+    return _ev_records._listed_ranks(source)
+
+
+def _status_members(status: Mapping[str, Any] | None) -> dict[int, str]:
+    """Ranks known or expected by status, with a reason to use only if a completed scan found no folder."""
+    reasons: dict[int, str] = {}
+    if not status:
+        return reasons
+    world_size = status.get("world_size")
+    if isinstance(world_size, int) and not isinstance(world_size, bool) and 0 < world_size <= MAX_EXPECTED_RANKS:
+        reasons = dict.fromkeys(range(world_size), f"the job's world_size is {world_size} and nothing is stored for this rank")
+    for item in status.get("ranks") or ():
+        number = item.get("rank") if isinstance(item, Mapping) else None
+        if isinstance(number, int) and not isinstance(number, bool):
+            reasons[number] = "the server saw this rank connect, and nothing is stored for it (no rank folder)"
+    for number in _ev_liveness._missing_listed(status):
+        reasons[number] = "the server's status lists this rank as never connected, and nothing is stored for it"
+    for number in _ev_liveness._missing_counted(status):
+        reasons.setdefault(number, "the server's status counts this rank as never connected (beyond the ranks it "
+                                   "lists), and nothing is stored for it")
+    return reasons
 
 
 def _ranks_without_folder(folders: Mapping[int, Path], status: Mapping[str, Any] | None) -> dict[int, str]:
@@ -66,26 +76,7 @@ def _ranks_without_folder(folders: Mapping[int, Path], status: Mapping[str, Any]
     rank sent it), so after a restart it knows less than the store does: the folders are the
     ranks that have stored anything, and the status adds only those that have not.
     """
-    reasons: dict[int, str] = {}
-    if not status:
-        return reasons
-    world_size = status.get("world_size")
-    if isinstance(world_size, int) and not isinstance(world_size, bool) and 0 < world_size <= MAX_EXPECTED_RANKS:
-        for number in range(world_size):
-            if number not in folders:
-                reasons[number] = f"the job's world_size is {world_size} and nothing is stored for this rank"
-    for item in status.get("ranks") or ():
-        number = item.get("rank") if isinstance(item, dict) else None
-        if isinstance(number, int) and number not in folders:
-            reasons[number] = "the server saw this rank connect, and nothing is stored for it (no rank folder)"
-    for number in _ev_liveness._missing_listed(status):
-        if number not in folders:
-            reasons[number] = "the server's status lists this rank as never connected, and nothing is stored for it"
-    for number in _ev_liveness._missing_counted(status):
-        if number not in folders:
-            reasons.setdefault(number, "the server's status counts this rank as never connected (beyond the ranks it "
-                                       "lists), and nothing is stored for it")
-    return reasons
+    return {n: why for n, why in _status_members(status).items() if n not in folders}
 
 
 class _RankMemory:
@@ -761,7 +752,7 @@ def _all_ranks_kind_checks(
 _STATUS_INCIDENT_KINDS = ("job_stalled", "rank_silent", "duplicate_batches")
 
 
-def _comparison_status(status, marks, counts):
+def _comparison_status(status, marks, counts, reports):
     """Keep the status's liveness, but withhold a comparison left behind by newer rank reports."""
     replica = (status or {}).get("replica")
     if not isinstance(replica, Mapping):
@@ -770,7 +761,7 @@ def _comparison_status(status, marks, counts):
         if "training_parts" not in replica:
             return status
         if (marks.keys() == counts.keys() and replica.get("covers") == marks and all(
-                _ev_status._comparison_covers_rank(replica, rank, at, counts[rank]) for rank, at in marks.items())):
+                _ev_status._comparison_covers_rank(replica, rank, at, counts[rank], reports[rank]) for rank, at in marks.items())):
             return status
     return _ev_status._without_comparison(status)
 
@@ -781,7 +772,7 @@ def _comparison_for_looks(status, looks):
                if look["state"] in ("current", _ev_status.CAPTURE_STOPPED_LOOK)}
     marks = {n: [r.get("attempt"), r.get("last_step")] for n, r in reports.items()}
     counts = {n: r.get("training_parts") for n, r in reports.items()}
-    return _comparison_status(status, marks, counts)
+    return _comparison_status(status, marks, counts, reports)
 
 
 def _readable_incidents(rank: int, evidence: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -882,7 +873,7 @@ def _combine_rank_evidence(per_rank, *, status, status_expected, unknown_ranks=N
     if comparison is not None:
         status = comparison
     elif not (per_rank and all("detection" not in own and own.get("replica") for own in per_rank.values())):
-        status = _comparison_status(status, marks, counts)
+        status = _comparison_status(status, marks, counts, {str(n): own.get("detection") for n, own in per_rank.items()})
     run_incidents, unread = _ev_status._status_incidents(status)
     looks = {n: {"report": {"incidents": [dict(i) for i in per_rank[n].get("incidents") or ()
                                           if isinstance(i, Mapping) and not (status is not None and i.get("kind") in _STATUS_INCIDENT_KINDS)]}}
@@ -1583,7 +1574,7 @@ def _all_ranks_run_state(evidence: Mapping[str, Any], looks: Mapping[int, Mappin
 
 def _all_ranks_source(source: str | Path) -> Path:
     """The run folder the all-ranks view looks at; `ValueError` for a file or one rank's folder."""
-    source = Path(source)
+    source = _ev_records._store_directory(Path(source))
     if source.exists() and not source.is_dir():
         raise ValueError(f"rank='all' needs a run folder in a server's store (runs/<run_id>), not the file {source}")
     if _ev_records._own_rank(source) is not None:
@@ -1602,6 +1593,7 @@ def _look_at_ranks(
     thresholds: Mapping[str, Any],
     report_grace: float,
     *,
+    folders: dict[int, Path] | None = None,
     selected: tuple[Path, dict[str, Any]] | None = None,
 ) -> tuple[dict[int, Path], dict[int, dict[str, Any]], tuple[Any, ...]]:
     """One look at every rank of a run folder: its `rank=<n>` folders, each rank's look
@@ -1610,7 +1602,8 @@ def _look_at_ranks(
     newest stored place and attempt order. `memory` is what the watcher keeps about each rank between looks, updated here;
     an empty one is a first look. A single-rank watcher checking the comparison can supply its
     selected rank's completed look so only its peers need reading here."""
-    folders = _discover_rank_folders(source)
+    if folders is None:
+        folders = _discover_rank_folders(source)
     absent = _ranks_without_folder(folders, status)
     numbers = sorted({*folders, *absent})
     for gone in set(memory) - set(numbers):
@@ -1637,7 +1630,8 @@ def _look_at_ranks(
             else:
                 block = _ev_status._report_freshness({**last, "state": look["state"], "stored": look.get("stored")}, True)
                 look = {**last, "stored": look["stored"], "stored_order": look["stored_order"],
-                        "attempt_order": look["attempt_order"], **({"freshness": block} if block else {})}
+                        "attempt_order": look["attempt_order"], "order_unreadable": look.get("order_unreadable"),
+                        **({"freshness": block} if block else {})}
         looks[number] = look
         keys.append((number, _ev_common._rank_key(look)))
     return folders, looks, tuple(keys)
@@ -1694,7 +1688,7 @@ def _all_ranks_whole(
              for n, look in looks.items()}
     current = ruled["comparison"] if compared else _comparison_for_looks(status, looks)
     evidence = _all_ranks_evidence(source, folders, looks, current, comparison_current=current is status, **other_sources)
-    _ev_whole.fold_whole(evidence, status)
+    _ev_whole.fold_whole(evidence, current)
     if status_age is not None and "watchdog" in evidence:
         evidence["watchdog"]["not_written_for_seconds"] = round(status_age, 1)
     if (clock := _ev_status._status_clock(status)) is not None and "watchdog" in evidence:

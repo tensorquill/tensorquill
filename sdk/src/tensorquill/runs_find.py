@@ -10,7 +10,7 @@ defined here. `compare` reads `files_holding_run` as an attribute
 of `runs`, so a test that replaces it there still reaches `compare`.
 
 Imports: the standard library and, of the package, `manifest`, `sink`, `runs_scan` and `runs_ranks`, and
-`evidence_records` inside `_is_run_folder` and `records_folder_runs`. It must not import `runs` or the `runs_*` modules
+`evidence_records` in folder discovery. It must not import `runs` or the `runs_*` modules
 that import it, nor `evidence` at its top: `evidence` imports `runs` at its top.
 """
 
@@ -57,30 +57,73 @@ def _rank_of_file(path: Path, first: Mapping[str, Any] | None) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _is_run_folder(folder: Path) -> bool:
-    from .evidence_records import rank_number
+def _folder_entries(folder: Path, unavailable, *, standalone=False):
+    """None for a run of the store, otherwise the observed entries for local and child discovery.
+
+    An interrupted scan cannot undo a store observation. Keep partial local writers only
+    when no scan saw a rank and no complete listing was possible.
+    """
+    from . import evidence_records as _ev_records
 
     try:
+        if not folder.is_dir():
+            return []
+        if standalone and ((folder / "runs").is_dir() or _ev_records._own_rank(folder) is not None):
+            return None
         if (folder / _manifest.STORE_MANIFEST).is_file() or (folder / "watchdog.json").is_file():
-            return True
-        with os.scandir(folder) as entries:
-            return any(rank_number(entry.name) is not None and entry.is_dir() for entry in entries)
-    except OSError:
-        return False
+            return None
+    except OSError as error:
+        raise _ev_records._SelectionChanged(f"{folder} could not be examined ({error})") from None
+    partial = {}
+    conflict = None
+    for _ in range(3):
+        entries = []
+        failure = None
+        try:
+            with os.scandir(folder) as listed:
+                entries.extend(listed)
+        except OSError as error:
+            failure = error
+        try:
+            if any(_ev_records._listed_rank(entry) is not None for entry in entries):
+                if failure is None:
+                    return None
+                conflict = failure
+        except OSError as error:
+            conflict = failure = error
+        if failure is None:
+            if conflict is None:
+                return entries
+            break
+        partial.update((entry.name, entry) for entry in entries)
+    if conflict is not None or not partial:
+        raise _ev_records._SelectionChanged(f"{folder}: the ranks could not be listed ({conflict or failure})")
+    unavailable[folder] = failure
+    return list(partial.values())
 
 
-def _store_runs(runs_folder: Path) -> list[dict[str, Any]]:
+def _is_run_folder(folder: Path) -> bool:
+    return _folder_entries(folder, {}) is None
+
+
+def _store_runs(runs_folder: Path, entries=None) -> list[dict[str, Any]]:
+    from . import evidence_records as _ev_records
+
     found = []
-    try:
-        with os.scandir(runs_folder) as listed:
-            entries = sorted(listed, key=lambda entry: entry.name)
-    except OSError:
-        return []
-    for entry in entries:
+    if entries is None:
+        try:
+            with os.scandir(runs_folder) as listed:
+                entries = list(listed)
+        except OSError:
+            return []
+    for entry in sorted(entries, key=lambda entry: entry.name):
         folder = Path(entry.path)
-        if _is_run_folder(folder):
-            found.append({"run_id": entry.name, "source": "store", "path": folder,
-                          "manifest": _manifest.find_manifest(folder, entry.name)})
+        try:
+            if _is_run_folder(folder):
+                found.append({"run_id": entry.name, "source": "store", "path": folder,
+                              "manifest": _manifest.find_manifest(folder, entry.name)})
+        except (OSError, _ev_records._SelectionChanged):
+            continue
     return found
 
 
@@ -90,35 +133,33 @@ def _record_forms(paths):
     return set(paths).difference(twins.values()), twins
 
 
-def _local_entries(folder: Path, unavailable, *, standalone=False):
+def _local_entries(folder: Path, unavailable, *, standalone=False, entries=None):
     """Classify each candidate once. Preserve observed files across entry or iterator failures."""
     from . import evidence_records as _ev_records
 
-    records, manifests = set(), []
-    try:
-        if standalone and (not folder.is_dir() or (folder / "runs").is_dir() or _is_run_folder(folder)
-                           or _ev_records.rank_number(folder.resolve().name) is not None):
+    if entries is None:
+        entries = _folder_entries(folder, unavailable, standalone=standalone)
+        if entries is None:
             return [], [], {}
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                path = folder / entry.name
-                if entry.name.endswith(_manifest.MANIFEST_SUFFIX):
-                    manifests.append(path)
-                candidate = is_records_path(entry.name)
-                if not candidate and not standalone:
-                    continue
-                try:
-                    if entry.is_dir():
-                        if standalone and _is_run_folder(path):
-                            return [], [], {}
-                    elif candidate and path.is_file():
-                        records.add(path)
-                except OSError as error:
-                    if candidate:
-                        unavailable[path] = error
-    except OSError as error:
-        if records:
-            unavailable[folder] = error
+    records, manifests = set(), []
+    for entry in entries:
+        path = folder / entry.name
+        if entry.name.endswith(_manifest.MANIFEST_SUFFIX):
+            manifests.append(path)
+        candidate = is_records_path(entry.name)
+        if not candidate and not standalone:
+            continue
+        try:
+            if entry.is_dir():
+                if standalone and _is_run_folder(path):
+                    return [], [], {}
+            elif candidate and path.is_file():
+                records.add(path)
+        except (OSError, _ev_records._SelectionChanged) as error:
+            if candidate:
+                unavailable[path] = error
+    if folder in unavailable and not _has_primary(records):
+        raise _ev_records._SelectionChanged(f"{folder}: the ranks could not be listed ({unavailable[folder]})")
     active, twins = _record_forms(records)
     return sorted(active), manifests, twins
 
@@ -176,13 +217,13 @@ def _setup_files(run):
 
 
 def _local_runs(folder: Path, files: Iterable[Path] | None = None, *, receipt=None, unavailable=None,
-                missing=None, standalone=False, listing=False, setup=False) -> list[dict[str, Any]]:
+                missing=None, standalone=False, listing=False, setup=False, entries=None) -> list[dict[str, Any]]:
     from . import evidence_records as _ev_records
     from . import sink as _sink
 
     unavailable = {} if unavailable is None else unavailable
     if files is None:
-        listed, manifests, twins = _local_entries(folder, unavailable, standalone=standalone)
+        listed, manifests, twins = _local_entries(folder, unavailable, standalone=standalone, entries=entries)
     else:
         listed = list(dict.fromkeys(p for path in files for p in writers_of(path)))
         manifests, twins = [], {}
@@ -385,14 +426,18 @@ def _sources(source: Path, *, unavailable=None, missing=None, listing=False,
         if not is_records_path(source):
             raise ValueError(f"{source} is not a folder of runs or a .jsonl capture (or a .jsonl.gz one)")
         return _local_runs(source.parent, [source], setup=setup), []
-    if (source / "runs").is_dir() and not _is_run_folder(source):
-        return (_local_runs(source, unavailable=unavailable, missing=missing, listing=listing, setup=setup),
-                _store_runs(source / "runs"))
-    if _is_run_folder(source):
-        folder = Path(os.path.abspath(source))
+    unavailable = {} if unavailable is None else unavailable
+    entries = _folder_entries(source, unavailable)
+    if entries is None:
+        from . import evidence_records as _ev_records
+
+        folder = _ev_records._store_directory(source)
         return [], [{"run_id": folder.name, "source": "store", "path": source,
                  "manifest": _manifest.find_manifest(source, folder.name)}]
-    return _local_runs(source, unavailable=unavailable, missing=missing, listing=listing, setup=setup), _store_runs(source)
+    children = source / "runs" if (source / "runs").is_dir() else source
+    local = _local_runs(source, unavailable=unavailable, missing=missing, listing=listing, setup=setup, entries=entries)
+    siblings = [] if source in unavailable else entries
+    return local, _store_runs(children, siblings if children == source else None)
 
 
 def records_folder_runs(folder: str | Path) -> list[dict[str, Any]] | None:

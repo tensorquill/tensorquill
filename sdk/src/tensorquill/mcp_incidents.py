@@ -625,7 +625,7 @@ def get_incident(source: Source, arguments: Mapping[str, Any],
         except _NotIdentifiable as unknown:
             current = unknown.current
             return {
-                "source": source.open(rank)["source"], "id": wanted, "identified": False,
+                "source": unknown.source, "id": wanted, "identified": False,
                 "result": "original_incident_no_longer_identifiable", "reason": unknown.reason,
                 "current_stall": None if current is None else {
                     "id": current["id"], "kind": current["incident"].get("kind"), "step": current["incident"].get("step"),

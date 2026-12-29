@@ -1135,6 +1135,7 @@ def _build_evidence(
     run_end = (end if end is not None else read_end_marker(ended)) if ended is not None else None
     status = _ev_status.read_watchdog(watchdog if watchdog is not None else _ev_status._watchdog_beside(source))
     status_age = _ev_status._status_age(status)
+    observed = status
     if judge is not None:
         every_attempt = []
         left_out = 0
@@ -1144,7 +1145,12 @@ def _build_evidence(
     whole = not (isinstance(source, (str, Path)) and Path(source).is_dir())
     if judge is not None:
         pass
-    elif rank is not None and whole:
+    elif not whole:
+        from . import evidence_report_store as _ev_store
+
+        own, status, _ = _ev_store._judgment_records(Path(source), rank, status, attempt_order)
+        left_out = 0
+    elif rank is not None:
         everything, left_out = _ev_records._load_counted(source, None, checked=identity_checked, scalars=True)
         held_ranks = sorted({int(r.get("rank", 0)) for r in everything if not is_scalar_record(r)})
         own = [r for r in everything if r.get("rank", 0) == rank]
@@ -1295,6 +1301,8 @@ def _build_evidence(
         {kind: {**rank_checks, **others}[kind] for kind in _ev_kinds.INCIDENT_CLASSES}, incidents)
     evidence["run_state"] = _ev_status._per_rank_run_state(evidence, status, status_age, steps_judged=parts["steps_judged"],
                                                 attempt=parts["attempt"])
+    if status is not observed:
+        _ev_status._comparison_pending(evidence["run_state"], observed)
     if defer_writers or _reassigned(records_file, evidence.get("run_id"), evidence.get("rank")):
         return evidence
     return with_writers(evidence, writers_block(ended) if ended else None)

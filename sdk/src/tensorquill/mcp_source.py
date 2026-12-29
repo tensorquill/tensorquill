@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -35,7 +34,6 @@ from .evidence_records import (
 )
 from . import evidence_records as _ev_records
 from . import evidence_status as _ev_status
-from .evidence_status import read_watchdog
 
 
 SERIES_KINDS = ("layer", "parameter", "router", "scalar", "data", "head", "attention")
@@ -60,13 +58,9 @@ def _run_folder(path: Path) -> tuple[Path, int | None]:
     target has another name for a run folder. Only a folder whose own name is no rank's is looked up through its
     links, so a link of another name to a `rank=<n>` folder is still that rank of its target's run. A relative
     path is completed from the working directory as the system reports it."""
-    given = Path(os.path.abspath(path))
-    own = rank_number(given.name)
-    if own is not None:
-        return given.parent, own
-    real = path.resolve()
-    own = rank_number(real.name)
-    return (real.parent, own) if own is not None else (path, None)
+    folder = _ev_records._store_directory(path)
+    own = rank_number(folder.name)
+    return (folder.parent, own) if own is not None else (folder, None)
 
 
 class ToolError(Exception):
@@ -94,6 +88,10 @@ def _stamp(path: Path, previous, version=None) -> _FileObservation:
         return _FileObservation.observe(path, version or _file_version(path.stat()), previous, decoded=True)
     except OSError as error:
         raise ToolError(f"{path} cannot be read ({error}).") from None
+
+
+_NUMERIC_ORDER = ("The store has no readable record of the order its attempts arrived in, so they are ordered by"
+                  " number, a start time on the training host's clock, which need not be the order they ran in.")
 
 
 def _parts_stamp(folder: Path, rank: int) -> tuple[tuple[str, int | None, int | None], ...]:
@@ -268,19 +266,29 @@ class Source:
         self._kept[key] = (stamp, value)
         return value
 
+    def _location(self) -> tuple[str, Path, int | None] | None:
+        path = self.path
+        try:
+            if not path.exists():
+                return None
+            if path.is_dir():
+                folder, rank = _run_folder(path)
+                return "store", folder, rank
+            return ("capture" if is_records_path(path) else "evidence"), path, None
+        except OSError as error:
+            raise ToolError(f"{path} cannot be read ({error}).") from None
+
     def locate(self) -> tuple[str, Path, int | None]:
         """What the path is now: `("store", run folder, rank)`, where the rank is the one a
         `rank=<n>` folder names, `("capture", file, None)` or `("evidence", file, None)`."""
-        path = self.path
-        if not path.exists():
+        found = self._location()
+        if found is None:
             raise ToolError(
-                f"{path} does not exist. This server reads that one path: nothing has been written there yet,"
+                f"{self.path} does not exist. This server reads that one path: nothing has been written there yet,"
                 " or the server was started on the wrong path."
             )
-        if path.is_dir():
-            folder, rank = _run_folder(path)
-            return "store", _own(folder), rank
-        return ("capture" if is_records_path(path) else "evidence"), path, None
+        kind, path, rank = found
+        return kind, _own(path) if kind == "store" else path, rank
 
     def runs_folder(self) -> Path:
         """Where `list_runs` and `compare_runs` look: the folder given at start (`--runs`), or
@@ -289,11 +297,8 @@ class Source:
         if self.runs_path is not None:
             folder = self.runs_path
         else:
-            path = self.path if self.path.exists() else self.path.absolute()
-            if path.is_dir():
-                folder = Path(os.path.abspath(_run_folder(path)[0])).parent
-            else:
-                folder = path.parent
+            found = self._location()
+            folder = (found[1] if found else self.path.absolute()).parent
         _own(folder)
         if not folder.is_dir():
             raise ToolError(f"{folder} is not a folder: there are no runs to list. Start the server with --runs FOLDER "
@@ -419,15 +424,18 @@ class Source:
             def read() -> list[dict[str, Any]]:
                 return load_records(every, rank=picked, all_attempts=True, scalars=True)
         else:
-            ranks = sorted(_discover_rank_folders(where))
+            folders = _discover_rank_folders(where)
+            ranks = sorted(folders)
             if not ranks:
                 raise ToolError(f"{where} holds no rank=<n> folder yet, so there are no step records to read.")
             picked = _pick_rank(rank, default_rank, ranks, f"the run folder {where}")
-            stamp = _parts_stamp(where, picked)
+            parts = _parts_stamp(where, picked)
+            stamp = {"parts": parts, "order": _ev_records._read_attempt_order(folders[picked])}
 
             def read() -> list[dict[str, Any]]:
                 try:
-                    return load_records(where, rank=picked, all_attempts=True, scalars=True)
+                    return [r for part, _, _ in parts for r in _ev_records._checked_part(Path(part))
+                            if r.get("rank", 0) == picked]
                 except MalformedRecordError as error:
                     raise ToolError(str(error)) from None
                 except ImportError:
@@ -441,13 +449,14 @@ class Source:
         def index(with_history: bool) -> tuple[list[dict[str, Any]], dict[str, dict[str, None]], list[dict[str, Any]],
                                                SeriesIndex, dict[str, Any] | None]:
             every = read()
-            made = None
-            if with_history:
-                how = "first_seen"
-                if kind != "capture":
-                    stored, how = _stored_order(where, picked)
-                    every = sorted(every, key=lambda r: _ev_records._attempt_place(stored, r.get("attempt", 0)))
-                made = _attempt_history(every, how)
+            how = "first_seen"
+            if kind != "capture":
+                # Use the order observed after reading these parts for both resolution and cache identity.
+                stamp["order"] = _ev_records._read_attempt_order(folders[picked])
+                stored, how, _ = stamp["order"]
+                places = {a: _ev_records._attempt_place(stored, a) for a in {r.get("attempt", 0) for r in every}}
+                every.sort(key=lambda r: places[r.get("attempt", 0)])
+            made = _attempt_history(every, how) if with_history else None
             order = attempts_first_seen(every)
             records, scalar_only = set_apart_scalars(resolve_attempts(every))
             scalar_only = scalar_points_in_order(scalar_only, order=order)
@@ -472,9 +481,21 @@ class Source:
             del self._kept[key]
         records, names, scalar_only, _, _ = self._keep(key, stamp, lambda: index(history))
         origin = {"records": str(where), "rank": picked}
+        if kind == "store" and stamp["order"][2]:
+            origin.update(attempt_order="numeric", attempt_note=_NUMERIC_ORDER)
         if len(ranks) > 1:
             origin["ranks_here"] = _ranges(ranks)
         return records, names, origin, scalar_only
+
+    def _records_current(self, where: Path, rank: int, rows: list[dict[str, Any]]) -> bool:
+        """Whether the selected rows still describe this rank when joining them to its findings."""
+        stamp, kept = self._kept[("records", where, rank)]
+        if kept[0] is not rows:
+            return False
+        if not isinstance(stamp, dict):
+            return stamp == self._file_stamp(where)
+        return (stamp["parts"] == _parts_stamp(where, rank)
+                and stamp["order"] == _ev_records._read_attempt_order(where / f"rank={rank}"))
 
     def series_index(self, records: list[dict[str, Any]]) -> SeriesIndex | None:
         """The series index kept with `records` when they are the very list `rank_records` last gave for a rank
@@ -567,18 +588,20 @@ class Source:
                 if note := _ev_rank.rank_conflict(evidence):
                     source["rank_note"] = note
         else:
-            if not _discover_rank_folders(where) and read_watchdog(where / "watchdog.json") is None:
+            from . import evidence_report_store as _ev_store
+
+            look = _ev_store._store_look(_ev_all_ranks._all_ranks_source(where))
+            if not look["folders"] and look["status"] is None:
                 raise ToolError(
                     f"{where} holds no rank=<n> folder and no watchdog.json: it is not a run folder in a"
                     " tensorquill-server store (runs/<run_id>), or nothing has been stored for the run yet."
                 )
-            look = store_look(where)
             evidence = look["view"]
             source["path"] = str(where)
             shape = "all_ranks"
         source["run_id"] = evidence.get("run_id")
         opened = {"shape": shape, "evidence": _answered_from(evidence, keep), "source": source, "default_rank": own_rank}
-        if kind == "store" and "unreadable" in look:
+        if kind == "store":
             opened["store"] = {key: look[key] for key in ("unreadable", "disagree", "status")}
             opened["found_by"] = {n: _found_by(one.get("found_by") or ()) for n, one in look["adjusted"].items()}
         elif kind == "capture":
@@ -613,13 +636,6 @@ def records_folder_view(where: Path, keep: tuple[str, ...] = ()) -> dict[str, An
     evidence = _answered_from(all_ranks_evidence(where), keep)
     return {"shape": "all_ranks", "evidence": evidence, "default_rank": None,
             "source": {"path": str(_own(where)), "kind": "records_folder", "run_id": evidence.get("run_id")}}
-
-
-def _stored_order(folder: Path, rank: int) -> tuple[list[int] | None, str]:
-    """A store's order of the rank's attempts and how it was set, from one read of its record of them
-    (`stored_attempt_order`): "first_seen", "numeric_then_first_seen" or "numeric"."""
-    rank_folder = _discover_rank_folders(folder).get(rank)
-    return _ev_records.stored_attempt_order(rank_folder) if rank_folder is not None else (None, "numeric")
 
 
 def _attempt_history(every: list[dict[str, Any]], order: str) -> dict[str, Any]:

@@ -141,9 +141,9 @@ def _looked_up(source: "Source", wanted: str, lookup: Mapping[str, Any], rank: i
 class _NotIdentifiable(Exception):
     """A stall's lookup id whose episode cannot be shown to be the one of the stall listed now."""
 
-    def __init__(self, reason: str, current: Mapping[str, Any] | None) -> None:
+    def __init__(self, reason: str, current: Mapping[str, Any] | None, source: Mapping[str, Any]) -> None:
         super().__init__(reason)
-        self.reason, self.current = reason, current
+        self.reason, self.current, self.source = reason, current, source
 
 
 def _stall_of_episode(source: "Source", opened: Mapping[str, Any], wanted: str, lookup: Mapping[str, Any]) -> dict[str, Any]:
@@ -165,7 +165,7 @@ def _stall_of_episode(source: "Source", opened: Mapping[str, Any], wanted: str, 
     current = stalls[0] if len(stalls) == 1 else None
 
     def no(reason: str) -> _NotIdentifiable:
-        return _NotIdentifiable(reason, current)
+        return _NotIdentifiable(reason, current, opened["source"])
 
     if not stalls:
         raise no("the run lists no stall now: the one this id fired for is over, or is not listed at the moment (as in the"

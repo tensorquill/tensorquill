@@ -18,14 +18,13 @@ from __future__ import annotations
 import copy
 import json
 import math
-from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from . import evidence_common as _ev_common
 from . import runs_not_stored as _runs_not_stored
 from .kind_support import PROVEN_WORDS, _incident_proven
 from .evidence_common import NO_PEER_WORDS
-from .evidence_status import capture_stopped_words, _stop_reason, judged_to_stop_words, read_watchdog
+from .evidence_status import capture_stopped_words, _stop_reason, judged_to_stop_words
 from .evidence_all_ranks import all_ranks_kinds
 from .evidence_kinds import incident_class
 from . import evidence_kinds as _ev_kinds
@@ -264,9 +263,9 @@ def _dropped(opened: Mapping[str, Any]) -> dict[str, Any] | None:
     dropped a row, so every answer of such a run is as before. Batches refused whole are not
     rows and are not here (`_refused`). An upper bound: a batch sent again after a lost
     acknowledgement is counted again."""
-    if opened["source"].get("kind") != "store":
+    if "store" not in opened:
         return None
-    return _runs_not_stored.dropped_rows(read_watchdog(Path(opened["source"]["path"]) / "watchdog.json"))
+    return _runs_not_stored.dropped_rows(opened["store"]["status"])
 
 
 def _refused(opened: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -274,9 +273,9 @@ def _refused(opened: Mapping[str, Any]) -> dict[str, Any] | None:
     (RS10, wave AA; `runs.refused_batches`), from the run folder's `watchdog.json`: None for any
     other source, and when no rank refused one, so every answer of such a run is as before. A
     count of batches, never added to `_dropped`'s rows (lane AB5, Nov 20, 2026)."""
-    if opened["source"].get("kind") != "store":
+    if "store" not in opened:
         return None
-    return _runs_not_stored.refused_batches(read_watchdog(Path(opened["source"]["path"]) / "watchdog.json"))
+    return _runs_not_stored.refused_batches(opened["store"]["status"])
 
 
 def _not_newer(opened: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -285,9 +284,9 @@ def _not_newer(opened: Mapping[str, Any]) -> dict[str, Any] | None:
     (L30, WAVE_AE_CONTRACT.md, section 6; `runs.rows_not_newer`), from the run folder's
     `watchdog.json`: None for any other source, and when no rank has `rows_not_newer`, so every
     answer of such a run is as before. Never added to `_dropped`'s rows."""
-    if opened["source"].get("kind") != "store":
+    if "store" not in opened:
         return None
-    return _runs_not_stored.rows_not_newer(read_watchdog(Path(opened["source"]["path"]) / "watchdog.json"))
+    return _runs_not_stored.rows_not_newer(opened["store"]["status"])
 
 
 def _rank_not_newer(found: Mapping[str, Any] | None, rank: int) -> dict[str, Any] | None:
@@ -302,9 +301,9 @@ def _rank_not_newer(found: Mapping[str, Any] | None, rank: int) -> dict[str, Any
 def _capture_stopped(opened: Mapping[str, Any]) -> dict[int, dict[str, Any]]:
     """Each rank's `capture_stopped` from the run folder's `watchdog.json`, copied as written, by
     rank: empty for any other source and for a rank whose capture did not stop."""
-    if opened["source"].get("kind") != "store":
+    if "store" not in opened:
         return {}
-    status = read_watchdog(Path(opened["source"]["path"]) / "watchdog.json")
+    status = opened["store"]["status"]
     found: dict[int, dict[str, Any]] = {}
     for entry in (status or {}).get("ranks") or ():
         if isinstance(entry, Mapping) and isinstance(entry.get("capture_stopped"), Mapping):
@@ -517,7 +516,7 @@ def _freshness(opened: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str
     """How far the judgment of what `opened` holds reaches, as `tensorquill report` says it of the same source: the
     run's block (the report's `progress.freshness`), and for a run folder in a store each rank's row (a row of the
     report's `progress.ranks` without the look's state and reason, which the answer gives beside it), from the one
-    look `Source.open` read (`mcp_source.store_look`); None for any other source, which has no rows. A store's rows
+    look `Source.open` read (`evidence_report_store._store_look`); None for any other source, which has no rows. A store's rows
     are `evidence_report_store._freshness_rows` and its block `_run_freshness`; saved evidence's block is
     `evidence_report._progress`, which says when the evidence does not tell how far its records reach (`stated`
     false); a capture is judged here from every record read, so its block is current through its last training step,

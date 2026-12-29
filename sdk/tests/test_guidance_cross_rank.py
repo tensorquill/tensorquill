@@ -516,3 +516,72 @@ def test_a_rank_judged_again_whose_report_waits_a_look_has_the_object_sent_again
     judge_of(fresh).look()
     assert fresh and objects[-1] == fresh[-1]
     assert findings(objects[-1]) and all("guidance" in i for i in findings(objects[-1]))
+
+
+def test_guidance_waits_for_the_rank_report_to_be_accepted(tmp_path):
+    from test_judge_listing_work import _part
+
+    store = tmp_path / "store"
+    rows = [dict(row, run_id="plans") for row in _plans()]
+    for rank in (0, 1, 2):
+        own = [row for row in rows if row["rank"] == rank]
+        _part(store, "plans", rank, own[0]["attempt"], own)
+
+    findings = []
+    refuse = False
+
+    def put(path, body):
+        if refuse and path.endswith("/ranks/0/report"):
+            return 503, "unavailable", "try later"
+        if path.endswith("/cross-rank"):
+            findings.append(json.loads(body)["replica"]["batch_plan"]["incidents"])
+        return 204, "", ""
+
+    judge = jd.Judge(store, "127.0.0.1:1", "token", log=lambda line: None, interval=3600.0)
+    judge.put = put
+    judge.look()
+    assert findings[-1] and all("guidance" in item for item in findings[-1])
+    last = [row for row in rows if row["rank"] == 0][-1]
+    _part(store, "plans", 0, last["attempt"], [dict(last, step=last["step"] + 1)])
+    refuse = True
+    judge.look()
+    assert findings[-1] and all("guidance" not in item for item in findings[-1])
+    refuse = False
+    judge.look()
+    assert findings[-1] and all("guidance" in item for item in findings[-1])
+
+
+@pytest.mark.parametrize("refusal", [503, 413])
+def test_a_finished_run_can_complete_guidance_after_a_delayed_rank_report(tmp_path, refusal):
+    from test_judge_listing_work import _part
+
+    store = tmp_path / "store"
+    ends = []
+    for rank in (0, 1, 2):
+        own = [dict(row, run_id="plans") for row in _plans() if row["rank"] == rank]
+        _part(store, "plans", rank, own[0]["attempt"], own)
+        ends.append({"rank": rank, "attempt": own[0]["attempt"], "last_step": own[-1]["step"], "state": "finished"})
+    (store / "runs" / "plans" / "watchdog.json").write_text(json.dumps({
+        "schema_version": 1, "run_id": "plans", "summary": "finished", "missing_ranks": [], "ranks": ends,
+    }))
+    sent = []
+
+    def put(path, body):
+        if path.endswith("/ranks/0/report") and poll < 4:
+            return refusal, "busy", "not accepted"
+        if path.endswith("/cross-rank"):
+            findings = json.loads(body)["replica"]["batch_plan"]["incidents"]
+            assert findings
+            guided = all("guidance" in item for item in findings)
+            sent.append((poll, guided))
+            if guided and poll < 6:
+                return 503, "busy", "try later"
+        return 204, "", ""
+
+    judge = jd.Judge(store, "127.0.0.1:1", "token", log=lambda line: None, interval=0)
+    judge.put = put
+    for poll in range(9):
+        judge.look()
+    assert sent == ([(0, False), (4, True), (5, True), (6, True)] if refusal == 503 else [(0, False)])
+    assert "plans" not in judge.runs
+    assert all(state.held is None and state.judge is None for state in judge.ranks.values())

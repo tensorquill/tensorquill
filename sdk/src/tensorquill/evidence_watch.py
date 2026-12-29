@@ -169,12 +169,20 @@ def _found_by_now() -> dict[int, Any] | None:
     return getattr(_HANDED, "found_by", None)
 
 
-def _hand_on(on_update: Any, evidence: dict[str, Any], written: Path, found_by: dict[int, Any] | None) -> None:
+def _default_rank_now() -> int | None:
+    """The rank chosen by default for this callback's completed multi-rank look, if any."""
+    return getattr(_HANDED, "default_rank", None)
+
+
+def _hand_on(on_update: Any, evidence: dict[str, Any], written: Path, found_by: dict[int, Any] | None, *,
+             default_rank: int | None = None) -> None:
     _HANDED.found_by = found_by
+    _HANDED.default_rank = default_rank
     try:
         on_update(_ev_records._replica_settings_cleaned(evidence), written)
     finally:
         _HANDED.found_by = None
+        _HANDED.default_rank = None
 
 
 def check_interval(interval: Any) -> None:
@@ -273,6 +281,61 @@ class _FolderRank:
             raise ValueError(_compare.not_read_just_now(Path(error.filename or path).name, error)) from None
 
 
+def _withheld(folder, look):
+    """Keep the places of a judgment, never findings we cannot attribute to this occurrence."""
+    from . import evidence_report_store as _ev_store
+
+    report = {} if look["state"] in _ev_store._NOT_JUDGED else look["report"]
+    positions = {k: report[k] for k in ("attempt", "last_step", "steps", "rebuilds", "training_parts",
+                                        "judge_revision", "thresholds") if k in report}
+    held = {"run_id": folder.parent.name, "rank": _ev_records._own_rank(folder),
+            **positions, "incidents": []}
+    return {**look, "found_by": [], "report": held}
+
+
+def _unreadable(error):
+    return {"state": "unreadable", "reason": str(error), "stored": None, "report": None}
+
+
+def _selected_look(folder, folders, status, memory, look, waiting, grace, server_reports, requested_order):
+    """One look supplies the selected report, its order and the comparison validated against its peers."""
+    from . import evidence_report_store as _ev_store
+
+    number = _ev_records.rank_number(folder.name)
+    held = memory[number]
+    if look["state"] == "current":
+        held.last_current_look = look
+    previous = held.last_current_look
+    waiting = waiting and previous is not None and not _ev_thresholds._thresholds_moved(look, previous["report"])
+    selected = look
+    if waiting:
+        selected = {**look, "state": "current", "report": previous["report"], "revision": previous["revision"],
+                    "found_by": previous["found_by"]}
+    elif look.get("matches_training"):
+        # The stored comparison uses the judge's thresholds, even when this reader requests others.
+        selected = {**look, "state": "current"}
+    rules = _ev_store._selected_rules(folder, folders, status, memory=memory, grace=grace, selected=selected)
+    current = rules["current"][number]
+    report = None
+    if number in rules["unreadable"] and (look.get("stored") is not None or waiting):
+        if (requested_order or {}).get((folder.parent.name, number)):
+            return None, False, rules["comparison"]
+        if not server_reports:
+            current = {**look, "state": "unreadable", "reason": _ev_store._ORDER_UNREADABLE}
+        elif look["state"] == "other_thresholds":
+            current = {**look, "reason": f"{look['reason']}, and {_ev_store._ORDER_UNREADABLE}"}
+        elif current["state"] in ("behind", "stale"):
+            current = {**current, "state": _ev_status.EARLIER_ATTEMPT, "reason": _ev_store._ORDER_UNREADABLE}
+        report = _withheld(folder, current)
+        waiting = False
+    elif server_reports and (look["state"] == "current" or waiting):
+        if current["state"] in (_ev_status.EARLIER_ATTEMPT, "other_thresholds"):
+            report, waiting = _withheld(folder, current), False
+        else:
+            report = {**selected, "state": look["state"]}
+    return report, waiting, rules["comparison"]
+
+
 def watch(
     source: str | Path,
     output: str | Path | None = None,
@@ -317,8 +380,9 @@ def watch(
     external sources (`flight_recorder`, `traincheck`) still trigger fresh writes from the
     last current report. `default_rank`, when set alongside `rank=None`, locks onto that
     rank if a watched run directory ends up holding more than one `rank=*` folder.
-    `evidence["detection"]` says which happened and why. `server_reports=False` always
-    works the incidents out here.
+    `evidence["detection"]` says which happened and why. `server_reports=False` requests
+    local judgment. An unreadable attempt order defers judgment until the order is repaired
+    or supplied explicitly. A legacy store with no order file still uses numeric order.
 
     A change of training parts at the same attempt and last step ends the wait immediately.
     Inside the wait, the last current report is shown as it is and its state is not made unknown
@@ -383,7 +447,9 @@ def watch(
             server_reports=server_reports, report_grace=report_grace, compact_window=compact_window,
             trigger=trigger, **build_options,
         )
-    source = Path(source)
+    from . import evidence_report_store as _ev_store
+
+    source = _ev_records._store_directory(Path(source))
     picked_rank = rank
     selection = build_options.get("records_file")
     expected_run = None
@@ -404,11 +470,6 @@ def watch(
         name: build_options.get(name) for name in ("traincheck", "flight_recorder", "flight_recorder_prefix")
     }
     folder: Path | None = None
-    waiting_since: float | None = None
-    was_current = False
-    last_current_report: dict[str, Any] | None = None
-    last_current_revision: str | None = None
-    last_current_found: list[Any] = []
     comparison_memory: dict[int, _ev_all_ranks._RankMemory] = {}
     emitted: Any = None
     emitted_grace: Any = None
@@ -416,8 +477,9 @@ def watch(
     others_seen: set[int] = set()
     told_absent: list[int] | None = None
     def run_looks() -> None:
-        nonlocal done, picked_rank, others_seen, emitted, emitted_grace, tail, memo, folder, waiting_since, was_current
-        nonlocal last_current_report, last_current_revision, last_current_found, adopted, told_absent, written
+        nonlocal done, picked_rank, others_seen, emitted, emitted_grace, tail, memo, folder
+        nonlocal adopted, told_absent, written
+        chosen_default = None
         while polls is None or done < polls:
             if done:
                 time.sleep(interval)
@@ -430,28 +492,34 @@ def watch(
             stamp = _status_stamp(status, status_age)
             other_stamp = _other_sources_stamp(**other_sources)
 
-            dirs = _ev_records._rank_dirs(source) if picked_rank is None else None
-            if picked_rank is None and default_rank is not None and dirs is not None:
-                world_size = status.get("world_size") if status else None
-                if len(dirs) > 1 or (dirs and isinstance(world_size, int) and world_size > 1):
-                    picked_rank = default_rank
-                    others_seen = {n for d in dirs if (n := _ev_records.rank_number(d.name)) is not None}
-                    others_seen |= tail.ranks_read
-                    if tail.ranks_read - {picked_rank}:
-                        emitted = None
-                        emitted_grace = None
-                        tail = _ev_records._Tail(source, picked_rank)
-                        memo = _Incremental() if _INCREMENTAL_WATCH else None
-                    else:
-                        tail.rank = picked_rank
-                    dirs = None
-            new_folder = _ev_records._rank_folder(source, picked_rank, dirs) if server_reports else None
+            several_ranks = False
+            unavailable = None
+            try:
+                dirs = _ev_records._rank_dirs(source) if picked_rank is None else None
+                if picked_rank is None and default_rank is not None and dirs is not None:
+                    world_size = status.get("world_size") if status else None
+                    if len(dirs) > 1 or (dirs and isinstance(world_size, int) and world_size > 1):
+                        chosen_default = picked_rank = default_rank
+                        others_seen = {n for d in dirs if (n := _ev_records.rank_number(d.name)) is not None}
+                        others_seen |= tail.ranks_read
+                        if tail.ranks_read - {picked_rank}:
+                            emitted = None
+                            emitted_grace = None
+                            tail = _ev_records._Tail(source, picked_rank)
+                            memo = _Incremental() if _INCREMENTAL_WATCH else None
+                        else:
+                            tail.rank = picked_rank
+                        dirs = None
+                new_folder = _ev_records._rank_folder(source, picked_rank, dirs)
+            except _ev_records._SelectionChanged as error:
+                if folder is None:
+                    raise
+                new_folder, unavailable = folder, error
             if new_folder != folder:
                 comparison_memory.clear()
                 if folder is not None and picked_rank is not None:
                     emitted = None
                     emitted_grace = None
-                waiting_since, was_current, last_current_report = None, False, None
                 adopted = {}
             folder = new_folder
 
@@ -459,49 +527,55 @@ def watch(
             report_look: dict[str, Any] | None = None
             refused: MalformedRecordError | None = None
             in_grace = False
+            current, parts = status, None
             if folder is not None:
-                look = _ev_status.read_server_report(folder, **thresholds)
-                if look["state"] in ("current", "behind", "other_thresholds"):
-                    adopted = {n: v for n, v in _ev_thresholds.applied_thresholds(look["report"]).items() if n not in thresholds}
-                if look["state"] == "current":
-                    waiting_since, was_current = None, True
-                    last_current_report, last_current_revision = look["report"], look.get("revision")
-                    last_current_found = look["found_by"]
-                    report_look = look
-                elif _ev_status._cached_parts_changed(folder, look, last_current_report):
-                    waiting_since, was_current, last_current_report = None, False, None
-                elif look["state"] in ("missing", "behind", "unreadable") and was_current and last_current_report is not None:
-                    waiting_since = time.monotonic() if waiting_since is None else waiting_since
-                    if time.monotonic() - waiting_since < report_grace:
-                        if _ev_thresholds._thresholds_moved(look, last_current_report):
-                            pass
-                        else:
-                            in_grace = True
-                            report_look = {**look, "report": last_current_report, "revision": last_current_revision,
-                                           "found_by": last_current_found}
-                    elif look["state"] == "behind":
-                        look["state"] = "stale"
-            current = status
-            replica = (status or {}).get("replica")
-            if folder is not None and isinstance(replica, Mapping):
-                from . import evidence_report_store as _ev_store
-
-                # Validate against the stored judgments independently of local threshold overrides.
-                selected = (folder, {**report_look, "state": "current"}) if report_look is not None else None
-                folders, looks, _ = _ev_all_ranks._look_at_ranks(
-                    folder.parent, status, comparison_memory, {}, report_grace, selected=selected)
-                looks = _ev_store._store_rules(folders, looks)["adjusted"]
-                current = _ev_all_ranks._comparison_for_looks(status, _ev_all_ranks._earlier_attempt_looks(looks, status))
-                stamp = (stamp, current is status, json.dumps([replica.get("covers"), replica.get("training_parts"),
-                                                               status.get("duplicate_batches")], sort_keys=True))
-            grace_key = (_grace_alert_key(current, status_age, other_stamp), current is status)
+                try:
+                    if unavailable:
+                        raise unavailable
+                    folders = _ev_store._selected_folders(folder)
+                    for attempt in range(2):
+                        held = comparison_memory.setdefault(_ev_records.rank_number(folder.name), _ev_all_ranks._RankMemory())
+                        stored, waiting = _ev_all_ranks._rank_look(
+                            folder, None, held, thresholds, report_grace, time.monotonic(), status)
+                        report_look, in_grace, current = _selected_look(
+                            folder, folders, status, comparison_memory, stored, waiting, report_grace, server_reports,
+                            build_options.get("attempt_order"))
+                        if report_look is not None:
+                            break
+                        try:
+                            parts = _ev_records._parquet_parts(source, picked_rank, selection=stored["selection"])
+                            break
+                        except _ev_records._SelectionChanged:
+                            comparison_memory.clear()
+                            if attempt:
+                                raise
+                            folders = _ev_store._selected_folders(folder)
+                    several_ranks = len(folders) > 1
+                except _ev_records._SelectionChanged as error:
+                    stored = _unreadable(error)
+                    report_look = _withheld(folder, stored)
+                    in_grace = False
+                    if isinstance((status or {}).get("replica"), Mapping):
+                        current = _ev_status._without_comparison(status)
+                if server_reports:
+                    look = stored
+                    if look["state"] in ("current", "behind", "other_thresholds"):
+                        adopted = {n: v for n, v in _ev_thresholds.applied_thresholds(look["report"]).items()
+                                   if n not in thresholds}
+                replica = (status or {}).get("replica")
+                if isinstance(replica, Mapping):
+                    stamp = (stamp, current is status, json.dumps([replica.get("covers"), replica.get("training_parts"),
+                                                                   status.get("duplicate_batches")], sort_keys=True))
+            grace_key = (_grace_alert_key(current, status_age, other_stamp), current is status,
+                         (report_look or {}).get("state") in (_ev_status.EARLIER_ATTEMPT, "other_thresholds"))
             if report_look is not None:
                 report = report_look["report"]
                 seen = (
                     "server",
                     report_look["state"],
-                    report["attempt"],
+                    report.get("attempt"),
                     report.get("last_step"),
+                    report_look.get("stored"),
                     report.get("steps"),
                     report.get("rebuilds"),
                     report_look.get("revision"),
@@ -520,11 +594,11 @@ def watch(
                         grown, ended = selection.poll(tail)
                     else:
                         ended = read_end_marker(source) if is_records_path(source) else None
-                        grown = tail.poll()
+                        grown = tail.poll(parts=parts)
                     if picked_rank is None and default_rank is not None:
                         ranks_seen = set(tail.ranks_read)
                         if len(ranks_seen) > 1:
-                            picked_rank = default_rank
+                            chosen_default = picked_rank = default_rank
                             others_seen |= ranks_seen
                             tail = _ev_records._Tail(source, picked_rank, expected_run)
                             memo = _Incremental() if _INCREMENTAL_WATCH else None
@@ -532,7 +606,7 @@ def watch(
                             folder = _ev_records._rank_folder(source, picked_rank) if server_reports else None
                             emitted = None
                             emitted_grace = None
-                            waiting_since, was_current, last_current_report = None, False, None
+                            comparison_memory.clear()
                             adopted = {}
                 except MalformedRecordError as error:
                     if written is None:
@@ -602,14 +676,15 @@ def watch(
                     evidence["run_state"] = _report_runs._uncertain_state(evidence["run_state"])
                 evidence = _ev_rank.with_writers(evidence, writers)
             emitted = seen
-            emitted_grace = grace_key
+            emitted_grace = grace_key if in_grace or (report_look and report_look["state"] == "current") else None
             samples_text = None
             if report_look is None and compact_window is None and memo is not None:
                 samples_text = memo.samples_text(evidence)
             written = _ev_records._write_output(evidence, path, output is not None, compact_window, samples_text)
             if on_update is not None:
                 _hand_on(on_update, evidence, written, None if report_look is None else
-                         {report_look["report"].get("rank"): report_look.get("found_by")})
+                         {report_look["report"].get("rank"): report_look.get("found_by")},
+                         default_rank=chosen_default if several_ranks else None)
             if trigger is not None:
                 own = (_ev_records._own_rank(folder) if report_look is not None
                        else min(tail.ranks_read) if tail.ranks_read else picked_rank or 0)
@@ -715,11 +790,19 @@ def watch_all_ranks(
                 stamp = (*stamp, json.dumps(status["replica"], sort_keys=True, default=str))
             if dropped := _ev_status._dropped_rows_said(status):
                 stamp = (*stamp, json.dumps(dropped, sort_keys=True))
-            folders, looks, keys = _ev_all_ranks._look_at_ranks(source, status, memory, thresholds, report_grace)
+            try:
+                folders, looks, keys = _ev_all_ranks._look_at_ranks(source, status, memory, thresholds, report_grace)
+            except _ev_records._SelectionChanged as error:
+                known = set(memory) | _ev_all_ranks._status_members(status).keys()
+                if not known:
+                    raise
+                folders = {}
+                looks = {n: _unreadable(error) for n in sorted(known)}
+                keys = tuple((n, _ev_common._rank_key(look)) for n, look in looks.items())
             if not looks and status is None:
                 continue
-            ruled = _ev_store._store_rules(folders, looks)
-            looks = ruled["adjusted"]
+            ruled = _ev_store._store_rules(folders, looks, status, memory=memory)
+            looks = ruled["current"]
             seen = (keys, stamp, tuple(look["state"] for look in looks.values()))
             if seen == emitted:
                 continue

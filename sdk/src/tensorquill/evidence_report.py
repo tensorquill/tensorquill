@@ -1725,11 +1725,12 @@ def _main(argv: list[str]) -> int:
 
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     from . import evidence_report_store as _store_report
+    from . import evidence_records as _ev_records
 
     try:
         in_store = (_store_report._store_target(args.input, typed) is not None
                     or _store_report._store_root(args.input, typed))
-    except _Refused as error:
+    except (_Refused, _ev_records._SelectionChanged) as error:
         parser.error(str(error))
     if args.recompute and not in_store:
         parser.error("--recompute is read with a run's folder or a rank's folder in a server's store alone")

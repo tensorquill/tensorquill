@@ -67,7 +67,7 @@ def counted(monkeypatch) -> Counter:
     """Counts the listings ordered (`_parquet_parts`), the `attempts.json` reads and the parts opened, on every
     module that reads each name."""
     seen: Counter = Counter()
-    listing, order, opened = er._parquet_parts, er.stored_attempt_order, jd._open_part
+    listing, order, opened = er._parquet_parts, er._read_attempt_order, jd._open_part
 
     def parts(*args, **kwargs):
         seen["listings ordered"] += 1
@@ -82,7 +82,7 @@ def counted(monkeypatch) -> Counter:
         return opened(part)
 
     monkeypatch.setattr(er, "_parquet_parts", parts)
-    monkeypatch.setattr(er, "stored_attempt_order", attempts)
+    monkeypatch.setattr(er, "_read_attempt_order", attempts)
     monkeypatch.setattr(jd, "_open_part", opening)
     return seen
 

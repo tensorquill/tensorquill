@@ -233,7 +233,7 @@ from .evidence_summary import (
 )
 from . import evidence_batch as _ev_batch
 from . import evidence_common as _ev_common
-from . import evidence_liveness as _ev_liveness
+from . import evidence_all_ranks as _ev_all_ranks
 from . import evidence_rank as _ev_rank
 from . import evidence_records as _ev_records
 from . import evidence_status as _ev_status
@@ -264,12 +264,7 @@ def _store_ranks(source: Path, status: Mapping[str, Any] | None) -> list[int]:
     if own is not None:
         return [own]
     ranks = {_ev_records.rank_number(path.name) for path in _ev_records._rank_dirs(source)}
-    if status is not None:
-        ranks |= {entry.get("rank") for entry in status.get("ranks") or () if isinstance(entry, Mapping)}
-        ranks |= {*_ev_liveness._missing_listed(status), *_ev_liveness._missing_counted(status)}
-        world_size = status.get("world_size")
-        if isinstance(world_size, int) and not isinstance(world_size, bool) and 0 < world_size <= MAX_EXPECTED_RANKS:
-            ranks |= set(range(world_size))
+    ranks.update(_ev_all_ranks._status_members(status))
     return sorted(rank for rank in ranks if isinstance(rank, int) and not isinstance(rank, bool) and rank >= 0)
 
 
@@ -421,7 +416,7 @@ def main() -> None:
     except ValueError as error:
         from . import evidence_report as _ev_report
 
-        if not isinstance(error, _ev_report._Refused):
+        if not isinstance(error, (_ev_report._Refused, _ev_records._SelectionChanged)):
             raise
         print(f"tensorquill: error: {error}", file=sys.stderr, flush=True)
         raise SystemExit(2) from None
@@ -606,12 +601,19 @@ def _main() -> None:
         return
     rank = args.rank
     announced_rank = False
-    if rank is None and args.input.is_dir() and len(list(args.input.glob("rank=*"))) > 1:
-        stored = sorted(n for path in _ev_records._rank_dirs(args.input)
+    directories = _ev_records._rank_dirs(args.input) if rank is None else []
+    if len(directories) > 1:
+        stored = sorted(n for path in directories
                         if (n := _ev_records.rank_number(path.name)) is not None)
         rank = 0 if args.watch or not stored or 0 in stored else stored[0]
+        owner = None if args.watch else _ev_records._rank_folder(args.input, None, directories)
+        training = _ev_records._own_rank(owner) if owner else None
         announced_rank = True
-        if rank:
+        if training is not None and training != rank:
+            rank = training
+            print(f"several ranks here; reading rank {rank}, the only one with training parts (choose another with"
+                  " --rank N, or every rank with --rank all)")
+        elif rank:
             print(f"several ranks here and nothing is stored of rank 0; reading rank {rank}, the lowest stored (choose "
                   "another with --rank N, or every rank with --rank all)")
         else:
@@ -621,9 +623,9 @@ def _main() -> None:
 
         def report(evidence: dict[str, Any], path: Path) -> None:
             nonlocal announced_rank
-            if args.rank is None and not announced_rank and len(_ev_records._rank_dirs(args.input)) > 1:
+            if not announced_rank and (chosen := _ev_watch._default_rank_now()) is not None:
                 announced_rank = True
-                print("several ranks here; reading rank 0 (choose another with --rank N, or every rank with --rank all)")
+                print(f"several ranks here; reading rank {chosen} (choose another with --rank N, or every rank with --rank all)")
             own = _typed_paths(args)
             summary = _guided_summary(evidence, args.guidance, own, _ev_watch._found_by_now())
             state = _ev_status.run_state_line(evidence, own)
@@ -651,12 +653,23 @@ def _main() -> None:
 
     whole_file = not args.input.is_dir()
     beside = _ev_status._watchdog_beside(args.input)
-    ended = read_end_marker(args.input) if whole_file else _ev_status.read_status_once(beside)
+    looked = _ev_status.read_status_once(beside)
+    ended = read_end_marker(args.input) if whole_file else looked
+    current, stored_look = looked, None
     from . import compare as _compare
     from .runs_find import RunLookupError
 
     try:
-        every, left_out = _ev_records._load_counted(args.input, None if whole_file else rank, scalars=whole_file)
+        if whole_file:
+            every, left_out = _ev_records._load_counted(args.input, None, scalars=True)
+        else:
+            from . import evidence_report as _ev_report, evidence_report_store as _ev_store
+
+            try:
+                every, current, stored_look = _ev_store._judgment_records(args.input, rank, looked)
+            except _ev_report._Refused as error:
+                parser.error(str(error))
+            left_out = 0
         if more:
             every, left_out, ended, _ = _compare._rank_reading(
                 args.input, more, rank, every, left_out, ended, lambda p: _ev_records._load_counted(p, None, scalars=True),
@@ -696,7 +709,6 @@ def _main() -> None:
             parser.error(why)
     except ValueError as error:
         parser.error(str(error))
-    looked = _ev_status.read_status_once(beside)
     if not whole_file and rank is not None and (here := _store_ranks(args.input, looked)) and rank not in here:
         parser.error(f"{args.input} has rank{'s' if len(here) > 1 else ''} {_ev_common._rank_ranges(here, 8)}, not rank "
                      f"{rank}: choose a rank it has with --rank N, or every rank with --rank all")
@@ -704,11 +716,13 @@ def _main() -> None:
         parser.error(f"{args.input} names no rank and nothing of rank {rank} was read from it: nothing is written for a "
                      "rank it is not known to have")
     evidence = _ev_rank._build_evidence(
-        every, None, rank=rank, **args.thresholds, watchdog=looked if looked is not None else beside,
+        every, None, rank=rank, **args.thresholds, watchdog=current if current is not None else {} if beside else None,
         flight_recorder=args.flight_recorder, flight_recorder_prefix=args.flight_recorder_prefix,
         traincheck=args.traincheck, run_manifest=args.input, records_file=records_file,
         end=ended if whole_file else _ev_batch.ended_entry(ended, judged or 0) or _ev_batch.STILL_OPEN,
     )
+    if current is not looked:
+        _ev_status._comparison_pending(evidence["run_state"], looked)
     if left_out:
         evidence["lines_left_out"] = left_out
     out_json = _ev_records._write_output(
@@ -716,9 +730,6 @@ def _main() -> None:
         args.compact_window,
     )
     own = _typed_paths(args)
-    stored_look = (_ev_status.read_server_report(args.input if _ev_records._own_rank(args.input) is not None
-                                                 else args.input / f"rank={judged}")
-                   if not whole_file and judged is not None and _store_ranks(args.input, looked) else None)
     print(_guided_summary(evidence, args.guidance, own, {judged: stored_look["found_by"]}
                           if stored_look and stored_look["state"] == "current" and stored_look["found_by"] else None))
     print(_ev_status.run_state_line(evidence, own))

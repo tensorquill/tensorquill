@@ -19,7 +19,7 @@ import os
 import re
 import secrets
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, NamedTuple
 
 from . import manifest as _manifest
 from .jsontext import loads as _json_loads
@@ -96,7 +96,9 @@ def load_records(
     `tensorquill-server` wrote (a run's `runs/<run_id>` directory, or a `rank=<rank>`
     directory inside it), one `.parquet` part, or an iterable of dicts. Reading Parquet
     needs `pyarrow` (`pip install pyarrow`) and gives the same dicts as the
-    `.jsonl` file the parts were streamed from.
+    `.jsonl` file the parts were streamed from. Raw reads fall back to numeric order when
+    `attempts.json` is absent or unreadable. Use `all_attempts=True` to keep displaced rows
+    if the order is uncertain.
 
     A line of a `.jsonl` file that is not a JSON object (one torn by a killed process, a last line
     still being written) is left out, and the records after it are read, as `read_jsonl` reads the
@@ -122,10 +124,7 @@ def load_records(
     if isinstance(source, (str, Path)):
         path = Path(source)
         if path.is_dir():
-            records = [
-                r for part in _parquet_parts(path, rank, scalars=scalars) for r in _checked_part(part)
-                if rank is None or r.get("rank", 0) == rank
-            ]
+            records = _ordered_records(path, rank, scalars=scalars)
         elif path.suffix == ".parquet":
             records = _checked_part(path)
         else:
@@ -686,16 +685,29 @@ def stored_attempt_order(rank_folder: Path) -> tuple[list[int] | None, str]:
     (contract 1), and how the order was set: `"first_seen"`, `"numeric_then_first_seen"` (the
     file lists attempts that were in the store before it, `by: "store"`) or `"numeric"` (no
     readable file: the attempts go by number, as stores written before the file existed do)."""
+    return _read_attempt_order(rank_folder)[:2]
+
+
+def _read_attempt_order(rank_folder: Path) -> tuple[list[int] | None, str, bool]:
+    """The order, its provenance and whether an existing order was unreadable, from one read."""
+    path = rank_folder / ATTEMPT_ORDER_FILE
     try:
-        document = _json_loads((rank_folder / ATTEMPT_ORDER_FILE).read_text(encoding="utf-8"))
+        document = _json_loads(path.read_text(encoding="utf-8"))
         entries = document["attempts"]
         order = [entry["attempt"] for entry in entries]
+    except FileNotFoundError:
+        return None, "numeric", os.path.lexists(path)
     except (OSError, ValueError, KeyError, TypeError):
-        return None, "numeric"
-    if not all(isinstance(a, int) and not isinstance(a, bool) for a in order) or len(set(order)) != len(order):
-        return None, "numeric"
-    by_store = any(isinstance(entry, Mapping) and entry.get("by") == "store" for entry in entries)
-    return order, "numeric_then_first_seen" if by_store else "first_seen"
+        return None, "numeric", True
+    typed = "schema_version" in document
+    if (not isinstance(entries, list)
+            or typed and (type(document["schema_version"]) is not int or document["schema_version"] != 1)
+            or any(type(a) is not int or not -(2**63) <= a < 2**63 for a in order)
+            or len(set(order)) != len(order)
+            or any(entry.get("by") not in ("claim", "rows", "store") for entry in entries if typed or "by" in entry)):
+        return None, "numeric", True
+    by_store = any(entry.get("by") == "store" for entry in entries)
+    return order, "numeric_then_first_seen" if by_store else "first_seen", False
 
 
 def _attempt_place(order: list[int] | None, attempt: int) -> tuple[int, int]:
@@ -726,7 +738,31 @@ def _other_rank_folder(entry: os.DirEntry[str], rank: int) -> bool:
     return number is not None and number != rank
 
 
-def _parquet_parts(directory: Path, rank: int | None = None, *, scalars: bool = False) -> list[Path]:
+class _SelectionChanged(ValueError):
+    """A store look no longer identifies the parts selected for its rows."""
+
+
+class _Selection(NamedTuple):
+    """The store only adds parts. The complete training count and chronology identify this rank's selection."""
+
+    folder: Path
+    order: tuple[list[int] | None, str, bool]
+    training: int | None
+
+    def check(self, training: int) -> None:
+        if self.training is None:
+            raise _SelectionChanged(f"{self.folder}: the training parts could not be identified")
+        if training != self.training or _read_attempt_order(self.folder) != self.order:
+            raise _SelectionChanged(f"{self.folder}: the training parts or attempt order changed while reading parts")
+
+
+def _ordered_records(path: Path, rank: int | None, selection=None, *, scalars: bool = False) -> list[dict[str, Any]]:
+    """Read checked parts only when they agree with the selection that dated the report."""
+    return [r for part in _parquet_parts(path, rank, scalars=scalars, selection=selection) for r in _checked_part(part)
+            if (rank is None or r.get("rank", 0) == rank) and (scalars or not is_scalar_record(r))]
+
+
+def _parquet_parts(directory: Path, rank: int | None = None, *, scalars: bool = False, selection: _Selection | None = None) -> list[Path]:
     """The server's part files under `directory`, ordered by rank, attempt and first step.
 
     With `scalars`, also the attempts' `scalars-<first_seq>-<last_seq>.parquet` objects
@@ -741,7 +777,8 @@ def _parquet_parts(directory: Path, rank: int | None = None, *, scalars: bool = 
     anywhere else are listed as before and their records filtered by the caller.
     """
 
-    orders: dict[Path, list[int] | None] = {}
+    directory = selection.folder if selection else _store_directory(directory)
+    orders = {}
 
     def order(path: Path) -> tuple[int, tuple[int, int], int, int, str]:
         numbers = {"rank": 0, "attempt": 0}
@@ -775,6 +812,9 @@ def _parquet_parts(directory: Path, rank: int | None = None, *, scalars: bool = 
                 for entry in entries:
                     if entry.is_dir(follow_symlinks=False) and not _other_rank_folder(entry, rank):
                         found.extend((directory / entry.name).rglob(pattern))
+    if selection:
+        selection.check(sum(p.name.startswith("part-") for p in found) if scalars else len(found))
+        orders[directory] = selection.order[0]
     return sorted(found, key=order)
 
 
@@ -1061,7 +1101,6 @@ class _Tail:
         self.records: list[dict[str, Any]] = []
         self.scalars: list[dict[str, Any]] = []
         self._offset = 0
-        self._seen: set[Path] = set()
         self._stats: dict[Path, tuple[int, int, int]] = {}
         self._file_stamp = None
         self._settled = False
@@ -1082,7 +1121,6 @@ class _Tail:
         self.ranks_read = set()
         self.attempts_read = {}
         self._offset = 0
-        self._seen = set()
         self._stats = {}
         self._file_stamp = None
         self._head = self._last = b""
@@ -1241,30 +1279,28 @@ class _Tail:
             self._offset = at
         return new
 
-    def poll(self) -> bool:
+    def poll(self, *, parts=None) -> bool:
         """Add newly written records; return whether there were any, or whether what was read was
         read again from the start."""
         new: list[dict[str, Any]] = []
         restarted = False
         started = _sink._read_clock_ns()
         if self.source.is_dir():
-            parts = _parquet_parts(self.source, self.rank)
-            if self._seen:
-                # A new part before any of those read must be judged in its stored position.
-                listed = set(parts[:len(self._seen)])
-                if any(part not in listed or (part in self._stats and self._stat(part) != self._stats[part])
-                       for part in self._seen):
-                    self._restart()
-                    restarted = True
+            if parts is None:
+                parts = _parquet_parts(self.source, self.rank)
+            # Insertion order is the order already judged, even if no part was added or replaced.
+            if parts[:len(self._stats)] != list(self._stats) or any(
+                    self._stat(part) != stat for part, stat in self._stats.items()):
+                self._restart()
+                restarted = True
             for part in parts:
-                if part not in self._seen:
+                if part not in self._stats:
                     stat = self._stat(part)
                     try:
                         new.extend(_checked_part(part))
                     except MalformedRecordError as error:
                         self._refusal = error
                         break
-                    self._seen.add(part)
                     self._stats[part] = stat if stat is not None else (-1, -1, -1)
         elif self.source.exists() and is_gzip_records(self.source):
             if self._jsonl_changed():
@@ -1334,14 +1370,65 @@ class _Tail:
 def _own_rank(source: Path) -> int | None:
     if not source.is_dir():
         return None
-    return rank_number(source.resolve().name)
+    return rank_number(_store_directory(source).name)
+
+
+def _store_directory(source: Path) -> Path:
+    """Reach the actual parent before interpreting the store's own run and rank names.
+
+    A named link is part of its enclosing store. A shortcut by another name to a rank
+    belongs to the run reached by following it.
+    """
+    if not source.is_dir():
+        return source
+    path = source.absolute()
+    if ".." in path.parts:
+        parent = next(p for p in (path, *path.parents) if p.name == "..")
+        path = parent.resolve(strict=True) / path.relative_to(parent)
+    if rank_number(path.name) is None:
+        target = path.resolve()
+        if rank_number(target.name) is not None:
+            return target
+    return path
+
+
+def _listed_rank(entry: os.DirEntry[str]) -> int | None:
+    number = rank_number(entry.name)
+    if number is None:
+        return None
+    # Path.is_dir treats a looping link as no directory.
+    directory = Path(entry.path).is_dir() if entry.is_symlink() else entry.is_dir()
+    return number if directory else None
+
+
+def _listed_ranks(source: Path) -> dict[int, Path]:
+    """Only a completed listing can establish that no rank owns an implicit read."""
+    for attempt in range(2):
+        try:
+            if not source.is_dir():
+                return {}
+            folders = {}
+            with os.scandir(source) as entries:
+                for entry in entries:
+                    if (number := _listed_rank(entry)) is not None:
+                        folders[number] = Path(entry.path)
+            return folders
+        except OSError as error:
+            if attempt:
+                raise _SelectionChanged(f"{source}: the ranks could not be listed ({error})") from None
 
 
 def _rank_dirs(source: Path) -> list[Path]:
-    """All `rank=*` directories directly under `source`, unless `source` is itself one."""
-    if not source.is_dir() or _own_rank(source) is not None:
-        return []
-    return [path for path in source.glob("rank=*") if path.is_dir()]
+    """The rank directories under a run, unless the source itself is a rank."""
+    return [] if _own_rank(source) is not None else list(_listed_ranks(source).values())
+
+
+def _has_training(folder: Path) -> bool:
+    def failed(error):
+        raise _SelectionChanged(f"{folder}: the training parts could not be listed ({error})") from None
+
+    return any(name.startswith("part-") and name.endswith(".parquet")
+               for _, _, files in os.walk(folder, onerror=failed) for name in files)
 
 
 def _rank_folder(source: Path, rank: int | None, dirs: list[Path] | None = None) -> Path | None:
@@ -1350,11 +1437,13 @@ def _rank_folder(source: Path, rank: int | None, dirs: list[Path] | None = None)
         return None
     own = _own_rank(source)
     if own is not None:
-        return source if rank is None or own == rank else None
+        return _store_directory(source) if rank is None or own == rank else None
     if rank is not None:
         folder = source / f"rank={rank}"
         return folder if folder.is_dir() else None
     folders = _rank_dirs(source) if dirs is None else dirs
+    if len(folders) > 1:
+        folders = [folder for folder in folders if _has_training(folder)]
     return folders[0] if len(folders) == 1 else None
 
 
@@ -1369,8 +1458,8 @@ def _newest_part(folder: Path) -> tuple[tuple[int, int] | None, Path | None, int
 def _training_parts(
     folder: Path, order: list[int] | None, through: tuple[int, int] | None = None,
     *, setup_parts: dict[str, bool] | None = None,
-) -> tuple[tuple[int, int] | None, Path | None, int, int | None]:
-    """The newest part and count through a judgment in one scan. Include any part starting at or before
+) -> tuple[tuple[int, int] | None, Path | None, int, int | None, int | None]:
+    """The newest part, count through a judgment and full training membership in one scan. Include any part starting at or before
     the judged tip in the stored attempt order. An incomplete listing cannot prove coverage.
     For setup alone, note a training or scalar part whose attempt the order omits."""
     limit = (_attempt_place(order, through[0]), through[1]) if through is not None else None
@@ -1378,7 +1467,7 @@ def _training_parts(
     newest_key: tuple[tuple[int, int], int] | None = None
     newest_path: str | None = None
     unknown = 0
-    count = 0
+    count = total = 0
     complete = True
     pending = [(str(folder), 0, "")]
     while pending:
@@ -1391,7 +1480,7 @@ def _training_parts(
         with entries:
             for entry in entries:
                 name = entry.name
-                if (setup_parts is not None and not setup_parts and order is not None and depth == 1
+                if (setup_parts is not None and not setup_parts.get("setup_unlisted") and order is not None and depth == 1
                         and directory_name.startswith("attempt=")
                         and (_PART_NAME.fullmatch(name) or _SCALARS_NAME.fullmatch(name))):
                     identity = _attempt_number(directory_name.partition("=")[2])
@@ -1404,6 +1493,7 @@ def _training_parts(
                     if match is None or depth != 1 or key != "attempt" or number is None:
                         unknown += 1
                     else:
+                        total += 1
                         place = _attempt_place(order, number)
                         if limit is None or (place, int(match.group(1))) <= limit:
                             count += 1
@@ -1413,7 +1503,8 @@ def _training_parts(
                             newest, newest_key, newest_path = at, ranked, entry.path
                 if entry.is_dir(follow_symlinks=False):
                     pending.append((entry.path, depth + 1, name))
-    return newest, Path(newest_path) if newest_path is not None else None, unknown, count if complete else None
+    return (newest, Path(newest_path) if newest_path is not None else None, unknown,
+            count if complete else None, total if complete and not unknown else None)
 
 
 def _whole_attempt(value: Any) -> int | None:

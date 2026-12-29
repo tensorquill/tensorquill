@@ -65,12 +65,12 @@ class _Sealing(evidence_records._Tail):
         self.kept: list | None = None
         _Sealing.made.append(self)
 
-    def poll(self) -> bool:
+    def poll(self, **options) -> bool:
         if self.seal:
             self.kept = list(self.records)
             self.records[:] = [_Judged() for _ in self.records]
             self.seal = False
-        return super().poll()
+        return super().poll(**options)
 
     @classmethod
     def unseal(cls) -> None:

@@ -168,18 +168,18 @@ def store(tmp_path):
 
 
 STORE_READERS = {
-    "folder": ("_load_counted", tq.build_evidence),
-    "command": ("_load_counted", command),
-    "compare": ("load_records", lambda run: open_run(run)["evidence"]),
+    "folder": tq.build_evidence,
+    "command": command,
+    "compare": lambda run: open_run(run)["evidence"],
 }
 
 
 @pytest.mark.parametrize("reader", STORE_READERS)
 def test_a_store_whose_run_ends_after_its_records_were_read_is_still_open(store, monkeypatch, reader):
-    name, read = STORE_READERS[reader]
+    read = STORE_READERS[reader]
     before = said(read(store.run))
     assert before[0] == "pending"
-    after(monkeypatch, evidence_records, name, store.close)
+    after(monkeypatch, evidence_records, "_ordered_records", store.close)
     assert said(read(store.run)) == before
     assert said(read(store.run))[0] == "matched"
 
@@ -207,5 +207,23 @@ def test_a_status_is_as_old_as_it_was_when_it_was_read(store, monkeypatch):
     (store.run / "watchdog.json").write_text(json.dumps({**status, "refresh_seconds": 5.0,
                                                          "written_at_ms": int(now[0] * 1000)}), encoding="utf-8")
     quick = said(tq.build_evidence(store.run))
-    after(monkeypatch, evidence_records, "_load_counted", lambda: now.__setitem__(0, now[0] + 600))
+    first = now[0]
+    after(monkeypatch, evidence_records, "_ordered_records", lambda: now.__setitem__(0, now[0] + 600))
     assert said(tq.build_evidence(store.run)) == quick
+    assert now[0] == first + 600
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_the_command_uses_the_observed_status_even_if_it_was_unreadable(store, monkeypatch, first):
+    path = store.run / "watchdog.json"
+    status = json.loads(path.read_bytes())
+    status["ranks"][0].update(lines_skipped=3, capture_stopped={"reason": "sink_error", "step": 2})
+    if first:
+        path.write_text(json.dumps(status))
+    else:
+        path.write_text("{")
+    after(monkeypatch, evidence_records, "_ordered_records", lambda: path.write_text("{" if first else json.dumps(status)))
+    for available in (first, not first):
+        evidence = command(store.run, "--rank", "0")
+        assert bool(evidence.get("watchdog", {}).get("lines_skipped")) is available
+        assert any(r["code"] == "capture_stopped" for r in evidence["run_state"]["reasons"]) is available

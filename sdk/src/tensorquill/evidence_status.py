@@ -55,7 +55,7 @@ def _mark_unjudged_loss(document: dict[str, Any]) -> None:
 def _watchdog_beside(source: Any) -> Path | None:
     if not isinstance(source, (str, Path)) or not Path(source).is_dir():
         return None
-    directory = Path(source).resolve()
+    directory = _ev_records._store_directory(Path(source))
     status = directory / "watchdog.json"
     if _ev_records.rank_number(directory.name) is not None and not status.is_file():
         return directory.parent / status.name
@@ -422,8 +422,8 @@ _CHANGED_PARTS = "The stored training parts have changed since this report was j
 
 
 def _report_with_setup_order(folder: Path, **options):
-    """Keep a disagreement found in the rank-zero listing private to the reading."""
-    parts = {} if _ev_records.rank_number(folder.name) == 0 else None
+    """Keep the physical selection and any rank-zero setup disagreement private to the reading."""
+    parts = {}
     look = read_server_report(folder, _setup_parts=parts, **options)
     return {**look, **parts} if parts else look
 
@@ -438,7 +438,7 @@ def read_server_report(
     update_window: int | None = None,
     below_precision: str | None = None,
     status: Any = _STATUS_UNREAD,
-    _setup_parts: dict[str, bool] | None = None,
+    _setup_parts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Read a rank's `incidents.json` from a server's store and say whether it can be used.
 
@@ -491,19 +491,23 @@ def read_server_report(
     _ev_thresholds.check_thresholds(overload_threshold=overload_threshold, drift_tolerance=drift_tolerance,
                      starve_window=starve_window, starve_ratio=starve_ratio,
                      update_window=update_window, below_precision=below_precision)
-    folder = Path(folder)
+    folder = _ev_records._store_directory(Path(folder))
     # The store only adds training parts. Read the report first so the listing includes every part it judged.
     try:
         text = (folder / "incidents.json").read_text(encoding="utf-8")
         report = _json_loads(text)
     except (OSError, ValueError) as error:
         report = error
-    order, attempt_order = _ev_records.stored_attempt_order(folder)
+    order, attempt_order, unreadable = _ev_records._read_attempt_order(folder)
     through = None
     if isinstance(report, dict) and type(report.get("attempt")) is int and type(report.get("last_step")) is int:
         through = (report["attempt"], report["last_step"])
-    stored, _, unknown, count = _ev_records._training_parts(folder, order, through, setup_parts=_setup_parts)
+    stored, _, unknown, count, total = _ev_records._training_parts(
+        folder, order, through, setup_parts=_setup_parts if _ev_records.rank_number(folder.name) == 0 else None)
 
+    if _setup_parts is not None:
+        _setup_parts["order_unreadable"] = unreadable
+        _setup_parts["selection"] = _ev_records._Selection(folder, (order, attempt_order, unreadable), total)
     revision: str | None = None
     found: list[list[Any]] = []
 
@@ -537,13 +541,13 @@ def read_server_report(
     _read_checks(report)
     if not_read:
         listed = report.get("not_checked")
-        rank, attempt = _ev_records.rank_number(folder.resolve().name), _ev_records._whole_attempt(report["attempt"])
+        rank, attempt = _ev_records.rank_number(folder.name), _ev_records._whole_attempt(report["attempt"])
         report["not_checked"] = [*(listed if isinstance(listed, list) else ()), _incidents_not_read(
             not_read, f"rank {rank}'s stored report (attempt {attempt})", rank=rank, attempt=attempt)]
     found = [[i["kind"], i["step"], i["attempt"]] for i in report["incidents"] if isinstance(i, dict)
              and isinstance(i.get("kind"), str) and type(i.get("step")) is int and type(i.get("attempt")) is int]
     report["incidents"] = [i if _later_kind(i) else _ev_common._without_added_attempt(i) for i in report["incidents"]]
-    if f"rank={report.get('rank')}" != folder.resolve().name or str(report.get("run_id")) != folder.resolve().parent.name:
+    if f"rank={report.get('rank')}" != folder.name or str(report.get("run_id")) != folder.parent.name:
         return result("unusable", f"incidents.json is for run {report.get('run_id')!r} rank {report.get('rank')!r}, not this folder")
     if isinstance(loss := report.get("training_loss"), Mapping) and "first_non_finite" not in loss:
         return result("unusable", "the report predates the training loss verdict", report)
@@ -563,16 +567,19 @@ def read_server_report(
     })
     applied = {**applied, "below_precision": _ev_thresholds._read_thresholds(report)[0]["below_precision"]}
     differing = [name for name, value in asked.items() if not _ev_thresholds._same_threshold(value, applied.get(name))]
-    if differing:
-        what = ", ".join(f"{name} {applied.get(name)!r} where {asked[name]!r} was asked for" for name in differing)
-        return result("other_thresholds", f"the server applied {what}", report)
     last_step = _ev_records._whole_attempt(report.get("last_step"))
     reported = (report["attempt"], last_step if last_step is not None else -(2**63))
     where = f"step {last_step} of attempt {report['attempt']}"
+    marked = "training_parts" in report or report.get("judge_revision") in (9, 10)
+    changed = count is None or (marked and (not count or type(report.get("training_parts")) is not int
+                                           or report["training_parts"] != count))
+    if differing and _setup_parts is not None:
+        _setup_parts["matches_training"] = not changed and reported == stored
+    if differing:
+        what = ", ".join(f"{name} {applied.get(name)!r} where {asked[name]!r} was asked for" for name in differing)
+        return result("other_thresholds", f"the server applied {what}", report)
     if (_ev_records._attempt_place(order, reported[0]), reported[1]) <= (_ev_records._attempt_place(order, stored[0]), stored[1]):
-        marked = "training_parts" in report or report.get("judge_revision") in (9, 10)
-        if count is None or (marked and (not count or type(report.get("training_parts")) is not int
-                                         or report["training_parts"] != count)):
+        if changed:
             return result("behind", _CHANGED_PARTS, report)
         if reported == stored:
             return result("current", f"the server's report is current through {where}", report)
@@ -589,7 +596,7 @@ def _changed_parts(look: Mapping[str, Any]) -> bool:
 
 def _cached_parts_changed(folder: Path, look: Mapping[str, Any], previous: Mapping[str, Any] | None) -> bool:
     """The report held during grace may itself predate the one now behind."""
-    if _changed_parts(look):
+    if _changed_parts(look) or look["selection"].training is None:
         return True
     if not previous or look["state"] not in ("behind", "missing", "unreadable"):
         return False
@@ -614,15 +621,46 @@ def _detection(look: Mapping[str, Any], source: str, rank: int | None) -> dict[s
         **({"stored_attempt": stored[0], "stored_last_step": stored[1]} if stored else {}),
         **({f"report_{key}": report[key] for key in ("attempt", "last_step", "steps", "rebuilds") if key in report}),
         **({"report_training_parts": count} if type(count := report.get("training_parts")) is int and count > 0 else {}),
+        **({"report_judge_revision": revision}
+           if type(revision := report.get("judge_revision")) is int and 0 < revision < 2**63 else {}),
         **({"attempt_order": look["attempt_order"]} if look.get("attempt_order") else {}),
     }
 
 
-def _comparison_covers_rank(replica: Mapping[str, Any], rank: str, mark: list[Any], count: Any) -> bool:
+_JUDGE_REVISION = 9
+_WHOLE_VERSION = 1
+
+
+def _comparison_settings(tolerance: float) -> dict[str, Any]:
+    """The settings that the judge stamps on each cross-rank comparison."""
+    from .data_checks import DUPLICATE_WINDOW
+
+    return {"drift_tolerance": tolerance, "duplicate_window": DUPLICATE_WINDOW, "columns_not_read": 8,
+            "numerical_settings": 2, "activation_compare": 1, "loss_weighting": 1, "batch_plan": 1,
+            "whole_norms": _WHOLE_VERSION, "judge_revision": _JUDGE_REVISION}
+
+
+def _comparison_covers_rank(replica: Mapping[str, Any], rank: str, mark: list[Any], count: Any,
+                            report: Mapping[str, Any]) -> bool:
     """Whether this report and the stored comparison describe the same rank generation."""
     made = replica.get("made_with")
     if count is None and "training_parts" not in replica:
         return not isinstance(made, Mapping) or made.get("judge_revision") not in (9, 10)
+    tolerance = (report.get("thresholds") or {}).get("drift_tolerance")
+    revision = report.get("report_judge_revision" if report.get("source") == "server" else "judge_revision")
+    if (type(replica.get("v")) is not int or replica["v"] != 1
+            or type(revision) is not int or revision not in (_JUDGE_REVISION, _JUDGE_REVISION + 1)
+            or "drift_tolerance" in (report.get("thresholds_assumed") or ())
+            or type(tolerance) not in (int, float)
+            or not _ev_thresholds._same_threshold(tolerance, replica.get("tolerance"))):
+        return False
+    expected = _comparison_settings(tolerance)
+    if not isinstance(made, Mapping) or made.keys() != expected.keys():
+        return False
+    if not _ev_thresholds._same_threshold(tolerance, made["drift_tolerance"]):
+        return False
+    if any(type(made[k]) is not int or made[k] != v for k, v in expected.items() if k != "drift_tolerance"):
+        return False
     counts, covers = replica.get("training_parts"), replica.get("covers")
     return (type(count) is int and count > 0 and isinstance(counts, Mapping)
             and type(counts.get(rank)) is int and counts[rank] == count
@@ -641,7 +679,8 @@ def _without_comparison(status: Mapping[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _stale_rank_comparison(status: Mapping[str, Any] | None, detection: Mapping[str, Any]) -> bool:
+def _stale_rank_comparison(status: Mapping[str, Any] | None, detection: Mapping[str, Any],
+                           report: Mapping[str, Any] | None = None) -> bool:
     replica = (status or {}).get("replica")
     if not isinstance(replica, Mapping) or not detection:
         return False
@@ -651,7 +690,7 @@ def _stale_rank_comparison(status: Mapping[str, Any] | None, detection: Mapping[
                 or (isinstance(made, Mapping) and made.get("judge_revision") in (9, 10)))
     return not _comparison_covers_rank(
         replica, str(detection.get("rank")), [detection.get("report_attempt"), detection.get("report_last_step")],
-        detection.get("report_training_parts"))
+        detection.get("report_training_parts"), report or detection)
 
 
 def _comparison_pending(state: dict[str, Any], status: Mapping[str, Any]) -> None:
@@ -687,7 +726,7 @@ def _report_evidence(
     record_incidents = [dict(incident) for incident in report["incidents"] if isinstance(incident, Mapping)]
     incidents = [i for i in record_incidents if i.get("kind") != "replica_drift"]
     detection = _detection(look, "server", None)
-    current = _without_comparison(status) if _stale_rank_comparison(status, detection) else status
+    current = _without_comparison(status) if _stale_rank_comparison(status, detection, report) else status
     stream_incidents, unread = _status_incidents(current)
     incidents.extend(stream_incidents)
     not_checked = [
@@ -1076,6 +1115,8 @@ def run_state(
             reasons.append(_reason("healthy", "report_not_current",
                                    f"the incidents are from the server's last current report, while its next one is"
                                    f" awaited: {detection.get('reason')}"))
+        elif not steps_judged or detection.get("state") in (EARLIER_ATTEMPT, "other_thresholds"):
+            reasons.append(_reason("unknown", "report_not_current", f"no current report: {detection.get('reason')}"))
         else:
             reasons.append(_reason("unknown", "report_not_current",
                                    f"the incidents are from the server's last current report: {detection.get('reason')}"))
@@ -1632,6 +1673,10 @@ def _report_freshness(look: Mapping[str, Any], judged: bool) -> dict[str, Any] |
         return freshness_block(None, stored[1], "nothing_judged") if stored else None
     if look.get("state") == "current" or not stored:
         return None
+    if look.get("state") == "other_thresholds":
+        return freshness_block(report.get("last_step"), stored[1], "thresholds_changed")
+    if look.get("state") == EARLIER_ATTEMPT:
+        return freshness_block(report.get("last_step"), stored[1], EARLIER_ATTEMPT)
     if _same_place((report.get("attempt"), report.get("last_step")), stored):
         return None
     why = EARLIER_ATTEMPT if report.get("attempt") != stored[0] else "records_newer"

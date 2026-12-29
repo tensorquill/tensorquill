@@ -425,19 +425,26 @@ def test_where_the_attempts_left_out_lie_is_said(tmp_path):
 
 
 def test_a_store_order_and_its_label_come_from_one_read(tmp_path, monkeypatch):
-    """The store's record of its attempts is first written once its parts were found and its rows read (two reads of
-    it, which find none): the rows are put in the order of the one read the label comes from."""
+    """The order arrives while the reader is reading parts. Its rows and label use that same order."""
     from tensorquill import evidence_records
 
     run = _store(tmp_path, _first() + _later(again=False), [FIRST, LATER])
-    real, reads = evidence_records.stored_attempt_order, []
+    path = run / "rank=0/attempts.json"
+    original = path.read_bytes()
+    path.unlink()
+    read = evidence_records._checked_part
+    published = []
 
-    def changing(folder):
-        reads.append(folder)
-        return (None, "numeric") if len(reads) <= 2 else real(folder)
+    def publish(part):
+        records = read(part)
+        if not published:
+            path.write_bytes(original)
+            published.append(part)
+        return records
 
-    monkeypatch.setattr(evidence_records, "stored_attempt_order", changing)
+    monkeypatch.setattr(evidence_records, "_checked_part", publish)
     answer = _series(mcp_server.Source(run), name="loss", attempt=FIRST, start=12480, end=12480)
+    assert published
     assert answer["attempt_order"] == "first_seen" and answer["attempts"] == SPANS
 
 
@@ -450,3 +457,54 @@ def test_the_scalar_only_attempt_can_be_read_without_claiming_active_training(tm
         {"attempt": LATER, "first_step": None, "last_step": None, "status": "scalar_only"}]
     assert "rolled back" not in result["attempt_note"]
     assert f"{LATER} (scalar-only)" in _refused(source, name="eval_loss", attempt=99)
+
+
+@pytest.mark.parametrize("order", [[LATER, FIRST], [FIRST, LATER]], ids=["same_steps", "rollback"])
+def test_a_reused_store_source_tracks_attempt_order_damage_and_repair(tmp_path, order):
+    run = _store(tmp_path, _first() + _later(again=False), order)
+    source = mcp_server.Source(run)
+    path = run / "rank=0" / "attempts.json"
+    original = path.read_text()
+    legacy = json.dumps({"attempts": [{"attempt": a, "by": "store"} for a in order]})
+    for text, how in ((original, "first_seen"), ("{", "numeric"), (legacy, "numeric_then_first_seen"),
+                      (original, "first_seen")):
+        path.write_text(text)
+        selected = _series(source, name="loss", start=12480, end=12480, attempt=FIRST)
+        assert selected["attempt_order"] == how
+        assert selected["values"]["value"] == [1.0]
+        attempts = sorted(order) if how == "numeric" else order
+        assert [span["attempt"] for span in selected["attempts"]] == attempts
+        current = _series(source, name="loss", start=12480, end=12480)
+        assert current["values"]["value"] == [1.0 if attempts[-1] == FIRST else 2.0]
+
+
+def test_a_store_series_rejects_a_directory_in_place_of_a_stamped_part(tmp_path):
+    run = _store(tmp_path, _first() + _later(again=False), [FIRST, LATER])
+    path, = (run / "rank=0" / f"attempt={FIRST}").glob("part-*.parquet")
+    source = mcp_server.Source(run)
+    assert _series(source, name="loss", attempt=FIRST)["values"]["value"][0] == 1.0
+    old = path.with_suffix(".old")
+    path.rename(old)
+    path.mkdir()
+    assert "part is not readable Parquet" in _refused(source, name="loss", attempt=FIRST)
+    path.rmdir()
+    old.rename(path)
+    assert _series(source, name="loss", attempt=FIRST)["values"]["value"][0] == 1.0
+
+
+@pytest.mark.parametrize("bad", [{"by": "later"}, {"by": None}, {}, {"by": "rows", "attempt": 2**63}])
+def test_a_damaged_order_is_disclosed_on_the_resolved_series_and_repaired_without_new_parts(tmp_path, bad):
+    run = _store(tmp_path, _first() + _later(again=False), [FIRST, LATER])
+    source = mcp_server.Source(run)
+    path = run / "rank=0/attempts.json"
+    entries = [{"by": "claim", "attempt": FIRST}, {"by": "rows", "attempt": LATER}]
+    for values, expected in ((entries, 2.), ([entries[0], {"attempt": LATER, **bad}], 1.), (entries, 2.)):
+        path.write_text(json.dumps({"schema_version": 1, "attempts": values}))
+        reply = _series(source, name="loss", start=12480, end=12480)
+        assert reply["values"]["value"] == [expected]
+        if expected == 1.:
+            assert reply["attempt_order"] == "numeric" and "ordered by number" in reply["attempt_note"]
+        else:
+            assert "attempt_note" not in reply
+        direct = _series(source, name="loss", start=12480, end=12480, attempt=LATER)
+        assert direct["values"]["value"] == [2.] and direct["attempt_order"] == ("numeric" if expected == 1. else "first_seen")
