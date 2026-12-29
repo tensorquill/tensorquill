@@ -447,6 +447,7 @@ def _rank_parts(rank: int, every: list[dict[str, Any]], training: list[dict[str,
                                                               " judged.",
              **({"lines_left_out": left_out} if left_out else {})}
     return {"attempts": [{"rank": rank, **span} for span in attempts], "rows": rows, "place": entry,
+            "memory": parts["memory"],
             "evaluations": [{"rank": rank, **s, "association": _ev_report._UNASSOCIATED} for s in scalars]}
 
 
@@ -538,6 +539,7 @@ def _folder_report(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]
                       "judged_to_step": max(steps, default=None),
                       "records_to_step": None if held_out else max(steps, default=None),
                       "unjudged_steps": 0 if steps and not held_out else None},
+        "memory_by_rank": parts,
         "attempts": [a for p in parts.values() for a in p["attempts"]],
         "rows": {k: v for p in parts.values() for k, v in p["rows"].items()},
         "evaluations": [e for p in parts.values() for e in p["evaluations"]],

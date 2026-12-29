@@ -251,6 +251,9 @@ class _LatestMemory:
                 self.latest = {"step": int(record["step"]), **{
                     key: _count(cuda.get(key)) for key in ("allocated", "reserved", "peak_allocated", "total")
                 }}
+                attempt = _count(record.get("attempt"))
+                if attempt is not None:
+                    self.latest["attempt"] = attempt
         return self
 
     def result(self) -> dict[str, Any] | None:

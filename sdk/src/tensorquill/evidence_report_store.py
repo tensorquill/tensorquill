@@ -488,6 +488,7 @@ def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated
         progress["stored_place"] = dict(ranks[0]["stored_place"] or nowhere)
         progress["judged_place"] = dict(ranks[0]["judged_place"] or nowhere)
     store = {"source_kind": _ev_report._STORE_SOURCE, "progress": progress, "scope": scope,
+             "memory_by_rank": {n: look.get("report") for n, look in reading["looks"].items()},
              "attempts": _attempts_of(reading, keep), "checks": _next_checks(ranks), "limitations": _limitations(),
              "unsaid": _unjudged(ranks), "judged_in": "in the server's stored reports of the current ranks",
              "provenance": {"records": (), "source_kind": "store", "ranks": keep, "parts_closed": True}}
@@ -603,6 +604,7 @@ def _recomputed_folder(keep: list[int], found: Mapping[int, Any], view: Mapping[
         "freshness": {"stated": True, "current": every, "why": None if every else "nothing_judged",
                       "judged_to_step": max(steps, default=None), "records_to_step": max(steps, default=None),
                       "unjudged_steps": 0 if every else None},
+        "memory_by_rank": parts,
         "attempts": [a for p in parts.values() for a in p["attempts"]],
         "rows": {k: v for p in parts.values() for k, v in p["rows"].items()},
         "evaluations": [e for p in parts.values() for e in p["evaluations"]],

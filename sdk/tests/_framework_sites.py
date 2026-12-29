@@ -896,6 +896,9 @@ ALLOWED = [
     ('Keep hardware metadata unavailable when the runtime has not loaded.', [
         ('manifest.py', 'hardware_block', 'torch = sys.modules.get("torch")', 1),
     ]),
+    ('Keep the collective sequence from a Python incident when exporting an offline finding.', [
+        ('offline.py', '_SEQUENCE', '_SEQUENCE = "collective_seq_id"', 1),
+    ]),
     ('Name the fields of a judged incident that guidance shows as facts; no dump, summary file or library object is read.', [
         ('evidence_guidance_distributed.py', '_NUMBER', '_NUMBER = "collective_seq_id"', 1),
         ('evidence_guidance_distributed.py', '_BUFFER', '_BUFFER = "buffer_start"', 1),

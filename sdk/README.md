@@ -1306,6 +1306,16 @@ Build `Occurrence(run_id, revision, ranks)` with the report’s full snapshot di
 
 Use `read_summary(data, selected=current, earlier=history)` with an independently identified selection and a tuple of verified prior occurrences. An exact match still describes evidence supplied by the user. Earlier matches are historical. These files cannot supply a live judgment. Missing or ambiguous identity can prevent a match. A refusal raises `ValueError`.
 
+To examine a watchdog observation alongside a trusted Flight Recorder input, use `rank_report(records, watchdog=status_bytes, flight_recorder=dumps)` to create the sealed report. Read the status bytes from the same run. Leave out the dump directory to consult only the watchdog. Only use local inputs whose source you trust.
+
+For Flight Recorder or TrainCheck, pass `origins=(origin,)` to both `export_summary` and `read_summary`. Build `FileOrigin(source, version, occurrence, observed_ns, latest_training_ns)` independently at each end. Use `"flight_recorder"` or `"traincheck"`, the input format version as text, and the input’s own run and rank windows bound to the report revision. Use Unix nanoseconds from the same clock. Supply the earliest observation for each rank in order and the latest training time across them. If any of these facts are missing, omit the origin. File modification times cannot establish when a dump was taken.
+
+When a dump spans more ranks than the report, supply `training=group` to `read_summary`. Build this occurrence from the selected training histories of all required ranks. A dump’s own description of its peers cannot establish their current training history.
+
+Before treating a dump as support for a watchdog observation, check that both describe the selected run and peers. The watchdog must be dated at or after the last training observation. Each participating dump must have been observed at or after the watchdog. Keep all three times on the same clock. A missing link leaves the individual observations available.
+
+In the result, `offline[kind]` gives the check state, reason and indices of current findings. For example, `result["offline"]["memory_imbalance"]["current_findings"]` can be empty even when the original finding remains in `result["payload"]["findings"]`. Check the state to distinguish missing peers from a completed comparison. `result["corroboration"]` links eligible watchdog and collective findings within that offline selection.
+
 ## Compact evidence and the trigger
 
 **Compact evidence.** For an MoE run the per-step `samples` are nearly the whole evidence file. `--compact` writes the file an agent reads, `<input>.evidence.compact.json`, with the samples around each incident only (`--compact-window`, 5 recorded steps by default).
@@ -1387,7 +1397,7 @@ From 0.1.0 these are public, for an integration written by someone else as for a
 - the monitor, subscription and reading sources and types in `tensorquill.capture_host` listed above, and `tensorquill.evidence_host.read_host`
 - the training input recorder `tensorquill.capture_inputs.TrainingInputs` and the reader `tensorquill.evidence_inputs.read_training_inputs` with its `InputEvidence` result
 - the host timing recorder `tensorquill.capture_phases.PhaseRecorder` and the reader `tensorquill.evidence_phases.read_phases` with its `PhaseEvidence.timing` method
-- `Occurrence`, `RankWindow`, `export_summary`, `read_summary` and `scope_summary` in `tensorquill.offline`
+- `FileOrigin`, `Occurrence`, `RankWindow`, `rank_report`, `export_summary`, `read_summary` and `scope_summary` in `tensorquill.offline`
 - the measurement reader `tensorquill.measurements.read_measurements`
 - five helpers: `tensorquill.data.dataset_info`, `tensorquill.reply_endings.reply_endings_for`, `tensorquill.resume_config.build_config`, `tensorquill.manifest.sanitize_text` and `tensorquill.manifest.sanitize_url`;
 - the command line: `python -m tensorquill <input>` (the `tensorquill` command) and its verbs `runs`, `compare`, `serve`, `send` and `report`, with the flags each one's `--help` gives (`serve`'s own two are `--judge-interval` and `--thresholds`), and `tensorquill-mcp` with its flags;

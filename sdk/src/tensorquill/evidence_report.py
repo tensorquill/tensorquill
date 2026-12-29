@@ -264,11 +264,16 @@ def _check_buckets(evidence: Mapping[str, Any]) -> dict[str, list[dict[str, Any]
                          "detail": item.get("detail")})
     pending: list[dict[str, Any]] = []
     optional: list[dict[str, Any]] = []
+    offline = []
     checks = evidence.get("kind_checks")
     for kind, check in (checks.items() if isinstance(checks, Mapping) else ()):
         if not isinstance(check, Mapping):
             continue
         value = check.get("value")
+        if kind in ("memory_imbalance", "collective_hang", "collective_desync", "traincheck_violation"):
+            enough = check.get("enough_history")
+            offline.append({"check": kind, "value": value if value in ("checked", "not_configured", "unavailable") else None,
+                            "enough_history": enough if isinstance(enough, bool) else None})
         name = check.get("check") if isinstance(check.get("check"), str) else None
         if value == "unavailable" and (name or kind) not in named:
             named.add(name or kind)
@@ -279,7 +284,38 @@ def _check_buckets(evidence: Mapping[str, Any]) -> dict[str, list[dict[str, Any]
         elif value == "checked" and (check.get("enough_history") is False or check.get("pending")):
             pending.append({"check": kind, "source": "kind_checks", "records": check.get("records"),
                             "records_needed": check.get("records_needed"), "pending": check.get("pending")})
-    return {"degraded_required_checks": degraded, "warming_up_or_pending": pending, "optional_not_configured": optional}
+    return {"offline_checks": offline, "degraded_required_checks": degraded, "warming_up_or_pending": pending,
+            "optional_not_configured": optional}
+
+
+_MEMORY_REASONS = ("cuda", "cuda_memory", "columns_not_read")
+
+
+def _memory_inputs(evidence, snapshots):
+    """The all-ranks check's actual participants, independent of any positive incident."""
+    from . import evidence_checks as _ev_checks
+
+    check = (evidence.get("kind_checks") or {}).get("memory_imbalance")
+    if not check:
+        return []
+    states = {n: value for value, ranks in check.get("ranks", {}).items() for n in ranks}
+    reasons = {entry["rank"]: _ev_checks._kinds_not_checked(entry.get("not_checked") or ()).get("memory_pressure", {})
+               for entry in evidence.get("not_checked_by_rank") or ()}
+    rows = []
+    for n in sorted(evidence.get("judged_ranks", [])):
+        snapshot = snapshots.get(n) or {}
+        reading = snapshot.get("memory")
+        peak = _whole(reading.get("peak_allocated")) if isinstance(reading, Mapping) else None
+        state = states.get(n, check["value"])
+        if peak is not None:
+            state = "checked"
+        own = (snapshot.get("kind_checks") or {}).get("memory_pressure") or reasons.get(n, {})
+        code = own.get("check") if isinstance(own, Mapping) else None
+        reason = code if state == "unavailable" and code in _MEMORY_REASONS else state
+        rows.append({"rank": n, "state": state, "reason": None if state == "checked" else reason,
+                     "attempt": _whole(reading.get("attempt")) if peak is not None else None,
+                     "step": _whole(reading.get("step")) if peak is not None else None, "peak_allocated": peak})
+    return rows
 
 
 def _unjudged_steps(evidence: Mapping[str, Any], fresh: Mapping[str, Any]) -> int | None:
@@ -470,19 +506,96 @@ def _resume_keys(records: list[dict[str, Any]], first: bool) -> dict[str, Any]:
     return keys
 
 
+def _watch_event(hit: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A status event's identity, including the named reader's stopped membership."""
+    from . import evidence_liveness as _ev_liveness
+
+    rows = []
+    for group in ("ranks", "other_ranks"):
+        members = hit.get(group, ())
+        if group == "ranks" and group not in hit and "rank" in hit:
+            members = ({"rank": hit["rank"]},)
+        for row in members:
+            stopped = _ev_liveness.rank_is_stopped(row)
+            if stopped and group == "other_ranks":
+                return None
+            rows.append({"rank": row["rank"], "attempt": row.get("attempt"),
+                         "last_step": None if row.get("attempt_without_steps") else row.get("last_step"),
+                         "state": row.get("state"), "group": group, "stopped": stopped})
+    return {"kind": hit["kind"], "step": hit.get("step"), "written_at_ms": hit.get("written_at_ms"),
+            "ranks": sorted(rows, key=lambda row: row["rank"])}
+
+
+def _watch_observation(status: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Only an unambiguous dated observation of all peers can support a listed suspicion."""
+    from . import evidence_checks as _ev_checks
+    from . import evidence_liveness as _ev_liveness
+
+    ranks = status["ranks"]
+    size = status.get("world_size")
+    if (len(ranks) != size or len({row.get("rank") for row in ranks}) != size
+            or any(row.get("attempt_without_steps") or row.get("state") not in _ev_status.RANK_STATES
+                   or row.get("rank") is None or row.get("attempt") is None or row.get("last_step") is None
+                   for row in ranks)):
+        return None
+    observed = [i for i in _ev_liveness.detect_watchdog_incidents(status) if i["kind"] in _ev_checks.LIVENESS_KINDS]
+    incidents, unread = _ev_status._status_incidents(status) if "incidents" in status else ([], [])
+    listed = [i for i in incidents if i["kind"] in _ev_checks.LIVENESS_KINDS]
+    if unread or len(observed) != 1 or len(listed) > 1:
+        return None
+    for hit in observed + listed:
+        if (hit.get("assessment") != "suspected_hang" or hit.get("world_size") != size
+                or hit.get("missing_ranks") or hit.get("missing_ranks_omitted")):
+            return None
+    event = _watch_event(observed[0])
+    if event is None or len(event["ranks"]) != size or listed and _watch_event(listed[0]) != event:
+        return None
+    return event
+
+
 def _judged(training: list[dict[str, Any]], *, rank: int | None, path: Path, end: Any, run_manifest: Any,
             **other: Any) -> tuple[dict[str, Any], Any]:
     """One rank's training records judged by one `RankJudge` and its evidence built as `build_evidence` builds it,
     each incident given its attempt by the judge's own rule (`judge._with_attempts`) before any guidance is made of
     it; and the judge."""
+    from . import evidence_checks as _ev_checks
     from . import evidence_rank as _ev_rank
     from . import judge as _judge
 
+    status = other.get("watchdog")
+    unread = 0
+    if isinstance(status, Mapping) and isinstance(status.get("incidents"), list):
+        # Leave an impossible listed role out. The rank reader retains what the status itself supports.
+        kept = [hit for hit in status["incidents"] if not isinstance(hit, Mapping)
+                or hit.get("kind") not in _ev_checks.LIVENESS_KINDS or _watch_event(hit) is not None]
+        unread = len(status["incidents"]) - len(kept)
+        if unread:
+            gap = _ev_status._incidents_not_read(
+                ["a stopped rank is listed as an unaffected peer"], _ev_status._STATUS_WHERE)
+            if unread > 1:
+                gap["detail"] = f"{unread} listed incidents had this conflict."
+            other["unread_from"] = gap
+            other["watchdog"] = copy.copy(status)
+            other["watchdog"]["incidents"] = kept
     judge = _ev_rank.RankJudge(rank=rank)
     judge.feed(training)
     evidence = _ev_rank._build_evidence([], None, judge=judge, rank=rank, records_file=other.pop("records_file", path),
                                         run_manifest=run_manifest, end=end, **other)
     _judge._with_attempts(evidence, judge._attempt_steps)
+    if "watchdog" in evidence and isinstance(status, Mapping):
+        watch = evidence["watchdog"]
+        watch["run_id"] = status.get("run_id")
+        watch["available"] = (not unread and status.get("server_running") is not False and not status.get("abandoned")
+                              and not getattr(status, "not_read", ())
+                              and all(evidence["kind_checks"][k]["value"] == "checked"
+                                      for k in ("job_stalled", "rank_silent")))
+        if watch["available"] and (event := _watch_observation(status)) is not None:
+            watch["observation"] = event
+    if other.get("traincheck") is not None or other.get("flight_recorder") is not None:
+        last = judge.stamps.last()
+        if (last is not None and judge.stamps.why_not(last) is None
+                and judge.stamps.stamps[last] == judge.newest_ts and 0 <= judge.newest_ts < 2**63 / 1e9):
+            evidence["latest_training_ns"] = round(judge.newest_ts * 1e9)
     return evidence, judge
 
 
@@ -730,6 +843,10 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                     "rank": value["rank"], "attempt": value["attempt"], "step": value["step"], "incidents": [],
                     "batch_comparison": value["batch_comparison"], "note": measured["note"]})["incidents"].append(index)
     buckets = _check_buckets(evidence)
+    if rank_file is not None and "latest_training_ns" in evidence:
+        buckets["latest_training_ns"] = evidence["latest_training_ns"]
+    if all_ranks and (readings := (records_folder or store or {}).get("memory_by_rank")) is not None:
+        buckets["memory_inputs"] = _memory_inputs(evidence, readings)
     checks = [{"group": "coverage_recovery", "action": f"Recover the capture of rank {stop['rank']}, stopped at "
                + _stopped_at(stop, records=rank_file is not None or records_folder is not None),
                "reason": stop["reason"], "incident": None} for stop in progress["capture_stopped"]]

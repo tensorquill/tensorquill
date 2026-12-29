@@ -15,7 +15,8 @@ import hashlib
 import json
 import math
 import re
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import NamedTuple
 
 from . import activation_compare as _activation
@@ -24,11 +25,12 @@ from . import evidence_checks as _ev_checks
 from . import evidence_guidance_common as _guide
 from . import evidence_guidance_system as _guide_system
 from . import evidence_kinds as _ev_kinds
-from . import evidence_liveness as _ev_liveness
 from . import evidence_replica as _ev_replica
 from . import evidence_report as _ev_report
+from . import evidence_status as _ev_status
 from . import evidence_system as _ev_system
 from . import identity as _identity_fields
+from . import invariants as _invariants
 from . import manifest as _manifest
 
 
@@ -49,6 +51,24 @@ class Occurrence(NamedTuple):
     run_id: str
     revision: str
     ranks: tuple[RankWindow, ...]
+
+
+class FileOrigin(NamedTuple):
+    """Independent input records for one explicitly supplied external result.
+
+    source is flight_recorder or traincheck. Supply its numeric format version
+    as text and its own run and rank windows, bound to the report revision.
+    observed_ns gives one Unix timestamp per rank in that order (the earliest
+    observation for multiple files). latest_training_ns is the latest recorded
+    training timestamp across that input's ranks on the same clock. Omit the
+    origin when those facts are unavailable. Never infer it from file mtimes.
+    """
+
+    source: str
+    version: str
+    occurrence: Occurrence
+    observed_ns: tuple[int, ...]
+    latest_training_ns: int
 
 
 _MAX_ENTRIES = 10_000
@@ -91,14 +111,14 @@ def _number(token):
     return value
 
 
-def _load(data):
+def _load(data, *, watchdog=False):
     _require(type(data) is bytes and len(data) <= _MAX_BYTES)
     try:
         text = data.decode("utf-8")
         _budget(text)
         doc = json.loads(text, object_pairs_hook=_ev_report._no_repeats, parse_float=_number,
                          parse_constant=_ev_report._no_constant)
-        _require(type(doc) is dict and "scope" in doc)
+        _require(type(doc) is dict and (watchdog or "scope" in doc))
         return doc
     except ValueError:
         raise ValueError("invalid_json") from None
@@ -154,14 +174,57 @@ def _decimal(value):
 _EXTERNAL = ("traincheck", "flight_recorder")
 _EXTERNAL_KINDS = {"traincheck_violation": "traincheck", "collective_hang": "flight_recorder",
                    "collective_desync": "flight_recorder"}
-_CHECKS = {*_ev_kinds.INCIDENT_CLASSES, *_EXTERNAL, "incidents_not_read", "other"}
+_OFFLINE = ("memory_imbalance", *_EXTERNAL_KINDS)
+_SEQUENCE = "collective_seq_id"
+_OPERATIONS = {"all_reduce", "all_gather", "_all_gather_base", "all_reduce_coalesced", "allreduce_coalesced",
+               "all_to_all", "all_to_all_single", "reduce", "broadcast", "reduce_scatter", "_reduce_scatter_base",
+               "scatter", "gather", "barrier", "send", "recv", "coalesced", "all_gather_into_tensor_coalesced",
+               "reduce_scatter_tensor_coalesced"}
+_CHECKS = {*_ev_kinds.INCIDENT_CLASSES, *_EXTERNAL, *_ev_report._MEMORY_REASONS, "incidents_not_read", "other"}
 _RUN_ONLY = {*_ev_all_ranks._CROSS_RANK_NEEDS, *_ev_all_ranks._STATUS_INCIDENT_KINDS}
 _RUN_KINDS = _RUN_ONLY | {"replica_drift", "loss_weighting_mismatch", "batch_plan_mismatch"}
 
 
-def _external(blocks, degraded):
-    return {name: "read_error" if name in degraded else
+def _origins(origins):
+    _require(type(origins) is tuple and len(origins) <= len(_EXTERNAL))
+    result = {}
+    for item in origins:
+        _require(type(item) is FileOrigin and type(item.source) is str and item.source in _EXTERNAL
+                 and item.source not in result)
+        identity = _identity(item.occurrence)
+        _require(type(item.observed_ns) is tuple and len(item.observed_ns) == len(identity["ranks"]))
+        result[item.source] = {"identity": identity, "version": item.version,
+                               "observed_ns": [str(_int(t, _MAX_LONG)) for t in item.observed_ns],
+                               "latest_training_ns": str(_int(item.latest_training_ns, _MAX_LONG))}
+    _check_origins(result)
+    return result
+
+
+def _check_origins(origins):
+    _require(type(origins) is dict and origins.keys() <= set(_EXTERNAL))
+    for origin in origins.values():
+        _keys(origin, "identity version observed_ns latest_training_ns")
+        ranks = _windows(origin["identity"])
+        version = origin["version"]
+        _require(type(version) is str and re.fullmatch(r"[0-9]{1,5}(?:[.][0-9]{1,5}){0,2}", version))
+        _require(ranks and type(origin["observed_ns"]) is list and len(origin["observed_ns"]) == len(ranks))
+        for value in origin["observed_ns"]:
+            _long(value)
+        _long(origin["latest_training_ns"])
+
+
+def _external(blocks, degraded, checks):
+    failed = {*degraded, *(row["check"] for row in _objects(checks) if row["value"] == "unavailable")}
+    failed.update(source for kind, source in _EXTERNAL_KINDS.items()
+                  if kind in failed and blocks[source] != "carried")
+    return {name: "read_error" if name in failed else
             "not_configured" if blocks[name] == "not_from_records" else blocks[name] for name in _EXTERNAL}
+
+
+def _watch_rows(event):
+    return [{"rank": row["rank"], "attempt": _decimal(row["attempt"]),
+             "last_step": _decimal(row["last_step"]), "stopped": row["stopped"]}
+            for row in event["ranks"]]
 
 
 def _coverage(source, earlier):
@@ -184,6 +247,8 @@ def _coverage(source, earlier):
         _require(type(coverage[bucket]) is list)
     degraded = [entry["check"] if entry["check"] in _CHECKS else "other"
                 for entry in coverage["degraded_required_checks"]]
+    waiting = [row["check"] for row in _objects(coverage["warming_up_or_pending"]) if row["check"] in _OFFLINE]
+    disabled = [row["check"] for row in _objects(coverage["optional_not_configured"]) if row["check"] in _OFFLINE]
     provenance = source["provenance"]
     progress, scope = source["progress"], source["scope"]
     observed = set(scope["ranks_covered"])
@@ -197,11 +262,29 @@ def _coverage(source, earlier):
     lines = sum(_int(row.get("lines_left_out", 0), 2**53 - 1) for row in progress.get("ranks", [progress]))
     records = ("read_error" if unread else "not_checked" if "records_unreadable" in provenance else "read")
     unread_incidents = list(range(1, degraded.count("incidents_not_read") + 1))
-    recorder = source["performance_and_system"]["carried"].get("flight_recorder")
+    system = source["performance_and_system"]["carried"]
+    recorder = system.get("flight_recorder")
+    results = {}
+    if recorder is not None:
+        results["flight_recorder"] = {key: recorder[key] for key in (
+            "problem_count", "collectives", "ignored_before_buffer_start")}
+    if "traincheck" in system:
+        summary = system["traincheck"]
+        results["traincheck"] = {"distinct_invariants_violated": summary["distinct_invariants_violated"],
+                                 "first_violation_step": _decimal(summary["first_violation_step"])}
     if recorder is not None:
         recorder = {key: recorder[key] for key in ("dumped_ranks", "incomplete_dumps")}
     claimed = scope["world_size_expected"]
     watcher = source["performance_and_system"]["carried"].get("watchdog") or {}
+    watch = {}
+    if watcher.get("available") is True and watcher.get("run_id") == scope["run_id"]:
+        written = watcher.get("written_at_ms")
+        event = watcher.get("observation")
+        if event and type(written) is int and written >= 0 and event["written_at_ms"] == written:
+            watch["watchdog_origin"] = {"written_at_ms": _decimal(written), "kind": event["kind"],
+                                        "step": _decimal(event["step"]), "ranks": _watch_rows(event)}
+    if "latest_training_ns" in coverage:
+        watch["latest_training_ns"] = _decimal(coverage["latest_training_ns"])
     manifest = provenance["hardware"]["world_size"]
     _require((manifest["state"] == "observed") == ("value" in manifest))
     declarations = {_int(n, _identity_fields.MAX_EXPECTED_RANKS)
@@ -220,13 +303,19 @@ def _coverage(source, earlier):
             _require(count == len(counted))
         else:
             _require(count >= len(states))
-    return {"blocks": blocks, "world_size": world,
-            "earlier_spans": list(earlier.values()), "recomputed": recomputed,
+    inputs = []
+    for row in _objects(coverage.get("memory_inputs", [])):
+        inputs.append({"rank": row["rank"], "state": row["state"], "reason": row["reason"],
+                       **{key: _decimal(row[key]) for key in ("attempt", "step", "peak_allocated")}})
+    memory = {"memory_inputs": inputs} if "memory_inputs" in coverage else {}
+    return {**watch, **memory, "blocks": blocks, "world_size": world, "offline_checks": coverage.get("offline_checks", []),
+            "earlier_spans": list(earlier.values()), "recomputed": recomputed, "file_results": results,
+            "offline_waiting": waiting, "offline_disabled": disabled,
             "stored_states": states if stored else [], "flight_recorder": recorder,
             "stale_or_unjudged_stored": scope.get("ranks_stale_or_unjudged", []),
             "unjudged": unjudged, "missing": scope.get("ranks_missing", []), "lines_left_out": lines or None,
             "stopped": [row["rank"] for row in progress["capture_stopped"]],
-            "external": _external(blocks, degraded), "degraded": degraded, "unread_incidents": unread_incidents,
+            "external": _external(blocks, degraded, coverage.get("offline_checks", [])), "degraded": degraded, "unread_incidents": unread_incidents,
             "records": records, "records_unreadable": unread,
             "pending": len(coverage["warming_up_or_pending"]),
             "optional": len(coverage["optional_not_configured"])}
@@ -397,7 +486,41 @@ def _states(rows, allowed):
 def _check_coverage(coverage, windows, source):
     _keys(coverage, "blocks world_size missing stopped external degraded unread_incidents records earlier_spans "
           "records_unreadable pending optional lines_left_out unjudged stale_or_unjudged_stored stored_states "
-          "flight_recorder recomputed")
+          "flight_recorder recomputed" + (" offline_checks origins file_results offline_waiting offline_disabled"
+                                           if "offline_checks" in coverage else "")
+          + (" watchdog_origin" if "watchdog_origin" in coverage else "")
+          + (" latest_training_ns" if "latest_training_ns" in coverage else "")
+          + (" memory_inputs" if "memory_inputs" in coverage else ""))
+    if "latest_training_ns" in coverage:
+        _require(source == "rank_file")
+        _long(coverage["latest_training_ns"])
+    if "watchdog_origin" in coverage:
+        watch = coverage["watchdog_origin"]
+        _keys(watch, "written_at_ms" + (" kind step ranks" if "ranks" in watch else "")
+              + (" latest_training_ns" if "latest_training_ns" in watch else ""))
+        if "ranks" in watch:
+            _require(watch["kind"] in _ev_checks.LIVENESS_KINDS)
+            _long(watch["step"])
+            size = _int(coverage["world_size"], _identity_fields.MAX_EXPECTED_RANKS)
+            _require(len(_check_watch_rows(watch["ranks"], range(size))) == size)
+        if "latest_training_ns" in watch:
+            _require("latest_training_ns" not in coverage)
+            _long(watch["latest_training_ns"])
+        _long(watch["written_at_ms"])
+        _require(source == "rank_file" and coverage["blocks"]["watchdog"] == "carried")
+    for key, count in (("offline_waiting", "pending"), ("offline_disabled", "optional")):
+        kinds = coverage.get(key, [])
+        _require(type(kinds) is list and len(set(kinds)) == len(kinds) <= _int(coverage[count])
+                 and set(kinds) <= set(_OFFLINE))
+    _check_origins(coverage.get("origins", {}))
+    seen = set()
+    for check in _objects(coverage.get("offline_checks", [])):
+        _keys(check, "check value enough_history")
+        kind = check["check"]
+        _require(kind in _OFFLINE and kind not in seen)
+        seen.add(kind)
+        _require(check["value"] in (*_ev_kinds.KIND_CHECK_VALUES, None))
+        _require(check["enough_history"] is None or type(check["enough_history"]) is bool)
     if coverage["lines_left_out"] is not None:
         _int(coverage["lines_left_out"], 2**53 - 1)
     _int(coverage["pending"])
@@ -453,7 +576,8 @@ def _check_coverage(coverage, windows, source):
                 _require(state == "not_in_judged_evidence" or source == "rank_file" and state == "not_recorded")
     degraded = coverage["degraded"]
     _require(type(degraded) is list and all(item in _CHECKS for item in degraded))
-    _require(coverage["external"] == _external(blocks, degraded))
+    _require(coverage["external"] == _external(blocks, degraded, coverage.get("offline_checks", [])))
+    _require(all(coverage["external"][name] == "carried" for name in coverage.get("origins", {})))
     recorder = coverage["flight_recorder"]
     _require((recorder is not None) == (coverage["external"]["flight_recorder"] == "carried"))
     if recorder is not None:
@@ -494,6 +618,172 @@ def _retained(span, step, kind):
     return kind in _ALL_ATTEMPTS or cutoff is None or step < int(cutoff)
 
 
+def _check_violations(item):
+    details = item["traincheck"]
+    _keys(details, "distinct_invariants_violated multiple_files violations")
+    distinct = _int(details["distinct_invariants_violated"], 2**53 - 1)
+    listed = _objects(details["violations"])
+    _require(type(details["multiple_files"]) is bool and 0 < distinct and 0 < len(listed) <= _invariants.SHOWN)
+    _require(len(listed) >= min(distinct, _invariants.SHOWN))
+    _require(details["multiple_files"] or len(listed) == min(distinct, _invariants.SHOWN))
+    for row in listed:
+        _keys(row, "first_step last_step occurrences")
+        if row["occurrences"] is not None:
+            _require(_int(row["occurrences"], 2**53 - 1) > 0)
+        if row["first_step"] is not None:
+            _require(_long(item["step"]) <= _long(row["first_step"]))
+        if row["last_step"] is not None:
+            end = _long(row["last_step"])
+            _require(row["first_step"] is None or end >= _long(row["first_step"]))
+    expected = listed[0]["occurrences"] if len(listed) == distinct == 1 else None
+    _require(item["occurrences"] == expected)
+
+
+def _check_collective(item, recorder):
+    facts = item["collective"]
+    _keys(facts, f"expected_ranks missing_ranks all_ranks_entered {_SEQUENCE} collective")
+    _require(facts["collective"] is None or facts["collective"] in _OPERATIONS)
+    if facts[_SEQUENCE] is not None:
+        _long(facts[_SEQUENCE])
+    expected = _ranks(facts["expected_ranks"])
+    missing = _ranks(facts["missing_ranks"])
+    dumped = set(recorder["dumped_ranks"])
+    _require(missing <= expected & dumped)
+    _require(expected <= dumped or recorder["incomplete_dumps"])
+    entered = False if missing else None if not expected or expected - dumped else True
+    _require(facts["all_ranks_entered"] is entered)
+
+
+def _check_watchdog(watchdog, domain):
+    _keys(watchdog, "assessment corroborated_by ranks missing_ranks missing_ranks_omitted"
+          + (" written_at_ms" if "written_at_ms" in watchdog else ""))
+    if watchdog.get("written_at_ms") is not None:
+        _long(watchdog["written_at_ms"])
+    _int(watchdog["missing_ranks_omitted"], _identity_fields.MAX_EXPECTED_RANKS)
+    _require(watchdog["assessment"] in ("suspected_hang", "confirmed_hang", "lost_connection",
+                                       "ranks_never_connected", None))
+    _require(watchdog["corroborated_by"] in ("collective_hang", None))
+    ranks = _check_watch_rows(watchdog["ranks"], domain)
+    _require(ranks.isdisjoint(_targets(watchdog["missing_ranks"], domain)))
+
+
+def _check_watch_rows(entries, domain):
+    rows = _objects(entries)
+    ranks = _targets([row["rank"] for row in rows], domain)
+    for row in rows:
+        _keys(row, "rank attempt last_step stopped")
+        _require(type(row["stopped"]) is bool)
+        for name in ("attempt", "last_step"):
+            if row[name] is not None:
+                _long(row[name])
+    return ranks
+
+
+def _check_memory_inputs(doc, spans, narrowed):
+    coverage = doc["coverage"]
+    if "memory_inputs" not in coverage:
+        return
+    rows = _objects(coverage["memory_inputs"])
+    reported = next((row for row in coverage.get("offline_checks", []) if row["check"] == "memory_imbalance"), None)
+    if not reported and not rows:
+        return
+    _require(_ranks([row["rank"] for row in rows]) == spans.keys() - set(coverage["stopped"]))
+    readings = {}
+    for row in rows:
+        _keys(row, "rank state reason attempt step peak_allocated")
+        state, rank = row["state"], row["rank"]
+        if state != "checked":
+            _require(state in ("unavailable", "not_configured"))
+            _require(row["reason"] == state or state == "unavailable" and row["reason"] in _ev_report._MEMORY_REASONS)
+            _require(row["peak_allocated"] is row["step"] is row["attempt"] is None)
+            continue
+        _require(row["reason"] is None)
+        peak = _long(row["peak_allocated"])
+        step, attempt = row["step"], row["attempt"]
+        if step is None:
+            _require(doc["source_kind"] == "server_store_reports" and attempt is None)
+        else:
+            step = _long(step)
+            if attempt is not None:
+                _long(attempt)
+            elif doc["source_kind"] != "server_store_reports":
+                # The records reader files legacy rows under zero. It cannot prove their attempt.
+                attempt = "0"
+            _require(any((attempt is None or span["attempt"] == attempt)
+                         and int(span["first_step"]) <= step <= int(span["last_step"])
+                         and _retained(span, step, "memory_imbalance") for span in spans[rank]))
+        readings[rank] = {"step": step, "peak_allocated": peak}
+    if narrowed:
+        return
+    # Check consistency with the producer. A disagreement can only refuse the input.
+    expected = _ev_system.detect_memory_imbalance(readings)
+    listed = [row for row in doc["payload"]["findings"] if row["kind"] == "memory_imbalance"]
+    _require(bool(expected) == bool(listed))
+    if expected:
+        item, = listed
+        facts = item["memory"]
+        _require(item["step"] == _decimal(expected["step"]) and facts["ranks"] == expected["ranks"]
+                 and facts["median_peak_allocated"] == expected["median_peak_allocated"]
+                 and facts["peak_allocated"] == {key: str(value) for key, value in expected["peak_allocated"].items()})
+
+
+def _check_results(coverage, findings, narrowed):
+    # Each external reader emits at most one incident, even for many problems.
+    results = coverage["file_results"]
+    _require(type(results) is dict and results.keys() == {
+        name for name in _EXTERNAL if coverage["external"][name] == "carried"})
+    for name, details in results.items():
+        matches = [item for item in findings if item["basis"] == name]
+        if name == "flight_recorder":
+            _keys(details, "problem_count collectives ignored_before_buffer_start")
+            count = _int(details["problem_count"], 2**53 - 1)
+            ignored = _int(details["ignored_before_buffer_start"], 2**53 - 1)
+            total = _int(details["collectives"], 2**53 - 1)
+            _require(total > 0 and count + ignored <= total)
+        else:
+            _keys(details, "distinct_invariants_violated first_violation_step")
+            count = _int(details["distinct_invariants_violated"], 2**53 - 1)
+            first = details["first_violation_step"]
+            if first is not None:
+                _require(count and _long(first) >= 0)
+            for item in matches:
+                _require(item["step"] == first and item["traincheck"]["distinct_invariants_violated"] == count)
+        _require(len(matches) == int(bool(count) and not narrowed))
+    _require(sum(item["kind"] == "memory_imbalance" for item in findings) <= 1)
+
+
+def _check_details(item, coverage, domain, spans):
+    if "offline_checks" not in coverage:
+        return ""
+    kind = item["kind"]
+    if kind == "memory_imbalance":
+        memory = item["memory"]
+        _keys(memory, "ranks peak_allocated median_peak_allocated")
+        peaks = memory["peak_allocated"]
+        compared = _rank_keys(peaks)
+        _require(len(compared) >= 2 and compared <= spans.keys() - set(coverage["stopped"]))
+        _require(memory["ranks"] and _ranks(memory["ranks"]) <= compared)
+        for value in peaks.values():
+            _long(value)
+        median = memory["median_peak_allocated"]
+        _require(type(median) in (int, float) and 0 <= median <= 2**63)
+        if item["step"] is not None:
+            step = _long(item["step"])
+            _require(any(int(row["first_step"]) <= step <= int(row["last_step"])
+                         and _retained(row, step, item["kind"]) for n in compared for row in spans[n]))
+        return " memory"
+    if kind == "traincheck_violation":
+        _check_violations(item)
+        return " traincheck"
+    if kind in _ev_checks.LIVENESS_KINDS:
+        _check_watchdog(item["watchdog"], domain)
+        return " watchdog"
+    if _EXTERNAL_KINDS.get(kind) == "flight_recorder":
+        _check_collective(item, coverage["flight_recorder"])
+        return " collective"
+    return ""
+
+
 def _check_findings(doc, windows, scope):
     _keys(doc["payload"], "findings total")
     _keys(doc["omissions"], "findings source_limitations not_read unsupported narrowed")
@@ -508,9 +798,13 @@ def _check_findings(doc, windows, scope):
     narrowed = _int(doc["omissions"]["narrowed"])
     _require(omitted == narrowed + _int(doc["omissions"]["unsupported"]))
     _require(not narrowed or scope != windows.keys())
+    world = doc["coverage"]["world_size"]
+    domain = (range(world) if world is not None else
+              windows.keys() | {row["rank"] for row in doc["coverage"]["unjudged"]})
     previous = 0
     for item in findings:
-        _keys(item, "index rank kind attempt step occurrences basis training_rows members in_scope")
+        extra = _check_details(item, doc["coverage"], domain, spans)
+        _keys(item, "index rank kind attempt step occurrences basis training_rows members in_scope" + extra)
         _require(previous < _int(item["index"]) <= total and item["kind"] in _ev_kinds.INCIDENT_CLASSES)
         previous = item["index"]
         rank, basis = item["rank"], item["basis"]
@@ -547,6 +841,10 @@ def _check_findings(doc, windows, scope):
                 _require(any(int(row["first_step"]) <= step <= int(row["last_step"])
                              and _retained(row, step, item["kind"])
                              for row in spans[peer]))
+
+    if "offline_checks" in doc["coverage"]:
+        _check_results(doc["coverage"], findings, scope != windows.keys())
+    _check_memory_inputs(doc, spans, scope != windows.keys())
 
 
 def _validate(doc):
@@ -585,7 +883,7 @@ def _targets(numbers, domain=None):
     return found
 
 
-def _watchdog_targets(record, location, domain):
+def _watchdog_targets(record, location, domain, event):
     """Validate references before asking the status reader whether it placed this event."""
     def entries(name):
         rows = record.get(name, [])
@@ -596,8 +894,8 @@ def _watchdog_targets(record, location, domain):
     others = entries("other_ranks")
     missing = _targets(record.get("missing_ranks", []), domain)
     listed = record.get("ranks", [])
-    stopped = [row for row in listed if _ev_liveness.rank_is_stopped(row)]
-    targets = {row["rank"] for row in stopped}
+    targets = {row["rank"] for row in event["ranks"] if row["stopped"]}
+    stopped = [row for row in listed if row["rank"] in targets]
     lost = {row["rank"] for row in stopped if row.get("state") == "lost"}
     _require(location["scope"] == "run_liveness" and _targets(location["ranks"], domain) == targets)
     if "rank" in record:
@@ -608,8 +906,7 @@ def _watchdog_targets(record, location, domain):
             held = targets = lost = single
     _require(held.isdisjoint(others) and missing.isdisjoint(held | others))
     _require(entries("stuck_at") <= targets and _targets(record.get("lost_ranks", []), domain) <= lost)
-    peers = [row for row in listed if not _ev_liveness.rank_is_stopped(row)] + record.get("other_ranks", [])
-    _require(not any(_ev_liveness.rank_is_stopped(row) for row in peers))
+    peers = [row for row in listed if row["rank"] not in targets] + record.get("other_ranks", [])
     look = _guide._Look(record, {}, _manifest.sanitize_text, rank=None, ranks=[], freshness="static_snapshot")
     _, unplaced = _guide_system._stall_step(look, stopped, peers)
     expected = look.step if unplaced is None else None
@@ -841,7 +1138,7 @@ def _comparison(item, domain, source):
     return _Comparison(domain, covered, members, members, members)
 
 
-def _owner(item, source, domain):
+def _owner(item, source, domain, event):
     """Validate original identities before dropping any source-specific coordinates."""
     record, scope = item["record"], source["scope"]
     rank, kind = item["rank"], item["kind"]
@@ -853,8 +1150,7 @@ def _owner(item, source, domain):
         if value is not None:
             _int(value, _MAX_LONG)
     location = item["guidance"]["location"]
-    status = kind in _ev_checks.LIVENESS_KINDS
-    if not status:
+    if event is None:
         _require(type(location["step"]) is type(item["step"]) and location["step"] == item["step"])
         if "rank" in record:
             _require(type(record["rank"]) is type(rank) and record["rank"] == rank)
@@ -879,11 +1175,11 @@ def _owner(item, source, domain):
         return _EXTERNAL_KINDS[kind]
 
     _require(rank == (None if scope["all_ranks"] else scope["rank"]))
-    if status:
+    if event is not None:
         if record.get("world_size") is not None:
             size = _int(record["world_size"], _identity_fields.MAX_EXPECTED_RANKS)
             _require(size == len(domain) if isinstance(domain, range) else size > max(domain))
-        _watchdog_targets(record, location, domain)
+        _watchdog_targets(record, location, domain, event)
     else:
         _require(location["scope"] == "cross_rank")
         _comparison(item, domain, source).check(location)
@@ -891,23 +1187,68 @@ def _owner(item, source, domain):
 
 
 def _finding(item, source, earlier, domain):
-    basis = _owner(item, source, domain)
     kind, step = item["kind"], item["step"]
+    event = None
+    if kind in _ev_checks.LIVENESS_KINDS:
+        event = _ev_report._watch_event(item["record"])
+        _require(event is not None)
+    basis = _owner(item, source, domain, event)
     rank = attempt = rows = occurrences = None
     members = []
-    if basis == "traincheck":
+    extra = {}
+    if kind == "memory_imbalance":
+        record = item["record"]
+        unavailable = {str(row["rank"]) for row in source["coverage"].get("memory_inputs", [])
+                       if row["state"] == "unavailable"}
+        extra["memory"] = {"ranks": record["ranks"], "median_peak_allocated": record["median_peak_allocated"],
+                           "peak_allocated": {n: _decimal(v) for n, v in record["peak_allocated"].items()
+                                              if n not in unavailable}}
+    elif basis == "traincheck":
         details = source["performance_and_system"]["carried"][basis]
         step = details["first_violation_step"]
-        violations = item["record"]["violations"]
-        _require(type(violations) is list and (step is None or step == item["step"]))
+        record = item["record"]
+        _agree(details, record, "distinct_invariants_violated")
+        violations = _objects(record["violations"])
+        _require(type(record["source"]) is list and record["source"])
+        extra["traincheck"] = {
+            "distinct_invariants_violated": details["distinct_invariants_violated"],
+            "multiple_files": len(record["source"]) > 1,
+            "violations": [{"first_step": _decimal(v["first_step"]), "last_step": _decimal(v["last_step"]),
+                            "occurrences": v["occurrences"]} for v in violations],
+        }
+        _require(step is None or step == item["step"])
         if len(violations) == 1 and _int(details["distinct_invariants_violated"], _MAX_LONG) == 1:
             occurrences = violations[0].get("occurrences")
+    elif event is not None:
+        record = item["record"]
+        extra["watchdog"] = {
+            "assessment": record.get("assessment"), "corroborated_by": record.get("corroborated_by"),
+            "missing_ranks_omitted": record.get("missing_ranks_omitted", 0),
+            "written_at_ms": _decimal(event["written_at_ms"]) if type(event["written_at_ms"]) is int else None,
+            "ranks": _watch_rows(event), "missing_ranks": record.get("missing_ranks", []),
+        }
     elif basis == "flight_recorder":
         step = None
         details = source["performance_and_system"]["carried"][basis]
         record = item["record"]
         _require(_ranks(record["dumped_ranks"]) == _ranks(details["dumped_ranks"])
                  and record["incomplete_dumps"] is details["incomplete_dumps"])
+        fields = {"type", "problems", "expected_ranks", "missing_ranks", "all_ranks_entered",
+                  "collective", _SEQUENCE}
+        # Older reports can carry just the dumped ranks. Keep those references unplaced.
+        seq = None
+        if fields.intersection(record):
+            _require(fields <= record.keys() and record["expected_ranks"])
+            seq = record[_SEQUENCE]
+            _require(type(record["collective"]) is str and type(seq) in (int, str))
+            _require(record["type"] == ("hang" if kind == "collective_hang" else "desync"))
+            _require(_int(record["problems"], _MAX_LONG) == details["problem_count"])
+        operation = record.get("collective")
+        extra["collective"] = {"expected_ranks": record.get("expected_ranks", []),
+                               "missing_ranks": record.get("missing_ranks", []),
+                               "all_ranks_entered": record.get("all_ranks_entered"),
+                               _SEQUENCE: _decimal(seq) if not isinstance(seq, str) else None,
+                               "collective": operation if operation in _OPERATIONS else None}
     elif basis == "selected":
         rank, attempt, rows = item["rank"], item["attempt"], item.get("occurrences")
         members = item["guidance"]["location"]["ranks"]
@@ -920,22 +1261,55 @@ def _finding(item, source, earlier, domain):
     return {"index": item["index"], "kind": kind, "rank": rank, "basis": basis,
             "members": members, "in_scope": members,
             "attempt": _decimal(attempt), "step": _decimal(step),
-            "training_rows": rows, "occurrences": occurrences}
+            "training_rows": rows, "occurrences": occurrences, **extra}
 
 
-def export_summary(report: bytes, *, occurrence: Occurrence) -> bytes:
+def rank_report(records: Path, *, watchdog: bytes, flight_recorder: Path | None = None,
+                traincheck: Path | None = None) -> bytes:
+    """Read one rank's local records with an explicit watchdog JSON snapshot.
+
+    Supply only trusted, stable inputs. PyTorch's Flight Recorder analyzer
+    deserializes its dumps. The existing readers produce a sealed single-run
+    report in memory. Use its snapshot_sha256 as the revision for export_summary.
+    The report contains source details and must stay local.
+    """
+    from .sink import is_records_path
+
+    try:
+        document = _load(watchdog, watchdog=True)
+        status = _ev_status.read_watchdog(document)
+        _require(_int(document["schema_version"]) == 1 and status is not None)
+    except (ValueError, TypeError, KeyError):
+        raise ValueError("invalid_watchdog") from None
+    try:
+        _require(isinstance(records, Path) and is_records_path(records) and records.is_file())
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        report, changed = _ev_report._rank_file_report(records, generated_at_utc=now, watchdog=status,
+                                                       flight_recorder=flight_recorder, traincheck=traincheck)
+        _require(not changed)
+        data = json.dumps(report, separators=(",", ":")).encode()
+        _load(data)
+        return data
+    except (OSError, TypeError, KeyError, ValueError, _ev_report._Refused):
+        raise ValueError("invalid_report") from None
+
+
+def export_summary(report: bytes, *, occurrence: Occurrence, origins: tuple[FileOrigin, ...] = ()) -> bytes:
     """Project an explicitly selected sealed single-run report into local JSON.
 
     Supply one RankWindow per covered rank. Its launch and training_history
     must identify the original launch and exact training history independently
     of the report timestamp. A report without verifiable attempt windows or
-    with conflicting ownership cannot be projected.
+    with conflicting ownership cannot be projected. Include FileOrigin
+    records for the explicit inputs when independently known. Without this
+    information file results remain separate observations.
     """
     identity = _identity(occurrence)
     source = _load(report)
     try:
         earlier, inventory = _verify_source(source, occurrence)
         coverage = _coverage(source, earlier)
+        coverage["origins"] = _origins(origins)
         world = coverage["world_size"]
         domain = inventory if world is None else range(_int(world, _identity_fields.MAX_EXPECTED_RANKS))
         snapshot = source["snapshot"]
@@ -961,7 +1335,156 @@ def export_summary(report: bytes, *, occurrence: Occurrence) -> bytes:
     return _encode(doc)
 
 
-def read_summary(data: bytes, *, selected: Occurrence, earlier: tuple[Occurrence, ...] = ()) -> dict:
+def _memory_state(doc, items, state, reason):
+    coverage = doc["coverage"]
+    if doc["source_kind"] == "rank_file":
+        return "not_configured", "single_rank"
+    windows = _windows(doc["identity"])
+    if len({row["launch"] for row in windows.values()}) > 1:
+        return "incompatible", "launch"
+    if any(row["state"] == "other_thresholds" for row in coverage["unjudged"]):
+        return "incompatible", "other_thresholds"
+    if coverage["world_size"] is None:
+        return "unknown", "world_size"
+    if len(doc["scope"]) != coverage["world_size"] or coverage["stopped"]:
+        return "partial", "ranks"
+    if coverage["lines_left_out"] or coverage["records_unreadable"] or doc["omissions"]["not_read"]:
+        return "partial", "not_read"
+    inputs = coverage.get("memory_inputs", [])
+    if 0 < sum(row["state"] == "checked" for row in inputs) < len(doc["scope"]):
+        return "partial", "peak_allocated"
+    if items and len(items[0]["memory"]["peak_allocated"]) < len(doc["scope"]):
+        return "partial", "peak_allocated"
+    if state == "checked":
+        if len(inputs) < 2 or any(row["state"] != "checked" or row["attempt"] is None for row in inputs):
+            return "unknown", "peak_position"
+        if any(row["attempt"] != windows[row["rank"]]["attempt"] for row in inputs):
+            return "historical", "earlier_peak"
+    return state, reason
+
+
+def _file_state(doc, source, observed, state, reason, training):
+    coverage = doc["coverage"]
+    status = coverage["external"][source]
+    if status != "carried":
+        return ("unavailable" if status == "read_error" else "not_configured"), status
+    origin = coverage.get("origins", {}).get(source)
+    if not origin or source not in observed:
+        return "unknown", "origin"
+    original = origin["identity"]
+    selected = doc["identity"]
+    windows = _windows(original)
+    if (origin != observed[source] or original["run"] != selected["run"]
+            or original["revision"] != selected["revision"]
+            or any(windows.get(row["rank"]) != row for row in selected["ranks"])):
+        return "incompatible", "origin"
+    if len(doc["scope"]) != len(selected["ranks"]):
+        return "partial", "ranks"
+    if "latest_training_ns" not in coverage:
+        return "unknown", "training_time"
+    if int(origin["latest_training_ns"]) < int(coverage["latest_training_ns"]):
+        return "incompatible", "training_time"
+    if min(map(int, origin["observed_ns"])) < int(origin["latest_training_ns"]):
+        return "historical", "older_input"
+    if source == "flight_recorder":
+        recorder = coverage["flight_recorder"]
+        if recorder["incomplete_dumps"] or set(recorder["dumped_ranks"]) != windows.keys():
+            return "partial", "dumped_ranks"
+        if coverage["world_size"] is None:
+            return "unknown", "world_size"
+        if len(windows) != coverage["world_size"] or max(windows) >= coverage["world_size"]:
+            return "partial", "ranks"
+        if len(training["ranks"]) < len(windows):
+            return "partial", "training"
+        if training != original:
+            return "incompatible", "training"
+        if len({row["launch"] for row in windows.values()}) != 1:
+            return "incompatible", "launch"
+        if any(not row["collective"]["expected_ranks"] for row in doc["payload"]["findings"]
+               if row["basis"] == source):
+            return "unknown", "expected_ranks"
+    if source == "traincheck" and len(windows) != len(doc["scope"]):
+        return "incompatible", "ranks"
+    return state, reason
+
+
+def _offline_checks(doc, match, origins, training):
+    coverage = doc["coverage"]
+    checks = {row["check"]: row for row in coverage.get("offline_checks", [])}
+    support = _windows(training)
+    selected = doc["identity"]
+    compatible = (training["run"] == selected["run"] and training["revision"] == selected["revision"]
+                  and all(support.get(row["rank"]) == row for row in selected["ranks"]))
+    result = {}
+    for kind in _OFFLINE:
+        check = checks.get(kind, {})
+        state = check.get("value") or "unknown"
+        reason = None
+        if state == "checked" and check.get("enough_history") is not True:
+            state = "insufficient" if check.get("enough_history") is False else "unknown"
+            reason = "history"
+        if kind in coverage["degraded"]:
+            state, reason = "unavailable", "not_checked"
+        elif kind in coverage.get("offline_disabled", []):
+            state, reason = "not_configured", "not_configured"
+        elif kind in coverage.get("offline_waiting", []) and state != "insufficient":
+            state, reason = "pending", "pending"
+        items = [row for row in doc["payload"]["findings"] if row["kind"] == kind]
+        if match == "historical":
+            state, reason = "historical", "earlier_report"
+        elif kind == "memory_imbalance" and "offline_checks" in coverage:
+            state, reason = _memory_state(doc, items, state, reason)
+        elif kind in _EXTERNAL_KINDS:
+            source = _EXTERNAL_KINDS[kind]
+            state, reason = _file_state(doc, source, origins, state, reason, training)
+            if state == "checked" and source == "flight_recorder":
+                facts = coverage["file_results"][source]
+                if facts["problem_count"] > 1 or facts["ignored_before_buffer_start"]:
+                    state, reason = "partial", "unlisted_collectives"
+        if state == "checked" and (not compatible or kind == "memory_imbalance" and training != selected):
+            state, reason = "incompatible", "training"
+        result[kind] = {"state": state, "reason": reason,
+                        "current_findings": [row["index"] for row in items] if state == "checked" else []}
+    return result
+
+
+def _corroboration(doc, checks):
+    active = checks["collective_hang"]["current_findings"]
+    if not active:
+        return []
+    items = doc["payload"]["findings"]
+    coverage = doc["coverage"]
+    status = coverage.get("watchdog_origin")
+    if not status or "ranks" not in status or status["kind"] in coverage["degraded"]:
+        return []
+    dumps = coverage["origins"]["flight_recorder"]
+    written = int(status["written_at_ms"]) * 1_000_000
+    if not int(dumps["latest_training_ns"]) <= written <= min(map(int, dumps["observed_ns"])):
+        return []
+    windows = _windows(dumps["identity"])
+    hang, = (item for item in items if item["index"] in active)
+    expected = set(hang["collective"]["expected_ranks"])
+    ranks = {row["rank"]: row for row in status["ranks"]}
+    stopped = {n for n, row in ranks.items() if row["stopped"]}
+    if (not stopped or not stopped <= expected or ranks.keys() != windows.keys()
+            or any(row["attempt"] != windows[n]["attempt"] or row["last_step"] != windows[n]["last_step"]
+                   for n, row in ranks.items())):
+        return []
+    candidates = [item for item in items if "watchdog" in item]
+    if len(candidates) != 1:
+        return []
+    item, = candidates
+    watch = item["watchdog"]
+    if (item["kind"] != status["kind"] or item["step"] != status["step"]
+            or watch.get("written_at_ms") != status["written_at_ms"] or watch["ranks"] != status["ranks"]
+            or watch["assessment"] != "confirmed_hang" or watch["corroborated_by"] != "collective_hang"
+            or watch["missing_ranks"] or watch["missing_ranks_omitted"]):
+        return []
+    return [{"watchdog": item["index"], "collective_hang": hang["index"]}]
+
+
+def read_summary(data: bytes, *, selected: Occurrence, earlier: tuple[Occurrence, ...] = (),
+                 origins: tuple[FileOrigin, ...] = (), training: Occurrence | None = None) -> dict:
     """Read one local summary against an independent selection.
 
     The match is exact or historical. Supply only independently known earlier
@@ -973,6 +1496,15 @@ def read_summary(data: bytes, *, selected: Occurrence, earlier: tuple[Occurrence
     training_rows describe the representative only. Training row counts
     are distinct from external violation counts. Earlier spans refer only to
     this report's timeline and do not identify independent launch tokens.
+
+    For each offline kind, current_findings lists indices into the original
+    report eligible within the matched scope. All surviving source findings,
+    including partial and historical observations, stay in payload.findings.
+    Provide independent FileOrigin records for external results. When dumps
+    include other ranks, training must give the full group's independently
+    selected training windows at the selected report revision. A watchdog
+    assessment belongs to the dated source. Only corroboration links a Python
+    confirmation to a complete, matched group here. Neither is a live verdict.
     """
     doc = _read(data)
     current = _identity(selected)
@@ -991,7 +1523,9 @@ def read_summary(data: bytes, *, selected: Occurrence, earlier: tuple[Occurrence
             match = "historical"
     if match is None:
         raise ValueError("no_match")
-    return {**doc, "match": match}
+    support = current if training is None else _identity(training)
+    checks = _offline_checks(doc, match, _origins(origins), support)
+    return {**doc, "match": match, "offline": checks, "corroboration": _corroboration(doc, checks)}
 
 
 def scope_summary(data: bytes, *, ranks: tuple[int, ...]) -> bytes:

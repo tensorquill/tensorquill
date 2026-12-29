@@ -133,17 +133,20 @@ def analyze_flight_recorder(trace_dir: str | Path, *, prefix: str | None = None)
     arguments = [str(directory), "--allow-incomplete-ranks"] + (["-p", prefix] if prefix else [])
     config = JobConfig().parse_args(arguments)
     try:
-        details, version = read_dir(config)
-    except (AssertionError, EOFError, OSError, ValueError, pickle.UnpicklingError) as error:
-        raise ValueError(f"no readable Flight Recorder dumps in {directory}: {error}") from error
-    details = dict(sorted(details.items(), key=_by_rank))
-    if not any(d["entries"] for d in details.values()):
-        ranks = [d["rank"] for d in details.values()]
-        raise ValueError(f"{_NO_COLLECTIVES} in {directory} (empty traces for ranks {ranks})")
-    usable = {name: d for name, d in details.items() if d["entries"] or d["pg_config"]}
-    if len(usable) != len(details):
-        details = usable
-        version = str(next(iter(details.values()))["version"])
+        try:
+            details, version = read_dir(config)
+        except (AssertionError, EOFError, OSError, ValueError, pickle.UnpicklingError) as error:
+            raise ValueError(f"no readable Flight Recorder dumps in {directory}: {error}") from error
+        details = dict(sorted(details.items(), key=_by_rank))
+        if not any(d["entries"] for d in details.values()):
+            ranks = [d["rank"] for d in details.values()]
+            raise ValueError(f"{_NO_COLLECTIVES} in {directory} (empty traces for ranks {ranks})")
+        usable = {name: d for name, d in details.items() if d["entries"] or d["pg_config"]}
+        if len(usable) != len(details):
+            details = usable
+            version = str(next(iter(details.values()))["version"])
+    except (LookupError, TypeError, AttributeError, OverflowError) as error:
+        raise ValueError("no readable Flight Recorder dumps (invalid dump structure)") from error
 
     with _messages_of_this_thread(FlightRecorderLogger().logger) as messages:
         try:
