@@ -330,6 +330,10 @@ def interfaces(package, read=None):
                 parts = parts[:-1]
             if not any(x.startswith("_") for x in parts):
                 result.update(_surface(read, path.relative_to(package), ".".join((short, *parts))))
+    file = Path("readers/optimizer.py")
+    for name, method in _definitions(_resolve(read, "OptimizerReplay", file)[1]):
+        if not name.startswith("_") and isinstance(method, FUNCTION):
+            result[f"r.optimizer.OptimizerReplay.{name}"] = Definition("method", file, method.name, method.lineno)
     for module in ("probe", "capture_updates"):
         file = Path(module + ".py")
         for name, node in _definitions(read(file)):
@@ -348,6 +352,8 @@ def interfaces(package, read=None):
                            ("manifest", "sanitize_url"), ("measurements", "read_measurements"),
                            ("capture_inputs", "TrainingInputs"), ("evidence_inputs", "InputEvidence"),
                            ("evidence_inputs", "read_training_inputs"),
+                           ("capture_optimizer", "OptimizerInputs"), ("evidence_optimizer", "OptimizerEvidence"),
+                           ("evidence_optimizer", "read_optimizer_inputs"),
                            ("capture_phases", "PhaseRecorder"), ("evidence_phases", "read_phases"),
                            ("evidence_phases", "PhaseEvidence"),
                            ("offline", "FileOrigin"), ("offline", "Occurrence"), ("offline", "RankWindow"),
