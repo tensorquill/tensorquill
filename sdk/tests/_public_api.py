@@ -371,6 +371,8 @@ def interfaces(package, read=None):
                            ("capture_continuity", "CheckpointRecorder"),
                            ("evidence_continuity", "CheckpointEvent"), ("evidence_continuity", "Continuity"),
                            ("evidence_continuity", "Restoration"), ("evidence_continuity", "read_continuity"),
+                           ("offline_devices", "export_devices"), ("offline_devices", "read_devices"),
+                           ("offline_devices", "scope_devices"),
                            ("evidence_host", "read_host"),
                            ("capture_host", "HostMonitor"), ("capture_host", "HostSubscription"),
                            ("capture_host", "HostTicks"), ("capture_host", "ProcessTicks"),
