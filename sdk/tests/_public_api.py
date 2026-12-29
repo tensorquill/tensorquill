@@ -334,6 +334,10 @@ def interfaces(package, read=None):
     for name, method in _definitions(_resolve(read, "OptimizerReplay", file)[1]):
         if not name.startswith("_") and isinstance(method, FUNCTION):
             result[f"r.optimizer.OptimizerReplay.{name}"] = Definition("method", file, method.name, method.lineno)
+    file = Path("readers/huggingface.py")
+    for name, method in _definitions(_resolve(read, "MixtralRouterReader", file)[1]):
+        if not name.startswith("_") and isinstance(method, FUNCTION):
+            result[f"r.huggingface.MixtralRouterReader.{name}"] = Definition("method", file, method.name, method.lineno)
     for module in ("probe", "capture_updates"):
         file = Path(module + ".py")
         for name, node in _definitions(read(file)):
@@ -354,6 +358,8 @@ def interfaces(package, read=None):
                            ("evidence_inputs", "read_training_inputs"),
                            ("capture_optimizer", "OptimizerInputs"), ("evidence_optimizer", "OptimizerEvidence"),
                            ("evidence_optimizer", "read_optimizer_inputs"),
+                           ("capture_routing", "RouterInputs"), ("evidence_routing", "RouterEvidence"),
+                           ("evidence_routing", "read_router_inputs"),
                            ("capture_phases", "PhaseRecorder"), ("evidence_phases", "read_phases"),
                            ("evidence_phases", "PhaseEvidence"),
                            ("offline", "FileOrigin"), ("offline", "Occurrence"), ("offline", "RankWindow"),

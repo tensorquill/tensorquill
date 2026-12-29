@@ -8,6 +8,63 @@ from . import _Refused, _RestoreFailed, _dataset_attr, _dataset_name, _dataset_t
 from ._routers import Entry, Layout, INDICES, LOGITS, LINEAR, _Absent, _int
 
 
+def _gate_rows(value, width):
+    """Check a probability slot by shape alone, including its padding rows."""
+    if type(width) is not int or not 1 <= width <= 4096:
+        raise ValueError
+    if type(value) is list:
+        rows = value[:4097]
+        if len(rows) > 4096 or not all(type(row) is list and len(row) == width for row in rows):
+            raise ValueError
+        return len(rows)
+    import torch
+
+    if type(value) is not torch.Tensor or value.is_nested or value.ndim != 2 or value.shape[1] != width:
+        raise ValueError
+    return value.shape[0]
+
+
+class MixtralRouterReader:
+    """Read one already available Mixtral gate output outside compiled code."""
+
+    @staticmethod
+    def record(inputs, facts, output, *, eligible=None, applied=None, excluded=None, losses=None, auxiliary=None):
+        """Submit selected IDs and normalized weights. A linear gate supplies no IDs.
+
+        In Transformers 5.0–5.5 the first slot holds probabilities. Only use
+        it as logits with a known 5.6+ gate. Supply flattened row eligibility
+        and the actual kept slots for a post-drop observation. Pass excluded
+        to mark whole experts as outside the eligible set.
+        """
+        import sys
+
+        from ..capture_phases import _compiling, _from_signal_handler
+        from ..capture_routing import _fields
+
+        if _compiling():
+            return None
+        checked = {}
+        try:
+            checked = _fields(facts)
+            if (type(output) is not tuple or len(output) != 3
+                    or type(checked["scoring"]) is not int or checked["scoring"] != 0):
+                return inputs.choices(checked, None)
+            logits, weights, indices = output
+            version = getattr(sys.modules.get("transformers"), "__version__", None)
+            parts = version.split(".") if type(version) is str and len(version) <= 32 else []
+            known = (len(parts) == 3 and parts[0] == "5" and parts[1].isdecimal() and parts[2].isdecimal()
+                     and int(parts[1]) >= 6)
+            if logits is not None and not known:
+                if _gate_rows(logits, checked["experts"]) != _gate_rows(indices, checked["top_k"]):
+                    return inputs.choices(checked, None)
+        except Exception as error:
+            if _from_signal_handler(error):
+                raise
+            return inputs.choices(checked, None)
+        return inputs.choices(checked, indices, scores=weights, logits=logits if known else None,
+                              eligible=eligible, applied=applied, excluded=excluded, losses=losses, auxiliary=auxiliary)
+
+
 class _AutoLogits:
     """The `logits=` of a router `routers="auto"` chose in the registry's `INDICES` form:
     reads the `router_logits` tensor already returned in the router's 3-tuple output on
