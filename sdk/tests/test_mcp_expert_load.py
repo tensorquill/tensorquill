@@ -135,21 +135,29 @@ def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
 def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_joined():
     """Check the earlier replies against the first 19 requests. The digest includes the updated `compare_runs`
     summary for request 9, which now reports 40 setup fields that could not be compared across both runs.
-    It leaves out `observations_note`. Requests 3 and 4 have a separate check for the replies before guidance,
+    Only this historical comparison leaves out `observations_note` and the two later per-attempt setup facts
+    in request 9. Requests 3 and 4 have a separate check for the replies before guidance,
     freshness and follow-up fields and the gradient and batch notes were added. Initialization is checked apart
     from the instructions and the skill's two capabilities. Check the unknown tool's refusal separately and
     replay the earlier tool calls before checking the order of the new requests."""
     replies = {reply["id"]: reply for reply in WIRE["replies"]}
 
-    def without_the_observations_note(reply: dict) -> dict:
+    def earlier_reply(reply: dict) -> dict:
         reply = json.loads(json.dumps(reply))
         for part in (reply.get("result") or {}).get("content") or ():
             answer = json.loads(part["text"]) if part["text"].startswith("{") else None
-            if isinstance(answer, dict) and answer.pop("observations_note", None) is not None:
+            if not isinstance(answer, dict):
+                continue
+            changed = answer.pop("observations_note", None) is not None
+            if reply["id"] == 9:
+                for label in ("A", "B"):
+                    answer["setup"]["provenance"][label].pop("setup_provenance", None)
+                changed = True
+            if changed:
                 part["text"] = json.dumps(answer, separators=(",", ":"))
         return reply
 
-    kept = [without_the_observations_note(replies[n]) for n in range(1, 20) if n not in (1, 2, 3, 4, 10)]
+    kept = [earlier_reply(replies[n]) for n in range(1, 20) if n not in (1, 2, 3, 4, 10)]
     held = hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
     assert held == "382470d6a316a0a0d3afde7bc63c37846caed61a7b0a9098ff7d08ba7a3feb72"
     added = ("freshness", "guidance", "look_next_target", "look_next")
