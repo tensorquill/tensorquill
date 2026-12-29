@@ -303,6 +303,7 @@ for the separate hardware checks.
 | Inspect a fixed input | `tq.capture_probes.ProbeInputs(s.record_measurement)` accepts replay samples and supplied summaries. | `tq.evidence_probes.read_probe_inputs(record)` returns `ProbeEvidence`. | Loop | `tests/test_probe_inputs.py::test_a_sample_keeps_the_final_edge_and_exact_mass_after_a_delayed_flush` |
 | Inspect a parameter or an accumulation boundary | Supply host observations with `OptimizerInputs` or run an explicit CPU replay with `OptimizerReplay`. | `tq.evidence_optimizer.read_optimizer_inputs(record)` returns parameters, increments and omissions. | Loop | `tests/test_optimizer_inputs.py::test_a_tied_parameter_has_one_pre_update_norm_and_a_distinct_gradient` |
 | Record expert assignments | `tq.capture_routing.RouterInputs(s.record_measurement)` accepts counts or selected experts. | `tq.evidence_routing.read_router_inputs(record)` | Loop or Mixtral adapter | `tests/test_router_inputs.py::test_a_change_within_one_update_preserves_both_populations_and_zero_steps` |
+| Follow a checkpoint across a restart | `tq.capture_continuity.CheckpointRecorder(s)` records each save, receipt, load and observation. | `tq.evidence_continuity.read_continuity(records)` returns `Continuity`. | Loop | `tests/test_resume_inputs.py::test_receipts_keep_producer_order_and_save_position_across_a_later_load` |
 | Record consumed batches and update outcomes | `tq.capture_inputs.TrainingInputs(s.record_measurement)` provides `microbatch`, `update` and `coverage`. | `tq.evidence_inputs.read_training_inputs(record)` returns `InputEvidence`. | Loop | `tests/test_training_inputs.py::test_only_the_consuming_update_owns_a_carried_tail` |
 | Time a host operation or batch | `tq.capture_phases.PhaseRecorder(s.record_measurement, rank=rank, process=observer)` provides `span`, `record` and `loader`. | `tq.evidence_phases.read_phases` returns `PhaseEvidence` with `timing`. | Loop | `tests/test_phase_events.py::test_timing_the_actual_fetch_and_update_never_redraws_or_changes_training` |
 | Sample host and process resources | `tq.capture_host.HostMonitor` provides `subscribe` and `close`. A `HostSubscription` has its own `close`. The built-in `LinuxHostSource` provides `host`, `process`, `filesystem` and `device`, returning `HostTicks`, `ProcessTicks`, `Filesystem` and `DeviceTicks` respectively. | `tq.evidence_host.read_host(name, entry)` | Loop | `tests/test_capture_host.py::test_host_tick_fractions_use_all_states_except_idle_and_wait` |
@@ -765,6 +766,14 @@ When you already have the readings on the host, pass the session's `record_measu
 Create `RouterInputs` from `tensorquill.capture_routing` with the session’s `record_measurement` method. Use `record` for expert counts or `choices` for actual selected indices already available on the host. A token can have more than one assignment. Supply the eligible token count separately when recording counts. Give each call its own identity and indicate whether it describes the selection or the assignments after drops. Supply losses only with the support and ownership the router provides.
 
 For a Mixtral gate that returns selected indices and scores, pass its CPU output to `MixtralRouterReader.record` from `tensorquill.readers.huggingface`. A linear gate returning logits alone cannot identify the selected experts. Use `read_router_inputs` from `tensorquill.evidence_routing` on each loaded record. Check the observed steps, configuration and masks on its segments, and account for omissions and overflow before comparing populations.
+
+### Checkpoint history
+
+Use `CheckpointRecorder` from `tensorquill.capture_continuity` with the current session. Give each save and load a unique numeric ID and an increasing ordinal within its attempt and rank. Pass `after_step=None` before the first step. Use a different group number when membership changes. Give `receipt` the original save ID when the write finishes, even when writes finish out of order. Staging alone cannot confirm a save.
+
+For a load, keep its own position separate from `saved_after_step`. Identify the parent by its attempt, rank and event ID when known. Use `observe` to record comparable facts at the save and immediately after loading, before consuming the restored state. Use only opaque public numbers. Keep paths, actual state and sample identifiers private.
+
+An offer marked `pending` needs a later training row. A close racing an offer can return `unconfirmed`. Check recorded rows for delivery. Use `read_continuity` from `tensorquill.evidence_continuity` on records for one run and inspect omissions and overflow alongside each `CheckpointEvent` and `Restoration`. A loaded component alone gives no proof of restoration.
 
 ### Training inputs
 
@@ -1419,6 +1428,7 @@ From 0.1.0 these are public, for an integration written by someone else as for a
 - the replay and summary recorder `tensorquill.capture_probes.ProbeInputs` and `tensorquill.evidence_probes.read_probe_inputs`, which returns `ProbeEvidence` with `ProbeObservation` entries
 - `tensorquill.capture_optimizer.OptimizerInputs`, `tensorquill.readers.optimizer.OptimizerReplay` and `tensorquill.evidence_optimizer.read_optimizer_inputs`, which returns `OptimizerEvidence`
 - `tensorquill.capture_routing.RouterInputs`, `tensorquill.readers.huggingface.MixtralRouterReader` and `tensorquill.evidence_routing.read_router_inputs`, which returns `RouterEvidence`
+- the checkpoint recorder `tensorquill.capture_continuity.CheckpointRecorder` and `tensorquill.evidence_continuity.read_continuity`, which returns `Continuity` with `CheckpointEvent` and `Restoration` entries
 - the training input recorder `tensorquill.capture_inputs.TrainingInputs` and the reader `tensorquill.evidence_inputs.read_training_inputs` with its `InputEvidence` result
 - the host timing recorder `tensorquill.capture_phases.PhaseRecorder` and the reader `tensorquill.evidence_phases.read_phases` with its `PhaseEvidence.timing` method
 - `FileOrigin`, `Occurrence`, `RankWindow`, `rank_report`, `export_summary`, `read_summary` and `scope_summary` in `tensorquill.offline`
