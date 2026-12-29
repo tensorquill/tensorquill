@@ -250,14 +250,18 @@ PUBLIC_NAMES = [
     "tq.manifest.sanitize_url", "tq.measurements.read_measurements",
     "tq.offline.FileOrigin", "tq.offline.Occurrence", "tq.offline.RankWindow", "tq.offline.export_summary", "tq.offline.rank_report", "tq.offline.read_summary",
     "tq.offline.scope_summary", "tq.offline_devices.export_devices", "tq.offline_devices.read_devices",
-    "tq.offline_devices.scope_devices", "tq.offline_research.export_research", "tq.offline_research.read_research",
+    "tq.offline_devices.scope_devices", "tq.offline_operations.export_operations", "tq.offline_operations.read_operations",
+    "tq.offline_operations.scope_operations", "tq.offline_research.export_research", "tq.offline_research.read_research",
     "tq.offline_research.scope_research", "tq.offline_traces.export_traces", "tq.offline_traces.read_traces",
     "tq.offline_traces.scope_traces", "tq.parameter_fingerprints", "tq.probe.AttentionReader", "tq.replica_spread",
     "tq.reply_endings.reply_endings_for", "tq.resolve_run", "tq.resume_config.build_config", "tq.resume_position",
     "tq.routing_colors", "tq.sampler_info", "tq.scalar_context", "tq.scan", "tq.scan.frozen_check",
     "tq.scan.parameter_intent", "tq.scan.reply_endings", "tq.scan.router_readers", "tq.scan.routers",
     "tq.scan.tokenizer", "tq.scan.update_readers", "tq.scan.weight_ties", "tq.spread_from_fingerprints",
-    "tq.tap_sampler", "tq.training_config", "tq.training_loss", "tq.warn_safely", "tq.weight_norm_trends",
+    "tq.tap_sampler", "tq.training_config", "tq.training_loss", "tq.trigger.DeliveryHistory",
+    "tq.trigger.Trigger", "tq.trigger.Trigger.close", "tq.trigger.Trigger.confirm_receipt",
+    "tq.trigger.Trigger.deliveries", "tq.trigger.Trigger.history_bytes", "tq.trigger.Trigger.look",
+    "tq.trigger.Trigger.tick", "tq.warn_safely", "tq.weight_norm_trends",
 ]
 
 

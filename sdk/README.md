@@ -343,6 +343,7 @@ for the separate hardware checks.
 | Inspect a local device report | In `tensorquill.offline_devices`, call `export_devices` with a device summary and its training occurrence. | `read_devices` checks the selected history. Use `scope_devices` to narrow the ranks. | After capture | `tests/test_offline_devices.py::test_activity_is_percent_and_directional_rates_already_include_elapsed_time` |
 | Inspect a local experiment result | In `tensorquill.offline_research`, call `export_research` with normalized results, the report and its occurrence. | `read_research` checks the selected history. Use `scope_research` to narrow ranks. | After capture | `tests/test_offline_research.py::test_late_score_matches_only_its_original_save_and_history` |
 | Inspect a local trace window | In `tensorquill.offline_traces`, call `export_traces` with an explicit profiler, compiler or numerical replay summary and its training occurrence. | `read_traces` checks the selected history. `scope_traces` narrows the ranks. | After capture | `tests/test_offline_traces.py::test_stream_union_clips_in_exact_ticks_before_converting_to_ms` |
+| Inspect recording and delivery history | Pass `history=` to `tensorquill.trigger.Trigger` to retain coded outcomes. Supply its `history_bytes()` to `export_operations`. | `tensorquill.offline_operations.read_operations` checks the selected history. | After capture | `tests/test_operations_history.py::test_only_the_python_readers_first_qualifying_incident_starts_a_span` |
 | Inspect a local report summary | In `tensorquill.offline`, pass sealed report bytes and an `Occurrence` with one `RankWindow` per observed rank to `export_summary`. Use `scope_summary` to narrow the ranks. | `read_summary` checks the selected occurrence and any known earlier occurrences. | After capture | `tests/test_offline.py::test_only_independent_history_establishes_age_even_for_a_late_part_at_the_same_step` |
 | Compare memory readings | `tq.latest_memory(records)` per rank, then `tq.detect_memory_imbalance(latest)` across ranks with readings. | — | After capture | `tests/test_evidence_system.py::test_build_evidence_lists_them_with_the_logged_loss_and_what_was_not_checked` `tests/test_evidence_system.py::test_nothing_without_readings_and_nothing_on_the_decoys_alone` `tests/test_evidence_system.py::test_memory_imbalance_names_the_ranks_well_above_the_median` |
 | Inspect expert load | `tq.effective_overload_threshold(...)`, `tq.detect_starved_experts(samples)`, `tq.expert_load_table(evidence, step, layer)` on routing evidence. | — | After capture | `tests/test_evidence.py::test_imbalance_rule_allows_balanced_two_expert_router_and_preserves_bakeoff` `tests/test_evidence.py::test_starved_expert_is_flagged_after_a_full_window` `tests/test_evidence.py::test_build_evidence_detects_moe_collapse_and_formats_table` `tests/test_evidence.py::test_detect_starved_experts_returns_each_experts_first_flag` |
@@ -1374,6 +1375,20 @@ Use `tensorquill.offline_traces` with summaries from a separate profiler or repl
 
 Check the match and the coverage for each rank before comparing windows. Within one device window, communication on two streams from 0 to 4 ms and 2 to 6 ms represents 8 ms of work over 6 ms of elapsed communication. Compute from 3 to 7 ms overlaps 3 of those 6 ms, or 50%. The percentage needs complete events on a shared clock. A host wait alone gives no device overlap estimate. Logical transfer sizes describe the operation’s inputs and outputs. Measuring traffic on a link requires separate device counters.
 
+### Operations history
+
+Use `export_operations(report, occurrence=occurrence)` from `tensorquill.offline_operations` with a sealed report and the history it covers. You can also supply JSON bytes for observations, benchmarks and delivery history. Use `read_operations(data, selected=occurrence)` to check that history before reading the result. Use `scope_operations(data, ranks=(0,))` to narrow it. A later training step does not extend a stopped recording.
+
+Compute at risk uses each rank’s first qualifying incident and its own covered interval. An ordinary gradient spike does not start the interval. Check which ranks and timestamps were available before interpreting the rank-hours. For overhead, measure the combined configuration separately and check the spread of repeated controls.
+
+For optional delivery history, pass `history=` when you construct the existing `Trigger`. Both `DeliveryHistory` and `Trigger` are in `tensorquill.trigger`. Give `DeliveryHistory` the run ID, recording attempt, numeric trigger revision and a stable `launch` token. Assign a numeric `command_alias` or `webhook_alias` to each enabled destination. Change the revision when the trigger configuration changes. Use the same state file across restarts with one owner at a time.
+
+For a launch with several ranks, supply each rank's observed attempt when you know it. For example, pass `attempts_by_rank={0: 15, 1: 16}` to `DeliveryHistory` if those ranks started together with different attempt numbers. The watcher leaves a group's history incomplete if it cannot establish which attempts participated.
+
+For a comparison, the time of the alert can differ from the time of an individual reading. In a memory imbalance delivery, `step` dates the comparison and `sample_steps` gives each affected rank’s own measurement step. For an activation mismatch, the participants are the ranks whose probes were actually compared. A rank can belong to the configured group and have no comparable reading.
+
+Read `history_bytes()` from that owner. A transport acknowledgement still leaves receipt unknown. Only when the recipient confirms it, call `confirm_receipt(delivery, target="webhook", retry=2)` with the opaque delivery reference, the actual target and the attempt number that reached the recipient. Importing these facts never sends a notification.
+
 ## Compact evidence and the trigger
 
 **Compact evidence.** For an MoE run the per-step `samples` are nearly the whole evidence file. `--compact` writes the file an agent reads, `<input>.evidence.compact.json`, with the samples around each incident only (`--compact-window`, 5 recorded steps by default).
@@ -1463,6 +1478,8 @@ From 0.1.0 these are public, for an integration written by someone else as for a
 - `export_devices`, `read_devices` and `scope_devices` in `tensorquill.offline_devices`
 - `export_research`, `read_research` and `scope_research` in `tensorquill.offline_research`
 - `export_traces`, `read_traces` and `scope_traces` in `tensorquill.offline_traces`
+- `export_operations`, `read_operations` and `scope_operations` in `tensorquill.offline_operations`
+- `tensorquill.trigger.DeliveryHistory` and `tensorquill.trigger.Trigger`, including `history_bytes` and `confirm_receipt`
 - the measurement reader `tensorquill.measurements.read_measurements`
 - five helpers: `tensorquill.data.dataset_info`, `tensorquill.reply_endings.reply_endings_for`, `tensorquill.resume_config.build_config`, `tensorquill.manifest.sanitize_text` and `tensorquill.manifest.sanitize_url`;
 - the command line: `python -m tensorquill <input>` (the `tensorquill` command) and its verbs `runs`, `compare`, `serve`, `send` and `report`, with the flags each one's `--help` gives (`serve`'s own two are `--judge-interval` and `--thresholds`), and `tensorquill-mcp` with its flags;

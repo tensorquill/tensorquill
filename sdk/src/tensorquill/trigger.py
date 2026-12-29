@@ -164,6 +164,7 @@ touches the training job.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -174,6 +175,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import KW_ONLY, dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -441,6 +443,50 @@ def _who(ranks: Iterable[Any]) -> str:
     return f"rank{'s' if len(numbers) != 1 else ''} {_rank_ranges(numbers, 8)}"
 
 
+@dataclass(frozen=True)
+class DeliveryHistory:
+    """Opt in for one run, recording attempt and stable launch token.
+
+    The attempt anchors the launch. For a group with no per-rank attempt
+    evidence, declare the observed attempts in attempts_by_rank. Supply a
+    numeric alias for each enabled destination.
+    Change revision when the trigger changes. Use one owner per state file.
+    """
+
+    run_id: str
+    attempt: int
+    revision: int
+    _: KW_ONLY
+    launch: str
+    command_alias: int | None = None
+    webhook_alias: int | None = None
+    attempts_by_rank: Mapping[int, int] | None = None
+
+
+def _opaque(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+@dataclass(frozen=True)
+class _ObservedRank:
+    """Private, single-look member dates before the view chooses a representative."""
+
+    starts: tuple[tuple[int, int], ...]
+    attempts: dict[str, list[int | None]]
+    memory_step: int | None
+    memory_peak: int | None
+    memory_attempt: int | None
+    launches: dict[tuple[str, str], int]
+    spans: tuple[tuple[int, int, int], ...]
+
+    def at_step(self, kind, step):
+        from . import judge
+
+        date = {"kind": kind, "step": step}
+        judge._with_attempts({"incidents": [date]}, self.starts)
+        return date.get("attempt")
+
+
 class Trigger:
     """Fires once for each new incident of the evidence a watcher writes (see the module's text).
 
@@ -467,6 +513,7 @@ class Trigger:
         command_wait: float = COMMAND_WAIT_SECONDS,
         compact_window: int | None = None,
         log: Callable[[str], None] | None = None,
+        history: DeliveryHistory | None = None,
     ) -> None:
         if not command and not webhook:
             raise ValueError("a trigger needs a command (--on-incident) or a webhook URL (--webhook)")
@@ -510,6 +557,26 @@ class Trigger:
         self._retry_at: dict[tuple[str, str], float] = {}
         self._unknown: set[str] = set()
         self._save_failed = False
+        self._history = history
+        self._histories: list[dict[str, Any]] = []
+        self._owners: dict[tuple[str, str], tuple[dict, dict]] = {}
+        self._history_error = False
+        self._journal: dict[str, Any] | None = None
+        if history is not None:
+            from . import offline
+
+            offline._require(type(history) is DeliveryHistory)
+            offline._int(history.revision)
+            for alias, destination in ((history.command_alias, command), (history.webhook_alias, webhook)):
+                offline._require((alias is None) == (destination is None))
+                if alias is not None:
+                    offline._int(alias)
+            self._scope = {"run": offline._reference(history.run_id), "launch": offline._reference(history.launch),
+                           "attempt": offline._decimal(history.attempt)}
+            offline._long(self._scope["attempt"])
+            given = history.attempts_by_rank if history.attempts_by_rank is not None else {}
+            offline._require(isinstance(given, Mapping) and len(given) <= 2048)
+            self._declared = {offline._rank(n): offline._int(a, offline._MAX_LONG) for n, a in given.items()}
         if self._state_path is not None:
             try:
                 self._load()
@@ -536,9 +603,61 @@ class Trigger:
         return (_fired_key(self._run_id, rank, kind, step) in self._fired
                 or _fired_key(None, rank, kind, step) in self._fired)
 
+    @property
+    def _watch_attempts(self) -> bool:
+        return self._history is not None
+
     def look(self, evidence: Mapping[str, Any], path: str | Path, *, rank: int | None = None) -> None:
         """Take the evidence just written to `path`: fire for what is new in it. `rank` is the
         rank a one-rank evidence is of (the all-ranks view names its own). Never raises."""
+        self._watch_look(evidence, path, rank=rank)
+
+    @staticmethod
+    def _observe_rank(report, *, local=None, records=(), found_by=None, spans=()) -> _ObservedRank:
+        from . import evidence_all_ranks
+
+        incidents = [item for item in report.get("incidents", ()) if isinstance(item, dict)]
+        copy = {"rank": report.get("rank"), "incidents": [dict(i) for i in incidents]}
+        launches = {}
+        starts = ()
+        if local is not None:
+            from . import activation_compare, judge
+
+            starts = local._attempt_steps
+            judge._with_attempts(copy, starts)
+            for (launch, _), attempt in local.replica.keeps.items():
+                launches["replica_drift", launch] = attempt
+            # Use the comparison owner's admission rule, without evaluating a second comparison.
+            probes = activation_compare.ProbeCompare()
+            for row in records:
+                if activation_compare.wanted(row):
+                    launch = row["replica_probe"].get("launch")
+                    rank = row.get("rank", 0)
+                    if isinstance(launch, str) and (rank, launch) not in probes.keeps:
+                        probes.take(rank, [activation_compare.probe_part(row)])
+            for (_, launch), attempt in probes.keeps.items():
+                launches[activation_compare.KIND, launch] = attempt
+        else:
+            copy = _ev_common._with_judged_attempts(copy, {copy["rank"]: found_by})
+        attempts = {}
+        for original, dated in zip(incidents, copy["incidents"]):
+            try:
+                key = evidence_all_ranks._incident_identity(original)
+                attempts.setdefault(key, []).append(dated.get("attempt"))
+            except (TypeError, ValueError, KeyError, AttributeError):
+                continue
+        memory = report.get("memory")
+        if not isinstance(memory, Mapping):
+            memory = {}
+        attempt = _number(memory.get("attempt"))
+        sample = _number(memory.get("step"))
+        if local is None and not any(a == attempt and sample is not None and low <= sample <= high
+                                     for a, low, high in spans):
+            attempt = None
+        return _ObservedRank(tuple(starts or ()), attempts, sample,
+                             _number(memory.get("peak_allocated")), attempt, launches, spans)
+
+    def _watch_look(self, evidence, path, *, rank, observed=None):
         try:
             self._evidence_path = Path(path).resolve()
             if not self._loaded:
@@ -554,7 +673,7 @@ class Trigger:
                 rank = evidence["detection"].get("rank")
             self._units = self._collect(evidence, rank)
             self._name_for_lookup(evidence)
-            self._enqueue()
+            self._enqueue(evidence, observed)
             self._work()
         except Exception as error:
             self._log(f"trigger: {type(error).__name__}: {error}; the watcher goes on")
@@ -616,6 +735,99 @@ class Trigger:
         """What has fired, as the state file holds it: one entry for each firing."""
         return json.loads(json.dumps(self._deliveries))
 
+    def _configure_history(self) -> None:
+        if self._history is None or self._journal is not None:
+            return
+        session = next((j for j in self._histories if j["scope"] == self._scope), None)
+        if session is not None and session.get("unavailable"):
+            return
+        if session is None:
+            if self._history_error or len(self._histories) >= 32:
+                return
+            session = {"version": 1, "scope": self._scope, "events": [], "overflow": False, "incomplete": False}
+            self._histories.append(session)
+        self._journal = session
+        session["incomplete"] |= self._history_error
+        recorded = {(e["delivery"], e["target"], e["retry"]) for j in self._histories
+                    for e in j["events"] if "retry" in e}
+        for delivery in self._deliveries:
+            if _delivery_run(delivery) == self._history.run_id:
+                for target in ("command", "webhook"):
+                    retries = delivery.get(target, {}).get("attempts")
+                    key = (_opaque(delivery["id"]), target)
+                    if retries and (*key, retries) not in recorded:
+                        owner = self._owners.get(key)
+                        (owner[0] if owner else session)["incomplete"] = True
+        for target in ("command", "webhook"):
+            if getattr(self, target):
+                self._record(target, "configured")
+
+    def _record(self, target: str, stage: str, *, journal: dict | None = None, at_ms: int | None = None,
+                **fields: Any) -> None:
+        journal = journal or self._journal
+        if self._history is None or journal is None:
+            return
+        event = {"target": target, "alias": getattr(self._history, target + "_alias"),
+                 "revision": self._history.revision, "stage": stage, **fields}
+        events = journal["events"]
+        if any(all(old.get(k) == v for k, v in event.items()) for old in events):
+            return
+        if (journal["overflow"] or len(events) >= 256
+                or sum(len(e.get("ranks", [])) for e in events) + len(fields.get("ranks", [])) > 2048):
+            journal["overflow"] = True
+            return
+        events.append({**event, "at_ms": int(time.time() * 1000) if at_ms is None else at_ms})
+        if stage == "matched":
+            self._owners.setdefault((event["delivery"], target), (journal, events[-1]))
+
+    def _adopt_route(self, target: str, session: dict, match: dict) -> None:
+        identity = ("delivery", "finding", "kind", "step", "ranks", "attempts_by_rank", "stopped_at",
+                    "sample_steps", "comparison")
+        self._record(target, "configured", journal=session)
+        self._record(target, "matched", journal=session, **{k: match[k] for k in identity if k in match})
+
+    def _outcome(self, delivery: Mapping[str, Any], target: str, stage: str, *, at_ms: int | None = None) -> None:
+        if self._history is None or self._journal is None or _delivery_run(delivery) != self._history.run_id:
+            return
+        reference = _opaque(delivery["id"])
+        owner = self._owners.get((reference, target))
+        if owner is not None:
+            session, match = owner
+            if stage == "reserved":
+                self._adopt_route(target, session, match)
+            self._record(target, stage, journal=session, at_ms=at_ms,
+                         delivery=reference, retry=delivery[target]["attempts"])
+
+    def confirm_receipt(self, delivery: str, *, target: str, retry: int) -> None:
+        """Record explicit recipient evidence for an invoked retry's opaque delivery reference."""
+        self._configure_history()
+        if (self._history is None or self._journal is None or type(retry) is not int or type(delivery) is not str
+                or target not in ("command", "webhook") or self._journal["overflow"]
+                or self._owners.get((delivery, target), (None,))[0] is not self._journal
+                or not any(e["stage"] == "invoked" and e["target"] == target and e["delivery"] == delivery
+                           and e["retry"] == retry and e["revision"] == self._history.revision
+                           and e["alias"] == getattr(self._history, target + "_alias")
+                           for e in self._journal["events"])):
+            raise ValueError("unknown_invocation")
+        self._record(target, "confirmed", delivery=delivery, retry=retry)
+        self._save(receipt=True)
+        if self._save_failed or self._journal["overflow"]:
+            raise ValueError("history_unavailable")
+
+    def history_bytes(self) -> bytes | None:
+        """Take a local snapshot of this launch's coded events, or None if disabled.
+
+        Keep at most 256 events and 2048 rank references per launch/attempt
+        in 32 journals. Overflow leaves a readable prefix. An earlier try
+        absent from this history marks it incomplete.
+        """
+        if self._history is None:
+            return None
+        self._configure_history()
+        if self._journal is None or self._save_failed:
+            raise ValueError("history_unavailable")
+        return json.dumps({**self._journal, "cutoff_ms": int(time.time() * 1000)}).encode()
+
     def _fires(self, incident: Mapping[str, Any]) -> bool:
         """Whether the options let this incident fire: its kind was named, its class fires, or
         it is a stall the server calls critical. The severity is the incident's own, which
@@ -642,7 +854,8 @@ class Trigger:
         return {"kind": kind, "class": incident_class(kind), "step": _step_key(incident.get("step")),
                 "category": incident.get("category") if kind == "batch_plan_mismatch" else None,
                 "ranks": ranks, "incident": incident, "shown": shown["incident"], "summary": summary,
-                "assessment": incident.get("assessment")}
+                "assessment": incident.get("assessment"), "owner": group.get("incident_rank"),
+                "batches": group.get("batches_by_rank") or ()}
 
     def _collect(self, evidence: Mapping[str, Any], rank: int | None) -> list[dict[str, Any]]:
         """The incidents of `evidence` that the options let fire, each with the ranks it is on."""
@@ -683,12 +896,137 @@ class Trigger:
         for unit, name in zip(self._units, made):
             unit["mcp_id"] = name
 
-    def _enqueue(self) -> None:
+    def _participants(self, evidence, unit, delivery, observed):
+        """Bind this exact occurrence independently of the ranks used to suppress repeated firing."""
+        from . import evidence_all_ranks, offline
+        from .offline_operations import _Participants, _compared, _launch_comparison
+
+        kind, incident, step = unit["kind"], unit["incident"], unit["step"]
+        stopped = _stopped(incident) if kind in STALL_KINDS else {}
+        comparison = None
+        if kind in STALL_KINDS:
+            members = map(int, stopped)
+        elif _launch_comparison(incident):
+            domain = {offline._rank(row["rank"]) for row in evidence.get("ranks", ())}
+            if not domain:
+                domain = offline._targets([*evidence.get("judged_ranks", ()), *evidence.get("unknown_ranks", ())])
+            comparison = _compared(incident, evidence, domain)
+            offline._require(comparison is not None)
+            members = comparison.ranks
+        elif kind in ("duplicate_batches", "memory_imbalance"):
+            members = incident["ranks"]
+        else:
+            members = delivery["ranks"]
+        ranks = sorted(offline._rank(n) for n in members)
+        group = evidence.get("view") == ALL_RANKS_VIEW
+        current = {n: item.starts[-1][1] for n, item in (observed or {}).items() if item.starts}
+        for row in evidence.get("ranks", ()) if group else [evidence]:
+            detection = row.get("detection") or {}
+            key = "stored_attempt" if detection.get("source") == "python" else "report_attempt"
+            if detection.get(key) is not None:
+                n = row["rank"] if group else unit["owner"]
+                # The local judge may have an explicit order missing from the store.
+                if n not in current:
+                    current[n] = offline._int(detection[key], offline._MAX_LONG)
+        for number, state in stopped.items():
+            if state["attempt"] is not None:
+                offline._require(current.setdefault(int(number), state["attempt"]) == state["attempt"])
+        if current and self._history.attempt not in current.values():
+            offline._require(not group and self._history.attempt in self._declared.values()
+                             and all(self._declared.get(n) == a for n, a in current.items()))
+        attempts, samples = {}, {}
+        for rank in ranks:
+            values = set()
+
+            def add(value):
+                if value is not None:
+                    values.add(offline._int(value, offline._MAX_LONG))
+
+            add(incident.get("attempts", {}).get(str(rank)))
+            if rank == unit["owner"]:
+                add(incident.get("attempt"))
+            if stopped:
+                add(stopped[str(rank)]["attempt"])
+            for batch in (*unit["batches"], incident.get("batch")):
+                if isinstance(batch, Mapping) and batch.get("step") == step and batch.get("rank") == rank:
+                    add(batch.get("attempt"))
+            member = (observed or {}).get(rank)
+            witnessed = False
+            if kind == "memory_imbalance":
+                offline._require(member and member.memory_step is not None and member.memory_step <= step)
+                offline._require(member.memory_peak == incident["peak_allocated"][str(rank)])
+                samples[str(rank)] = offline._decimal(member.memory_step)
+                offline._require(member.memory_attempt is not None)
+                add(member.memory_attempt)
+                witnessed = True
+            elif comparison is not None:
+                if member and member.starts:
+                    add(member.launches[kind, incident["launch"]])
+                else:
+                    offline._require(member is not None or observed is None)
+                    declared = self._declared.get(rank)
+                    offline._require(comparison.admits(rank, declared, member.spans if member else None))
+                    add(declared)
+                witnessed = True
+            elif member and not stopped:
+                dates = member.attempts.get(evidence_all_ranks._incident_identity(incident), ())
+                if not dates and kind in offline._RUN_KINDS and member.starts:
+                    dates = (member.at_step(kind, step),)
+                for attempt in dates:
+                    add(attempt)
+                    witnessed |= attempt is not None
+            if not witnessed:
+                add(self._declared.get(rank))
+            if not values and not group and ranks == [unit["owner"]] and observed is None:
+                add(self._history.attempt)
+            offline._require(len(values) == 1)
+            attempts[str(rank)] = str(values.pop())
+            if comparison is not None:
+                offline._require((rank, attempts[str(rank)]) not in comparison.excluded)
+        positions = {n: offline._decimal(row["last_step"]) for n, row in stopped.items()}
+        identity = comparison.identity(attempts) if comparison else None
+        return _Participants.checked(kind, ranks, attempts, positions, samples or None, identity)
+
+    def _match_history(self, evidence, unit, delivery, targets, observed) -> None:
+        if self._journal is None or self._history is None or self._history.run_id != evidence.get("run_id"):
+            return
+        try:
+            participants = self._participants(evidence, unit, delivery, observed)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self._journal["incomplete"] = True
+            return
+        step = _number(unit["step"])
+        finding = stall_lookup_id(delivery) if unit["kind"] in STALL_KINDS else unit.get("mcp_id")
+        for target in targets:
+            self._record(target, "matched", delivery=_opaque(delivery["id"]),
+                         finding=_opaque(finding or delivery["id"]), **participants.fields(),
+                         kind=unit["kind"] if unit["kind"] in INCIDENT_CLASSES else "other",
+                         step=str(step) if step is not None else None)
+
+    def _enqueue(self, evidence: Mapping[str, Any], observed) -> None:
         """A firing for each incident with a rank that has not fired before, for those ranks;
         for a stall, once an episode (`_follow_episode`)."""
+        self._configure_history()
         targets = [name for name, given in (("command", self.command), ("webhook", self.webhook)) if given]
         for stall in self._stalls:
             self._follow_episode(stall)
+        seen = {ref for ref, _ in self._owners}
+        if self._journal is not None:
+            damaged = self._history_error or any(j.get("unavailable") or j["overflow"] for j in self._histories)
+            for delivery in self._deliveries:
+                ref = _opaque(delivery["id"])
+                pending = [name for name in targets if delivery.get(name, {}).get("status") in _OPEN
+                           and (ref, name) not in self._owners]
+                if pending and (unit := self._unit_for(delivery)):
+                    if ref in seen:
+                        session, match = self._owners.get((ref, "command")) or self._owners[ref, "webhook"]
+                        session["incomplete"] = True
+                        for target in pending:
+                            self._adopt_route(target, session, match)
+                    else:
+                        self._journal["incomplete"] = True
+                        if not damaged:
+                            self._match_history(evidence, unit, delivery, pending, observed)
         for unit in self._units:
             if unit["kind"] in STALL_KINDS:
                 if self._episode is not None:
@@ -700,8 +1038,10 @@ class Trigger:
                     continue
             delivery_id = f"{self._run_id}/{_who_key(new)}/{unit['kind']}/{unit['step']}"
             taken = {d["id"] for d in self._deliveries}
-            if delivery_id in taken:
-                delivery_id = next(f"{delivery_id}/{n}" for n in range(2, len(taken) + 3) if f"{delivery_id}/{n}" not in taken)
+            base, ordinal = delivery_id, 1
+            while delivery_id in taken or (seen and _opaque(delivery_id) in seen):
+                ordinal += 1
+                delivery_id = f"{base}/{ordinal}"
             self._deliveries.append({
                 "id": delivery_id, "run_id": self._run_id,
                 "kind": unit["kind"], "step": unit["step"], "ranks": new,
@@ -710,6 +1050,7 @@ class Trigger:
                 "first_seen_ms": int(time.time() * 1000),
                 **{target: {"status": "pending", "attempts": 0} for target in targets},
             })
+            self._match_history(evidence, unit, self._deliveries[-1], targets, observed)
             if unit["kind"] in STALL_KINDS:
                 self._episode = self._open_episode(unit["incident"], delivery_id)
             else:
@@ -768,7 +1109,33 @@ class Trigger:
         entry = delivery.get(target)
         if not isinstance(entry, dict) or entry.get("status") not in _OPEN:
             return False
+        if "retry_limit" in entry and entry["attempts"] >= min(entry["retry_limit"], self.attempts):
+            return False
         return time.monotonic() >= self._retry_at.get((delivery["id"], target), 0.0)
+
+    def _reserve(self, delivery: dict[str, Any], target: str) -> bool:
+        """Persist the retry number before dispatch. A reservation alone proves no invocation."""
+        entry = delivery[target]
+        if self._history is None:
+            entry["attempts"] += 1
+            return True
+        previous = entry.copy()
+        owner = self._owners.get((_opaque(delivery["id"]), target))
+        if owner:
+            session = owner[0]
+            length, overflow = len(session["events"]), session["overflow"]
+        entry["attempts"] += 1
+        entry["retry_limit"] = min(entry.get("retry_limit", self.attempts), self.attempts)
+        entry["status"] = "pending"
+        self._outcome(delivery, target, "reserved")
+        self._save()
+        if not self._save_failed:
+            return True
+        delivery[target] = previous
+        if owner:
+            del session["events"][length:]
+            session["overflow"] = overflow
+        return False
 
     def _work(self) -> None:
         self._reap()
@@ -818,35 +1185,46 @@ class Trigger:
         })
 
     def _failed(self, delivery: dict[str, Any], target: str, what: str) -> None:
+        self._outcome(delivery, target, "failed")
         entry = delivery[target]
         entry["error"] = what
         tried = entry["attempts"]
-        if tried >= self.attempts:
+        limit = entry.get("retry_limit", self.attempts)
+        if tried >= limit:
             entry["status"] = "gave_up"
-            self._log(f"{self._label(delivery)}: {what} (try {tried} of {self.attempts}); given up. To try again,"
+            self._log(f"{self._label(delivery)}: {what} (try {tried} of {limit}); given up. To try again,"
                       f" stop the watcher and remove this incident from {self._state_path}")
         else:
             entry["status"] = "failed"
             wait = self.retry_seconds * 2 ** (tried - 1)
             self._retry_at[(delivery["id"], target)] = time.monotonic() + wait
-            self._log(f"{self._label(delivery)}: {what} (try {tried} of {self.attempts}); tried again"
+            self._log(f"{self._label(delivery)}: {what} (try {tried} of {limit}); tried again"
                       f" on a later look, in {wait:g} s or more")
 
     def _post(self, delivery: dict[str, Any], unit: Mapping[str, Any]) -> bool:
         entry = delivery["webhook"]
-        entry["attempts"] += 1
+        if not self._reserve(delivery, "webhook"):
+            return False
         if self._proxy_refused is not None:
+            self._outcome(delivery, "webhook", "failed")
             entry.update(status="gave_up", error=self._proxy_refused)
             self._log(f"{self._label(delivery)}: {self._proxy_refused}; not posted. To post it, correct the variable, "
                       f"stop the watcher and remove this incident from {self._state_path}")
             return False
         body = json.dumps(self._payload(delivery, unit, "webhook"), allow_nan=False, default=str).encode("utf-8")
-        request = urllib.request.Request(self.webhook, data=body, method="POST", headers={
-            "Content-Type": "application/json",
-            "User-Agent": "tensorquill-trigger",
-            "X-TensorQuill-Event": "incident",
-            "X-TensorQuill-Delivery": delivery["id"],
-        })
+        try:
+            request = urllib.request.Request(self.webhook, data=body, method="POST", headers={
+                "Content-Type": "application/json",
+                "User-Agent": "tensorquill-trigger",
+                "X-TensorQuill-Event": "incident",
+                "X-TensorQuill-Delivery": delivery["id"],
+            })
+        except (OSError, ValueError):
+            if self._history is None:
+                raise
+            self._failed(delivery, "webhook", "the webhook request could not be prepared")
+            return False
+        started = int(time.time() * 1000) if self._history is not None else None
         try:
             with self._opener.open(request, timeout=self.webhook_timeout) as response:
                 status = response.status
@@ -860,17 +1238,20 @@ class Trigger:
             if answer is None and isinstance(reason, http.client.InvalidURL):
                 answer = f"its URL cannot be used ({type(reason).__name__})"
             problem = f"the webhook at {self._host} could not be reached: {answer or reason}"
+        self._outcome(delivery, "webhook", "invoked", at_ms=started)
         if problem is not None:
             self._failed(delivery, "webhook", problem)
             return False
         entry.update(status="delivered", http_status=status, at_ms=int(time.time() * 1000))
+        self._outcome(delivery, "webhook", "acknowledged")
         entry.pop("error", None)
         self._log(f"{self._label(delivery)}: posted to the webhook at {self._host} (HTTP {status})")
         return True
 
     def _start(self, delivery: dict[str, Any], unit: Mapping[str, Any]) -> None:
         entry = delivery["command"]
-        entry["attempts"] += 1
+        if not self._reserve(delivery, "command"):
+            return
         payload = self._payload(delivery, unit, "command")
         given = {
             "TENSORQUILL_EVIDENCE": payload["evidence"],
@@ -890,6 +1271,7 @@ class Trigger:
                 stdin.write(json.dumps(payload, allow_nan=False, default=str).encode("utf-8"))
                 stdin.flush()
                 stdin.seek(0)
+                started = int(time.time() * 1000) if self._history is not None else None
                 process = subprocess.Popen(
                     self.command, shell=True, stdin=stdin, env=environment, start_new_session=True
                 )
@@ -897,6 +1279,7 @@ class Trigger:
             self._failed(delivery, "command", f"the command could not be started: {error}")
             return
         entry.update(status="started", pid=process.pid, at_ms=int(time.time() * 1000))
+        self._outcome(delivery, "command", "invoked", at_ms=started)
         entry.pop("error", None)
         entry.pop("exit_status", None)
         self._commands.append({"process": process, "delivery": delivery, "since": time.monotonic(), "holds": True})
@@ -921,6 +1304,7 @@ class Trigger:
             entry.pop("pid", None)
             if status == 0:
                 entry["status"] = "done"
+                self._outcome(delivery, "command", "completed")
             else:
                 self._failed(delivery, "command", f"the command exited with status {status}")
         self._commands = still
@@ -971,12 +1355,57 @@ class Trigger:
                       " counts as fired, so the incidents listed now fire again")
             return
         self._deliveries = deliveries
+        if "delivery_history" in document:
+            self._restore_history(document["delivery_history"])
+            self._restored_evidence = document.get("evidence")
+            self._restored_episode = document.get("episode")
+        self._history_error |= "delivery_history_unavailable" in document
+        self._journal = None
 
-    def _save(self) -> None:
-        if self._state_path is None or self._evidence_path is None:
+    def _restore_history(self, sessions: Any) -> None:
+        """Keep independent journals. Quarantine ambiguous scopes and conflicting target owners."""
+        from .offline_operations import _check_journal, _history_scope
+
+        if type(sessions) is not list or len(sessions) > 32:
+            self._history_error = True
             return
-        document = {"version": STATE_VERSION, "evidence": str(self._evidence_path), "deliveries": self._deliveries,
-                    "episode": self._episode, "episodes": self._episodes}
+        unique, claims, damaged = {}, {}, set()
+        for session in sessions:
+            try:
+                _history_scope(session["scope"])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                self._history_error = True
+                continue
+            key = tuple(sorted(session["scope"].items()))
+            if key in unique:
+                damaged.add(key)
+            unique[key] = session
+            try:
+                _check_journal(session)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                damaged.add(key)
+                continue
+            for event in session["events"]:
+                if event["stage"] == "matched":
+                    target = (event["delivery"], event["target"])
+                    prior, _ = claims.setdefault(target, (key, event))
+                    if prior != key:
+                        damaged.update((key, prior))
+        self._histories = [{"scope": session["scope"], "unavailable": True, "events": []}
+                           if key in damaged else session for key, session in unique.items()]
+        self._owners = {target: (unique[key], match) for target, (key, match) in claims.items() if key not in damaged}
+
+    def _save(self, *, receipt: bool = False) -> None:
+        if self._state_path is None or (self._evidence_path is None and not receipt):
+            return
+        document = {"version": STATE_VERSION,
+                    "evidence": str(self._evidence_path) if self._evidence_path else self._restored_evidence,
+                    "deliveries": self._deliveries,
+                    "episode": self._episode if self._evidence_path else self._restored_episode, "episodes": self._episodes}
+        if self._histories:
+            document["delivery_history"] = self._histories
+        if self._history_error:
+            document["delivery_history_unavailable"] = True
         text = json.dumps(json_safe(document), indent=1, default=str, allow_nan=False) + "\n"
         if text == getattr(self, "_saved", None):
             return

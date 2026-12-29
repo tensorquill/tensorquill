@@ -185,6 +185,65 @@ def _hand_on(on_update: Any, evidence: dict[str, Any], written: Path, found_by: 
         _HANDED.default_rank = None
 
 
+def _stored_comparisons(trigger, evidence, folders, looks):
+    """Check declarations and explicit sample dates against training part names, without reading rows."""
+    if getattr(trigger, "_watch_attempts", False) is not True:
+        return {}
+    from . import offline, offline_operations
+
+    needed = set()
+    for incident in evidence.get("run_incidents", ()):
+        launch = offline_operations._launch_comparison(incident)
+        if not launch and incident.get("kind") != "memory_imbalance":
+            continue
+        try:
+            ranks = offline._targets(incident.get("group" if launch else "ranks"))
+        except ValueError:
+            continue
+        needed.update(ranks.intersection(trigger._declared) if launch else ranks)
+    spans = {}
+    for n in folders.keys() & looks.keys() & needed:
+        look = looks[n]
+        report = look.get("report") or {}
+        parts = []
+        try:
+            for path in _ev_records._parquet_parts(folders[n], n):
+                match = _ev_records._PART_NAME.search(path.name)
+                attempt = _ev_records._attempt_number(path.parent.name.partition("=")[2])
+                if not match or attempt is None:
+                    parts = []
+                    break
+                parts.append((attempt, int(match[1]), int(match[2])))
+        except (OSError, ValueError):
+            continue
+        if not parts or len(parts) != report.get("training_parts"):
+            continue
+        order = look.get("stored_order")
+        attempts = list(dict.fromkeys(a for a, _, _ in parts))
+        if attempts != sorted(attempts, key=lambda a: _ev_records._attempt_place(order, a)):
+            continue
+        latest = attempts[-1]
+        if latest == report.get("attempt") and max(end for a, _, end in parts if a == latest) == report.get("last_step"):
+            spans[n] = tuple(parts)
+    return spans
+
+
+def _trigger_update(trigger, evidence, written, *, rank=None, observed=None, looks=None, judge=None, spans=None):
+    """Pass the same look's private occurrence evidence only to the opted-in history owner."""
+    if getattr(trigger, "_watch_attempts", False) is True:
+        if looks is not None:
+            observed = {n: trigger._observe_rank(look["report"], found_by=look.get("found_by"),
+                                                 spans=(spans or {}).get(n, ()))
+                        for n, look in looks.items() if look.get("report")}
+        elif judge is not None:
+            observed = {rank: trigger._observe_rank(evidence, local=judge)}
+        trigger._watch_look(evidence, written, rank=rank, observed=observed)
+    elif rank is None:
+        trigger.look(evidence, written)
+    else:
+        trigger.look(evidence, written, rank=rank)
+
+
 def check_interval(interval: Any) -> None:
     """Raise `ValueError` unless `interval` is a number of seconds a watcher can wait between looks: finite and not
     below 0. Said before the first look, where a negative or infinite one was raised by `time.sleep` after it, and a
@@ -641,9 +700,12 @@ def watch(
                 here = {**adopted, **thresholds}
                 judge = (memo.judge_tail(tail, {**_ev_thresholds.THRESHOLD_DEFAULTS, **here})
                          if memo is not None and not build_options.get("attempt_order") else None)
+                observed = memo
+                if observed is None and getattr(trigger, "_watch_attempts", False) is True:
+                    observed = _Incremental()
                 manifest = (selection.manifest or {}) if isinstance(selection, _FolderRank) else source
                 evidence = _ev_rank._build_evidence(
-                    tail.records if judge is None else [], memo if judge is None else None, identity_checked=True,
+                    tail.records if judge is None else [], observed if judge is None else None, identity_checked=True,
                     judge=judge, defer_writers=True,
                     **{"run_manifest": manifest, "records_file": source, **build_options, **here,
                        **({"watchdog": current if current is not None else {}} if status_file else {})},
@@ -688,7 +750,10 @@ def watch(
             if trigger is not None:
                 own = (_ev_records._own_rank(folder) if report_look is not None
                        else min(tail.ranks_read) if tail.ranks_read else picked_rank or 0)
-                trigger.look(evidence, written, rank=own)
+                if report_look is None:
+                    _trigger_update(trigger, evidence, written, rank=own, judge=observed.current if observed else None)
+                else:
+                    _trigger_update(trigger, evidence, written, rank=own, looks={own: report_look})
             if report_look is None and refused is not None:
                 raise refused
     try:
@@ -808,13 +873,14 @@ def watch_all_ranks(
                 continue
             evidence = _ev_all_ranks._all_ranks_whole(source, folders, looks, status, status_age, other_sources,
                                                        ruled=ruled)
+            spans = _stored_comparisons(trigger, evidence, folders, looks)
             path = Path(output) if output else Path(f"{evidence['run_id']}.all-ranks.evidence.json")
             emitted = seen
             written = _ev_records._write_output(evidence, path, output is not None, compact_window)
             if on_update is not None:
                 _hand_on(on_update, evidence, written, {n: look.get("found_by") for n, look in looks.items()})
             if trigger is not None:
-                trigger.look(evidence, written)
+                _trigger_update(trigger, evidence, written, looks=looks, spans=spans)
     try:
         run_looks()
     except KeyboardInterrupt:
@@ -925,6 +991,21 @@ def _folder_stamp(folder: Path, previous=None, *, skip=None) -> list[tuple[str, 
         return None
 
 
+def _watched_records(source, trigger, receipt):
+    if getattr(trigger, "_watch_attempts", False) is not True:
+        return _ev_all_ranks._records_view(source, receipt=receipt), None
+    observations = {}
+
+    def judge_rank(own, *, rank, run_manifest, end, **_):
+        observed = _Incremental()
+        result = _ev_rank._build_evidence(own, observed, run_manifest=run_manifest, end=end)
+        observations[rank] = trigger._observe_rank(result, local=observed.current, records=own)
+        return result
+
+    read = _ev_all_ranks._records_read(source, judge_rank=judge_rank, receipt=receipt)
+    return (_ev_all_ranks._records_view(source, read) if read is not None else None), observations
+
+
 def _watch_records(source: Path, output: str | Path | None, *, interval: float, polls: int | None, on_update: Any,
                    compact_window: int | None, trigger: Any) -> Path | None:
     """`watch_all_ranks` for a folder of records files (`_records_view`). Each look lists the folder's
@@ -952,7 +1033,7 @@ def _watch_records(source: Path, output: str | Path | None, *, interval: float, 
             if stamp is not None and stamp == seen and not again and not inputs.reselected(pending, source):
                 pending = inputs.pending()
                 continue
-            evidence = _ev_all_ranks._records_view(source, receipt=inputs)
+            evidence, observations = _watched_records(source, trigger, inputs)
             pending = inputs.pending()
             if evidence is None:
                 again = True
@@ -969,7 +1050,7 @@ def _watch_records(source: Path, output: str | Path | None, *, interval: float, 
             if on_update is not None:
                 on_update(_ev_records._replica_settings_cleaned(evidence), written)
             if trigger is not None:
-                trigger.look(evidence, written)
+                _trigger_update(trigger, evidence, written, observed=observations)
 
     try:
         run_looks()
