@@ -1,7 +1,7 @@
 # TensorQuill
 
 > [!WARNING]
-> **In development.** TensorQuill has no release yet: 0.1.0 is being prepared and it is not on PyPI. Interfaces, file formats and the protocol between the SDK and the server can still change without notice.
+> **Experimental preview (0.0.1).** Interfaces, file formats and the protocol between the SDK and server may change before 0.1.0.
 
 TensorQuill is a debugger for PyTorch training runs. It records statistics inside a training job on every step (MoE router load, block activations, gradient and weight norms, logged values), cheaply enough to leave on and in a way that survives `torch.compile`, and its detectors say what went wrong, where and from which step: 39 kinds of incident, from expert collapse and gradient spikes to stalled weights and silent ranks. Each kind also says whether it was checked, so "no incidents" is never read as "nothing wrong".
 
@@ -14,7 +14,9 @@ The two speak one protocol number (8): `serve` refuses a server program that rep
 
 ## Install
 
-The package declares version 0.1.0 (`sdk/src/tensorquill/__init__.py`, `server/Cargo.toml`), which is not yet published: there is no release and it is not on PyPI. Once it is, `pip install tensorquill` installs the package, pyarrow and, on Linux x86-64 and arm64 (glibc 2.17 or newer) and macOS arm64, the server program beside the interpreter; elsewhere (Windows, Intel macOS, musl Linux) it installs without the program, which reading local records does not need, and `serve` says how to build one. From a clone, in the training job's environment (Python 3.11 or later, PyTorch 2.6 or later), as CI installs it:
+Install the preview with `python -m pip install 'tensorquill[torch]==0.0.1'`. The wheels for Linux x86-64 and arm64 (glibc 2.17 or newer) and macOS arm64 include the server program. Other platforms get the Python package and pyarrow. Reading local records works without the server.
+
+For an editable install from a clone, use the training job's environment (Python 3.11 or later, PyTorch 2.6 or later).
 
 ```bash
 python -m pip install -e './sdk[torch,flight]'
@@ -67,7 +69,7 @@ With a coding agent, through the read-only MCP server over standard input and ou
 - [sdk/README.md](sdk/README.md): the reference: what is captured, the incident kinds and their thresholds, streaming, serving and the readers.
 - [sdk/VERIFICATION.md](sdk/VERIFICATION.md): what has been run, and on what hardware.
 - [server/README.md](server/README.md): the server, its store, rank states, the folder route and the read API.
-- [CHANGELOG.md](CHANGELOG.md): what 0.1.0 holds.
+- [CHANGELOG.md](CHANGELOG.md): what the 0.0.1 preview includes.
 
 ## License
 

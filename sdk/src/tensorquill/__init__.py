@@ -104,7 +104,7 @@ __all__ = [
     "spread_from_fingerprints",
     "training_config",
 ]
-__version__ = "0.1.0"
+__version__ = "0.0.1"
 
 TORCH_EXTRA = "pip install 'tensorquill[torch]'"
 

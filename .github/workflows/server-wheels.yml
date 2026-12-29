@@ -10,7 +10,7 @@ name: Wheels
 # The file keeps its name, server-wheels.yml, because PyPI's trusted publisher is bound to it. Nothing here uploads
 # unless the workflow is started by hand with `publish` set: then one job, after every build and check passed, checks
 # the whole set (one file a platform, one version, no tensorquill-server distribution, none over 100 MB) and uploads
-# it by trusted publishing, `pypi` only from main. No token or password is stored in this repository or passed to a job.
+# it by trusted publishing, `pypi` only from release/0.0.1. No token or password is stored in this repository or passed to a job.
 #
 # An upload that stopped part way is finished by re-running the failed publish job of the same run ("Re-run failed
 # jobs"), within 30 days of the run, never by starting a new run. GitHub's re-run uses the GITHUB_SHA and GITHUB_REF of
@@ -32,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Upload every file after they all pass (trusted publishing; `pypi` only from main)
+        description: Upload every file after they all pass (trusted publishing; `pypi` only from release/0.0.1)
         type: choice
         options: [none, testpypi, pypi]
         default: none
@@ -299,7 +299,7 @@ jobs:
     needs: [sdist, build, install, installed, release-set]
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      (inputs.publish == 'testpypi' || (inputs.publish == 'pypi' && github.ref == 'refs/heads/main'))
+      (inputs.publish == 'testpypi' || (inputs.publish == 'pypi' && github.ref == 'refs/heads/release/0.0.1'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:

@@ -3,7 +3,7 @@
 The Python package of TensorQuill, a debugger for PyTorch training runs. It records what happens inside a PyTorch model during training, cheaply enough to leave on, and in a way that survives `torch.compile`. Its detectors say what went wrong, where and from which step, and say for each kind of incident whether it was checked at all. Its readers show the result: the command line, a read-only MCP server for a coding agent, run comparison and a Rerun export. `python -m tensorquill serve` starts the ingest server ([server/README.md](../server/README.md)) with the detectors beside it.
 
 > [!WARNING]
-> **In development.** 0.1.0 is being prepared and is not on PyPI. Interfaces, file formats and the protocol between the SDK and the server can still change without notice.
+> **Experimental preview (0.0.1).** Interfaces, file formats and the protocol between the SDK and server may change before 0.1.0.
 
 - [Run TensorQuill on your own job](RUN_ON_YOUR_JOB.md): adding it to a training job, framework by framework, and reading what it found.
 - [AGENT_INSTRUCTIONS.md](AGENT_INSTRUCTIONS.md): the page to give a coding agent that reads TensorQuill evidence.
@@ -11,7 +11,9 @@ The Python package of TensorQuill, a debugger for PyTorch training runs. It reco
 
 ## Install
 
-Python 3.11 or later and PyTorch 2.6 or later. Until 0.1.0 is published, install from a clone as the [front page](../README.md#install) shows. The package requires `tensorquill-server` and `pyarrow`, so one install brings the server and what `serve` needs. Everything else is an extra:
+Use Python 3.11 or later. For capture with PyTorch 2.6 or later, run `python -m pip install 'tensorquill[torch]==0.0.1'`. For the readers alone, run `python -m pip install tensorquill==0.0.1`.
+
+Both installs include `pyarrow`. The wheels for Linux x86-64 and arm64 (glibc 2.17 or newer) and macOS arm64 also include `tensorquill-server`. On other platforms, reading local records works without the server.
 
 | Extra | Brings |
 | --- | --- |
