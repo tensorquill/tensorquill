@@ -33,7 +33,8 @@ The result has four parts, in this order, and the printed summary keeps the orde
    run looked.
 4. `divergence`: where two runs part (`where_runs_part`, which calls `divergence.first_divergence`).
 
-Every rank of each run is read, unless `rank=` names one rank to read of every run. A run of
+Every rank of each run is compared unless `rank=` selects one. Rank-zero setup can include
+starts recorded in any of the run's local files, including shared files. A run of
 several ranks is compared as a whole, by the all-ranks view's rules: its incidents are every
 judged rank's, grouped across ranks (an entry's `ranks` names the ranks that show it), and a
 kind is `checked` for the run only when every judged rank checked it with enough history. A
@@ -312,7 +313,7 @@ def _world_over_cap(manifest: Mapping[str, Any] | None) -> int:
     return world if isinstance(world, int) and not isinstance(world, bool) and world > MAX_EXPECTED_RANKS else 0
 
 
-def _local_sources(run, files, held_out, *, receipt=None):
+def _local_sources(run, files, held_out, *, receipt=None, setup=None):
     """Read each member once. A missing file withholds all ranks known to depend on it."""
     from . import sink as _sink
 
@@ -326,9 +327,13 @@ def _local_sources(run, files, held_out, *, receipt=None):
         try:
             rows, cut = _read_local(path, scalars=True, **({"receipt": receipt} if receipt is not None else {}))
         except OSError as error:
+            if setup is not None:
+                setup.observe(path, ())
             missing = ranks
             why = not_read_just_now(path.name, error)
         else:
+            if setup is not None:
+                setup.observe(path, rows)
             if path in reassigned:
                 actual = {_rank_of(r) for r in rows if _ev_records.run_of(r) == run["run_id"]}
                 if actual - run["source_ranks"].get(path, set()):
@@ -359,7 +364,7 @@ def _local_sources(run, files, held_out, *, receipt=None):
     return sources
 
 
-def _open_local(run: dict[str, Any], rank: int | None, *, rows_read=None) -> dict[str, Any]:
+def _open_local(run: dict[str, Any], rank: int | None, *, rows_read=None, setup=None) -> dict[str, Any]:
     from . import evidence_rank as _ev_rank
     from .evidence_records import is_scalar_record
     from .evidence_status import capture_stopped_in
@@ -383,7 +388,8 @@ def _open_local(run: dict[str, Any], rank: int | None, *, rows_read=None) -> dic
         raise _runs_find.RunLookupError(f"run {run['run_id']} has a manifest and no records yet: nothing to compare")
     path = files[key]
     held_out = {}
-    sources = _local_sources(run, files if rank is None else {key: path}, held_out if rank is None else None)
+    sources = _local_sources(run, files if rank is None else {key: path}, held_out if rank is None else None,
+                             setup=setup)
     for state, reason in held_out.values():
         if state == "rank_collision":
             raise _runs_find.RunLookupError(reason)
@@ -592,7 +598,7 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fil
 def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows_read=None) -> dict[str, Any]:
     from .evidence_all_ranks import _discover_rank_folders, _ranks_without_folder
     from .evidence_status import (_comparison_pending, _detection, _report_evidence, _stale_rank_comparison,
-                                  _without_comparison, read_server_report, read_status_once, read_watchdog)
+                                  _report_with_setup_order, _without_comparison, read_status_once, read_watchdog)
     from .evidence_thresholds import applied_thresholds
     from . import evidence_batch as _ev_batch
     from . import evidence_rank as _ev_rank
@@ -612,10 +618,12 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows
                                    f"{', '.join(map(str, sorted(folders)))}")
     from . import evidence_report_store as _ev_store
 
-    look = read_server_report(folders[picked])
+    look = _report_with_setup_order(folders[picked])
     if look["state"] == "current":
         store = _ev_store._store_look(folder)
         look = store["adjusted"].get(picked, look)
+    if rows_read is not None and picked == 0:
+        rows_read["setup_order"] = _ev_store._setup_order(look)
     earlier = _earlier_attempt_reason(folder, folders, picked) if look["state"] == "current" else None
     if earlier is not None:
         return _unread_store_rank(run, folder, folders, picked, earlier)
@@ -745,6 +753,8 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
     from .evidence_records import load_records
 
     looked = _ev_store._store_look(folder)
+    if rows_read is not None and 0 in folders:
+        rows_read["setup_order"] = _ev_store._setup_order(looked["looks"].get(0, {}))
     view = looked["view"]
     reasons = {entry["rank"]: f"{entry['detection'].get('state')}: {entry['detection'].get('reason')}"
                for entry in view.get("ranks") or () if entry.get("rank") in view.get("unknown_ranks", ())}
@@ -897,7 +907,7 @@ def _open_run(wanted, source, project, rank, paths, read_parts, listings):
 
     def available(where):
         if where not in listings:
-            listings[where] = _report_runs._reader_runs(where)
+            listings[where] = _report_runs._reader_runs(where, setup=True)
         return listings[where]
 
     source = Path(source) if source is not None else Path(_runs_find.DEFAULT_SOURCE)
@@ -929,7 +939,10 @@ def _open_run(wanted, source, project, rank, paths, read_parts, listings):
     rows = {}
     if run["source"] == "local":
         run = _report_runs._selected_sources(run, single=rank is not None)
-        opened = _open_local(run, rank, rows_read=rows)
+        setup = _ev_provenance._LocalSetup.for_run(run)
+        opened = _open_local(run, rank, rows_read=rows, setup=setup)
+        if setup is not None:
+            rows["setup_order"] = setup.order(run.get("record_id", run["run_id"]), opened["read_from"]["rank"])
     else:
         opened = _open_store(run, rank, read_parts, rows)
     if run.get("_unverified_local") or run["run_id"] in unread_by_run:
@@ -952,7 +965,8 @@ def _open_run(wanted, source, project, rank, paths, read_parts, listings):
     opened["provenance"] = _ev_provenance.provenance_summary(
         run.get("manifest"), records, source_kind=run["source"], rank_ends=rows.setdefault("run_ends", {}),
         ranks=read_from["ranks"] if rank is None else [read_from["rank"]], rank_settings=sidecars, unread=unread,
-        parts_closed=parts_closed,
+        parts_closed=parts_closed, setup_order=rows.get("setup_order", ()),
+        setup_run_id=run.get("record_id", run["run_id"]),
         starts_differ=_starts_differ(_ev_provenance.numerical_settings(run.get("manifest"))), evidence=opened["evidence"])
 
     read = opened["read_from"].get("rank") if rank is not None else None
@@ -1977,8 +1991,9 @@ def compare_runs(*runs: str | Path, source: str | Path | None = None, project: s
     """Compare two or more runs and return the result (see the module's text). Nothing is written.
 
     Each of `runs` is a run ID or a name at `source` (default `tensorquill-out`), or a path.
-    Setup histories come from each rank's training records. With `read_parts=False` histories
-    in a server store stay unavailable, including when the server judgment is current.
+    Local setup history includes rank-zero starts visible only in scalar records or shared
+    files. With `read_parts=False` step histories in a server store stay unavailable, including
+    when the server judgment is current.
     `project` narrows a name to one project. `rank` is the one rank read of every run
     (default: every rank of each run; a run of one rank is read on the rank it has). `paths=False` takes IDs and names only. `read_parts=False`
     refuses a run in a server's store whose report is not current; otherwise its parts are read

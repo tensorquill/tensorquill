@@ -133,7 +133,7 @@ from .capture_updates import (
     _own_step, _profile_wrapper_code,
 )
 from .identity import BOUNDS as _BOUNDS
-from .tracker import LaunchRead, RunInfo, _capture_run, _placement, _world_size, resolve_run, tracker_labels
+from .tracker import LaunchRead, RunInfo, _capture_run, _placement, _rank, _world_size, resolve_run, tracker_labels
 from .tracker import pass_exchange as _tracker_pass_exchange
 from . import environment as _environment
 from ._batch_plan import BatchNote, SessionPlan, add_note, checked_plan, noted, rows_of, whole
@@ -1381,6 +1381,7 @@ class Session:
         _full_capture: bool = True,
         _beat_seconds: float | None = None,
         _names_given: Any = None,
+        _attempt: int | None = None,
     ) -> None:
         _retire_counting_sessions(model)
         _frozen_options(frozen_check, frozen_samples)
@@ -1405,7 +1406,7 @@ class Session:
         every, start_step = int(every), int(start_step)
         grad_every, weight_every = plan.grad_every, plan.weight_every
         self.run = run
-        self.attempt = _next_attempt()
+        self.attempt = _next_attempt() if _attempt is None else _attempt
         self.every = every
         self.grad_every = grad_every
         self.weight_every = weight_every
@@ -7873,6 +7874,7 @@ def init(
     group: str | None = None,
     tags: Sequence[str] | None = None,
     config: Mapping[str, Any] | None = None,
+    provenance: dict[str, Any] | None = None,
     every: int = 50,
     sink: Sink | None = None,
     capture: str | None = None,
@@ -7987,6 +7989,11 @@ def init(
             device type the model is on, and for a model on CUDA or MPS its accelerator's name, the device count,
             each device's memory and the runtime's version; the CPU count, the operating system and the machine),
             reading nothing that initialises CUDA or waits on a device, and the run's `role`.
+        provenance: optional plain dictionary of precomputed, public setup facts for this start.
+            For example, {"source_revision": "ab23def", "dirty": True, "seed.loader": 0}.
+            Nothing is scanned. Never supply secrets, paths or personal data. Rank zero records the
+            declared facts separately from resolved capture settings and reader refusals. See
+            `tensorquill.setup_provenance` for accepted keys, missing values and size limits.
         role: what this run's processes do, a short label: `"trainer"` by default; v0.2 is to scope its cross-rank
             checks by it (`"actor"`, `"critic"`, `"rollout"`). 1 to 64 characters, no control character and
             not only white space; another value raises `ValueError` here. Written to the run manifest as
@@ -8419,6 +8426,12 @@ def init(
             why = "enabled=False" if enabled is False else f"{_environment.DISABLED_ENV} is set"
             _tell(f"TensorQuill: capture is off for this session ({why}): nothing is recorded.")
         return session
+    if provenance is not None and _rank() != 0:
+        provenance = None
+    if provenance is not None:
+        from . import setup_provenance
+
+        provenance = setup_provenance.snapshot(provenance)
     _frozen_options(frozen_check, frozen_samples)
     plan_given = checked_plan(batch_plan)
     prefix_unknown = isinstance(completed_updates, str) and completed_updates == "unknown"
@@ -8455,6 +8468,7 @@ def init(
         raise ValueError(f"capture must be one of {sorted(CAPTURE_MODES)}, got {capture!r}")
     if mode == "routers" and not routers:
         raise ValueError('capture="routers" needs routers=; use capture="full" for a dense model')
+    requested_grads, requested_weights = grads, weights
     defaults = CAPTURE_MODES[mode]
     layers = defaults["layers"] if layers is None else layers
     grads = defaults["grads"] if grads is None else grads
@@ -8540,6 +8554,7 @@ def init(
         run_manifest = None
         release_manifest = None
         competing_manifest = False
+        attempt = None
         if run.rank == 0 and not second_writer and not _shared_file(sink):
             redactions = {}
             if not isinstance(layers, str):
@@ -8589,10 +8604,16 @@ def init(
             if attention_readers is None:
                 matches["attention"] = [r.name for r in plan.attention_readers if r.selected]
             run_manifest["capture"]["reader_matches"] = {k: v for k, v in matches.items() if v}
+            if provenance is not None:
+                attempt = _next_attempt()
+                run_manifest["setup_provenance"] = setup_provenance.record(
+                    provenance, attempt, run_manifest["capture"], plan, capture if capture is not None else env_mode,
+                    requested_grads, requested_weights)
             run_manifest, _ = _manifest._fit_manifest(run_manifest)
             if run_manifest and records_file is not None and run.run_id:
                 manifest_file = _manifest.local_manifest_path(records_file, run.run_id)
-                release_manifest, competing_manifest = _claim_manifest(manifest_file)
+                release_manifest, competing_manifest = _claim_manifest(
+                    manifest_file, warn_unavailable=provenance is not None)
                 if release_manifest is not None:
                     undo.append(release_manifest)
                     undo.append(_restore_file(manifest_file))
@@ -8602,13 +8623,16 @@ def init(
                     if competing_manifest:
                         _warn("TensorQuill found another writer of this run manifest. "
                               "This session records locally without publishing setup or streaming.", stacklevel=2)
+            if provenance is not None and run_manifest is not None:
+                setup_provenance.warn(run_manifest)
         from .flight import attach
 
         given = sink
         if unwritable is None and not competing_manifest:
             sink = attach(
                 sink, run.run_id, run.rank, endpoint, world_size=_world_size(), heartbeat_seconds=heartbeat_seconds,
-                stack_seconds=stack_seconds, manifest=run_manifest, attempt=_coming_attempt(),
+                stack_seconds=stack_seconds, manifest=run_manifest,
+                attempt=attempt if attempt is not None else _coming_attempt(),
             )
         if sink is not given:
             undo.append(lambda: _close_stream(sink))
@@ -8649,6 +8673,7 @@ def init(
             _full_capture=mode == "full",
             _beat_seconds=heartbeat_seconds,
             _names_given=names,
+            _attempt=attempt,
         )
         said = names.news()
         if said:

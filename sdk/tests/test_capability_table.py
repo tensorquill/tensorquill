@@ -240,6 +240,7 @@ PUBLIC_NAMES = [
     "tq.init.gradient_readers", "tq.init.grads", "tq.init.group", "tq.init.heartbeat_seconds", "tq.init.layers",
     "tq.init.min_free_bytes", "tq.init.mirror_scalars", "tq.init.model", "tq.init.name", "tq.init.optimizers",
     "tq.init.pinned_flush", "tq.init.probe", "tq.init.probe_every", "tq.init.probe_head", "tq.init.project",
+    "tq.init.provenance",
     "tq.init.quiet", "tq.init.replica_every", "tq.init.replica_group", "tq.init.replica_params",
     "tq.init.replica_probe", "tq.init.replica_projection", "tq.init.resume_state", "tq.init.role",
     "tq.init.router_readers", "tq.init.routers", "tq.init.run_id", "tq.init.scaler", "tq.init.sink",

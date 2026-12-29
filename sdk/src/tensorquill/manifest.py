@@ -2043,6 +2043,10 @@ def _safe_manifest(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
                 document[key] = _plain(value, depth=2, counts=counts, limit=DEPTH_LIMIT)
         except Exception:  # noqa: BLE001  a caller-supplied field may not be readable
             del document[key]
+    if "setup_provenance" in document:
+        from . import setup_provenance
+
+        document["setup_provenance"] = setup_provenance.clean(document["setup_provenance"])
     earlier = document.get("omissions_and_redactions")
     if type(earlier) is dict and type(earlier.get("counts")) is dict:
         for reason in _LEDGER_REASONS:
@@ -2070,6 +2074,19 @@ def _safe_manifest(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def _fit_manifest(document: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     """Last line of defense for future fields and unbounded legacy documents."""
+    if "setup_provenance" in document:
+        from . import setup_provenance
+
+        block = document.pop("setup_provenance")
+        base, warning = _fit_manifest(document)
+        if base is not None:
+            base["setup_provenance"] = block
+            if _block_bytes(base) > MANIFEST_SEND_BYTES:
+                warning = warning or "TensorQuill omitted setup provenance to fit the run manifest."
+            setup_provenance.fit(base)
+            if _block_bytes(base) > MANIFEST_SEND_BYTES:
+                del base["setup_provenance"]
+        return base, warning
     _bound_setup(document)
     try:
         full = _block_bytes(document)
@@ -2230,11 +2247,20 @@ def _write_manifest(path: str | Path, manifest: Mapping[str, Any], stacklevel: i
             _say("TensorQuill could not write the run manifest because it could not be read.", stacklevel=stacklevel)
             return None
         _mark_start(earlier, document)
+        if "setup_provenance" in document or earlier and "setup_provenance" in earlier:
+            from . import setup_provenance
+
+            setup_provenance.restart(earlier, document)
         if earlier and earlier.get("run_id") == document.get("run_id"):
             document = _restart(_bound_setup(earlier), document)
         path.parent.mkdir(parents=True, exist_ok=True)
         scratch = process_scratch_path(path)
+        earlier_count = len(document.get("setup_provenance", {}).get("earlier", ()))
         document, _ = _fit_manifest(document)
+        if document and earlier_count:
+            dropped = earlier_count - len(document.get("setup_provenance", {}).get("earlier", ()))
+            if dropped:
+                _say(f"TensorQuill omitted {dropped} earlier setup snapshots to fit the run manifest.")
         if document is None:
             _say("TensorQuill could not fit the run manifest and left it out.", stacklevel=stacklevel)
             return None

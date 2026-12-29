@@ -414,6 +414,20 @@ def _store_document(path: Path, *, generated_at_utc: str, recompute: bool = Fals
     return _document(run, rank, reading, generated_at_utc, changed, recompute), changed
 
 
+def _setup_order(look, attempts=()):
+    """Unlisted or reversed attempts contradict the store. A numeric fallback cannot verify order."""
+    from .evidence_provenance import _SETUP_CONFLICT, _stored_subsequence
+
+    if look.get("setup_unlisted"):
+        return _SETUP_CONFLICT
+    order = look.get("stored_order") if look.get("attempt_order") == "first_seen" else None
+    if order is not None and attempts:
+        observed = (a["attempt"] for a in attempts if a["rank"] == 0)
+        if not _stored_subsequence(observed, order):
+            return _SETUP_CONFLICT
+    return order
+
+
 def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated_at_utc: str, changed: list[str],
               recompute: bool) -> dict[str, Any]:
     """The report of one reading, sealed once by `evidence_report._summary`, which is given what the store says beside
@@ -464,10 +478,12 @@ def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated
                                         folder_read["places"].get(item["rank"]), order_unreadable=False,
                                         thresholds_match=True))
             item.pop("last_known", None)
+        setup_order = _setup_order(reading["looks"].get(0, {}), folder_read["attempts"]) if 0 in keep else ()
         store = {"source_kind": _ev_report._RECOMPUTED_SOURCE, "progress": {"ranks": ranks}, "scope": scope,
                  "checks": [], "limitations": [], "unsaid": [], "judged_in": "here from the ranks' parts in the store",
                  "provenance": {"records": [r for n in keep if n in found for r in found[n]["records"]],
-                                "source_kind": "store", "ranks": sorted(n for n in keep if n in found)},
+                                "source_kind": "store", "setup_order": setup_order, "setup_run_id": run.name,
+                                "ranks": sorted(n for n in keep if n in found)},
                  "recompute": [_compared(n, texts.get(n), found[n], reading["looks"].get(n, {}).get("stored_order"))
                                for n in keep if n in found]}
         return _ev_report._summary(evidence, generated_at_utc=generated_at_utc, manifest=manifest,
@@ -487,11 +503,14 @@ def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated
     if len(ranks) == 1:
         progress["stored_place"] = dict(ranks[0]["stored_place"] or nowhere)
         progress["judged_place"] = dict(ranks[0]["judged_place"] or nowhere)
+    attempts = _attempts_of(reading, keep)
+    setup_order = _setup_order(reading["looks"].get(0, {}), attempts) if 0 in keep else ()
     store = {"source_kind": _ev_report._STORE_SOURCE, "progress": progress, "scope": scope,
              "memory_by_rank": {n: look.get("report") for n, look in reading["looks"].items()},
-             "attempts": _attempts_of(reading, keep), "checks": _next_checks(ranks), "limitations": _limitations(),
+             "attempts": attempts, "checks": _next_checks(ranks), "limitations": _limitations(),
              "unsaid": _unjudged(ranks), "judged_in": "in the server's stored reports of the current ranks",
-             "provenance": {"records": (), "source_kind": "store", "ranks": keep, "parts_closed": True}}
+             "provenance": {"records": (), "source_kind": "store", "ranks": keep, "parts_closed": True,
+                            "setup_order": setup_order, "setup_run_id": run.name}}
     return _ev_report._summary(evidence, generated_at_utc=generated_at_utc, manifest=manifest,
                                changed_sources=tuple(changed), concurrent_modification_detected=bool(changed),
                                store=store)

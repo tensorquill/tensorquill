@@ -601,6 +601,7 @@ def _judged(training: list[dict[str, Any]], *, rank: int | None, path: Path, end
 
 def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
                     more: tuple[Path, ...] = (), expected_run: str | None = None, required=(), receipt=None,
+                    setup_files=None,
                     ) -> tuple[dict[str, Any], dict[str, Any]]:
     """One reading of a rank's records file by the evidence verb's own path: its end read first, then every record
     written (retained history: every attempt, scalar-only records in their place); the attempts, the training rows of
@@ -620,11 +621,17 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
     if receipt is not None:
         receipt.clear()
     ended = _sink.read_end_marker(path) if receipt is None else _sink._read_end_marker(path, receipt)
-    every, left_out = _ev_records._load_counted(path, None, scalars=True, receipt=receipt)
+    setup = _ev_provenance._LocalSetup((path, *more) if setup_files is None else setup_files)
+
+    def load(source):
+        rows, cut = _ev_records._load_counted(source, None, scalars=True, receipt=receipt if source == path else None)
+        setup.observe(source, rows)
+        return rows, cut
+
+    every, left_out = load(path)
     if more:
         every, left_out, ended, _ = _compare._rank_reading(
-            path, more, rank, every, left_out, ended, lambda p: _ev_records._load_counted(p, None, scalars=True),
-            required=required)
+            path, more, rank, every, left_out, ended, load, required=required)
     in_file = sorted({int(r.get("rank", 0)) for r in every})
     held = sorted({int(r.get("rank", 0)) for r in every if not _ev_records.is_scalar_record(r)})
     if rank is not None and every and rank not in in_file:
@@ -667,7 +674,8 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
     counted = {id(r) for r in kept}
     rolled = None if probe is not None else next(
         (r for r in reversed(training) if r.get("probe") is not None and id(r) not in counted), None)
-    view = {"attempts": attempts, "place": place, "held_ranks": in_file, "records": training, "rows": rows,
+    view = {"setup_order": setup.order(owner, rank), "setup_run_id": owner,
+            "attempts": attempts, "place": place, "held_ranks": in_file, "records": training, "rows": rows,
             **({"files": [path.name, *(extra.name for extra in more)]} if more else {}),
             "manifest": manifest,
             "last_probe": None if probe is None or place["step"] is None else {
@@ -688,7 +696,8 @@ def _rank_file_peers(path, named):
 
 
 def _rank_file_report(path: Path, *, generated_at_utc: str, rank: int | None = None, more: tuple[Path, ...] = (),
-                      unread: Any = (), expected_run: str | None = None, required=(), receipt=None, **other: Any) -> tuple[dict[str, Any], list[str]]:
+                      unread: Any = (), expected_run: str | None = None, required=(), receipt=None,
+                      setup_files=None, refresh_setup=None, **other: Any) -> tuple[dict[str, Any], list[str]]:
     """The sealed report of one rank's records file, and the names of the files that changed during the second
     reading too. The file, every other writer's file of its run and rank, and its sidecars (manifest, rank settings,
     end marker, stop notice) are stamped before and after a reading; when one changed it is read once more, and when
@@ -707,9 +716,20 @@ def _rank_file_report(path: Path, *, generated_at_utc: str, rank: int | None = N
         if named is not None:
             settings = _manifest.rank_settings_path(path, named[0], named[1])
             sources += [_manifest.local_manifest_path(path, named[0]), settings]
-        before = {p: _stamp(p) for p in sources}
-        evidence, view = _rank_file_read(path, rank, other, more, expected_run, required, receipt)
+        if setup_files is not None and (named is None or named[0] != expected_run):
+            sources.extend(_manifest.manifest_candidates(path, expected_run))
+        before = {p: _stamp(p) for p in dict.fromkeys([*sources, *(setup_files or ())])}
+        evidence, view = _rank_file_read(path, rank, other, more, expected_run, required, receipt, setup_files)
+        after = refresh_setup() if setup_files is not None else None
         changed = [p.name for p, b in before.items() if _stamp(p) != b]
+        if setup_files is not None:
+            availability_changed = bool(setup_files) != ("setup_provenance" in (view["manifest"] or {}))
+            if availability_changed:
+                changed.append(f"{expected_run}{_manifest.MANIFEST_SUFFIX}")
+            changed = sorted(set(changed) | {p.name for p in set(setup_files) ^ set(after)})
+            if availability_changed or any(p.name in changed for p in (*setup_files, *after)):
+                view["setup_order"] = None
+            setup_files = after
         if not changed:
             break
     peers = _rank_file_peers(path, named)
@@ -944,7 +964,8 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                        if records_folder is not None else
                        _ev_provenance.provenance_summary(manifest, (), source_kind="evidence", evidence=dict(evidence))
                        if rank_file is None else _ev_provenance.provenance_summary(
-                           manifest, rank_file["records"], source_kind="local", evidence=dict(evidence))),
+                           manifest, rank_file["records"], source_kind="local", evidence=dict(evidence),
+                           setup_order=rank_file["setup_order"], setup_run_id=rank_file["setup_run_id"])),
         **({"attempts": [dict(a) for a in attempts]} if attempts is not None else {}),
         "coverage": buckets,
         "incidents": entries,

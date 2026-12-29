@@ -421,6 +421,13 @@ def _status_not_read(status: Mapping[str, Any] | None) -> list[dict[str, Any]]:
 _CHANGED_PARTS = "The stored training parts have changed since this report was judged."
 
 
+def _report_with_setup_order(folder: Path, **options):
+    """Keep a disagreement found in the rank-zero listing private to the reading."""
+    parts = {} if _ev_records.rank_number(folder.name) == 0 else None
+    look = read_server_report(folder, _setup_parts=parts, **options)
+    return {**look, **parts} if parts else look
+
+
 def read_server_report(
     folder: str | Path,
     *,
@@ -431,6 +438,7 @@ def read_server_report(
     update_window: int | None = None,
     below_precision: str | None = None,
     status: Any = _STATUS_UNREAD,
+    _setup_parts: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Read a rank's `incidents.json` from a server's store and say whether it can be used.
 
@@ -494,7 +502,7 @@ def read_server_report(
     through = None
     if isinstance(report, dict) and type(report.get("attempt")) is int and type(report.get("last_step")) is int:
         through = (report["attempt"], report["last_step"])
-    stored, _, unknown, count = _ev_records._training_parts(folder, order, through)
+    stored, _, unknown, count = _ev_records._training_parts(folder, order, through, setup_parts=_setup_parts)
 
     revision: str | None = None
     found: list[list[Any]] = []

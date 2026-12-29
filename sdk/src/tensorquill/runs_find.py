@@ -160,8 +160,23 @@ def _named_sources(named, missing, snapshots, receipt):
         yield path, assigned, assigned == owner and _source_role(parts, *assigned) != "competing"
 
 
+def _setup_inputs(runs, active):
+    """Keep discovery's active forms before grouping. A plain path has no exclusive owner."""
+    shared = tuple(path for path in active if records_file_parts(path) is None)
+    for run in runs:
+        if run.get("files_given") or "setup_provenance" in (run.get("manifest") or {}):
+            run["shared_setup_files"] = shared
+
+
+def _setup_files(run):
+    """Only the selected run needs a union of its named inputs and the shared candidates."""
+    if "shared_setup_files" not in run:
+        return ()
+    return tuple(dict.fromkeys([*_ordering_files(run), *run["shared_setup_files"]]))
+
+
 def _local_runs(folder: Path, files: Iterable[Path] | None = None, *, receipt=None, unavailable=None,
-                missing=None, standalone=False, listing=False) -> list[dict[str, Any]]:
+                missing=None, standalone=False, listing=False, setup=False) -> list[dict[str, Any]]:
     from . import evidence_records as _ev_records
     from . import sink as _sink
 
@@ -259,6 +274,8 @@ def _local_runs(folder: Path, files: Iterable[Path] | None = None, *, receipt=No
                     for rank in sorted(ranks):
                         run.setdefault("other_forms", {}).setdefault(rank, []).append(twins[path])
         runs.append(run)
+    if setup:
+        _setup_inputs(runs, (p for p in listed if p not in unavailable) if files is None else ())
     return runs
 
 
@@ -359,21 +376,23 @@ def _public_runs(source, *, newest=False):
     return runs
 
 
-def _sources(source: Path, *, unavailable=None, missing=None, listing=False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _sources(source: Path, *, unavailable=None, missing=None, listing=False,
+             setup=False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Keep local and store candidates separate until a reader has identified the local writers."""
     if not source.exists():
         raise FileNotFoundError(f"{source} does not exist: nothing to list")
     if source.is_file():
         if not is_records_path(source):
             raise ValueError(f"{source} is not a folder of runs or a .jsonl capture (or a .jsonl.gz one)")
-        return _local_runs(source.parent, [source]), []
+        return _local_runs(source.parent, [source], setup=setup), []
     if (source / "runs").is_dir() and not _is_run_folder(source):
-        return _local_runs(source, unavailable=unavailable, missing=missing, listing=listing), _store_runs(source / "runs")
+        return (_local_runs(source, unavailable=unavailable, missing=missing, listing=listing, setup=setup),
+                _store_runs(source / "runs"))
     if _is_run_folder(source):
         folder = Path(os.path.abspath(source))
         return [], [{"run_id": folder.name, "source": "store", "path": source,
                  "manifest": _manifest.find_manifest(source, folder.name)}]
-    return _local_runs(source, unavailable=unavailable, missing=missing, listing=listing), _store_runs(source)
+    return _local_runs(source, unavailable=unavailable, missing=missing, listing=listing, setup=setup), _store_runs(source)
 
 
 def records_folder_runs(folder: str | Path) -> list[dict[str, Any]] | None:

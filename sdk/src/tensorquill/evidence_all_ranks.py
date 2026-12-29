@@ -122,7 +122,7 @@ def _rank_look(
     if folder is None:
         memory.reset()
         return {"state": "nothing_stored", "reason": absent, "stored": None, "report": None}, False
-    look = _ev_status.read_server_report(folder, **thresholds, status=status)
+    look = _ev_status._report_with_setup_order(folder, **thresholds, status=status)
     state = look["state"]
     in_grace = False
     if state == "current":
@@ -1775,6 +1775,7 @@ def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any
     from .runs_find import RunLookupError
 
     from . import evidence_report_runs as _report_runs
+    from . import evidence_provenance as _ev_provenance
 
     if chosen is None:
         run, runs, unassigned = receipt.select(source) if receipt is not None else _report_runs._local_projection(source)
@@ -1784,6 +1785,8 @@ def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any
         run, runs = chosen
         run = _report_runs._selected_sources(run, single=False)
         unassigned = False
+
+    setup = _ev_provenance._LocalSetup.for_run(run) if chosen is not None else None
     run_id = run["run_id"]
     files = dict(run["files"])
     held_out: dict[int, tuple[str, str]] = {}
@@ -1797,12 +1800,14 @@ def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any
     opened: dict[str, Any] | None = None
     rows_read: dict[str, Any] = {}
     if files:
-        sources = _compare._local_sources(run, files, held_out, receipt=receipt)
+        sources = _compare._local_sources(run, files, held_out, receipt=receipt, setup=setup)
         try:
             opened = _compare._open_local_all_ranks(run, files, sources, rows_read=rows_read,
                                                     held_out=held_out, judge_rank=judge_rank)
         except RunLookupError:
             opened = None
+    if setup is not None:
+        rows_read["setup_order"] = setup.order(run_id)
     return {"run": run, "runs": runs, "run_id": run_id, "held_out": held_out, "opened": opened, "rows_read": rows_read,
             "unassigned": unassigned}
 

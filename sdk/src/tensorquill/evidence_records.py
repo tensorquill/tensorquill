@@ -1368,9 +1368,11 @@ def _newest_part(folder: Path) -> tuple[tuple[int, int] | None, Path | None, int
 
 def _training_parts(
     folder: Path, order: list[int] | None, through: tuple[int, int] | None = None,
+    *, setup_parts: dict[str, bool] | None = None,
 ) -> tuple[tuple[int, int] | None, Path | None, int, int | None]:
     """The newest part and count through a judgment in one scan. Include any part starting at or before
-    the judged tip in the stored attempt order. An incomplete listing cannot prove coverage."""
+    the judged tip in the stored attempt order. An incomplete listing cannot prove coverage.
+    For setup alone, note a training or scalar part whose attempt the order omits."""
     limit = (_attempt_place(order, through[0]), through[1]) if through is not None else None
     newest: tuple[int, int] | None = None
     newest_key: tuple[tuple[int, int], int] | None = None
@@ -1389,6 +1391,12 @@ def _training_parts(
         with entries:
             for entry in entries:
                 name = entry.name
+                if (setup_parts is not None and not setup_parts and order is not None and depth == 1
+                        and directory_name.startswith("attempt=")
+                        and (_PART_NAME.fullmatch(name) or _SCALARS_NAME.fullmatch(name))):
+                    identity = _attempt_number(directory_name.partition("=")[2])
+                    if identity is not None and identity not in order:
+                        setup_parts["setup_unlisted"] = True
                 if name.startswith("part-") and name.endswith(".parquet"):
                     match = _PART_NAME.search(name)
                     key, _, attempt = directory_name.partition("=")

@@ -31,7 +31,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
         config = engine.config
         if torchtitan.__version__ != "0.4.0":
             return "the engine lifecycle was verified only against TorchTitan 0.4.0"
-        allowed = {"run_id", "project", "name", "group", "tags", "config", "role", "every", "sink", "layers",
+        allowed = {"run_id", "project", "name", "group", "tags", "config", "provenance", "role", "every", "sink", "layers",
                    "grads", "weights", "updates", "system", "probe", "probe_every", "endpoint", "heartbeat_seconds",
                    "stack_seconds", "compress", "min_free_bytes", "enabled", "quiet", "batch_plan"}
         if extra := init_kwargs.keys() - allowed:

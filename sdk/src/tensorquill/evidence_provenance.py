@@ -11,6 +11,7 @@ from . import evidence_batch as _ev_batch
 from . import evidence_loss as _ev_loss
 from . import evidence_provenance_replica as _ev_provenance_replica
 from . import evidence_records as _ev_records
+from . import evidence_system as _ev_system
 from . import evidence_whole as _ev_whole
 from . import manifest as _manifest
 from . import resume_config as _resume
@@ -18,6 +19,7 @@ from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
 from .readers import _valid_layout
 
 _ABSENT = object()
+_SETUP_CONFLICT = object()
 _OLDER = "not_recorded_older_sdk"
 _LATER = "not_collected_in_0_1_0"
 _CUT = "field_truncated_size_limit"
@@ -221,6 +223,119 @@ def _capture(doc, missing):
     return capture
 
 
+def _setup_snapshot(current):
+    from . import setup_provenance as setup
+
+    source = "manifest.setup_provenance"
+    if not current:
+        return _fact(source, missing="not_declared")
+    attempt = current["attempt"]
+    fields = {}
+    for key in dict.fromkeys((*setup.IDENTITY, *current["fields"])):
+        item = current["fields"].get(key, _ABSENT)
+        data = _object(item)
+        name = source + "." + key
+        if key.startswith("preflight.") and data.get("inferred", item) == "not_checked":
+            fields[key] = _fact(name, missing="not_checked", attempt=attempt)
+        elif key.startswith("capture_refused.") and type(item) is list:
+            fields[key] = dict(_fact(name, missing="reader_refused", attempt=attempt), state="refused", readers=item)
+        elif "state" in data:
+            state = data["state"]
+            fields[key] = dict(_fact(name, missing=setup._STATES[state], attempt=attempt), state=state)
+        elif "inferred" in data:
+            fields[key] = _fact(name, data["inferred"], state="inferred", basis=data["basis"], attempt=attempt)
+        else:
+            state = "observed" if key.startswith(("capture_effective.", "capture_resolved.")) else "declared"
+            fields[key] = _fact(name, item, state=state, missing="not_declared", attempt=attempt)
+    return {"attempt": attempt, "fields": fields, "omitted": current.get("omitted", {})}
+
+
+def _setup_change(a, b):
+    if ("value" not in a or "value" not in b or a["state"] != b["state"]
+            or a.get("basis") != b.get("basis")):
+        return "not_comparable"
+    left, right = a["value"], b["value"]
+    if isinstance(left, dict) and any(left[key] != right[key] for key in ("scope", "algorithm")):
+        return "not_comparable"
+    return "same" if type(left) is type(right) and left == right else "changed"
+
+
+def _setup_origin(settings):
+    """An origin ordinal must cover at least the starts the settings block accounts for."""
+    pair = _manifest._origin_of(settings)
+    groups = settings.get("earlier_starts", [])
+    omitted = settings.get("earlier_starts_left_out", 0)
+    if (not pair or pair["origin_start"] >= 2**64 or not isinstance(groups, list)
+            or len(groups) > _manifest.EARLIER_STARTS_MAX or type(omitted) is not int or omitted < 0
+            or not any(key in settings for key in _manifest._START_KEYS)):
+        return {}
+    total = omitted
+    for group in [settings, *groups]:
+        starts = group.get("starts", 1) if isinstance(group, dict) else None
+        if type(starts) is not int or starts < 1:
+            return {}
+        total += starts
+    return pair if total <= pair["origin_start"] else {}
+
+
+def _setup_provenance(doc, order):
+    block = doc["setup_provenance"]
+    if "error" in block:
+        return _fact("manifest.setup_provenance", missing=block["error"])
+    history = block.get("earlier", [])
+    raw = block.get("current")
+    earlier = [_setup_snapshot(entry) for entry in history]
+    current = _setup_snapshot(raw)
+    comparisons = []
+    result = {"current": current, "earlier": earlier, "comparisons": comparisons}
+    if left := block.get("earlier_left_out"):
+        result.update(earlier_left_out=left, earlier_incomplete=True)
+    if order is None or order is _SETUP_CONFLICT:
+        if order is _SETUP_CONFLICT and raw:
+            result["earlier"] = [*earlier, current]
+            result["current"] = _fact("manifest.setup_provenance", missing="not_checked")
+        result["earlier_incomplete"] = True
+        return result
+    stale = raw and raw["attempt"] in order and order[raw["attempt"]] != len(order) - 1
+    if stale:
+        result["earlier"] = [*earlier, current]
+        result["current"] = _fact("manifest.setup_provenance", missing="not_current")
+        result["earlier_incomplete"] = True
+    settings = _object(doc.get("numerical_settings"))
+    if block.get("earlier_incomplete") or settings.get("earlier_starts_not_recorded"):
+        result["earlier_incomplete"] = True
+    pair = _setup_origin(settings)
+    sequence = [*history, raw] if raw else history
+    ordinals = [entry.get("origin_start", 0) for entry in sequence]
+    if (not pair or not raw or block.get("earlier_incomplete") or _manifest._origin_of(raw) != pair
+            or len(sequence) + block.get("earlier_left_out", 0) > pair["origin_start"]
+            or len({entry["attempt"] for entry in sequence}) != len(sequence)
+            or any(a >= b for a, b in zip(ordinals, ordinals[1:]))):
+        result["earlier_incomplete"] = True
+        return result
+    if pair["origin_start"] > len(earlier) + 1:
+        result["earlier_incomplete"] = True
+    positions = [order.get(entry["attempt"]) for entry in sequence]
+    seen = set(positions)
+    for i, (old, new, before, after) in enumerate(zip(history, sequence[1:], earlier, [*earlier[1:], current]), 1):
+        left, right = positions[i - 1:i + 1]
+        # A reversal or extra attempt can span several starts whose rows are absent.
+        latest_left = max((p for p in positions[:i] if p is not None), default=-1)
+        first_right = min((p for p in positions[i:] if p is not None), default=len(order))
+        if (old.get("origin") != pair["origin"] or new.get("origin") != pair["origin"]
+                or old["origin_start"] + 1 != new["origin_start"]
+                or latest_left + 1 != first_right
+                or left is not None and right is not None and left + 1 != right
+                or left is not None and left + 1 < len(order) and left + 1 not in seen
+                or right is not None and right > 0 and right - 1 not in seen):
+            result["earlier_incomplete"] = True
+            continue
+        a, b = before["fields"], after["fields"]
+        comparisons.append({"before": before["attempt"], "after": after["attempt"],
+                            "fields": {k: _setup_change(a.get(k, {}), b.get(k, {})) for k in sorted(a.keys() | b)}})
+    return result
+
+
 class _LegacyConfigBudget(_manifest._ConfigBudget):
     """A sanitized legacy subtree can already have lost a URL query or user info."""
 
@@ -233,12 +348,15 @@ class _LegacyConfigBudget(_manifest._ConfigBudget):
 
 
 def provenance_summary(manifest, records=(), *, source_kind="local", ranks=(), rank_settings=None,
-                       starts_differ=None, evidence=None, rank_ends=None, unread=None, parts_closed=False) -> dict[str, Any]:
+                       starts_differ=None, evidence=None, rank_ends=None, unread=None, parts_closed=False,
+                       setup_order=_ABSENT, setup_run_id=_ABSENT) -> dict[str, Any]:
     """Summarize a run from the supplied manifest and records, without reopening any source.
 
     With `source_kind` `evidence` the run was read from a saved evidence document, which holds no records: every fact
     that only the records give reads `not_in_saved_evidence`. A deliberately closed store part gives
-    `not_checked` for those facts. A failed read gives `read_error`."""
+    `not_checked` for those facts. A failed read gives `read_error`. `setup_order` is the supplied
+    rank-zero chronology including scalar-only starts (None if unreliable). Otherwise the records supply it.
+    A selected run's chronology applies only to a manifest of that same run, including unnamed legacy runs."""
     doc = _manifest._safe_manifest(manifest) if manifest is not None else None
     missing = "manifest_missing" if doc is None else _OLDER
     doc = doc or {}
@@ -314,7 +432,13 @@ def provenance_summary(manifest, records=(), *, source_kind="local", ranks=(), r
         summary["config"].update(omitted=original_size - len(config), reason_code=_CUT)
     ranks = list(ranks)
     observations = _ev_provenance_replica.Observations(ranks)
-    summary.update(_steps(records, rank_ends, observations))
+    run_id = _ev_records.run_of(doc)
+    same_run = setup_run_id is _ABSENT or setup_run_id == run_id
+    # The local reader binds setup to the active physical files. Its separate training
+    # selection can still contain an older file after discovery is retried.
+    physical = source_kind == "local" and setup_order is not _ABSENT and setup_run_id is not _ABSENT
+    observed = {} if same_run and "setup_provenance" in doc and not physical else None
+    summary.update(_steps(records, rank_ends, observations, observed, run_id))
     if unread:  # an incomplete step scan cannot establish replica coverage
         observations = _ev_provenance_replica.Observations(ranks)
     summary["numerical_settings"] = _settings(doc, source_kind, missing, ranks, rank_settings,
@@ -344,7 +468,29 @@ def provenance_summary(manifest, records=(), *, source_kind="local", ranks=(), r
         at = f"step:{step}" if type(step) is int else "evidence"
         summary["below_precision"] = _fact("kind_checks.stalled_weights.below_precision", _manifest._plain(below),
                                            scope="run", at=at)
-    summary["omissions_and_redactions"] = _omissions(summary, ledger)
+    omissions = summary["omissions_and_redactions"] = _omissions(summary, ledger)
+    if "setup_provenance" in doc:
+        if not same_run:
+            order = {}
+        elif setup_order is _ABSENT:
+            order = observed
+        elif setup_order is None or setup_order is _SETUP_CONFLICT:
+            order = setup_order
+        else:
+            order = {a: i for i, a in enumerate(setup_order)}
+            if observed is not None:
+                compatible = (_stored_subsequence(observed, order) if source_kind == "store"
+                              else observed.keys() <= order.keys())
+                if not compatible:
+                    order = _SETUP_CONFLICT
+        setup = summary["setup_provenance"] = _setup_provenance(doc, order)
+        current = setup.get("current", {})
+        for category, count in current.get("omitted", {}).items():
+            omissions.append({"source": "manifest.setup_provenance", "scope": "attempt", "count": count,
+                              "attempt": current["attempt"], "category": category,
+                              "reason_code": _CUT if category == "limit" else category})
+    else:
+        summary["setup_provenance"] = _fact("manifest.setup_provenance", missing=missing)
     return summary
 
 
@@ -491,14 +637,96 @@ def _load_event(history, load, where, previous):
         history.kept[key] = history.kept.pop(key)
 
 
-def _steps(records, rank_ends, observations):
-    found, attempts, plans, previous = _Timeline(), {}, {}, {}
+def _observe_setup(order, record, run_id):
+    """Keep first appearance, including scalar-only starts, independent of the training timeline."""
+    attempt = record.get("attempt", 0)
+    if record.get("rank", 0) == 0 and _ev_records.run_of(record) == run_id and type(attempt) is int:
+        order.setdefault(attempt, len(order))
+
+
+def _stored_subsequence(observed, order):
+    """Records can omit attempts, but each first appearance must follow the supplied store order."""
+    remaining = iter(order)
+    return all(attempt in remaining for attempt in observed)
+
+
+def _setup_rows(path, run_id):
+    """Stream valid identities from a discovered file outside the training selection."""
+    from .identity import MalformedRecordError, check
+
+    for _, row in _ev_records._jsonl_lines(path):
+        if row is None or _ev_records.run_of(row) != run_id or row.get("rank", 0) != 0:
+            continue
+        try:
+            check(row)
+        except MalformedRecordError:
+            continue
+        yield row
+
+
+class _LocalSetup:
+    """Rank-zero first appearances by input file and run, scoped to one reading."""
+
+    def __init__(self, paths):
+        self._files = dict.fromkeys(paths)
+
+    @classmethod
+    def for_run(cls, run):
+        """Membership precedes training selection. Any of the run's files can hold several ranks."""
+        from .runs_find import _setup_files
+
+        files = _setup_files(run)
+        if not files or 0 in (run.get("other_writers") or {}):
+            return None
+        return cls(files)
+
+    def observe(self, path, records):
+        """Observe physical inputs once, including scalar starts, before training selection.
+        A failed read supplies no rows and must not be retried within this reading.
+        """
+        if path not in self._files:
+            return
+        runs = self._files[path] = {}
+        for record in records:
+            attempt = record.get("attempt", 0)
+            if record.get("rank", 0) == 0 and type(attempt) is int:
+                attempts = runs.setdefault(_ev_records.run_of(record), {})
+                if attempt not in attempts:
+                    attempts[attempt] = _ev_system._number(record.get("ts"))
+
+    def order(self, run_id, rank=None):
+        """Complete the actual rank's setup inputs even when training skipped a run member."""
+        if rank not in (None, 0):
+            return ()
+        for path, runs in self._files.items():
+            if runs is None:
+                try:
+                    self.observe(path, _setup_rows(path, run_id))
+                except OSError:
+                    self.observe(path, ())
+        files = [runs[run_id] for runs in self._files.values() if run_id in runs]
+        if len(files) <= 1:
+            return list(files[0]) if files else ()
+        firsts = ([{"run_id": run_id, "attempt": a, "ts": ts} for a, ts in file.items()] for file in files)
+        info = _ev_records.attempt_order_report(firsts)[run_id, 0]
+        if info.get("attempt_order") == "numeric" or info.get("by_number"):
+            return None
+        return info["order"]
+
+
+def _steps(records, rank_ends, observations, setup_order, run_id):
+    attempts = {}
+    found, plans, previous = _Timeline(), {}, {}
     fields = ("batch_plan", "resume_position", "weights_not_read", "slices", "loss_weighting")
     events = {name: _Timeline() for name in ("checkpoint", *fields)}
     unread = set()
     for record in records:
         step = record.get("step")
-        if type(step) is not int or record.get("seq") is not None:
+        if type(step) is not int:
+            continue
+        if setup_order is not None:
+            _observe_setup(setup_order, record, run_id)
+        if record.get("seq") is not None:
             continue
         observations.add(record)
         rank, attempt = record.get("rank", 0), record.get("attempt", 0)

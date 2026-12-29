@@ -180,7 +180,7 @@ def _shared_file(sink: Any) -> bool:
                for key, value in dict.items(namespace))
 
 
-def _claim_manifest(path: Path) -> tuple[Callable[[], None] | None, bool]:
+def _claim_manifest(path: Path, *, warn_unavailable: bool) -> tuple[Callable[[], None] | None, bool]:
     """Claim a file-backed rank-zero start without waiting. The manifest itself is replaced
     by rename, so use a separate descriptor. A known competing writer also precludes streaming.
     Where locks are unsupported an exclusive create still protects a fresh local publication."""
@@ -190,6 +190,11 @@ def _claim_manifest(path: Path) -> tuple[Callable[[], None] | None, bool]:
 
     owned = False
     handle = None
+
+    def unavailable(warn):
+        if warn:
+            _manifest._say("TensorQuill could not secure the run manifest. Local setup is not published.")
+        return None, False
 
     def close_guard():
         try:
@@ -206,7 +211,7 @@ def _claim_manifest(path: Path) -> tuple[Callable[[], None] | None, bool]:
             owned = True
         except FileExistsError:
             if sink._fcntl is None:
-                return None, False
+                return unavailable(warn_unavailable)
             fd = os.open(guard, flags)
         handle = os.fdopen(fd, "r+b", buffering=0)
         info = os.fstat(fd)
@@ -219,12 +224,11 @@ def _claim_manifest(path: Path) -> tuple[Callable[[], None] | None, bool]:
             return None, True
         if state != "held" and not owned:
             close_guard()
-            return None, False
+            return unavailable(warn_unavailable)
     except Exception:
         if handle is not None:
             close_guard()
-        _manifest._say("TensorQuill could not secure the run manifest. Local setup is not published.")
-        return None, False
+        return unavailable(True)
 
     def release():
         if handle.closed or os.getpid() != creator:

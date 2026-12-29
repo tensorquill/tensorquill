@@ -10,12 +10,16 @@ pytestmark = pytest.mark.skipif(find_spec("torchtitan") is None, reason="TorchTi
 
 
 def test_only_completed_engine_updates_end_steps(tmp_path, monkeypatch):
-    from _titan_cpu import config
+    from _titan_cpu import Scale, config
+    from tensorquill import manifest
+    from tensorquill.evidence_provenance import provenance_summary
     from tensorquill.integrations.torchtitan import build_trainer
     from torchtitan.components.data.loader import DataloaderExhaustedError
 
-    sink = tq.MemorySink()
-    trainer = build_trainer(config(monkeypatch, tmp_path), sink=sink, every=2, grads=True)
+    path = tmp_path / "engine.rank0.jsonl"
+    declared = {"dirty": False, "seed.data": 3, "requested.batch_size": 8, "effective.batch_size": 2}
+    trainer = build_trainer(config(monkeypatch, tmp_path), sink=tq.JsonlSink(path), run_id="engine",
+                            every=2, grads=True, provenance=declared)
     try:
         assert trainer.engine.load_checkpoint() is False
         batches = trainer.microbatch_generator(trainer.dataloader)
@@ -25,12 +29,20 @@ def test_only_completed_engine_updates_end_steps(tmp_path, monkeypatch):
             trainer.train_step(batches)
     finally:
         trainer.close()
-    steps = [r for r in sink.records if "seq" not in r]
+    steps = tq.load_records(path, all_attempts=True)
     assert [r["step"] for r in steps] == [1, 2, 3]
     assert [r["lr"] for r in steps] == [[.25], [.1875], [.125]]
     assert [r["scalars"]["train/loss"] for r in steps] == [2., 1.5, 1.125]
     assert all(r["microbatches"] == 2 and "step_skipped" not in r for r in steps)
     assert all(r["grad_norm"] == r["clip_grad_norm"] == 2 and r["clip_grad_norm_whole"] for r in steps)
+    observed = provenance_summary(manifest.read_manifest(tmp_path / "engine.run.json"), steps)
+    current = observed["setup_provenance"]["current"]
+    assert {r["attempt"] for r in steps} == {current["attempt"]}
+    with tq.init(Scale(), sink=tq.MemorySink(), provenance=declared) as plain:
+        reference = provenance_summary(plain.manifest)["setup_provenance"]["current"]["fields"]
+    for key, value in declared.items():
+        assert current["fields"][key] == dict(reference[key], attempt=current["attempt"])
+        assert reference[key]["state"] == "declared" and reference[key]["value"] == value
     for name, *case in (
         ("as-planned", "drop", (2, 2, 2), 3, "matched", []),
         ("one-update-short", "drop", (2, 2, 2), 4, "matched", [("total_updates", 3, 4, 3)]),
