@@ -1,6 +1,7 @@
 /** @import { RunRoute } from "../../../types/app" */
 /** @import { LocalDocument, LocalReport, LocalIdentity, LocalRelation, LocalState, LocalTable, LocalPanel, LocalChoice, LocalAggregate, LocalReportPreview, ObservationDocument, Observation } from "../../../types/local" */
 import { localProbeTables } from "./probes.js";
+import { parameterResearch } from "./parameters.js";
 import { validateTraces } from "./local-traces.js";
 import { validateResearch } from "./local-research.js";
 import { validateOperations } from "./local-operations.js";
@@ -232,6 +233,9 @@ function summaryTables(input) {
     table("Local observations", ["Rank", "Step", "Source", "State"], rows);
   }
   tables.push(...localProbeTables(input));
+  if (doc.source_kind === "research") for (const { title, columns, rows } of parameterResearch(input)) {
+    table(title, columns, rows.map((row) => row.map((value) => typeof value === "number" ? value : String(value ?? "—"))));
+  }
   const report = doc.basis ?? doc;
   if (isReport(report)) {
     const c = report.coverage;

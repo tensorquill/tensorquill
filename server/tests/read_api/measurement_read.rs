@@ -1955,3 +1955,152 @@ async fn probe_constant_histogram_retains_center_mass_when_half_width_rounds_awa
         }
     }
 }
+
+#[tokio::test]
+async fn frozen_comparisons_keep_changed_positions_but_withhold_private_fields_and_failures() {
+    let store = store();
+    let example = json!({"since":2, "positions_changed":1, "positions_compared":2,
+        "norm_changed":false, "first_position":0, "max_abs_diff":1.0});
+    let mut safe = example.clone();
+    safe["unexpected"] = json!("private value");
+    extra(
+        &store,
+        1,
+        3,
+        json!({"frozen_weights":{"v":1, "watched":2,"compared":2, "baselined":0, "samples":2,
+            "positions":4, "elements":100, "changed":2, "parameters":{"w":safe,"password":example},
+            "refused":{"unread":"private reason"}}}),
+    )
+    .await;
+    extra(
+        &store,
+        1,
+        4,
+        json!({"frozen_weights":{"v":1, "unavailable":"private failure","positions":0,"changed":0}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = ready(address).await;
+    let mut steps = Vec::new();
+    for descriptor in page["items"].as_array().unwrap() {
+        if descriptor["name"] != "frozen_check" {
+            continue;
+        }
+        let key = descriptor_selector(&page, descriptor);
+        let answer = read(address, &format!("{key}&mode=rows"), 200).await;
+        assert!(!answer.to_string().contains("private"));
+        for row in answer["items"].as_array().unwrap() {
+            steps.push(row["step"].clone());
+            if row["step"] == "3" {
+                assert_eq!(row["value"]["positions"], 4);
+                assert_eq!(row["value"]["elements"], 100);
+                assert_eq!(row["value"]["changed"], 2);
+                assert_eq!(row["value"]["parameters"], json!({"w":example}));
+                assert_eq!(row["projection_omitted"], true);
+                assert_eq!(descriptor["refused_count"], 1);
+            } else {
+                assert_eq!(row["status"], "unavailable");
+                assert!(row.get("value").is_none());
+            }
+        }
+    }
+    assert_eq!(steps.len(), 2);
+    assert!(steps.contains(&json!("3")) && steps.contains(&json!("4")));
+}
+
+#[tokio::test]
+async fn optimizer_observations_require_integer_identities_but_keep_wide_magnitudes() {
+    let store = store();
+    let header = json!({"observed_step":0,"group":1,"revision":1,"shard":0,"trainable":true,
+        "dtype":32,"size":2,"count":2,"pre_l2":9_007_199_254_740_993i64,"grad_l2":1.0,"scale":1.0,"pre_clip":true});
+    for step in 1..=4 {
+        let mut data = header.clone();
+        if step == 2 {
+            data["observed_step"] = json!(1.0);
+        } else if step == 3 {
+            data["revision"] = json!(2.0);
+        } else if step == 4 {
+            data["dtype"] = json!(32.0);
+        }
+        extra(
+            &store,
+            1,
+            step,
+            json!({"measurements":{"version":1,"entries":[{
+            "name":"parameter","source":"optimizer","kind":"calls","entity":"projection_weight",
+            "version":1,"value":[data,{"alias_id":4}]}],"omissions":[],"overflow":0}}),
+        )
+        .await;
+    }
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let key = selector(&ready(address).await, "parameter");
+    let rows = read(address, &format!("{key}&mode=rows"), 200).await;
+    let items = rows["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    for sample in items {
+        if sample["step"] == "1" {
+            assert_eq!(sample["value"][0]["pre_l2"], "9007199254740993");
+            assert_eq!(sample["value"][0]["grad_l2"], 1.0);
+            assert_eq!(sample["value"][0]["observed_step"], 0);
+        } else {
+            assert_eq!(sample["status"], "unreadable");
+            assert!(sample.get("value").is_none());
+        }
+    }
+    let point = read(address, &format!("{key}&mode=point&step=2"), 200).await;
+    assert_eq!(point["status"], "unreadable");
+}
+
+#[tokio::test]
+async fn ordinary_weight_checks_distinguish_empty_comparisons_and_filter_precision_evidence() {
+    let store = store();
+    extra(&store, 1, 0, json!({"weight_dtypes":{"bfloat16":2}})).await;
+    extra(
+        &store,
+        1,
+        1,
+        json!({"weight_dtypes":{"bfloat16":1,"float32":1},"weights_unchanged":[],
+        "weights_unchanged_16bit":[]}),
+    )
+    .await;
+    extra(
+        &store,
+        1,
+        2,
+        json!({"weight_dtypes":{"bfloat16":2,"float32":1},
+        "weights_unchanged":["w","secret","other"],"weights_unchanged_16bit":["w","secret"]}),
+    )
+    .await;
+    extra(
+        &store,
+        1,
+        3,
+        json!({"weight_dtypes":{"bfloat16":1,"private":2},
+        "weights_unchanged":["w"],"weights_unchanged_16bit":["unrelated"]}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = ready(address).await;
+    let key = selector(&page, "weights_unchanged");
+    let rows = read(address, &format!("{key}&mode=rows"), 200).await;
+    let items = rows["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["value"], json!([]));
+    assert_eq!(items[0]["weights_unchanged_16bit"], json!([]));
+    assert_eq!(items[1]["value"], json!(["w", null, "other"]));
+    assert_eq!(items[1]["weight_dtypes"], json!({"bfloat16":2,"float32":1}));
+    assert_eq!(items[1]["weights_unchanged_16bit"], json!(["w", null]));
+    assert_eq!(items[1]["projection_omitted"], true);
+    assert_eq!(items[2]["projection_omitted"], true);
+    assert!(items[2].get("weight_dtypes").is_none());
+    assert!(items[2].get("weights_unchanged_16bit").is_none());
+    let key = selector(&page, "weight_dtypes");
+    let point = read(address, &format!("{key}&mode=point&step=0"), 200).await;
+    assert_eq!(point["items"][0]["value"], json!({"bfloat16":2}));
+    let bad = read(address, &format!("{key}&mode=point&step=3"), 200).await;
+    assert_eq!(bad["status"], "unreadable");
+    for result in [&rows, &point, &bad] {
+        let text = result.to_string();
+        assert!(!text.contains("secret") && !text.contains("private") && !text.contains("unrelated"));
+    }
+}

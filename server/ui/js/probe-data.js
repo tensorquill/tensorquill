@@ -25,11 +25,18 @@ function sourceQuery(item) {
  * absence of a conflicting observation on a previous page.
  * @param {string} run
  * @param {(item:Descriptor) => item is RecordDescriptor} accepts
+ * @param {import("../../types/measurements").MeasurementRequest} [request]
  */
 export function probeReader(run, accepts, request = chartQueue()) {
   const reader = metricReader(run, request);
+  let revision = 0;
+  function cancel() {
+    revision++;
+    reader.cancel();
+  }
   /** @param {Cursor|null} [cursor] @param {string|null} [current] */
   async function load(cursor, current) {
+    const mine = ++revision;
     let catalog = cursor?.catalog;
     let pending = cursor?.pending;
     /** @type {Search[]} */
@@ -50,7 +57,7 @@ export function probeReader(run, accepts, request = chartQueue()) {
         for (let read = 0; read < 4; read++) {
           /** @type {CatalogPage | undefined} */
           const page = await reader.load({ q: search.q, ...(token && { page_token: token }), limit: 100 });
-          if (!page) return;
+          if (!page || mine !== revision) return;
           if (current && current === page.generation) return { unchanged: true };
           if (source && (page.restarted || page.generation !== source.generation)) throw new ReadFailure("measurements", 409);
           complete &&= page.scan_complete;
@@ -80,7 +87,7 @@ export function probeReader(run, accepts, request = chartQueue()) {
     while (pending.length && pages.length < 24 && rows < 1024 && bytes < 2 ** 20) {
       const [query, ...rest] = pending;
       const page = await reader.load(query);
-      if (!page) return;
+      if (!page || mine !== revision) return;
       pages.push({ ...page, request_token: query.page_token ?? null });
       pending = rest;
       if (page.next_page_token) {
@@ -97,5 +104,5 @@ export function probeReader(run, accepts, request = chartQueue()) {
     const next = searches.length || pending.length ? { catalog, pending, searches, carry } : null;
     return { generation, ...window, next };
   }
-  return { load, cancel: reader.cancel };
+  return { load, cancel };
 }

@@ -463,3 +463,10 @@ function validateResearch(doc) {
 }
 
 export { validateResearch };
+// Use the same exact products as the local reader after it has verified both sides.
+/** @param {import("../../../types/parameters.js").ParameterReplay} d */
+export function replayReading(d) {
+  if ("basis" in d) return magnitude(units(d.update_rms) * units(Math.sqrt(d.left.sampled)), units(d.pre_l2) * unit);
+  const cosine = magnitude(units(d.dot) * unit, units(d.norm_a) * units(d.norm_b));
+  return Math.sign(Number(d.dot)) * Math.min(1, cosine);
+}

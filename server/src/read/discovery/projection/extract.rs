@@ -62,6 +62,14 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
     let mut value = match key.family {
         "measurement" => {
             let entry = row;
+            if key.source == "optimizer"
+                && key.kind == "calls"
+                && matches!(name.as_str(), "parameter" | "increment")
+                && !optimizer_indices(&entry["value"][0])
+            {
+                out["status"] = json!("unreadable");
+                return out;
+            }
             for field in ["mask", "metadata", "dtype"] {
                 if let Some(value) = entry.get(field) {
                     out[field] = value.clone();
@@ -77,6 +85,13 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
             json!(facts.skipped)
         }
         "training" if key.kind == "scalar" => row.clone(),
+        "training" if name == "weight_dtypes" => {
+            if !weight_dtypes(&row[name]) {
+                out["status"] = json!("unreadable");
+                return out;
+            }
+            row[name].clone()
+        }
         "training" if name == "weights_unchanged" => {
             let mut v = row[name].clone();
             if v.as_array().is_none_or(|a| !a.iter().all(Value::is_string)) {
@@ -84,6 +99,21 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
                 return out;
             }
             let mut hidden = false;
+            if let Some(counts) = row.get("weight_dtypes") {
+                if weight_dtypes(counts) {
+                    out["weight_dtypes"] = counts.clone();
+                } else {
+                    hidden = true;
+                }
+            }
+            if let Some(low) = row.get("weights_unchanged_16bit") {
+                if let Some(names) = checked_subset(&v, low) {
+                    out["weights_unchanged_16bit"] = names;
+                    display_property(&mut out["weights_unchanged_16bit"], &mut hidden);
+                } else {
+                    hidden = true;
+                }
+            }
             display_property(&mut v, &mut hidden);
             if hidden {
                 out["projection_omitted"] = json!(true);
@@ -91,8 +121,9 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
             v
         }
         "training" if name == "step_skipped_part" => fields(&row[name], &mut out, |k, _| matches!(k, "skipped" | "of")),
+        "training" if name == "frozen_check" => frozen(&row["frozen_weights"], &mut out),
         "training" => {
-            let v = &row[if name == "frozen_check" { "frozen_weights" } else { name }];
+            let v = &row[name];
             fields(v, &mut out, |k, val| {
                 matches!(
                     k,
@@ -316,6 +347,90 @@ fn update(row: &Value) -> Option<Value> {
         }
     }
     Some(out)
+}
+
+// JSON decoders can flatten 1.0 to an integer. The structured reader already
+// checks *_id fields. Validate the other optimizer indices before projection.
+fn optimizer_indices(header: &Value) -> bool {
+    [
+        "observed_step",
+        "group",
+        "revision",
+        "shard",
+        "dtype",
+        "count",
+        "size",
+        "optimizer",
+        "state_step",
+        "moment_dtype",
+        "compared",
+        "changed",
+        "mb",
+    ]
+    .iter()
+    .all(|key| header.get(*key).is_none_or(|v| v.as_i64().is_some_and(|n| n >= 0)))
+}
+
+fn weight_dtypes(value: &Value) -> bool {
+    value.as_object().is_some_and(|m| {
+        !m.is_empty()
+            && m.iter().all(|(name, count)| {
+                matches!(name.as_str(), "float16" | "bfloat16" | "float32" | "float64")
+                    && count.as_i64().is_some_and(|n| n > 0)
+            })
+    })
+}
+
+fn checked_subset(unchanged: &Value, low: &Value) -> Option<Value> {
+    let names = unchanged.as_array()?;
+    let values = low.as_array()?;
+    if names.len() > 4096 || values.len() > names.len() {
+        return None;
+    }
+    let mut remaining = names
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    for value in values {
+        if !remaining.remove(value.as_str()?) {
+            return None;
+        }
+    }
+    Some(low.clone())
+}
+
+fn frozen(data: &Value, out: &mut Value) -> Value {
+    let mut summary = fields(data, out, |key, v| {
+        matches!(
+            key,
+            "watched"
+                | "compared"
+                | "baselined"
+                | "every"
+                | "samples"
+                | "refused_count"
+                | "positions"
+                | "elements"
+                | "changed"
+        ) && v.is_u64()
+    });
+    if let Some(entries) = data["parameters"].as_object() {
+        let mut parameters = serde_json::Map::new();
+        for (name, entry) in entries.iter().take(8) {
+            if super::super::label(name).is_none() {
+                continue;
+            }
+            let shown = fields(entry, out, |key, v| match key {
+                "since" | "positions_changed" | "positions_compared" | "first_position" => v.is_u64(),
+                "norm_changed" => v.is_boolean(),
+                "max_abs_diff" => v.as_f64().is_some_and(|n| n >= 0.),
+                _ => false,
+            });
+            parameters.insert(name.clone(), shown);
+        }
+        summary["parameters"] = Value::Object(parameters);
+    }
+    summary
 }
 
 fn fields(value: &Value, out: &mut Value, mut accept: impl FnMut(&str, &Value) -> bool) -> Value {

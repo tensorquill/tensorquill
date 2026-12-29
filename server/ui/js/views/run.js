@@ -9,9 +9,14 @@ import { listenReads, loadRun, withReads } from "../run-data.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
 import { chartGrid } from "./grid.js";
 import { metricCatalog } from "./catalog.js";
+import { modelParameters } from "./parameters.js";
 import { modelProbes } from "./probes.js";
+import { chartQueue } from "../grid-data.js";
+import { ReadFailure } from "../api.js";
 
-/** @type {WeakMap<HTMLElement, ReturnType<typeof modelProbes>>} */
+/** @import { MeasurementRequest } from "../../../types/measurements" */
+
+/** @type {WeakMap<HTMLElement, ReturnType<typeof modelPanels>>} */
 const models = new WeakMap();
 /** @import { AreaRoute, Context, RunData, Stale, WorkspaceContext } from "../../../types/app" */
 /** @import { CheckParts, Incident } from "../../../types/evidence" */
@@ -24,12 +29,83 @@ const FIRST_ROWS = 10;
 /** @type {Set<string>} */
 const opened = new Set();
 
+/** @param {string} run @param {WorkspaceContext} ctx @param {MeasurementRequest} [request] */
+export function modelPanels(run, ctx, request) {
+  const queue = chartQueue();
+  const read = request ?? queue;
+  /** @type {string | null} */
+  let generation = null;
+  /** @type {RunData["ranks"] | undefined} */
+  let ranks;
+  let bracket = false;
+  // Catalog, continuation and record reads all speak for the same run.
+  // Only the reader that saw the change may finish its current request.
+  /** @param {"parameters"|"probes"} source @param {string|null} next */
+  function observe(source, next) {
+    if (next && generation === next) return;
+    const previous = generation;
+    generation = next;
+    if (previous || !next) {
+      bracket = false;
+      ranks = undefined;
+      queue.clear();
+      parameters.revoke(source !== "parameters");
+      probes.revoke(source !== "probes");
+    }
+    const { pin, preview } = ctx.inspect.current();
+    if ([pin, preview].some((point) => point?.generation && !point.stale && point.generation !== next)) {
+      ctx.inspect.choose("invalidate");
+    }
+  }
+  /** @param {"parameters"|"probes"} source @returns {MeasurementRequest} */
+  function reader(source) {
+    return async (path, options) => {
+      try {
+        const page = await read(path, options);
+        if (options.signal.aborted || !ctx.current()) return;
+        if (page?.generation) observe(source, page.generation);
+        return page;
+      } catch (error) {
+        if (options.signal.aborted || !ctx.current()) return;
+        if (error instanceof ReadFailure && error.status === 409) observe(source, null);
+        throw error;
+      }
+    };
+  }
+  const probes = modelProbes(run, ctx, reader("probes"));
+  const parameters = modelParameters(run, ctx, reader("parameters"));
+  ctx.onTeardown(queue.clear);
+  return { probes, parameters,
+    async begin() {
+      probes.begin();
+      bracket = Boolean(await parameters.begin());
+    },
+    /** @param {RunData} data */
+    refresh(data) {
+      ranks = bracket ? data.ranks : undefined;
+      return Promise.all([probes.refresh(bracket ? data : { ...data, reports: [] }), parameters.refresh(data)]);
+    },
+    /** @param {RunData} data */
+    reports(data) {
+      if (ranks && ranks === data.ranks) return Promise.all([probes.reports(data), parameters.reports(data)]);
+    },
+    stale() {
+      probes.stale();
+      parameters.stale();
+    },
+  };
+}
+
 /** @param {HTMLElement} target @param {AreaRoute} route @param {WorkspaceContext} ctx @param {boolean} again */
 export async function render(target, route, ctx, again) {
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, title: route.run }]);
   if (!again && !target.childElementCount) loading(target, "Reading run " + route.run + " ...");
   follow(target, route, ctx);
-  models.get(target)?.begin();
+  if (route.view === "model") {
+    if (!models.has(target)) models.set(target, modelPanels(route.run, ctx));
+    await models.get(target)?.begin();
+    if (!ctx.current()) return;
+  }
   let data;
   try {
     data = await loadRun(route.run, { attempts: true, current: ctx.current, signal: ctx.signal,
@@ -41,10 +117,7 @@ export async function render(target, route, ctx, again) {
   }
   if (!ctx.current() || !data) return;
   ctx.workspace?.(data);
-  if (route.view === "model") {
-    if (!models.has(target)) models.set(target, modelProbes(route.run, ctx));
-    models.get(target)?.refresh(data);
-  }
+  models.get(target)?.refresh(data);
   if (route.view === "curves") {
     if (!catalogs.has(target)) {
       const grid = chartGrid(route.run, ctx);
@@ -57,6 +130,7 @@ export async function render(target, route, ctx, again) {
   }
   data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   if (again && unchanged(target, "run/" + route.run, signature(data))) {
+    if (models.has(target) && lastDrawn && lastDrawn.target === target) lastDrawn.data = data;
     ctx.read(data.readsOn, undefined, data.readAt);
     return;
   }
@@ -104,7 +178,10 @@ export function draw(target, data, route, stale, restored) {
   for (const fold of /** @type {NodeListOf<HTMLDetailsElement>} */ (target.querySelectorAll("details.related"))) {
     if (fold.open) expanded.add(fold.getAttribute("data-fold"));
   }
-  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target), models.get(target)));
+  const panel = models.get(target);
+  const restore = panel?.parameters.keepScroll();
+  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target), panel));
+  restore?.();
   if (typeof data.readAt === "number") {
     for (const line of target.querySelectorAll(".freshness")) {
       line.setAttribute("data-read-ms", String(data.readAt));
@@ -124,7 +201,7 @@ export function draw(target, data, route, stale, restored) {
 
 /** @param {HTMLElement} target @param {Stale} info */
 export function stale(target, info) {
-  if (lastDrawn?.target === target) draw(target, lastDrawn.data, lastDrawn.route, info);
+  if (lastDrawn && lastDrawn.target === target) draw(target, lastDrawn.data, lastDrawn.route, info);
 }
 
 /** @param {RunData} data */
@@ -136,7 +213,7 @@ export function signature(data) {
     data.readsOn, data.pending, data.stepsChanged, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old), data.notRead];
 }
 
-/** @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog @param {ReturnType<typeof modelProbes> | undefined} model */
+/** @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog @param {ReturnType<typeof modelPanels> | undefined} model */
 function build(data, route, live, known, expanded, catalog, model) {
   const parts = checkedParts(data.reports, data.incidents, data.status, data.pending);
   /** @type {HTMLElement[]} */
@@ -164,7 +241,7 @@ function build(data, route, live, known, expanded, catalog, model) {
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
   if (data.progress !== null) out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));
-  if (model) out.push(model.element);
+  if (model) out.push(model.parameters.element, model.probes.element);
   if (catalog) out.push(catalog.grid.element, catalog.catalog.element);
   out.push(...areaParts(data, route, known, expanded, parts));
   return out;

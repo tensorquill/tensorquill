@@ -1,9 +1,11 @@
-/** @import { ActivityField, CallFacts, CallReading, ClipCall, DeviceSample, UpdateReading, Zoom } from "../../../types/investigation" */
+/** @import { ActivityField, CallFacts, CallReading, ClipCall, DeviceSample, Zoom } from "../../../types/investigation" */
 /** @import { Count, SamplePage } from "../../../types/measurements" */
 /** @import { ChartPoint } from "../../../types/chart" */
 /** @import { RowsPage, SeriesPoint } from "../../../types/api" */
 /** @import { Incident, JoinedRank, Report } from "../../../types/evidence" */
 /** @import { InspectionPoint, StepRange } from "../../../types/selection" */
+import { optimizerOutcome } from "./optimizer-outcome.js";
+export { optimizerOutcome };
 import { incidentKey } from "./incidents.js";
 import { hasCurrentReport, partsChanged, reportMatches } from "./reports.js";
 import { trainingRow } from "./selection.js";
@@ -67,27 +69,6 @@ export function clippingCall(call, withheld = false) {
     return values.size === 1 ? { ...result, factor: /** @type {number} */ ([...values][0]), origin: "calculated" } : { ...result, reason: "inputs" };
   }
   return observed ?? { ...result, reason: "unsupported" };
-}
-
-/** @param {UpdateReading | null | undefined} item
- * @returns {{ application: "unknown"|"applied"|"skipped"|"partial", reporter?: string, skipped?: number, of?: number }} */
-export function optimizerOutcome(item) {
-  const unknown = /** @type {const} */ ({ application: "unknown" });
-  const update = item?.update;
-  if (!update || update.unreadable || typeof item.value !== "boolean") return unknown;
-  const { step_skipped_from: from, step_skipped_by: by, step_skipped_part: part, scaler_applied: applied } = update;
-  if (from != null && from !== "optimizer") return unknown;
-  if (!item.value) return by || part || applied || update.step_skipped_not_read ? unknown : { application: "applied", reporter: from };
-  const reporter = by ?? "scaler";
-  if (!["caller", "scaler", "both", "optimizer"].includes(reporter) || from && reporter !== "optimizer" ||
-      applied && ["scaler", "both"].includes(reporter)) return unknown;
-  if (!part) return { application: update.step_skipped_not_read ? "unknown" : "skipped", reporter };
-  const { skipped, of } = part;
-  if (reporter === "caller" || typeof skipped !== "number" || typeof of !== "number" ||
-      !Number.isSafeInteger(skipped) || !Number.isSafeInteger(of) || skipped <= 0 || skipped >= of) {
-    return { ...unknown, reporter };
-  }
-  return update.step_skipped_not_read ? { ...unknown, reporter, of } : { application: "partial", reporter, skipped, of };
 }
 
 /** @param {unknown} value @returns {value is Count} */

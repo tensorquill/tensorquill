@@ -7,6 +7,8 @@
 /** @typedef {{ query: Query, resume: () => Promise<void> | false }} Task */
 /** @typedef {Parameters<typeof catalogRetry>[0]} CatalogError */
 
+import { optimizerCatalog } from "../logic/catalog.js";
+import { routeHash } from "../logic/routes.js";
 import { h, on } from "../dom.js";
 import { metricReader, rankOptions } from "../catalog-data.js";
 import {
@@ -406,6 +408,7 @@ export function metricCatalog(run, ctx, onPage, request) {
   function drawSamples() {
     const { descriptor, pages, next_page_token: next } = detail;
     const entry = metricEntry(descriptor);
+    const optimizer = optimizerCatalog(descriptor);
     const source = detail;
     const body = h("tbody");
     for (const { sample, key, value, expansion, context, canPin, probe } of sampleRows(detail.items, descriptor)) {
@@ -415,6 +418,10 @@ export function metricCatalog(run, ctx, onPage, request) {
       if (probe) {
         body.append(h("tr", null, probePosition(probe.observed, "Order", probe.order),
           probePosition(sample.step, "Ordinal", sample.ordinal), cell));
+        continue;
+      }
+      if (optimizer) {
+        body.append(h("tr", null, h("td", null, sample.step), h("td", null, sample.ordinal ?? "—"), cell));
         continue;
       }
       const pin = on(h("button", { type: "button", class: "sample-pin", id: "point-" + detail.id + "-" + key, "data-seq": sample.seq,
@@ -439,7 +446,7 @@ export function metricCatalog(run, ctx, onPage, request) {
         h("td", null, sample.ordinal ?? "—"), cell, h("td", null, pin));
       body.append(row);
     }
-    const comparison = comparisonSeries(detail);
+    const comparison = optimizer ? null : comparisonSeries(detail);
     const compare = comparison && button("compare-series", "Compare on incident", () => {
       if (detail !== source || access().locked || access().previous) return;
       ctx.inspect.peer = comparing() ? null : comparison;
@@ -452,16 +459,17 @@ export function metricCatalog(run, ctx, onPage, request) {
       compare.textContent = comparing() ? "Remove from incident" : "Compare on incident";
     }
     if (comparison) showComparison();
-    const columns = entry.probe ? ["Observed", "Attached", "Record"] : ["Step", "Seq", "Ordinal", "Value", "Inspect"];
-    const title = entry.probe ? "Raw probe records" : "Recorded samples";
-    const note = entry.probe ? [h("p", { class: "small" }, "Sorted by attachment. The probe may report a different step. Raw records cannot be pinned.")] : [];
+    const columns = optimizer ? ["Attached", "Ordinal", "Record"] : entry.probe ? ["Observed", "Attached", "Record"] : ["Step", "Seq", "Ordinal", "Value", "Inspect"];
+    const title = optimizer ? "Optimizer attachments" : entry.probe ? "Raw probe records" : "Recorded samples";
+    const note = optimizer ? [h("p", { class: "small" }, "Attachment and observation steps may differ. ",
+      h("a", { href: routeHash({ view: "model", run }) }, "Inspect observed updates in Parameters and updates."))] : entry.probe ? [h("p", { class: "small" }, "Sorted by attachment. The probe may report a different step. Raw records cannot be pinned.")] : [];
     samples.replaceChildren(h("h3", { tabindex: "-1" }, title), ...note,
     h("p", { class: "small soft" }, metricDetails(entry)),
     h("div", { class: "metric-bar" }, h("span", { class: "small" }, sampleNotice(detail, pages.length + 1)),
       compare,
       pager("samples", pages.length, next,
         (direction) => !access().previous && readRows(descriptor, advance(pages, direction, next), detail.attempt))),
-    h("div", { class: "sample-scroll", tabindex: entry.probe ? "0" : null }, h("table", { "aria-label": title },
+    h("div", { class: "sample-scroll", tabindex: optimizer || entry.probe ? "0" : null }, h("table", { "aria-label": title },
       h("thead", null, h("tr", null, columns.map((text) => h("th", { scope: "col" }, text)))), body)));
     restorePager(samples);
     drawPin();

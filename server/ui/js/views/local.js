@@ -6,7 +6,7 @@ import { localFiles } from "../local.js";
 import { localPanel, shareView } from "../logic/local.js";
 
 /**
- * @typedef {{page?:number, open?:boolean, reveal?:(index:number) => void}} TableControls
+ * @typedef {{scope?:string, page?:number, open?:boolean, reveal?:(index:number) => void}} TableControls
  */
 
 /** @param {string} label @param {() => void} act @param {Record<string, string>} [props] @returns {HTMLButtonElement} */
@@ -53,10 +53,11 @@ export function table({ title, columns, rows, histograms }, open, controls) {
   const body = h("tbody");
   let page = 0;
   const pageSize = 100;
-  const prev = button("Previous", () => show(page - 1), controls && { id: "probe-previous" });
-  const next = button("Next", () => show(page + 1), controls && { id: "probe-next" });
+  const scope = controls && (controls.scope ?? "probe");
+  const prev = button("Previous", () => show(page - 1), scope ? { id: scope + "-previous" } : undefined);
+  const next = button("Next", () => show(page + 1), scope ? { id: scope + "-next" } : undefined);
   const range = h("span", { role: "status" });
-  const scroll = h("div", { class: "local-scroll", tabindex: 0, role: "region", "aria-label": title },
+  const scroll = h("div", { id: scope && scope + "-scroll", class: "local-scroll", tabindex: 0, role: "region", "aria-label": title },
     h("table", { "aria-label": title }, h("thead", null, h("tr", null, columns.map((col) => h("th", { scope: "col" }, col)))), body));
   /** @param {number} index */
   function show(index) {
@@ -85,7 +86,7 @@ export function table({ title, columns, rows, histograms }, open, controls) {
     if (bounds.top < top) scroll.scrollTop += bounds.top - top;
     else if (bounds.bottom > bottom) scroll.scrollTop += bounds.bottom - bottom;
   };
-  return h("details", { open }, h("summary", controls && { id: "probe-list-toggle" }, title), histograms?.length ? exponentPlots(histograms) : null, scroll,
+  return h("details", { open, id: scope && scope + "-list" }, h("summary", scope ? { id: scope + "-list-toggle" } : undefined, title), histograms?.length ? exponentPlots(histograms) : null, scroll,
     rows.length > pageSize ? h("div", { class: "local-actions" }, prev, range, next) : null);
 }
 

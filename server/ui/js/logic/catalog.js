@@ -10,6 +10,11 @@ import { isProbeRecord, matchesSample, stepReading, timingNote } from "./selecti
 import { utcText } from "./words.js";
 import { withheld } from "./routes.js";
 
+/** @param {import("../../../types/measurements.js").Descriptor | undefined} item */
+export function optimizerCatalog(item) {
+  return item?.family === "measurement" && item.source === "optimizer";
+}
+
 // Only the display projection of a descriptor may supply labels. Its id is the selector.
 /** @param {unknown} value */
 function label(value) {
@@ -56,7 +61,7 @@ export function metricEntry(item) {
   const heading = join([family, isolate(name), isolate(source), isolate(entity), isolate(units)]);
   const identity = join([heading, scope, variant]);
   const probe = isProbeRecord(item);
-  const support = readable ? join([positionRange(item.first, item.last, probe),
+  const support = readable ? join([positionRange(item.first, item.last, probe || optimizerCatalog(item)),
     item.count + (item.count === 1 ? " entry" : " entries"), omissions(item, "Descriptor")]) : null;
   const description = join([identity, status, support]);
   return { item, name, source, entity, family, units, scope, status, direction, description, heading, identity,
@@ -209,7 +214,7 @@ export function sampleRows(samples, descriptor) {
     key: sampleKey(sample),
     ...sampleValue(sample),
     probe: probe ? probeFields(descriptor, sample) : null,
-    canPin: !probe && sample.status === "available",
+    canPin: !probe && !optimizerCatalog(descriptor) && sample.status === "available",
     context: join([sampleClock(sample), omissions(sample, "Shared record"), sample.displaced && "Displaced", sample.projection_omitted && "Partial"]),
   }));
 }
@@ -286,7 +291,7 @@ export function sampleNotice(page, number) {
 
 /** @param {SamplePage} page @param {SampleTarget} sample @param {number} at */
 export function sampleSelection(page, sample, at) {
-  if (isProbeRecord(page.descriptor)) return null;
+  if (isProbeRecord(page.descriptor) || optimizerCatalog(page.descriptor)) return null;
   const entry = metricEntry(page.descriptor);
   const target = sample.status ? { ...sample, occurrence: true } : sample;
   const complete = page.complete === true && !page.next_page_token;

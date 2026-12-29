@@ -267,9 +267,9 @@ function observations(run, ctx, input, holder, current, focus) {
   };
 }
 
-/** @param {string} run @param {Context} ctx */
-export function modelProbes(run, ctx) {
-  const reader = probeReader(run, probeDescriptor);
+/** @param {string} run @param {Context} ctx @param {Parameters<typeof probeReader>[2]} [request] */
+export function modelProbes(run, ctx, request) {
+  const reader = probeReader(run, probeDescriptor, request);
   const holder = h("fieldset", { class: "probe-results" });
   const notice = h("p", { role: "status" });
   const refresh = button("probe-refresh", "Refresh probes", () => load());
@@ -307,7 +307,8 @@ export function modelProbes(run, ctx) {
     if (!snapshot) return;
     const active = document.activeElement;
     const returning = restore?.startsWith("probe-") && (active === document.body || active?.id === "main");
-    const id = active && holder.contains(active) ? active.getAttribute("id") : returning ? restore : active === document.body ? resume : null;
+    const id = active && holder.contains(active) ? active.getAttribute("id") : returning ? restore :
+      active === document.body || active?.id === "main" ? resume : null;
     restore = undefined;
     view?.close();
     const source = snapshot, bound = reports;
@@ -324,18 +325,28 @@ export function modelProbes(run, ctx) {
     element.removeAttribute("aria-busy");
     const active = document.activeElement;
     if (active && holder.contains(active)) resume = active.getAttribute("id") ?? "";
-    holder.disabled = true;
+    holder.inert = holder.disabled = true;
     holder.setAttribute("aria-disabled", "true");
     more.disabled = true;
     notice.textContent = at ? "Last read " + utcText(at) : "Reading layer and probe measurements…";
   }
+  /** @param {boolean} cancel */
+  function revoke(cancel) {
+    snapshot = undefined;
+    reports = [];
+    if (cancel) {
+      pause();
+      if (!at) notice.textContent = catalogFailure({ status: 409 });
+    }
+  }
   function begin() {
+    ctx.signal?.addEventListener("abort", pause, { once: true });
     waiting = refresh.disabled = true;
     pause();
   }
   /** @param {unknown} error */
   function fail(error) {
-    holder.disabled = true;
+    holder.inert = holder.disabled = true;
     const { pin, preview } = ctx.inspect.current();
     if ((pin?.generation && pin.generation === snapshot?.generation) || preview?.generation) ctx.inspect.choose("invalidate");
     notice.textContent = catalogFailure(/** @type {Parameters<typeof catalogFailure>[0]} */ (error), at);
@@ -353,7 +364,8 @@ export function modelProbes(run, ctx) {
     try {
       const result = await reader.load(cursor, recheck ? snapshot?.generation : null);
       if (!result || pending !== mine || !valid()) return;
-      holder.disabled = false;
+      if (!snapshot && !("generation" in result)) return;
+      holder.inert = holder.disabled = false;
       if ("generation" in result) {
         const { pin, preview } = ctx.inspect.current();
         const point = pin ?? preview;
@@ -387,12 +399,12 @@ export function modelProbes(run, ctx) {
     if (document.hidden) pause();
     else load(null, true);
   }
-  document.addEventListener("visibilitychange", visibility);
-  ctx.signal?.addEventListener("abort", pause, { once: true });
+  if (!ctx.signal) document.addEventListener("visibilitychange", visibility);
   ctx.onTeardown(() => {
     closed = true;
     pause();
     view?.close();
+    ctx.signal?.removeEventListener("abort", pause);
     document.removeEventListener?.("visibilitychange", visibility);
   });
   /** @param {Reports} data */
@@ -400,7 +412,7 @@ export function modelProbes(run, ctx) {
     reports = currentProbeReports(data);
     return load(null, true);
   }
-  return { element, begin, stale,
+  return { element, begin, stale, revoke,
     /** @param {Reports} data */
     refresh(data) {
       waiting = refresh.disabled = false;

@@ -1,0 +1,25 @@
+.parameters { overflow-wrap: anywhere; }
+.parameters .grid-plot { background: var(--ground); }
+.parameters .grid-panel > .grid-bar { grid-template-columns: minmax(0, 1fr) minmax(0, auto); min-height: 48px; }
+.parameters .grid-panel h4 { margin: 4px 0; }
+.parameters .grid-value { font-variant-numeric: tabular-nums; }
+.parameters .grid-bar > h2 { margin: 0 auto 0 0; }
+.parameters .grid-bar:last-child { color: var(--soft); margin-top: 12px; }
+.parameter-results { margin: 0; min-width: 0; padding: 0; border: 0; }
+.parameters[aria-busy] .parameter-results:empty { min-height: 192px; }
+.parameter-results[aria-disabled=true] .grid-plot { cursor: default; }
+.parameter-tools { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.parameter-tools label, .parameter-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.parameter-tools label:last-child { flex: 1 1 20rem; }
+.parameter-tools input, .parameter-tools select, .parameter-group select { flex: 1; min-width: 0; text-overflow: ellipsis; }
+.parameter-tools, .parameter-group, .parameter-zoom { margin-bottom: 12px; }
+.parameter-zoom input { width: 10ch; }
+.parameter-point { min-width: 7ch; }
+.parameter-point[aria-pressed=true] { background: var(--selected); text-decoration: underline; text-underline-offset: .2em; }
+.parameters .local-scroll { padding: 4px; scroll-padding-top: 48px; }
+.parameters tr:has(.parameter-point[aria-pressed=true]) { background: var(--selected); }
+.parameters .local-scroll td { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.parameters .local-scroll th { white-space: nowrap; }
+.parameters .parameter-list td:not(:nth-child(6)) { white-space: nowrap; }
+.parameters .parameter-list td:nth-child(6) { min-width: 16rem; }
+.parameter-zoom > span:first-child { flex: 1 1 22rem; }

@@ -636,6 +636,7 @@ fn from_record(
         "data",
         "checkpoint",
         "weights_unchanged",
+        "weight_dtypes",
         "loss_weighting",
         "step_skipped_part",
         "batch_plan",
