@@ -171,6 +171,79 @@ def _brief_error(error: BaseException) -> str:
         return type(error).__name__
 
 
+def _shared_file(sink: Any) -> bool:
+    """Only JsonlSink sets this flag. Avoid invoking custom sink attributes or key equality."""
+    if not issubclass(type(sink), JsonlSink):
+        return False
+    namespace = JsonlSink.__dict__["__dict__"].__get__(sink)
+    return any(type(key) is str and key == "shared_with_another" and value is True
+               for key, value in dict.items(namespace))
+
+
+def _claim_manifest(path: Path) -> tuple[Callable[[], None] | None, bool]:
+    """Claim a file-backed rank-zero start without waiting. The manifest itself is replaced
+    by rename, so use a separate descriptor. A known competing writer also precludes streaming.
+    Where locks are unsupported an exclusive create still protects a fresh local publication."""
+    import stat
+
+    from . import sink
+
+    owned = False
+    handle = None
+
+    def close_guard():
+        try:
+            handle.close()
+        except Exception:
+            pass
+
+    try:
+        guard = path.absolute().with_name(f".{path.name}.lock")
+        creator = os.getpid()
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(guard, flags | os.O_CREAT | os.O_EXCL, 0o600)
+            owned = True
+        except FileExistsError:
+            if sink._fcntl is None:
+                return None, False
+            fd = os.open(guard, flags)
+        handle = os.fdopen(fd, "r+b", buffering=0)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_size or info.st_nlink != 1
+                or not owned and hasattr(os, "getuid") and info.st_uid != os.getuid()):
+            raise OSError
+        state, _ = sink._try_lock(handle)
+        if state == "busy" or not os.path.samestat(info, guard.lstat()):
+            close_guard()
+            return None, True
+        if state != "held" and not owned:
+            close_guard()
+            return None, False
+    except Exception:
+        if handle is not None:
+            close_guard()
+        _manifest._say("TensorQuill could not secure the run manifest. Local setup is not published.")
+        return None, False
+
+    def release():
+        if handle.closed or os.getpid() != creator:
+            return
+        try:
+            if owned and os.path.samestat(info, guard.lstat()):
+                guard.unlink()
+        except OSError:
+            pass
+        try:
+            if state == "held":
+                sink._fcntl.flock(fd, sink._fcntl.LOCK_UN)
+        except Exception:
+            pass
+        close_guard()
+
+    return release, False
+
+
 def _restore_file(path: Path) -> Callable[[], None]:
     """An undo step that puts `path` back as it is now: its bytes, or no file."""
     try:

@@ -159,7 +159,7 @@ from .capture_transfer import (
     _data_gather, _data_settle,
 )
 from .capture_files import (
-    _undo, _open_default_sink, _open_records_file, _shown, _brief_error, _restore_file,
+    _undo, _open_default_sink, _open_records_file, _shown, _brief_error, _restore_file, _claim_manifest, _shared_file,
     _last_training_step, _numbering_found, _numbering_restarts,
 )
 from .capture_options import (
@@ -1333,6 +1333,7 @@ class Session:
     """One model's capture. Create it with `tensorquill.init`."""
 
     _closing_line: str | None = None
+    _release_manifest: Callable[[], None] | None = None
     _measurements: _MeasurementBuffer | None = None
 
     def __init__(
@@ -6982,6 +6983,8 @@ class Session:
             if threading.current_thread() is not self._closer:
                 self._close_interrupt = error
         finally:
+            if self._release_manifest is not None:
+                self._release_manifest()
             if self._beat_file is not None:
                 self._beat_file.close(timeout=max(deadline - time.monotonic(), 0.0))
         records_file = records_file_of(self._sink)
@@ -8535,7 +8538,9 @@ def init(
         _manifest.write_rank_settings(records_file, run.run_id, run.rank, undo,
                                       second_writer=second_writer)
         run_manifest = None
-        if run.rank == 0 and not second_writer:
+        release_manifest = None
+        competing_manifest = False
+        if run.rank == 0 and not second_writer and not _shared_file(sink):
             redactions = {}
             if not isinstance(layers, str):
                 for given, _ in plan.selected[:64]:
@@ -8587,12 +8592,20 @@ def init(
             run_manifest, _ = _manifest._fit_manifest(run_manifest)
             if run_manifest and records_file is not None and run.run_id:
                 manifest_file = _manifest.local_manifest_path(records_file, run.run_id)
-                undo.append(_restore_file(manifest_file))
-                run_manifest = _manifest._write_manifest(manifest_file, run_manifest) or run_manifest
+                release_manifest, competing_manifest = _claim_manifest(manifest_file)
+                if release_manifest is not None:
+                    undo.append(release_manifest)
+                    undo.append(_restore_file(manifest_file))
+                    run_manifest = _manifest._write_manifest(manifest_file, run_manifest) or run_manifest
+                else:
+                    run_manifest = None
+                    if competing_manifest:
+                        _warn("TensorQuill found another writer of this run manifest. "
+                              "This session records locally without publishing setup or streaming.", stacklevel=2)
         from .flight import attach
 
         given = sink
-        if unwritable is None:
+        if unwritable is None and not competing_manifest:
             sink = attach(
                 sink, run.run_id, run.rank, endpoint, world_size=_world_size(), heartbeat_seconds=heartbeat_seconds,
                 stack_seconds=stack_seconds, manifest=run_manifest, attempt=_coming_attempt(),
@@ -8643,6 +8656,7 @@ def init(
     except BaseException:
         _undo(undo)
         raise
+    session._release_manifest = release_manifest
     session.manifest = run_manifest
     if plan_given is not None:
         session._batch_plan = SessionPlan(

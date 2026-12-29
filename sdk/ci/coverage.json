@@ -22051,7 +22051,15 @@
       "tests/test_offline_traces.py::test_stream_union_clips_in_exact_ticks_before_converting_to_ms",
       "tests/test_offline_traces.py::test_tolerance_support_uses_the_reference_floor_and_separate_tensor_extrema",
       "tests/test_offline_traces.py::test_untrusted_files_fail_closed_on_both_sides_and_recovery_has_no_shared_state",
-      "tests/test_offline_traces.py::test_window_and_event_contract_rejects_inconsistent_bounds_owners_and_derived_values"
+      "tests/test_offline_traces.py::test_window_and_event_contract_rejects_inconsistent_bounds_owners_and_derived_values",
+      "tests/test_manifest_writers.py::test_a_custom_sink_key_is_never_asked_about_file_ownership",
+      "tests/test_manifest_writers.py::test_a_guard_close_failure_does_not_change_training_or_cleanup[contention]",
+      "tests/test_manifest_writers.py::test_a_guard_close_failure_does_not_change_training_or_cleanup[invalid]",
+      "tests/test_manifest_writers.py::test_a_guard_close_failure_does_not_change_training_or_cleanup[training]",
+      "tests/test_manifest_writers.py::test_a_guard_failure_cannot_raise_into_training_or_replace_the_previous_manifest",
+      "tests/test_manifest_writers.py::test_a_writer_forced_to_share_a_locked_file_cannot_publish_setup",
+      "tests/test_manifest_writers.py::test_different_files_contend_for_the_same_setup_without_waiting",
+      "tests/test_manifest_writers.py::test_rollback_keeps_ownership_until_the_previous_setup_is_restored"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
