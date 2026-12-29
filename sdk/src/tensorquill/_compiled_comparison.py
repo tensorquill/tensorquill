@@ -396,9 +396,17 @@ def _summary(key, eager, actual, atol, rtol):
         outside = int((error > atol + rtol * reference.abs()).sum())
     else:
         outside = int((actual != eager).sum())
-        # Subtract close integers before conversion. Opposite signs can overflow a signed difference.
-        left, right = eager.long(), actual.long()
-        error = torch.where((left < 0) == (right < 0), (left - right).double().abs(), error)
+        if eager.dtype == torch.uint64:
+            # Each word difference is exact. Only the final sum can round.
+            left, right = eager.view(torch.int64), actual.view(torch.int64)
+            mask = 2**32 - 1
+            high = ((left >> 32) & mask) - ((right >> 32) & mask)
+            low = (left & mask) - (right & mask)
+            error = (high.double() * 2**32 + low.double()).abs()
+        else:
+            # Opposite signs can overflow a signed difference.
+            left, right = eager.long(), actual.long()
+            error = torch.where((left < 0) == (right < 0), (left - right).double().abs(), error)
     return dict(kind=key[0], name=key[1], shape=list(eager.shape), elements=eager.numel(),
                 max_abs=float(error.max()), max_rel=float((error / reference.abs().clamp_min(1e-12)).max()),
                 outside=outside, status="different" if outside else "agree", reason=None)

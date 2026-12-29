@@ -478,6 +478,40 @@ def test_large_integer_buffer_difference_is_exact():
     assert buffer["max_rel"] == 2**-53
 
 
+class UnsignedBuffers(nn.Module):
+    def __init__(self):
+        super().__init__()
+        high = 2**63 - 1
+        self.register_buffer("near", torch.tensor([high, -high - 1]).view(torch.uint64))
+        self.register_buffer("near_target", torch.tensor([-high - 1, high]).view(torch.uint64))
+        self.register_buffer("top", torch.tensor([-2, -1]).view(torch.uint64))
+        self.register_buffer("top_target", torch.tensor([-1, -2]).view(torch.uint64))
+        self.register_buffer("far", torch.tensor([0, -1]).view(torch.uint64))
+        self.register_buffer("far_target", torch.tensor([-1, 0]).view(torch.uint64))
+
+    def forward(self, x):
+        if torch.compiler.is_compiling():
+            self.near.copy_(self.near_target)
+            self.top.copy_(self.top_target)
+            self.far.copy_(self.far_target)
+        return x * 2
+
+
+def unsigned_buffers():
+    return nn.Sequential(UnsignedBuffers()), [(torch.zeros(1), None)]
+
+
+def test_unsigned_buffer_changes_cross_the_signed_boundary_in_both_directions():
+    result = compare("unsigned_buffers", blocks=["0"], lr=None)
+    assert result["status"] == "different", result
+    buffers = {row["name"]: row for row in result["cases"][0]["comparisons"] if row["kind"] == "buffer"}
+    near, far = buffers["0.near"], buffers["0.far"]
+    assert near["outside"] == 2 and near["max_abs"] == 1 and near["max_rel"] == 2**-63
+    top = buffers["0.top"]
+    assert top["outside"] == 2 and top["max_abs"] == 1 and top["max_rel"] == 2**-64
+    assert far["outside"] == 2 and far["max_abs"] == 2**64 and far["max_rel"] == 2**64 / 1e-12
+
+
 def hooked():
     model, cases = control()
     model[1].weight.register_hook(lambda g: g * 0)

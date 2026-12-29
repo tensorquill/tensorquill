@@ -22019,7 +22019,8 @@
       "tests/test_offline_research.py::test_scoped_probe_refusals_keep_the_requested_layer_without_a_measurement",
       "tests/test_offline_research.py::test_seed_pairs_match_independent_identities_and_exclude_retries",
       "tests/test_offline_research.py::test_selected_comparison_ranks_are_the_ones_each_run_actually_read",
-      "tests/test_offline_research.py::test_the_budget_covers_the_reader_result_and_a_supplied_result_cannot_override_it"
+      "tests/test_offline_research.py::test_the_budget_covers_the_reader_result_and_a_supplied_result_cannot_override_it",
+      "tests/test_compiled_comparison.py::test_unsigned_buffer_changes_cross_the_signed_boundary_in_both_directions"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
