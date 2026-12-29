@@ -22,28 +22,32 @@ from typing import Any, Mapping
 
 from .jsontext import loads as _json_loads
 from .identity import is_scalar_record
-from .sink import is_gzip_records, read_members
+from .sink import _FileVersion, _file_version, is_gzip_records, read_members
 
 
 _TAIL_BYTES = 1 << 20
 _HEAD_BYTES = 1 << 20
 
 
-def _first_record(path: Path) -> dict[str, Any] | None:
+def _reading(path, receipt):
+    return path.open("rb") if receipt is None else receipt.open(path)
+
+
+def _first_record(path: Path, *, receipt=None) -> dict[str, Any] | None:
     """The first line of a `.jsonl` file, when it is whole and within the first megabyte (of a
     `.jsonl.gz` file, the first line of its first member when that member is complete, `sink.read_members`;
     None when the file begins with a cut member, as for a plain file whose first line is torn)."""
     try:
-        with path.open("rb") as file:
+        with _reading(path, receipt) as file:
             if is_gzip_records(path):
                 got = read_members(file, 0, os.fstat(file.fileno()).st_size, most_lines=1)
                 end = got.data.find(b"\n")
-                line = got.data[: end + 1] if 0 <= end < _HEAD_BYTES else b""
+                line = got.data[:end + 1] if end >= 0 else got.data
             else:
                 line = file.readline(_HEAD_BYTES)
     except OSError:
         return None
-    if not line.endswith(b"\n"):
+    if len(line) > _HEAD_BYTES or len(line) == _HEAD_BYTES and not line.endswith(b"\n"):
         return None
     try:
         found = _json_loads(line)
@@ -83,14 +87,14 @@ def _member_starts(file: Any, size: int) -> list[tuple[int, int]] | None:
     return starts
 
 
-def _gzip_tail_from(path: Path) -> tuple[list[bytes], bool, int]:
+def _gzip_tail_from(path: Path, receipt=None) -> tuple[list[bytes], bool, int]:
     """`_tail_from` of a `.jsonl.gz` file: the lines of its last members whose text makes at least the
     last megabyte, read whole (`sink.read_members`), and the byte where the first of them starts (a
     member's start: every line before it is in the members the tail leaves out). A file whose members
     cannot be walked by their headers (`_member_starts`) is read whole."""
     try:
-        size = path.stat().st_size
-        with path.open("rb") as file:
+        with _reading(path, receipt) as file:
+            size = os.fstat(file.fileno()).st_size
             starts = _member_starts(file, size)
             at = 0
             if starts:
@@ -112,15 +116,15 @@ def _tail_from(path: Path) -> tuple[list[bytes], bool, int]:
     return _tail_parts(path)[:3]
 
 
-def _tail_parts(path: Path) -> tuple[list[bytes], bool, int, bytes]:
+def _tail_parts(path: Path, receipt=None) -> tuple[list[bytes], bool, int, bytes]:
     """`_tail_from`, and what follows the last newline of a plain file (empty when it ends in one): a last line still
     being written, or a whole one written with no newline, which `compare` reads when it is a JSON object. Empty for
     a `.jsonl.gz` file, whose tail holds its last line already."""
     if is_gzip_records(path):
-        return (*_gzip_tail_from(path), b"")
+        return (*_gzip_tail_from(path, receipt), b"")
     try:
-        size = path.stat().st_size
-        with path.open("rb") as file:
+        with _reading(path, receipt) as file:
+            size = os.fstat(file.fileno()).st_size
             at = max(0, size - _TAIL_BYTES)
             file.seek(at)
             tail = file.read()
@@ -144,7 +148,7 @@ _RECORD_HEAD = re.compile(
 )
 _SCAN_BLOCK = 8 << 20
 _CHECK_BYTES = 256
-_SCANNED: dict[str, tuple[tuple[int, int], int, bytes, bytes, dict[int, dict[Any, None]]]] = {}
+_SCANNED: dict[str, tuple[_FileVersion, int, bytes, bytes, dict[int, dict[Any, None]], bool]] = {}
 _SCANNED_MOST = 4096
 _SKIPS_MOST = 1024
 
@@ -179,7 +183,7 @@ def _scan_block(block: bytes, found: dict[int, dict[Any, None]], decoded: dict[A
             end = block.index(b"\n", at) + 1
             record = _record_of(block[at:end])
             rank = _record_rank(record)
-            if record is not None and rank is not None and not is_scalar_record(record):
+            if record is not None and rank is not None:
                 key = (rank, (run_of(record), record.get("attempt", 0)))
             at = end
         else:
@@ -242,7 +246,7 @@ def _scan_gzip(file: Any, start: int, before: int, found: dict[int, dict[Any, No
     return at
 
 
-def _scan_file(path: Path, before: int) -> tuple[dict[int, list[tuple[str, Any]]], bool]:
+def _scan_file(path: Path, before: int, *, receipt=None) -> tuple[dict[int, list[tuple[str, Any]]], bool]:
     """`_attempts_in_file`, and whether every line that starts before `before` was read: False
     when the file could not be read, or was cut or replaced while it was, so the ranks found are
     not all of the part's (lane AA5: the count of ranks is settled only by a whole scan). For a
@@ -250,14 +254,16 @@ def _scan_file(path: Path, before: int) -> tuple[dict[int, list[tuple[str, Any]]
     found: dict[int, dict[Any, None]] = {}
     end = -1
     try:
-        stat = path.stat()
         name = os.path.abspath(path)
-        ident = (stat.st_dev, stat.st_ino)
-        with path.open("rb") as file:
+        with _reading(path, receipt) as file:
+            version = _file_version(os.fstat(file.fileno()))
+            settled = version.settled()
             head = file.read(_CHECK_BYTES)
             start = 0
             held = _SCANNED.get(name)
-            if held is not None and held[0] == ident and held[1] <= min(before, stat.st_size) and held[3] == head[:len(held[3])]:
+            if (held is not None and held[0].identity == version.identity
+                    and (held[0].size < version.size or held[5] and held[0] == version)
+                    and held[1] <= min(before, version.size) and held[3] == head[:len(held[3])]):
                 file.seek(max(0, held[1] - _CHECK_BYTES))
                 if file.read(held[1] - max(0, held[1] - _CHECK_BYTES)) == held[2]:
                     start = held[1]
@@ -265,13 +271,30 @@ def _scan_file(path: Path, before: int) -> tuple[dict[int, list[tuple[str, Any]]
             end = (_scan_gzip if is_gzip_records(path) else _scan_lines)(file, start, before, found)
             file.seek(max(0, end - _CHECK_BYTES))
             check = file.read(end - max(0, end - _CHECK_BYTES))
+            if _file_version(os.fstat(file.fileno())) != version:
+                return {}, False
         _SCANNED.pop(name, None)
         if len(_SCANNED) >= _SCANNED_MOST:
             _SCANNED.pop(next(iter(_SCANNED)))
-        _SCANNED[name] = (ident, end, check, head, {rank: dict(keys) for rank, keys in found.items()})
+        _SCANNED[name] = (version, end, check, head, {rank: dict(keys) for rank, keys in found.items()}, settled)
     except OSError:
         pass
     return {rank: list(keys) for rank, keys in found.items()}, end == before
+
+
+def _membership_rows(path: Path, receipt=None) -> tuple[list[dict[str, Any]], dict[int, list[tuple[str, Any]]]]:
+    """The complete tail and earlier identity scan. Fall back to the ordinary reader after a short scan."""
+    from . import evidence_records as _ev_records
+
+    options = {} if receipt is None else {"receipt": receipt}
+    lines, whole, start, final = _tail_parts(path, **options)
+    earlier, complete = ({}, whole) if not start else _scan_file(path, start, **options)
+    if not complete:
+        # A failed tail also reports zero start, but never a whole file.
+        return _ev_records._load_counted(path, None, scalars=True)[0], {}
+    if final:
+        lines.append(final)
+    return [row for line in lines if (row := _record_of(line)) is not None], earlier
 
 
 def _tail_lines(path: Path) -> list[bytes]:
@@ -279,26 +302,47 @@ def _tail_lines(path: Path) -> list[bytes]:
     return _tail(path)[0]
 
 
+def _last_training(records):
+    """Yield the last training record per owner from an iterator in reverse file order."""
+    from . import evidence_records as _ev_records
+
+    seen = set()
+    for record in records:
+        if record is None or is_scalar_record(record):
+            continue
+        owner = _ev_records.run_of(record)
+        if owner not in seen:
+            seen.add(owner)
+            yield owner, record
+
+
+def _training_attempts(records, owner=None):
+    """Last training attempt per owner. Zero means training was present without a valid attempt."""
+    found = {}
+    for run, record in _last_training(records):
+        attempt = record.get("attempt")
+        found[run] = attempt if type(attempt) is int and attempt > 0 else 0
+        if run == owner:
+            break
+    return found
+
+
+def _last_attempts(path: Path, *, receipt=None, owner=None) -> dict[str, int]:
+    """Read only the bounded tail, including a complete final record without a newline."""
+    lines, _, _, final = _tail_parts(path, receipt)
+    if final:
+        lines.append(final)
+    return _training_attempts(map(_record_of, reversed(lines)), owner)
+
+
 def _last_of(lines: list[bytes]) -> dict[str, Any] | None:
-    """The last whole line that is a training record, as a record: a scalar-only record after it
-    is passed over, since its step is a series point and never the run's (WAVE_AL_CONTRACT.md
-    section 4.6, case `scalar_first_and_last_line`)."""
-    for line in reversed(lines):
-        if not line.strip():
-            continue
-        try:
-            found = _json_loads(line)
-        except ValueError:
-            continue
-        if is_scalar_record(found):
-            continue
-        return found if isinstance(found, dict) else None
-    return None
+    """The last training record in the lines. A scalar is never a training step."""
+    return next((row for _, row in _last_training(map(_record_of, reversed(lines)))), None)
 
 
-def _last_record(path: Path) -> dict[str, Any] | None:
-    """The last whole line of a `.jsonl` file, read from its last megabyte only."""
-    return _last_of(_tail_lines(path))
+def _last_record(path: Path, *, receipt=None) -> dict[str, Any] | None:
+    """The last whole training record of a file, read from its last megabyte only."""
+    return _last_of(_tail_parts(path, receipt)[0])
 
 
 def _record_of(line: bytes) -> dict[str, Any] | None:

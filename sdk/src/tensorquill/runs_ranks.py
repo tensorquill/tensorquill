@@ -18,11 +18,97 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, NamedTuple
 
 from .identity import MalformedRecordError, is_scalar_record, plainly_valid, check as check_identity
 from .sink import records_file_parts, records_lines
-from .runs_scan import _first_record, _tail_parts, _scan_file, _last_of, _record_of, _record_rank
+from .runs_scan import _first_record, _tail_parts, _scan_file, _training_attempts, _record_of, _record_rank
+
+
+def _participating_files(files, more=None, *, writers=None):
+    """Each distinct source and the ranks that depend on it. Include held writers only on request."""
+    members = {}
+    for rank, first in sorted(files.items()):
+        for path in (first, *(more or {}).get(rank, ())):
+            members.setdefault(path, set()).add(rank)
+    for rank, paths in (writers or {}).items():
+        for path in paths:
+            members.setdefault(path, set()).add(rank)
+    return members
+
+
+def _ordering_files(run):
+    """The run's distinct training sources including reassignments, never ordinary PID peers."""
+    return _participating_files(run["files"], run.get("more_files"), writers=run.get("reassigned"))
+
+
+def _source_role(named, owner, rank, ranks=()):
+    if not named:
+        return "restart"
+    if named[0] != owner or named[1] != rank and named[1] not in ranks:
+        return "reassigned"
+    if named[2] is not None:
+        return "competing"
+    return "primary" if named[1] == rank else "restart"
+
+
+def _file_roles(owner: str, members: Mapping[Path, set[int]]) -> dict[str, Any]:
+    """Partition every observed path/rank pair, including ranks of a shared or held source."""
+    by_rank = {}
+    for path, ranks in sorted(members.items()):
+        named = records_file_parts(path)
+        for rank in ranks:
+            role = _source_role(named, owner, rank, ranks)
+            by_rank.setdefault(rank, {}).setdefault(role, []).append(path)
+    files = {}
+    run = {"files": files}
+    for rank, sources in sorted(by_rank.items()):
+        reassigned = sources.get("reassigned", [])
+        restarts = sources.get("restart", [])
+        named_files = sources.get("primary", []) + reassigned
+        eligible = named_files + restarts
+        if eligible:
+            files[rank] = eligible[0]
+        if more := [p for p in restarts if p != files.get(rank)]:
+            run.setdefault("more_files", {})[rank] = more
+        if reassigned:
+            run.setdefault("reassigned", {})[rank] = reassigned
+        if writers := [p for p in named_files + sources.get("competing", []) if p != files.get(rank)]:
+            run.setdefault("other_writers", {})[rank] = writers
+            if reassigned:
+                run.setdefault("misnamed", {})[rank] = [p.name for p in [files[rank], *writers]]
+    return run
+
+
+def _expanded_roles(run, membership):
+    """Bind the observed ranks to their source. A missing read can only retain a diagnostic label."""
+    members = _participating_files(run["files"], run.get("more_files"), writers=run.get("other_writers"))
+    for path, ranks in membership.items():
+        if ranks:
+            members[path] = ranks
+    roles = _file_roles(run["run_id"], members)
+    return {**{k: v for k, v in run.items() if k not in ("more_files", "other_writers", "misnamed", "reassigned")},
+            **roles}
+
+
+class _Recorded(NamedTuple):
+    owners: dict[int, set[str]]
+    latest: dict[str, int]
+    error: OSError | None = None
+
+    def ranks_for(self, owner):
+        return {rank for rank, owners in self.owners.items() if owner in owners}
+
+
+def _recorded(path: Path, *, receipt=None) -> _Recorded:
+    """The owners of every complete row, or an explicit read failure. An empty file has neither."""
+    from .runs_scan import _membership_rows
+
+    try:
+        tail, scanned = _membership_rows(path, receipt)
+    except OSError as error:
+        return _Recorded({}, {}, error)
+    return _Recorded(_run_ids_by_rank(tail, scanned), _training_attempts(reversed(tail)))
 
 
 def _attempts_in_file(path: Path, before: int) -> dict[int, list[tuple[str, Any]]]:
@@ -122,7 +208,8 @@ def _file_lines(path: Path) -> Iterable[tuple[bytes, dict[str, Any]]]:
         yield held, record
 
 
-def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None) -> dict[str, Any]:
+def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None, *,
+                       captured=None) -> dict[str, Any]:
     """One rank's records in several files, read as `compare` reads them (lane X5, CLI-13): every
     record of every file, a record identical, line for line, to one of an earlier file read once
     (`compare._not_read_yet`), the attempts in contract 1's order across the files
@@ -150,7 +237,8 @@ def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None) 
         here: dict[tuple[str, Any], dict[str, Any]] = {}
         summary: dict[str, Any] = {"path": str(path), "new": set(), "last": {}}
         summaries.append(summary)
-        for line, record in _file_lines(path):
+        rows = captured[path] if captured is not None and path in captured else _file_lines(path)
+        for line, record in rows:
             if _record_rank(record) != rank:
                 continue
             scalar = is_scalar_record(record)
@@ -160,9 +248,11 @@ def _rank_across_files(paths: list[Path], rank: int, run_id: str | None = None) 
                 hash(found)
             except TypeError:
                 continue
-            summary["last"][record.get("attempt")] = record
-            if not scalar and path not in holders.setdefault(found, []):
+            if path not in holders.setdefault(found, []):
                 holders[found].append(path)
+            if run_id is not None and found[0] != run_id:
+                continue
+            summary["last"][record.get("attempt")] = record
             line_key = hash(line.strip())
             mine.add(line_key)
             if line_key in seen:
@@ -229,7 +319,8 @@ def _run_ids_text(ids: Iterable[str | None]) -> str:
 
 
 def _local_ranks(files: Mapping[int, Path], manifest: Mapping[str, Any] | None, given: bool = False,
-                 more: Mapping[int, list[Path]] | None = None, run_id: str | None = None) -> dict[str, Any]:
+                 more: Mapping[int, list[Path]] | None = None, run_id: str | None = None, *,
+                 run: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The ranks of a local run, from what the listing reads anyway: the file names, the first
     line and the last megabyte of each file (every whole line of it), the scan of the part before
     the last megabyte (the rank and attempt at each line's start, `_scan_file`), and the
@@ -257,19 +348,16 @@ def _local_ranks(files: Mapping[int, Path], manifest: Mapping[str, Any] | None, 
     With `given` (a run given as the path of one file, `discover_runs`), the other ranks' files
     were not looked for: a missing rank is one not read, and `missing_verb` says so.
 
-    `held` gives each file of its own name (or misnamed) the ranks it is seen to hold, and
-    `several` the files among them that hold several; `last_steps` the ranks' last steps
-    (`_steps_by_rank`) of each file that holds or may hold several, where the row uses them.
-    `resolved` has, for each file whose last megabyte shows a rank in more than one attempt (XC4),
-    or in one attempt while a newer one is in the part before it (`_hidden_attempts`, L21), that
-    rank's last step as `resolve_attempts` keeps it, the file read whole
-    (`_rank_across_files`): a late row of a replaced attempt does not move it.
+    `held` gives the ranks seen in each shared file. The final assignment of ranks to files
+    determines which ranks require a split or restarted history, before any rank's progress or
+    end is calculated. A source may contribute to several different histories.
 
     `more` are a rank's other files (`discover_runs`' `more_files`): read as the others are for
     the count. `split` has, for each rank in `more`, its files read whole (`_rank_across_files`):
     the attempts' order across them, the last step and the files of the newest attempt.
     """
     from .identity import MAX_EXPECTED_RANKS
+    from . import evidence_records as _ev_records
 
     seen: set[int] = set()
     own_name: list[str] = []
@@ -279,17 +367,30 @@ def _local_ranks(files: Mapping[int, Path], manifest: Mapping[str, Any] | None, 
     every_line: set[Path] = set()
     held: dict[Path, list[int]] = {}
     run_ids: dict[Path, dict[int, set[str]]] = {}
-    tails: dict[Path, list[dict[str, Any]]] = {}
+    steps: dict[Path, dict[int, int]] = {}
+    restarts: dict[Path, set[int]] = {}
     read: dict[Path, tuple[dict[str, Any] | None, dict[str, Any] | None]] = {}
-    resolved: dict[Path, dict[int, int | None]] = {}
     suspect: list[tuple[int, int, Path]] = []
     split_ranks = {number for number, paths in (more or {}).items() if number in files and paths}
-    pairs = [*files.items(), *((number, path) for number, paths in (more or {}).items() for path in paths)]
+    candidates = _ordering_files(run) if run is not None else _participating_files(files, more)
+    pairs = [(min(ranks), path) for path, ranks in candidates.items()]
+    from . import runs_scan as _scan
+
+    observed, inventory, captured = {}, {}, {}
+    remaining = _scan._TAIL_BYTES
     for index, (number, path) in enumerate(pairs):
         lines, whole, tail_starts, unfinished = _tail_parts(path)
-        read[path] = first, last = _first_record(path), _last_of(lines)
-        tail = [r for r in map(_record_of, lines) if r is not None]
         after = _record_of(unfinished) if unfinished.strip() else None
+        if after and _identity_valid(after):
+            lines.append(unfinished)
+        rows = [(line, record) for line in lines if (record := _record_of(line)) is not None]
+        tail = [record for _, record in rows]
+        first = _first_record(path) if not whole else tail[0] if tail else None
+        last = next((r for r in reversed(tail) if not is_scalar_record(r)), None)
+        # Reuse complete inputs across overlapping histories within one tail budget per run.
+        if whole and remaining and (size := sum(len(line) + 1 for line in lines)) <= remaining:
+            captured[path] = rows
+            remaining -= size
         if not all(_identity_valid(r) for r in (first, *tail, after) if r is not None):
             suspect.append((number, index, path))
         ends = {r for r in (_record_rank(first), _record_rank(last)) if r is not None}
@@ -297,16 +398,29 @@ def _local_ranks(files: Mapping[int, Path], manifest: Mapping[str, Any] | None, 
         in_tail = {r for r in map(_record_rank, tail) if r is not None} if named is not None else set()
         scan = not whole and (number not in split_ranks or named is not None)
         scanned, complete = _scan_file(path, tail_starts) if scan else ({}, whole)
-        run_ids[path] = _run_ids_by_rank(tail, scanned)
-        if number not in split_ranks:
-            by_attempt = _attempts_by_rank(tail)
-            restarted = [r for r, attempts in by_attempt.items() if len(attempts) > 1]
-            if not whole:
-                restarted += [r for r in _hidden_attempts(path, tail_starts, tail, by_attempt, scanned)
-                              if r not in restarted]
-            if restarted:
-                resolved[path] = {r: _rank_across_files([path], r, run_id)["last_step"] for r in restarted}
-        in_middle = set(scanned) if named is not None and complete else set()
+        run_ids[path] = _run_ids_by_rank([*tail, first] if first and _identity_valid(first) else tail, scanned)
+        read[path] = tuple(r if r and run_id in (None, _ev_records.run_of(r)) else None for r in (first, last))
+        owned = [r for r in tail if run_id in (None, _ev_records.run_of(r))]
+        steps[path] = _steps_by_rank(owned)
+        by_attempt = _attempts_by_rank(owned)
+        restarts[path] = {n for n, keys in by_attempt.items() if len(keys) > 1}
+        if not whole:
+            restarts[path].update(_hidden_attempts(path, tail_starts, owned, by_attempt, scanned))
+        observed[path] = {n for n, ids in run_ids[path].items() if run_id in ids}
+        inventory[path] = ends, in_tail, set(scanned) if named is not None and complete else set(), complete
+
+    if run is not None:
+        run = _expanded_roles(run, observed)
+        files, more = run["files"], run.get("more_files")
+    for number, path in pairs:
+        ends, in_tail, in_middle, complete = inventory[path]
+        named = _named_rank(path)
+        parts = records_file_parts(path)
+        if parts is not None and parts[0] == run_id and parts[2] is None:
+            # Its name is disclosed in inventory even if no record grants it ownership.
+            number = parts[1]
+        elif observed[path]:
+            number = min(observed[path])
         # After a collision, number can be the recorded rank even when the filename differs.
         if named is not None and (ends | in_tail | in_middle) <= {number}:
             seen.add(number)
@@ -317,14 +431,12 @@ def _local_ranks(files: Mapping[int, Path], manifest: Mapping[str, Any] | None, 
             here = ends | in_tail | in_middle | {number}
             seen |= here
             held[path] = sorted(here)
-            tails[path] = tail
             several.append(path)
             every_line.add(path)
             continue
         here = ends | in_tail | {number}
         seen |= here
         held[path] = sorted(here)
-        tails[path] = tail
         if len(here) > 1:
             several.append(path)
         if named is None:
@@ -344,15 +456,27 @@ def _local_ranks(files: Mapping[int, Path], manifest: Mapping[str, Any] | None, 
         not unsettled and world is not None and world <= MAX_EXPECTED_RANKS) else {}
     beyond = world - len(seen) if not unsettled and world is not None and world > MAX_EXPECTED_RANKS else 0
     shared = len(pairs) == 1 and (bool(several) or (unsettled and (world or 1) > 1))
-    last_steps = {path: {**_steps_by_rank(tail), **{r: s for r, s in resolved.get(path, {}).items() if s is not None}}
-                  for path, tail in tails.items() if path in several or shared}
-    split = {number: _rank_across_files([files[number], *paths], number, run_id)
-             for number, paths in (more or {}).items() if number in files and paths}
+    split = {}
+    rank_steps = {}
+    for number, path in files.items():
+        paths = (more or {}).get(number)
+        if paths:
+            across = _rank_across_files([path, *paths], number, run_id, captured=captured)
+            split[number] = across
+            step = across["last_step"]
+        elif number in restarts[path]:
+            step = _rank_across_files([path], number, run_id, captured=captured)["last_step"]
+        else:
+            step = steps[path].get(number)
+        if step is not None:
+            rank_steps[number] = step
     for number, across in split.items():
         for path, runs_here in (across.get("run_ids") or {}).items():
             run_ids.setdefault(path, {}).setdefault(number, set()).update(runs_here)
-    found: dict[str, Any] = {"ranks": sorted(seen | set(missing)), "ends": read, "held": held, "several": several,
-                             "last_steps": last_steps, "missing": missing, "beyond": beyond, "resolved": resolved,
+    foreign = {path: why for path, ranks in run_ids.items() for ids in ranks.values()
+               if len(ids) == 1 and (why := _ev_records._owner_mismatch(next(iter(ids)), run_id, path))}
+    found: dict[str, Any] = {"foreign": foreign, "run_id": run_id, "owners": run_ids, "ranks": sorted(seen | set(missing)), "ends": read, "held": held, "several": several,
+                             "rank_steps": rank_steps, "missing": missing, "beyond": beyond, "run": run,
                              "missing_verb": ("was not read", "were not read") if given else ("has no file", "have no file"),
                              "shared": shared, "every_line": every_line, "split": split,
                              "several_run_ids": _several_run_ids(run_ids, [path for _, path in pairs]),

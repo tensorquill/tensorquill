@@ -17,11 +17,14 @@ import os
 import threading
 import time
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Mapping
 
 from .identity import MalformedRecordError
-from .sink import is_records_path, read_end_marker
+from . import sink as _sink
+from . import manifest as _manifest
+from .sink import END_SUFFIX, STOP_SUFFIX, _FileObservation, _file_version, _rank_marker, is_records_path, read_end_marker
 from . import evidence_common as _ev_common
 from . import evidence_records as _ev_records
 from . import evidence_liveness as _ev_liveness
@@ -183,6 +186,93 @@ def check_interval(interval: Any) -> None:
         raise ValueError(f"interval must be a finite number of seconds, 0 or more, not {interval!r}")
 
 
+def _local_end_stamp(end):
+    """A marker can move to another run or rank without changing its public end fields."""
+    owner = (end.run_id, end.rank, end.empty) if isinstance(end, _sink._FileEnd) else None
+    return json.dumps((owner, end), sort_keys=True)
+
+
+class _FolderRank:
+    """The selected rank and all its sources across watch polls."""
+
+    def __init__(self, run_id: str, file: Path | _ev_rank._ReassignedFile, rank: int, more: tuple[Path, ...], active: set[Path]):
+        self.run_id, self.file, self.rank, self.more = run_id, file, rank, more
+        self.stamp = self.end = self.manifest = self.pending = None
+        self.active = active
+
+    def poll(self, tail: _ev_records._Tail):
+        from . import compare as _compare
+        from . import evidence_report_runs as _report_runs
+
+        path = tail.source
+        try:
+            stamp = _folder_stamp(path.parent, self.stamp, skip=None if self.more else path.name)
+            if stamp is None or not any(item[0] == path.name for item in stamp):
+                raise OSError
+            members_stamp = [s for s in stamp if is_records_path(s[0])
+                             or s[0].endswith((END_SUFFIX, STOP_SUFFIX, _manifest.MANIFEST_SUFFIX))]
+            peers = [s for s in members_stamp if s[0] != path.name]
+            inputs = _FolderInputs(stamp)
+            changed = (members_stamp if self.more else peers) != self.stamp
+            manifest_changed = False
+            changed = changed or inputs.reselected(self.pending, path.parent, self.run_id)
+            if changed:
+                selected, _, unread = inputs.select(path.parent, self.run_id)
+                if unread:
+                    raise ValueError(unread)
+                if selected is None or self.rank not in selected["files"]:
+                    raise OSError
+                if why := _report_runs.collision_refused(selected, self.rank):
+                    raise ValueError(why)
+                members = [selected["files"][self.rank], *(selected.get("more_files") or {}).get(self.rank, ())]
+                if not {path, *self.more}.issubset(members):
+                    raise OSError
+                if not self.more and len(members) > 1:
+                    # The single-file cursor owned this path until the restart joined it.
+                    primary = _FileObservation.observe(path, _file_version(path.stat()), None, decoded=True)
+                    inputs.expected[path.name] = primary
+                    members_stamp = sorted([*peers, (path.name, primary)])
+                self.more = tuple(p for p in members if p != path)
+                manifest = _ev_records._records_manifest(path, self.run_id, inputs)
+                manifest_changed = manifest != self.manifest
+                self.manifest = manifest
+                if not self.more:
+                    self.stamp = peers if inputs.current() else None
+            self.pending = inputs.pending()
+            if self.more and not changed:
+                return False, self.end
+            if not self.more:
+                end = _rank_marker(read_end_marker(path), self.run_id, self.rank)
+                grown = tail.poll()
+                if tail.records or tail.scalars:
+                    self.active.add(path)
+                elif path in self.active:
+                    raise OSError
+                return grown or manifest_changed, end
+
+            ends = {str(p): _rank_marker(_sink._read_end_marker(p, inputs), self.run_id, self.rank)
+                    for p in (path, *self.more)}
+
+            def load(p):
+                rows, cut = _ev_records._load_counted(p, None, scalars=True, receipt=inputs)
+                own = [r for r in rows if r.get("rank", 0) == self.rank]
+                if own:
+                    self.active.add(p)
+                elif rows or p in self.active and not getattr(ends[str(p)], "empty", False):
+                    raise ValueError(_compare.not_read_just_now(p.name, OSError()))
+                return own, cut
+
+            rows, cut, end, _ = _compare._rank_reading(path, self.more, self.rank, *load(path), ends[str(path)], load, ends)
+            tail._restart()
+            tail._append(rows)
+            tail.left_out = cut
+            self.stamp = members_stamp if inputs.current() else None
+            self.end = end
+            return True, end
+        except OSError as error:
+            raise ValueError(_compare.not_read_just_now(Path(error.filename or path).name, error)) from None
+
+
 def watch(
     source: str | Path,
     output: str | Path | None = None,
@@ -295,7 +385,12 @@ def watch(
         )
     source = Path(source)
     picked_rank = rank
-    tail = _ev_records._Tail(source, picked_rank)
+    selection = build_options.get("records_file")
+    expected_run = None
+    if isinstance(selection, _FolderRank):
+        expected_run, build_options["records_file"] = selection.run_id, selection.file
+        picked_rank = selection.rank
+    tail = _ev_records._Tail(source, picked_rank, expected_run)
     memo = _Incremental() if _INCREMENTAL_WATCH else None
     written: Path | None = None
     done = 0
@@ -419,15 +514,19 @@ def watch(
                 run_id = str(report.get("run_id") or source.name)
                 path = Path(output) if output else Path(f"{run_id}.evidence.json")
             else:
-                ended = read_end_marker(source) if is_records_path(source) else None
+                ended = None
                 try:
-                    grown = tail.poll()
+                    if isinstance(selection, _FolderRank):
+                        grown, ended = selection.poll(tail)
+                    else:
+                        ended = read_end_marker(source) if is_records_path(source) else None
+                        grown = tail.poll()
                     if picked_rank is None and default_rank is not None:
                         ranks_seen = set(tail.ranks_read)
                         if len(ranks_seen) > 1:
                             picked_rank = default_rank
                             others_seen |= ranks_seen
-                            tail = _ev_records._Tail(source, picked_rank)
+                            tail = _ev_records._Tail(source, picked_rank, expected_run)
                             memo = _Incremental() if _INCREMENTAL_WATCH else None
                             grown = tail.poll()
                             folder = _ev_records._rank_folder(source, picked_rank) if server_reports else None
@@ -443,8 +542,15 @@ def watch(
                 if ended is None and status:
                     stamp = (stamp, tuple(_ev_batch.end_stamp(r["ended"]) for r in status.get("ranks") or ()
                                           if isinstance(r, Mapping) and isinstance(r.get("ended"), Mapping)))
+                records_file = build_options.get("records_file", source)
+                local = _ev_rank._records_file(source, records_file)
+                writers, unread_writers = None, False
+                if local is not None and not _ev_rank._reassigned(records_file, expected_run, picked_rank):
+                    files, unread_writers = _sink._writer_files(local)
+                    writers = _sink._writers_block(local, files)
                 seen = ("python", look and look["state"], look and look.get("revision"), stamp, other_stamp,
-                        ended and _ev_batch.end_stamp(ended), json.dumps(adopted, sort_keys=True, default=str), tail.left_out)
+                        writers, unread_writers,
+                        ended and _local_end_stamp(ended), json.dumps(adopted, sort_keys=True, default=str), tail.left_out)
                 if not tail.records and refused is None:
                     present = sorted(others_seen - {picked_rank})
                     if rank is None and picked_rank is not None and present and present != told_absent:
@@ -461,10 +567,11 @@ def watch(
                 here = {**adopted, **thresholds}
                 judge = (memo.judge_tail(tail, {**_ev_thresholds.THRESHOLD_DEFAULTS, **here})
                          if memo is not None and not build_options.get("attempt_order") else None)
+                manifest = (selection.manifest or {}) if isinstance(selection, _FolderRank) else source
                 evidence = _ev_rank._build_evidence(
                     tail.records if judge is None else [], memo if judge is None else None, identity_checked=True,
-                    judge=judge,
-                    **{"run_manifest": source, "records_file": source, **build_options, **here,
+                    judge=judge, defer_writers=True,
+                    **{"run_manifest": manifest, "records_file": source, **build_options, **here,
                        **({"watchdog": current if current is not None else {}} if status_file else {})},
                     unread_from=_ev_checks._unread_entry(refused) if refused is not None else None, end=ended,
                 )
@@ -488,6 +595,12 @@ def watch(
                                                         order=report_look.get("stored_order") if report_look is not None else None)
             if current is not status:
                 _ev_status._comparison_pending(evidence["run_state"], status)
+            if report_look is None:
+                if unread_writers:
+                    from . import evidence_report_runs as _report_runs
+
+                    evidence["run_state"] = _report_runs._uncertain_state(evidence["run_state"])
+                evidence = _ev_rank.with_writers(evidence, writers)
             emitted = seen
             emitted_grace = grace_key
             samples_text = None
@@ -626,17 +739,104 @@ def watch_all_ranks(
     return written
 
 
-def _folder_stamp(folder: Path) -> list[tuple[str, int, int, int]] | None:
+class _FolderInputs(_sink._FileInputs):
+    """A folder listing is reusable only if it covers the members and contents actually read."""
+
+    def __init__(self, stamp):
+        super().__init__()
+        self.expected = dict(stamp or ())
+        self.members = set()
+        self.complete = stamp is not None
+        self.selection = None
+
+    def select(self, folder, owner=None):
+        from . import evidence_report_runs as _report_runs
+
+        if self.selection is None:
+            self.selection = _report_runs._local_projection(folder, owner, receipt=self)
+        return self.selection
+
+    def pending(self):
+        """Only hold the last decision while a discovery read can share a tick with a rewrite."""
+        for name, seen in self.expected.items():
+            if is_records_path(name) and isinstance(seen, _FileObservation) and not seen.settled:
+                return self.selection
+        return None
+
+    def reselected(self, pending, folder, owner=None):
+        """An unchanged listing may cover a different choice, even for an excluded candidate."""
+        return pending is not None and (self.select(folder, owner) != pending or not self.current())
+
+    def unavailable(self, path):
+        """A named link confirmed unresolved changes its stamp when it recovers."""
+        if path.name in self.expected and self.expected[path.name] is None:
+            self.members.add(path.name)
+
+    def version(self, path):
+        """Use the same observed version for ordering and membership verification."""
+        seen = self.expected.get(path.name)
+        version = getattr(seen, "version", seen)
+        if version is None:
+            self.complete = False
+        return version
+
+    @contextmanager
+    def open(self, path):
+        """A fallback or an earlier file handle cannot confirm folder membership."""
+        try:
+            with path.open("rb") as file:
+                yield file
+                if _file_version(os.fstat(file.fileno())) != self.version(path):
+                    self.complete = False
+        except OSError:
+            self.complete = False
+            raise
+
+    def current(self):
+        if not self.complete or self.members != {name for name in self.expected if is_records_path(name)}:
+            return False
+        for path, proof in self.items():
+            if path.name not in self.expected and proof is None:
+                continue
+            if not self.matches(path, self.expected.get(path.name)):
+                return False
+        return True
+
+
+def _unresolved_link(entry):
+    """Only a confirmed link without a records file can be excluded across polls."""
+    try:
+        return entry.is_symlink() and not Path(entry.path).is_file()
+    except OSError:
+        return False
+
+
+def _folder_stamp(folder: Path, previous=None, *, skip=None) -> list[tuple[str, Any]] | None:
+    from .runs_find import _record_forms
+
+    prior = dict(previous or ())
     try:
         with os.scandir(folder) as entries:
             found = []
+            files = {}
             for entry in entries:
                 try:
                     if entry.is_file():
-                        stat = entry.stat()
-                        found.append((entry.name, stat.st_size, stat.st_mtime_ns, stat.st_mode))
+                        files[folder / entry.name] = entry
                 except OSError:
-                    found.append((entry.name, -1, -1, -1))
+                    uncertain = is_records_path(entry.name) and not _unresolved_link(entry)
+                    found.append((entry.name, _FileObservation(None, False, None) if uncertain else None))
+            active, _ = _record_forms(files)
+            for path in active:
+                version = None
+                try:
+                    version = _file_version(files[path].stat())
+                    if path.name != skip and (is_records_path(path)
+                                              or path.name.endswith((END_SUFFIX, STOP_SUFFIX, _manifest.MANIFEST_SUFFIX))):
+                        version = _FileObservation.observe(path, version, prior.get(path.name), decoded=True)
+                except OSError:
+                    version = _FileObservation(version, False, None) if is_records_path(path) else None
+                found.append((path.name, version))
             return sorted(found)
     except OSError:
         return None
@@ -657,21 +857,26 @@ def _watch_records(source: Path, output: str | Path | None, *, interval: float, 
 
     def run_looks() -> None:
         nonlocal done, written, seen, emitted, again
+        pending = None
         while polls is None or done < polls:
             if done:
                 time.sleep(interval)
             done += 1
             if trigger is not None:
                 trigger.tick()
-            stamp = _folder_stamp(source)
-            if stamp is not None and stamp == seen and not again:
+            stamp = _folder_stamp(source, seen)
+            inputs = _FolderInputs(stamp)
+            if stamp is not None and stamp == seen and not again and not inputs.reselected(pending, source):
+                pending = inputs.pending()
                 continue
-            evidence = _ev_all_ranks._records_view(source)
+            evidence = _ev_all_ranks._records_view(source, receipt=inputs)
+            pending = inputs.pending()
             if evidence is None:
+                again = True
                 continue
             seen = stamp
-            again = "not_read" in evidence["ranks_by_state"] or any(
-                r["code"] == "not_read" for r in evidence["run_state"]["reasons"])
+            again = (not inputs.current() or "not_read" in evidence["ranks_by_state"]
+                     or any(r["code"] == "not_read" for r in evidence["run_state"]["reasons"]))
             key = json.dumps({k: v for k, v in evidence.items() if k != "written_at_ms"}, sort_keys=True, default=str)
             if key == emitted:
                 continue

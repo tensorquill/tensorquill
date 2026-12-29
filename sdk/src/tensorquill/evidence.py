@@ -310,7 +310,7 @@ def _main_all_ranks(args: argparse.Namespace, parser: argparse.ArgumentParser) -
 
 def _records_folder_rank(
     source: Path, rank: int | None, parser: argparse.ArgumentParser,
-) -> tuple[Path | _ev_rank._ReassignedFile, tuple[Path, ...]]:
+) -> tuple[Path | _ev_watch._FolderRank, tuple[Path, ...]]:
     """For a folder of records files as `tensorquill.init` writes them (`tensorquill-out`, `runs.records_folder_runs`):
     the records files of one rank of its run written to last that the command reads, said in one line on standard
     output with the run, the rank and the other runs and ranks there: the rank's file the listing names first and its
@@ -327,11 +327,15 @@ def _records_folder_rank(
         runs, unread = _report_runs._reader_runs(source, newest=True)
     except ValueError as error:
         parser.error(str(error))
-    if unread:
-        parser.error(unread)
     if not runs:
         return source, ()
-    run, files = runs[0], runs[0]["files"]
+    if issue := unread.get(runs[0]["run_id"]):
+        parser.error(issue)
+    try:
+        run = _report_runs._selected_sources(runs[0])
+    except ValueError as error:
+        parser.error(str(error))
+    files = run["files"]
     ranks = sorted(files)
     held = f"rank{'s' if len(ranks) > 1 else ''} {_ev_common._rank_ranges(ranks, 8)}"
     if rank is not None and rank not in files:
@@ -348,7 +352,8 @@ def _records_folder_rank(
     more = tuple(Path(p) for p in (run.get("more_files") or {}).get(chosen) or ())
     named = ", ".join(str(path.parent / _report_runs._said(path.name)) for path in [Path(files[chosen]), *more])
     print(f"reading run {_report_runs._said(run['run_id'])}, rank {chosen}: {named} ({among}{other})", flush=True)
-    return _ev_rank._folder_file(run, chosen), more
+    return _ev_watch._FolderRank(run.get("record_id", run["run_id"]), _ev_rank._folder_file(run, chosen),
+                                 chosen, more, _report_runs._required_files(run, chosen)), more
 
 
 def _say_nothing_read(source: Path) -> None:
@@ -585,7 +590,8 @@ def _main() -> None:
 
     more: tuple[Path, ...] = ()
     if args.rank != _ev_common.ALL_RANKS:
-        records_file, more = _records_folder_rank(args.input, args.rank, parser)
+        selection, more = _records_folder_rank(args.input, args.rank, parser)
+        records_file = selection.file if isinstance(selection, _ev_watch._FolderRank) else selection
         args.input = records_file.path if isinstance(records_file, _ev_rank._ReassignedFile) else records_file
     if args.output is not None:
         from . import evidence_report as _ev_report
@@ -629,25 +635,34 @@ def _main() -> None:
             print(f"updated {path}", flush=True)
 
         print(f"watching {args.input} every {args.interval:g} s; Ctrl-C to stop", flush=True)
-        _ev_watch.watch(
-            args.input, args.output, interval=args.interval, rank=rank,
-            default_rank=0 if rank is None else None, on_update=report, records_file=records_file,
-            server_reports=not args.recompute, report_grace=args.report_grace, **args.thresholds,
-            flight_recorder=args.flight_recorder, flight_recorder_prefix=args.flight_recorder_prefix,
-            traincheck=args.traincheck, compact_window=args.compact_window, trigger=args.trigger,
-        )
+        try:
+            _ev_watch.watch(
+                args.input, args.output, interval=args.interval, rank=rank,
+                default_rank=0 if rank is None else None, on_update=report, records_file=selection,
+                server_reports=not args.recompute, report_grace=args.report_grace, **args.thresholds,
+                flight_recorder=args.flight_recorder, flight_recorder_prefix=args.flight_recorder_prefix,
+                traincheck=args.traincheck, compact_window=args.compact_window, trigger=args.trigger,
+            )
+        except ValueError as error:
+            if isinstance(error, MalformedRecordError) or not isinstance(selection, _ev_watch._FolderRank):
+                raise
+            parser.error(str(error))
         return
 
     whole_file = not args.input.is_dir()
     beside = _ev_status._watchdog_beside(args.input)
     ended = read_end_marker(args.input) if whole_file else _ev_status.read_status_once(beside)
     from . import compare as _compare
+    from .runs_find import RunLookupError
 
     try:
         every, left_out = _ev_records._load_counted(args.input, None if whole_file else rank, scalars=whole_file)
         if more:
             every, left_out, ended, _ = _compare._rank_reading(
-                args.input, more, rank, every, left_out, ended, lambda p: _ev_records._load_counted(p, None, scalars=True))
+                args.input, more, rank, every, left_out, ended, lambda p: _ev_records._load_counted(p, None, scalars=True),
+                required=selection.active)
+    except RunLookupError as error:
+        parser.error(str(error))
     except OSError as error:
         if not whole_file:
             raise
@@ -672,7 +687,13 @@ def _main() -> None:
     judged = rank if rank is not None else held[0] if len(held) == 1 else None
     own = records if rank is None else [r for r in records if r.get("rank", 0) == rank]
     try:
-        _ev_records.check_one_run([*own, *(r for r in scalar_only if judged is None or r.get("rank", 0) == judged)])
+        rows = [*own, *(r for r in scalar_only if judged is None or r.get("rank", 0) == judged)]
+        expected = selection.run_id if isinstance(selection, _ev_watch._FolderRank) else None
+        if rank is None and isinstance(records_file, _ev_rank._ReassignedFile):
+            # An automatic read of a replaced writer's file reports its real owner and competing writers.
+            expected = None
+        if why := _ev_records._other_run(rows, expected, args.input):
+            parser.error(why)
     except ValueError as error:
         parser.error(str(error))
     looked = _ev_status.read_status_once(beside)
@@ -683,7 +704,7 @@ def _main() -> None:
         parser.error(f"{args.input} names no rank and nothing of rank {rank} was read from it: nothing is written for a "
                      "rank it is not known to have")
     evidence = _ev_rank._build_evidence(
-        records, None, rank=rank, **args.thresholds, watchdog=looked if looked is not None else beside,
+        every, None, rank=rank, **args.thresholds, watchdog=looked if looked is not None else beside,
         flight_recorder=args.flight_recorder, flight_recorder_prefix=args.flight_recorder_prefix,
         traincheck=args.traincheck, run_manifest=args.input, records_file=records_file,
         end=ended if whole_file else _ev_batch.ended_entry(ended, judged or 0) or _ev_batch.STILL_OPEN,

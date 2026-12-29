@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterable, Mapping, NamedTuple
 from . import manifest as _manifest
 from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
 from .identity import check as check_identity, in_list, is_scalar_record
-from .sink import is_records_path, read_end_marker, records_file_parts, writers_block
+from .sink import _rank_marker, is_records_path, read_end_marker, records_file_parts, writers_block
 from .data_checks import PackedTargets, DataStalled, EpochOrder, LossMaskEmpty, ResumeState, resume_state_result
 from .resume_config_checks import ResumeConfig, mark_related, resume_config_incident
 from . import evidence_frozen as _ev_frozen
@@ -1114,6 +1114,7 @@ def _build_evidence(
     judge: "RankJudge | None" = None,
     unread_from: Mapping[str, Any] | None = None,
     end: Mapping[str, Any] | None = None,
+    defer_writers: bool = False,
 ) -> dict[str, Any]:
     """`build_evidence`, with the states of the detectors that read every record kept in `memo` when
     one is given (`watch`), and else in a state made for this read (lane AD11).
@@ -1131,7 +1132,7 @@ def _build_evidence(
                      update_window=update_window, below_precision=below_precision, none_given=True)
     held_ranks: list[int] | None = None
     ended = records_file.path if isinstance(records_file, _ReassignedFile) else _records_file(source, records_file)
-    run_end = (dict(end) if end is not None else read_end_marker(ended)) if ended is not None else None
+    run_end = (end if end is not None else read_end_marker(ended)) if ended is not None else None
     status = _ev_status.read_watchdog(watchdog if watchdog is not None else _ev_status._watchdog_beside(source))
     status_age = _ev_status._status_age(status)
     if judge is not None:
@@ -1149,6 +1150,7 @@ def _build_evidence(
         own = [r for r in everything if r.get("rank", 0) == rank]
     else:
         own, left_out = _ev_records._load_counted(source, rank, checked=identity_checked, scalars=whole)
+    scalar_only = []
     if judge is None:
         every_attempt, scalar_only = _ev_records.set_apart_scalars(own)
         if attempt_order:
@@ -1170,6 +1172,9 @@ def _build_evidence(
         else:
             judge = RankJudge(**options)
             judge._take(every_attempt)
+    owner = (judge.run_id or "") if judge._started else _ev_records.run_of(scalar_only[0]) if scalar_only else None
+    if run_end is not None:
+        run_end = dict(_rank_marker(run_end, owner, ranks[0] if ranks else rank))
     if run_end is None and end is None and ranks:
         end = _ev_batch.ended_entry(status, min(ranks))
     ruled = judge._ruled(run_end if run_end is not None else end)
@@ -1232,8 +1237,8 @@ def _build_evidence(
         "run_id": run_id,
         "rank": ranks[0] if ranks else rank,
         **({"ranks_in_source": held_ranks} if held_ranks is not None and held_ranks != [rank] else {}),
-        "run": _manifest.run_block(run_id, _manifest.find_manifest(
-            run_manifest if run_manifest is not None else source, run_id)),
+        "run": _manifest.run_block(run_id, _ev_records._records_manifest(
+            run_manifest if run_manifest is not None else source, owner)),
         "layer_count": len(routers),
         "expert_count": expert_count,
         "router_names": routers,
@@ -1290,10 +1295,15 @@ def _build_evidence(
         {kind: {**rank_checks, **others}[kind] for kind in _ev_kinds.INCIDENT_CLASSES}, incidents)
     evidence["run_state"] = _ev_status._per_rank_run_state(evidence, status, status_age, steps_judged=parts["steps_judged"],
                                                 attempt=parts["attempt"])
-    if (isinstance(records_file, _ReassignedFile) and records_file.run_id == evidence.get("run_id")
-            and records_file.rank == evidence.get("rank")):
+    if defer_writers or _reassigned(records_file, evidence.get("run_id"), evidence.get("rank")):
         return evidence
     return with_writers(evidence, writers_block(ended) if ended else None)
+
+
+def _reassigned(records_file, run_id, rank):
+    """A verified reassignment leaves the file's former run and rank out of this writer decision."""
+    return (isinstance(records_file, _ReassignedFile) and records_file.run_id == run_id
+            and records_file.rank == rank)
 
 
 def with_writers(evidence: dict[str, Any], writers: Mapping[str, Any] | None) -> dict[str, Any]:

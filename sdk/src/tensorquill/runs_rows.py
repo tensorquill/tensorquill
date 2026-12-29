@@ -22,9 +22,9 @@ from typing import Any, Iterable, Mapping
 
 from . import manifest as _manifest
 from .jsontext import loads as _json_loads
-from .sink import beside_records, is_records_path, read_end_marker
+from .sink import _rank_marker, beside_records, is_records_path, read_end_marker
 from .runs_ranks import _run_ids_text, _local_ranks, _rank_list, _named_rank
-from .runs_freshness import freshness, _with_freshness
+from .runs_freshness import freshness, _judged_nothing, _judged_to_step, _with_freshness
 from .runs_not_stored import dropped_rows, refused_batches, rows_not_newer
 
 
@@ -147,18 +147,18 @@ def _local_row_of(run: Mapping[str, Any], known: Mapping[str, Any] | None) -> di
     if known["several_run_ids"]:
         return _several_run_ids_row(known["several_run_ids"], row)
     more = run.get("more_files") or {}
-    if len(files) > 1 or known["missing"] or known["beyond"] or more:
+    if len(set(files.values())) > 1 or known["missing"] or known["beyond"] or more:
         return _local_all_ranks_row(files, row, known, more)
     rank = min(files)
     records = files[rank]
     if known["shared"]:
         return _local_shared_file_row(records, known, row)
     first, last = known["ends"][records]
-    step = _file_step(records, last, known)
+    step = _file_step(records, last, known, rank=rank)
     if step is not None:
         row["last_step"] = step
     row["started_from_records"] = _iso((first or {}).get("ts"))
-    evidence, look = _read_evidence_file(records)
+    evidence, look = _read_evidence_file(records, known)
     if evidence is None:
         row["evidence"] = {**look, "rank": rank}
         if look["state"] == "missing":
@@ -171,10 +171,10 @@ def _local_row_of(run: Mapping[str, Any], known: Mapping[str, Any] | None) -> di
 
     evidence, state, whole = _file_state(_readable_incidents(rank, evidence))
     incidents = evidence.get("incidents") or []
-    said = []
+    said = [look["detail"]] if "detail" in look else []
     if look["state"] == "older_than_records":
         said.append(f"{records.name} has grown since {Path(look['path']).name} was written; the row is as of that file")
-    end = read_end_marker(records)
+    end = _rank_marker(read_end_marker(records), known["run_id"], rank)
     if whole:
         evidence = with_run_end(evidence, end)
         state = max((state, evidence["run_state"]["state"]), key=RUN_STATES.index)
@@ -339,15 +339,10 @@ def _several_writers_row(files: Mapping[int, Path], others: Mapping[int, list[Pa
     return row
 
 
-def _file_step(path: Path, last: Mapping[str, Any] | None, known: Mapping[str, Any]) -> int | None:
-    """The last step of a file that holds one rank: its last line's, unless the file shows the
-    rank in more than one attempt, and then the step `resolve_attempts` leaves it at, the file
-    read whole (`known["resolved"]`, XC4)."""
-    resolved = [s for s in (known["resolved"].get(path) or {}).values() if s is not None]
-    if resolved:
-        return max(resolved)
-    step = (last or {}).get("step")
-    return step if isinstance(step, int) and not isinstance(step, bool) else None
+def _file_step(path: Path, last: Mapping[str, Any] | None, known: Mapping[str, Any], *,
+               rank: int | None = None) -> int | None:
+    """The active training step from this single-rank file."""
+    return known["rank_steps"].get(rank if rank is not None else (last or {}).get("rank", 0))
 
 
 def _local_shared_file_row(records: Path, known: Mapping[str, Any], row: dict[str, Any]) -> dict[str, Any]:
@@ -362,16 +357,15 @@ def _local_shared_file_row(records: Path, known: Mapping[str, Any], row: dict[st
     the file held when it was written (lane AA5, Nov 20, 2026; it said "without saying which").
     Evidence that names no rank, or one the file is read not to hold (its ranks all read), is
     read as before."""
-    first, last = known["ends"][records]
-    steps = known["last_steps"].get(records) or {}
-    if steps:
-        row["last_step"] = max(steps.values())
-    elif isinstance((last or {}).get("step"), int):
-        row["last_step"] = last["step"]
+    first, _ = known["ends"][records]
+    row["last_step"] = max(known["rank_steps"].values(), default=None)
     row["started_from_records"] = _iso((first or {}).get("ts"))
     holds = _holds(records, known)
-    evidence, look = _read_evidence_file(records)
+    evidence, look = _read_evidence_file(records, known)
     if evidence is None:
+        if look["state"] == "unreadable":
+            row["evidence"] = {**look, "rank": None}
+            return row
         row["evidence"] = {
             **look, "rank": None,
             "detail": f"{records.name} {holds} and no evidence file is "
@@ -402,7 +396,8 @@ def _local_shared_file_row(records: Path, known: Mapping[str, Any], row: dict[st
         "unknown_ranks": len(known["ranks"]) - 1 if "why" not in known else None,
         **({"ranks_in_source": in_source} if judged is not None and in_source else {}),
         **({"compact": True} if isinstance(evidence.get("compact"), Mapping) else {}),
-        "detail": f"{records.name} {holds}, and its evidence file is {whose}, the other ranks are not judged, "
+        "detail": (look["detail"] + "; " if "detail" in look else "")
+                  + f"{records.name} {holds}, and its evidence file is {whose}, the other ranks are not judged, "
                   "and what was checked is not counted for the run (python -m tensorquill compare reads every rank)"
                   + ("; the records have grown since it was written" if look["state"] == "older_than_records" else ""),
     }
@@ -429,9 +424,15 @@ def _evidence_path(records: Path) -> Path | None:
     return max(found)[2] if found else None
 
 
-def _read_evidence_file(records: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+def _read_evidence_file(records: Path, known: Mapping[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """A rank's evidence file beside its `.jsonl` file (`_evidence_path`), and what the row says
     of it."""
+    from . import evidence_records as _ev_records
+    from . import evidence_rank as _ev_rank
+    from . import evidence_status as _ev_status
+
+    if why := known["foreign"].get(records):
+        return None, {"state": "unreadable", "path": str(records), "detail": why}
     path = _evidence_path(records)
     if path is None:
         return None, {"state": "missing", "detail": f"no evidence file beside {records.name}"}
@@ -447,15 +448,36 @@ def _read_evidence_file(records: Path) -> tuple[dict[str, Any] | None, dict[str,
     if not isinstance(evidence.get("run_state"), (dict, type(None))):
         return None, {"state": "unreadable", "path": str(path),
                       "detail": f"its run_state is not a JSON object ({type(evidence['run_state']).__name__})"}
+    owners = known["owners"].get(records, {})
+    owner = _ev_records.run_of(evidence)
+    judged = evidence.get("run_state") is not None or evidence.get("incidents")
+    rank = _ev_rank.judged_rank(evidence)
+    note = _ev_rank.rank_conflict(evidence)
+    if (owner or judged) and (why := _ev_records._owner_mismatch(owner, known["run_id"], path)):
+        state = evidence.get("run_state") or {}
+        if (evidence.get("run_id") is not None or state.get("state") != "unknown"
+                or _stated_run_state(evidence) != ("unknown", True) or not _judged_nothing(evidence)
+                or evidence.get("incidents") or evidence.get("samples") or _judged_to_step(evidence) is not None):
+            return None, {"state": "unreadable", "path": str(path), "detail": why}
+        # An empty capture cannot name an owner. Only carry the absence of a judgment.
+        evidence = {"run_state": _ev_status.run_state(incidents=(), steps_judged=False, status=None,
+                                                      status_expected=False)}
+    named = _named_rank(records)
+    ranks = owners or ({named} if named is not None else set())
+    if ranks and rank is not None and rank not in ranks:
+        return None, {"state": "unreadable", "path": str(path),
+                      "detail": f"its evidence file is one rank's, without saying which of this file's ranks was judged"
+                                f" (it names rank {rank})"}
     try:
         stale = written < records.stat().st_mtime
     except OSError:
         stale = False
-    from . import evidence_status as _ev_status
-
     _ev_status._mark_unjudged_loss(evidence)
     _ev_status._read_checks(evidence)
-    return evidence, {"state": "older_than_records" if stale else "current", "path": str(path)}
+    if rank is not None:
+        evidence["rank"] = rank
+    return evidence, {"state": "older_than_records" if stale else "current", "path": str(path),
+                      **({"detail": note} if note else {})}
 
 
 def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: Mapping[str, Any],
@@ -489,7 +511,7 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
     per_rank: dict[int, dict[str, Any]] = {}
     no_evidence: dict[int, str] = {}
     looks: dict[int, dict[str, Any]] = {}
-    steps: list[int] = []
+    read_shared = set()
     shared: list[tuple[Path, dict[str, Any] | None, dict[str, Any]]] = []
     split: dict[int, str] = {}
     looked: list[tuple[dict[str, Any] | None, dict[str, Any], int | None]] = []
@@ -501,29 +523,29 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
         if number in (more or {}):
             paths = [records, *more[number]]
             across = known["split"][number]
-            if across["last_step"] is not None:
-                steps.append(across["last_step"])
             report = across["report"] or {}
             split[number] = (f"its records are in {len(paths)} files ({', '.join(p.name for p in paths)}), and an evidence "
                              "file is of one file: compare it (python -m tensorquill compare reads them all)"
                              + (f"; {report['reason']}" if report.get("attempt_order") == "numeric" else ""))
             continue
         _, last = known["ends"][records]
-        step = _file_step(records, last, known)
-        steps += list((known["last_steps"].get(records) or {}).values()) or ([step] if step is not None else [])
-        evidence, look = _read_evidence_file(records)
+        if records in read_shared:
+            continue
+        step = known["rank_steps"].get(number)
+        evidence, look = _read_evidence_file(records, known)
         if evidence is not None:
             evidence, state, whole = _file_state(_readable_incidents(number, evidence))
             stated.append(state)
         looks[number] = look
-        rank_steps = list((known["last_steps"].get(records) or {}).values()) or ([step] if step is not None else [])
-        looked.append((evidence, look, max(rank_steps) if rank_steps else None))
+        judged = (evidence or {}).get("rank", number)
+        looked.append((evidence, look, known["rank_steps"].get(judged) if type(judged) is int else None))
         if records in known["several"]:
+            read_shared.add(records)
             shared.append((records, evidence, look))
         elif evidence is None:
             no_evidence[number] = f"{look['state']}: {look['detail']}"
         else:
-            end = read_end_marker(records)
+            end = _rank_marker(read_end_marker(records), known["run_id"], number)
             per_rank[number] = {**evidence, "last_step": step, "run_end": end}
             if _written_before_the_end(evidence, end, last, step):
                 stated.append("unknown")
@@ -531,7 +553,7 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
             if not whole:
                 not_whole.append(number)
     in_shared: dict[int, str] = {}
-    notes = []
+    notes = [f"rank {n}: {look['detail']}" for n, look in looks.items() if look["state"] != "missing" and "detail" in look]
     for records, evidence, look in shared:
         named = evidence.get("rank") if evidence is not None else None
         named = named if type(named) is int and named in known["held"][records] else None
@@ -548,8 +570,7 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
     one, many = known["missing_verb"]
     missing = {n: f"this rank {one}: {why}" for n, why in known["missing"].items()}
     unknown = {**no_evidence, **split, **in_shared, **missing}
-    if steps:
-        row["last_step"] = max(steps)
+    row["last_step"] = max(known["rank_steps"].values(), default=None)
     first, _ = known["ends"][files[min(files)]]
     row["started_from_records"] = _iso((first or {}).get("ts"))
     stale = [n for n, look in looks.items() if look["state"] == "older_than_records"]
@@ -582,7 +603,7 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
         notes.append(_PLAN_NOT_COMPARED)
     shared_evidence = [evidence for _, evidence, _ in shared if evidence is not None]
     if not per_rank and not shared_evidence:
-        if split and not no_evidence:
+        if (split and not no_evidence) or any(look["state"] == "unreadable" for look in looks.values()):
             row["evidence"] = {"state": "ranks_unknown", "judged_ranks": 0, "unknown_ranks": len(row["ranks"]) + beyond,
                                "detail": "; ".join(notes)}
             return row
@@ -777,18 +798,29 @@ def run_row(run: Mapping[str, Any]) -> dict[str, Any]:
         row["also_in_store"] = str(run["also_in_store"])
     if run["source"] == "local":
         files = run.get("files") or {}
-        known = (_local_ranks(files, manifest, bool(run.get("files_given")), run.get("more_files"), run["run_id"])
-                 if files else None)
+        known = (_local_ranks(files, manifest, bool(run.get("files_given")), run.get("more_files"),
+                              run.get("record_id", run["run_id"]), run=run) if files else None)
+        if known:
+            run = known["run"]
+            files = run["files"]
         row.update(_local_row(run, known))
         if known is not None and known["refused"]:
             _with_refused(row, known["refused"])
         if known is not None and not run.get("misnamed"):
-            row["end"] = _local_end(files, known["missing"], known["missing_verb"][0], known["split"], known["beyond"])
+            row["end"] = _local_end(files, known["missing"], known["missing_verb"][0], known["split"],
+                                    known["beyond"], known["run_id"], known["owners"])
             stops = row["end"].get("capture_stopped") if isinstance(row.get("end"), Mapping) else None
             if stops and isinstance(row.get("evidence"), dict):
                 row["evidence"]["capture_stopped"] = {**stops, **(row["evidence"].get("capture_stopped") or {})}
     else:
         row.update(_store_row(run))
+        if run.get("_unverified_local"):
+            from . import evidence_report_runs as _report_runs
+
+            if row["run_state"] != "unhealthy":
+                row["run_state"] = "unknown"
+            cell = row["evidence"]
+            cell["detail"] = " ".join(filter(None, [cell.get("detail"), _report_runs._UNREAD_RECORDS]))
     row["rank_count"] = None if row.get("rank_count_not_known") else len(row.get("ranks") or ())
     if row["started"] is None:
         row["started"] = row.get("started_from_records")
@@ -798,7 +830,7 @@ def run_row(run: Mapping[str, Any]) -> dict[str, Any]:
 
 def _local_end(files: Mapping[int, Path], missing: Mapping[int, str] | None = None,
                verb: str = "has no file", split: Mapping[int, Mapping[str, Any]] | None = None,
-               beyond: int = 0) -> dict[str, Any]:
+               beyond: int = 0, run_id: str | None = None, owners=None) -> dict[str, Any]:
     """Whether every rank's session closed its file (`sink.read_end_marker`). `closed` only when
     each file has a marker that matches it; otherwise `not_closed`, with the ranks: still running,
     killed or never closed look the same from the files. A rank the manifest's world size counts
@@ -807,7 +839,13 @@ def _local_end(files: Mapping[int, Path], missing: Mapping[int, str] | None = No
     as the one reading of its files says (`_split_end`). A store's run has no such cell: the
     server's status says how each stream ended. `beyond` counts ranks above the ones a reader
     lists (XC6): none of them is known to have closed a file, and they are a count, not a list."""
-    ends = {number: _split_end(split[number]) if number in (split or {}) else read_end_marker(path)
+    def marker(path, rank):
+        observed = (owners or {}).get(path, {}).get(rank)
+        owner = run_id if not observed or observed == {run_id} else ""
+        return _rank_marker(read_end_marker(path), owner, rank)
+
+    ends = {number: _split_end(split[number], marker, number) if number in (split or {})
+            else marker(path, number)
             for number, path in files.items()}
     closed = sorted(n for n, end in ends.items() if end["state"] == "closed")
     raised = sorted(n for n, end in ends.items() if end["state"] == "closed" and end.get("outcome") == "raised")
@@ -832,7 +870,7 @@ def _local_end(files: Mapping[int, Path], missing: Mapping[int, str] | None = No
     return found
 
 
-def _split_end(across: Mapping[str, Any]) -> dict[str, Any]:
+def _split_end(across: Mapping[str, Any], marker, rank: int) -> dict[str, Any]:
     """How a rank whose records are in several files ended: the end `compare._rank_end`, the rule every reader of the
     folder takes it from, gives from the summary of each file the stream of them made (`_rank_across_files`: only
     each file's last record of each attempt is kept) and each file's end marker: the end told by the files that hold
@@ -840,7 +878,8 @@ def _split_end(across: Mapping[str, Any]) -> dict[str, Any]:
     nothing. An end other than `closed` names the file it was taken from and the attempt."""
     from . import compare as _compare
 
-    files = [{**summary, "end": read_end_marker(summary["path"])} for summary in across.get("files") or ()]
+    files = [{**summary, "end": marker(Path(summary["path"]), rank)}
+             for summary in across.get("files") or ()]
     order = across.get("order") or []
     path, end = _compare._rank_end(files, across["newest"] if order else _compare.NO_RECORD)
     if end.get("state") == "closed":

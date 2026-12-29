@@ -1745,13 +1745,12 @@ def collision_said(rank: int, names: str) -> str:
 run ID in the rank's file."""
 
 
-def _records_run(source: Path) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
-    """The run the all-ranks view reads at a folder of records files, the run written to last
-    (`runs.records_folder_runs`), and the folder's runs. None for anything else: a file, a server's store."""
-    from .runs_find import records_folder_runs
+def _records_run(source: Path) -> list[Path] | None:
+    """Classify a standalone records folder without opening its files before the actual read."""
+    from .runs_find import _has_primary, _local_entries
 
-    runs = records_folder_runs(source)
-    return (runs[0], runs) if runs else None
+    records, _, _ = _local_entries(source, {}, standalone=True)
+    return records if _has_primary(records) else None
 
 
 def _records_options(found: Mapping[str, Any]) -> None:
@@ -1765,7 +1764,7 @@ def _records_options(found: Mapping[str, Any]) -> None:
 
 
 def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any]]] | None = None,
-                  judge_rank: Callable[..., dict[str, Any]] | None = None) -> dict[str, Any] | None:
+                  judge_rank: Callable[..., dict[str, Any]] | None = None, *, receipt=None) -> dict[str, Any] | None:
     """What the all-ranks view of a folder of records files reads (`_records_view`), and what every step's whole values
     of it come from (`records_whole_norms`): the run written to last and the folder's runs; the ranks kept out, each
     with its `(why, reason)` (`rank_collision`, `not_read`, `other_run_id`); the evidence of the ranks read
@@ -1774,17 +1773,16 @@ def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any
     (`_records_run`); `judge_rank` is handed to `compare._open_local_all_ranks`."""
     from . import compare as _compare
     from .runs_find import RunLookupError
-    from .sink import read_end_marker
 
     from . import evidence_report_runs as _report_runs
 
     if chosen is None:
-        runs, unassigned = _report_runs._reader_runs(source, newest=True)
-        if not runs:
+        run, runs, unassigned = receipt.select(source) if receipt is not None else _report_runs._local_projection(source)
+        if run is None:
             return None
-        run = runs[0]
     else:
         run, runs = chosen
+        run = _report_runs._selected_sources(run, single=False)
         unassigned = False
     run_id = run["run_id"]
     files = dict(run["files"])
@@ -1798,40 +1796,20 @@ def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any
         files.pop(number, None)
     opened: dict[str, Any] | None = None
     rows_read: dict[str, Any] = {}
-    while files:
-        first = files[min(files)]
-        ended = read_end_marker(first)
+    if files:
+        sources = _compare._local_sources(run, files, held_out, receipt=receipt)
         try:
-            records, unfinished = _compare._read_local(first, scalars=True)
-        except OSError as error:
-            held_out[min(files)] = ("not_read", _compare.not_read_just_now(first.name, error))
-            files.pop(min(files))
-            continue
-        try:
-            opened = _compare._open_local_all_ranks(run, files, first, records, unfinished, rows_read=rows_read, ended=ended,
-                                                    unknown_ranks={n: why for n, (_, why) in held_out.items()},
-                                                    **({"judge_rank": judge_rank} if judge_rank is not None else {}))
+            opened = _compare._open_local_all_ranks(run, files, sources, rows_read=rows_read,
+                                                    held_out=held_out, judge_rank=judge_rank)
         except RunLookupError:
             opened = None
-        others = {n: ids for n, rows in (rows_read.get("rank_records") or {}).items()
-                  if (ids := sorted({str(r.get("run_id")) for r in rows})) != [run_id]}
-        if not others:
-            break
-        for number, ids in others.items():
-            held_out[number] = ("other_run_id", (
-                f"its file {files[number].name if number in files else ''} holds records of run {', '.join(ids)}, not"
-                f" of run {run_id}: records of two run IDs are never combined"))
-            files.pop(number, None)
-        rows_read = {}
-        opened = None
-    held_out.update((n, ("not_read", why)) for n, why in (rows_read.get("unread_ranks") or {}).items())
     return {"run": run, "runs": runs, "run_id": run_id, "held_out": held_out, "opened": opened, "rows_read": rows_read,
             "unassigned": unassigned}
 
 
 def _elsewhere(read: Mapping[str, Any], entries: Iterable[Mapping[str, Any]]) -> dict[int, list[str]]:
     """The other run IDs the folder holds records of each rank named in `entries` under."""
-    return {n: [other["run_id"] for other in read["runs"] if other is not read["run"] and n in other["files"]]
+    return {n: [other["run_id"] for other in read["runs"] if other["run_id"] != read["run_id"] and n in other["files"]]
             for n in {r for entry in entries for r in entry.get("ranks") or ()}}
 
 
@@ -1852,7 +1830,7 @@ def records_whole_norms(source: str | Path) -> dict[str, Any] | None:
     return found
 
 
-def _records_view(source: Path, read: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+def _records_view(source: Path, read: Mapping[str, Any] | None = None, *, receipt=None) -> dict[str, Any] | None:
     """The all-ranks view of a run kept as records files in one folder all ranks write to (`_records_run`; the other
     runs there are named in `read_from.other_runs_here`, never read with it): each rank
     judged here from its records by `build_evidence` and the ranks put together by `combine_rank_evidence`, as
@@ -1867,7 +1845,7 @@ def _records_view(source: Path, read: Mapping[str, Any] | None = None) -> dict[s
     and the other run IDs this folder holds records of that rank under are said. None when `source` is not a
     folder of records files. `read`, when given, is what `_records_read` read, made into the view without reading
     again."""
-    read = read if read is not None else _records_read(source)
+    read = read if read is not None else _records_read(source, receipt=receipt)
     if read is None:
         return None
     run, runs, run_id = read["run"], read["runs"], read["run_id"]
@@ -1903,7 +1881,7 @@ def _records_view(source: Path, read: Mapping[str, Any] | None = None) -> dict[s
         if number not in judged:
             detection["reason"] = why.get(number) or "no record of this rank is read here"
         entries.append({"rank": number, "detection": detection})
-    others = [other["run_id"] for other in runs if other is not run]
+    others = [other["run_id"] for other in runs if other["run_id"] != run_id]
     evidence = {
         "view": _ev_common.ALL_RANKS_VIEW,
         "view_version": ALL_RANKS_VIEW_VERSION,

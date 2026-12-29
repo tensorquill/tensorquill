@@ -2152,8 +2152,14 @@ def local_manifest_path(records_file: str | Path, run_id: str) -> Path:
 
 def read_manifest(path: str | Path) -> dict[str, Any] | None:
     """The manifest at `path`, or None when there is no file or it is not a JSON object."""
+    return _read_manifest(path, None)
+
+
+def _read_manifest(path, receipt):
     try:
-        found = _json_loads(Path(path).read_text(encoding="utf-8"))
+        path = Path(path)
+        text = path.read_text(encoding="utf-8") if receipt is None else receipt.read_text(path)
+        found = _json_loads(text)
     except (OSError, ValueError):
         return None
     return _safe_manifest(found) if isinstance(found, dict) else None
@@ -2288,12 +2294,16 @@ def manifest_candidates(source: str | Path, run_id: str | None = None) -> list[P
 def find_manifest(source: Any, run_id: Any = None) -> dict[str, Any] | None:
     """The manifest of the run at `source` (see `manifest_candidates`), a manifest given as a
     dictionary, or None. A manifest that names another run ID than `run_id` is not this run's."""
+    return _find_manifest(source, run_id, read_manifest)
+
+
+def _find_manifest(source, run_id, read):
     if _is_mapping(source):
         found: dict[str, Any] | None = _safe_manifest(source)
     elif isinstance(source, (str, Path)):
         if run_id is not None and os.path.basename(str(run_id)) != str(run_id):
             return None
-        found = next((m for m in map(read_manifest, manifest_candidates(source, _text(run_id))) if m is not None), None)
+        found = next((m for m in map(read, manifest_candidates(source, _text(run_id))) if m is not None), None)
     else:
         return None
     if found is not None and run_id is not None and found.get("run_id") not in (None, run_id):

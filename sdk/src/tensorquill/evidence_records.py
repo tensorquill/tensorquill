@@ -26,8 +26,9 @@ from .jsontext import loads as _json_loads
 from .identity import (
     MalformedRecordError, check as check_identity, in_file, in_list, in_part, is_scalar_record, plainly_valid,
 )
+from . import sink as _sink
 from .sink import (
-    MEMBER_MOST_BYTES, _inflate, beside_records, is_gzip_records, is_records_path, read_members, records_lines,
+    MEMBER_MOST_BYTES, _file_version, _inflate, beside_records, is_gzip_records, is_records_path, read_members, records_lines,
 )
 from . import evidence_system as _ev_system
 
@@ -255,24 +256,36 @@ def read_jsonl(path: str | Path) -> tuple[list[dict[str, Any]], int]:
     on it and gave no evidence at all). A whole last line with no newline is read, as before. A
     `.jsonl.gz` file is read by `sink.read_records`: each gzip member cut short (by a killed write) is
     one line left out here, and a last member not complete is one too, as a torn last line is."""
+    return _read_jsonl(path)
+
+
+def _read_jsonl(path, receipt=None):
+    """When requested, fingerprint exactly the decompressed bytes offered to the line decoder."""
+    import hashlib
+
+    proof = hashlib.sha256() if receipt is not None else None
     records: list[dict[str, Any]] = []
     left_out = 0
-    for number, record in _jsonl_lines(path):
+    for number, record in _jsonl_lines(path, proof):
         if record is not None:
             check_identity(record, in_file(path, number))
             records.append(record)
         else:
             left_out += 1
+    if receipt is not None:
+        receipt[path] = proof.digest()
     return records, left_out
 
 
-def _jsonl_lines(path: str | Path) -> Iterable[tuple[int, dict[str, Any] | None]]:
+def _jsonl_lines(path: str | Path, proof=None) -> Iterable[tuple[int, dict[str, Any] | None]]:
     """Each line of a `.jsonl` capture that is not blank, with its number in the file from 1: the record, or None for
     a line that is not a JSON object. Read a line at a time (`sink.records_lines`), never the file whole, and numbered
     as `bytes.splitlines` numbers the whole text (`sink.read_records`), which ends a line at `\\n`, `\\r\\n` and a lone
     `\\r`: a piece that does not end in `\\n` is held until one does, so `\\r\\n` is never split in two."""
     number = 0
     for piece in _whole_pieces(records_lines(path)):
+        if proof is not None:
+            proof.update(piece)
         for line in piece.splitlines() if b"\r" in piece else (piece[:-1] if piece.endswith(b"\n") else piece,):
             number += 1
             if not line.strip():
@@ -317,7 +330,7 @@ def records_refusal(path: str | Path) -> str | None:
 
 
 def _load_counted(source: Any, rank: int | None, *, checked: bool = False,
-                  scalars: bool = False) -> tuple[list[dict[str, Any]], int]:
+                  scalars: bool = False, receipt=None) -> tuple[list[dict[str, Any]], int]:
     """`load_records(source, rank=rank, all_attempts=True, scalars=scalars)`, with a `.jsonl` file
     read by `read_jsonl`: its records and the lines left out (0 for any other source).
 
@@ -326,7 +339,7 @@ def _load_counted(source: Any, rank: int | None, *, checked: bool = False,
     `_Tail` checked as it read them (each once; at 10,000 records a second check at every look was
     about 40 ms of a 0.5 s update, wave AF-W)."""
     if isinstance(source, (str, Path)) and not Path(source).is_dir() and Path(source).suffix not in (".parquet",):
-        records, left_out = read_jsonl(source)
+        records, left_out = read_jsonl(source) if receipt is None else _read_jsonl(source, receipt)
         return _copies(records, rank, scalars=scalars), left_out
     if checked and not isinstance(source, (str, Path)):
         return _copies(source, rank, scalars=scalars), 0
@@ -618,6 +631,35 @@ def check_one_run(records: Iterable[Mapping[str, Any]]) -> None:
             " evidence is of one rank of one run, so read each run's records on their own. A record with no run_id"
             " (written before it existed) is of no named run, and joins only records that have none either"
         )
+
+
+def _records_manifest(source, owner, receipt=None):
+    """No owner has been observed yet for an empty file. An anonymous row belongs to no named run."""
+    if owner == "":
+        return None
+    if receipt is None:
+        return _manifest.find_manifest(source, owner)
+    return _manifest._find_manifest(source, owner, lambda path: _manifest._read_manifest(path, receipt))
+
+
+def _other_run(rows: list[dict[str, Any]], run_id: str | None, path: Path) -> str | None:
+    """Check every record of the rank before using any of its attempts, including scalar-only ones."""
+    check_one_run(rows)
+    return _owner_mismatch(run_of(rows[0]), run_id, path) if rows else None
+
+
+def _owner_mismatch(owner: str, run_id: str | None, path: Path) -> str | None:
+    """A named selection cannot inherit a different run's history."""
+    from . import evidence_common as _ev_common
+
+    if run_id is None or owner == run_id:
+        return None
+
+    def said(value: str) -> str:
+        return _ev_common.one_line(_manifest.sanitize_text(value))
+
+    return (f"its file {said(path.name)} holds records of run {said(owner) if owner else 'no run_id'}, not"
+            f" of run {said(run_id)}: records of two run IDs are never combined")
 
 
 def run_of(record: Mapping[str, Any]) -> str:
@@ -1012,16 +1054,17 @@ class _Tail:
 
     CHECKED_BYTES = 4096
 
-    def __init__(self, source: Path, rank: int | None) -> None:
+    def __init__(self, source: Path, rank: int | None, expected_run: str | None = None) -> None:
         self.source = source
+        self.expected_run = expected_run
         self.rank = rank
         self.records: list[dict[str, Any]] = []
         self.scalars: list[dict[str, Any]] = []
         self._offset = 0
         self._seen: set[Path] = set()
         self._stats: dict[Path, tuple[int, int, int]] = {}
-        self._file: tuple[int, int] | None = None
-        self._size_and_time: tuple[int, int] | None = None
+        self._file_stamp = None
+        self._settled = False
         self._head = b""
         self._last = b""
         self.left_out = 0
@@ -1041,8 +1084,7 @@ class _Tail:
         self._offset = 0
         self._seen = set()
         self._stats = {}
-        self._file = None
-        self._size_and_time = None
+        self._file_stamp = None
         self._head = self._last = b""
         self.left_out = 0
         self._lines = 0
@@ -1065,14 +1107,13 @@ class _Tail:
             return False
         try:
             found = self.source.stat()
-            if (found.st_dev, found.st_ino) != self._file or found.st_size < self._offset:
+            current = _file_version(found)
+            if current.identity != self._file_stamp.identity or current.size < self._offset:
                 return True
-            if self._size_and_time is not None:
-                size, mtime = self._size_and_time
-                if found.st_mtime_ns != mtime and found.st_size <= size:
-                    if is_gzip_records(self.source):
-                        return self._rewritten_gzip()
-                    return True
+            if current != self._file_stamp and current.size <= self._file_stamp.size:
+                return self._rewritten_prefix() if is_gzip_records(self.source) else True
+            if current == self._file_stamp and not self._settled:
+                return self._rewritten_prefix()
             with self.source.open("rb") as file:
                 head = file.read(len(self._head))
                 file.seek(self._offset - len(self._last))
@@ -1081,11 +1122,8 @@ class _Tail:
             return True
         return head != self._head or last != self._last
 
-    def _rewritten_gzip(self) -> bool:
-        """Whether a gzip file's bytes `[0, _offset)` are no longer the ones read: read again whole and
-        hashed (`_digest`), only when its time moved and it did not grow (EV-07), so a time that moved
-        with no byte changed (a killed write that wrote nothing, a `touch`) is no rewrite, and any byte
-        read that changed is one. Raises OSError."""
+    def _rewritten_prefix(self) -> bool:
+        """Check just the committed bytes on an ambiguous timestamp or a touched gzip file."""
         digest = hashlib.sha256()
         with self.source.open("rb") as file:
             left = self._offset
@@ -1180,7 +1218,7 @@ class _Tail:
             else:
                 stalled = self._stalled
         self._stalled = stalled
-        self._size_and_time = (found.st_size, found.st_mtime_ns)
+        self._file_stamp = _file_version(found)
         whole = b"".join(pieces).splitlines()
         for number, line in enumerate(whole, self._lines + 1):
             if line.strip():
@@ -1199,8 +1237,6 @@ class _Tail:
                     self.left_out += 1
         self._lines += len(whole)
         if at > self._offset:
-            if not self._offset:
-                self._file = (found.st_dev, found.st_ino)
             self._head, self._last, self._digest = head, last, digest
             self._offset = at
         return new
@@ -1210,6 +1246,7 @@ class _Tail:
         read again from the start."""
         new: list[dict[str, Any]] = []
         restarted = False
+        started = _sink._read_clock_ns()
         if self.source.is_dir():
             parts = _parquet_parts(self.source, self.rank)
             if self._seen:
@@ -1239,10 +1276,10 @@ class _Tail:
                 self._restart()
                 restarted = True
             with self.source.open("rb") as file:
+                found = os.fstat(file.fileno())
                 file.seek(self._offset)
                 data = file.read()
-                found = os.fstat(file.fileno())
-            self._size_and_time = (found.st_size, found.st_mtime_ns)
+            self._file_stamp = _file_version(found)
             end = data.rfind(b"\n") + 1
             whole = data[:end].splitlines()
             for number, line in enumerate(whole, self._lines + 1):
@@ -1262,24 +1299,31 @@ class _Tail:
                         self.left_out += 1
             self._lines += len(whole)
             if end:
+                self._digest.update(memoryview(data)[:end])
                 if not self._offset:
-                    self._file = (found.st_dev, found.st_ino)
                     self._head = data[:min(end, self.CHECKED_BYTES)]
                 self._offset += end
                 self._last = (self._last + data[max(0, end - self.CHECKED_BYTES):end])[-self.CHECKED_BYTES:]
+        if self._file_stamp is not None:
+            self._settled = self._file_stamp.settled(started)
         if self.rank is not None:
             new = [r for r in new if r.get("rank", 0) == self.rank]
-        new, scalar_only = set_apart_scalars(new)
-        for record in new:
-            self.ranks_read.add(int(record.get("rank", 0)))
-            self.attempts_read.setdefault(_whole_attempt(record.get("attempt", 0)) or 0, None)
-        self.records.extend(new)
-        self.scalars.extend(scalar_only)
+        trained = self._append(new)
         refused, self._refusal = self._refusal, None
         if refused is not None:
             raise refused
-        return bool(new) or restarted
+        return trained or restarted
 
+    def _append(self, rows: list[dict[str, Any]]) -> bool:
+        if self.expected_run is not None and (why := _other_run(rows, self.expected_run, self.source)):
+            raise ValueError(why)
+        training, scalar_only = set_apart_scalars(rows)
+        for record in training:
+            self.ranks_read.add(int(record.get("rank", 0)))
+            self.attempts_read.setdefault(_whole_attempt(record.get("attempt", 0)) or 0, None)
+        self.records.extend(training)
+        self.scalars.extend(scalar_only)
+        return bool(training)
 
     def newest_attempt(self) -> int | None:
         """`evidence_status.newest_attempt` of `records`, kept as they are read: the attempt that first

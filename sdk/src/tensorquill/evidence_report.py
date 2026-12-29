@@ -487,7 +487,8 @@ def _judged(training: list[dict[str, Any]], *, rank: int | None, path: Path, end
 
 
 def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
-                    more: tuple[Path, ...] = ()) -> tuple[dict[str, Any], dict[str, Any]]:
+                    more: tuple[Path, ...] = (), expected_run: str | None = None, required=(), receipt=None,
+                    ) -> tuple[dict[str, Any], dict[str, Any]]:
     """One reading of a rank's records file by the evidence verb's own path: its end read first, then every record
     written (retained history: every attempt, scalar-only records in their place); the attempts, the training rows of
     each step and the scalar-only records laid out from that whole stream; then the training records judged by one
@@ -503,11 +504,14 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
     from . import evidence_records as _ev_records
     from . import sink as _sink
 
-    ended = _sink.read_end_marker(path)
-    every, left_out = _ev_records._load_counted(path, None, scalars=True)
+    if receipt is not None:
+        receipt.clear()
+    ended = _sink.read_end_marker(path) if receipt is None else _sink._read_end_marker(path, receipt)
+    every, left_out = _ev_records._load_counted(path, None, scalars=True, receipt=receipt)
     if more:
         every, left_out, ended, _ = _compare._rank_reading(
-            path, more, rank, every, left_out, ended, lambda p: _ev_records._load_counted(p, None, scalars=True))
+            path, more, rank, every, left_out, ended, lambda p: _ev_records._load_counted(p, None, scalars=True),
+            required=required)
     in_file = sorted({int(r.get("rank", 0)) for r in every})
     held = sorted({int(r.get("rank", 0)) for r in every if not _ev_records.is_scalar_record(r)})
     if rank is not None and every and rank not in in_file:
@@ -523,9 +527,13 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
         rank = held[0] if held else None
     own = every if rank is None else [r for r in every if r.get("rank", 0) == rank]
     try:
-        _ev_records.check_one_run(own)
+        if why := _ev_records._other_run(own, expected_run, path):
+            raise ValueError(why)
     except ValueError as error:
         raise _Refused(str(error)) from None
+    owner = _ev_records.run_of(own[0]) if own else expected_run
+    manifest = _ev_records._records_manifest(path, owner, receipt)
+    ended = dict(_sink._rank_marker(ended, owner, rank))
     attempts, scalars = _ev_records._attempt_timeline(own)
     training, _ = _ev_records.set_apart_scalars(own)
     rows: dict[tuple[Any, int], int] = {}
@@ -536,7 +544,7 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
         by_attempt.setdefault(record.get("attempt", 0), []).append(record)
     for n, span in enumerate(attempts):
         span.update(_resume_keys(by_attempt.get(span["attempt"], []), n == 0))
-    evidence, judge = _judged(training, rank=rank, path=path, end=ended, run_manifest=path, **other)
+    evidence, judge = _judged(training, rank=rank, path=path, end=ended, run_manifest=manifest or {}, **other)
     if left_out:
         evidence["lines_left_out"] = left_out
     parts = judge._parts()
@@ -548,7 +556,7 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
         (r for r in reversed(training) if r.get("probe") is not None and id(r) not in counted), None)
     view = {"attempts": attempts, "place": place, "held_ranks": in_file, "records": training, "rows": rows,
             **({"files": [path.name, *(extra.name for extra in more)]} if more else {}),
-            "manifest": _manifest.find_manifest(path, evidence.get("run_id")),
+            "manifest": manifest,
             "last_probe": None if probe is None or place["step"] is None else {
                 "probe_step": int(probe["step"]), "steps_behind_latest": place["step"] - int(probe["step"])},
             "last_probe_rolled_back": None if rolled is None else {"probe_step": int(rolled["step"]),
@@ -557,8 +565,17 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
     return evidence, view
 
 
+def _rank_file_peers(path, named):
+    from . import sink as _sink
+
+    if named is None:
+        return ()
+    return tuple(sorted({parts[1] for p in path.parent.glob(f"{named[0]}.rank*.jsonl*")
+                         if (parts := _sink.records_file_parts(p)) and parts[0] == named[0]}))
+
+
 def _rank_file_report(path: Path, *, generated_at_utc: str, rank: int | None = None, more: tuple[Path, ...] = (),
-                      unread: Any = (), **other: Any) -> tuple[dict[str, Any], list[str]]:
+                      unread: Any = (), expected_run: str | None = None, required=(), receipt=None, **other: Any) -> tuple[dict[str, Any], list[str]]:
     """The sealed report of one rank's records file, and the names of the files that changed during the second
     reading too. The file, every other writer's file of its run and rank, and its sidecars (manifest, rank settings,
     end marker, stop notice) are stamped before and after a reading; when one changed it is read once more, and when
@@ -575,19 +592,22 @@ def _rank_file_report(path: Path, *, generated_at_utc: str, rank: int | None = N
                                       *(f for extra in more for f in (extra, _sink.end_marker_path(extra),
                                                                        _sink.stop_notice_path(extra)))]))
         if named is not None:
-            sources += [_manifest.local_manifest_path(path, named[0]),
-                        _manifest.rank_settings_path(path, named[0], named[1])]
-        before = [_stamp(p) for p in sources]
-        evidence, view = _rank_file_read(path, rank, other, more)
-        changed = [p.name for p, b in zip(sources, before) if _stamp(p) != b]
+            settings = _manifest.rank_settings_path(path, named[0], named[1])
+            sources += [_manifest.local_manifest_path(path, named[0]), settings]
+        before = {p: _stamp(p) for p in sources}
+        evidence, view = _rank_file_read(path, rank, other, more, expected_run, required, receipt)
+        changed = [p.name for p, b in before.items() if _stamp(p) != b]
         if not changed:
             break
-    peers = []
-    if named is not None:
-        peers = sorted({n for p in path.parent.glob(f"{named[0]}.rank*.jsonl*")
-                        if (parts := _sink.records_file_parts(p)) and parts[0] == named[0]
-                        and (n := parts[1]) != evidence.get("rank")})
-    view["peers"] = peers
+    peers = _rank_file_peers(path, named)
+    if receipt is not None:
+        receipt.writers = evidence.get("writers")
+        receipt.peers = peers
+        if named is not None:
+            receipt.settings = (settings, before[settings])
+        if changed:
+            receipt.clear()
+    view["peers"] = [n for n in peers if n != evidence.get("rank")]
     view["unread"] = list(unread)
     report = _summary(evidence, generated_at_utc=generated_at_utc, manifest=view["manifest"],
                       changed_sources=tuple(changed), concurrent_modification_detected=bool(changed), rank_file=view)
@@ -1335,8 +1355,8 @@ def _check_destination(target: Path, sources: list[Path], overwrite: bool, *, wh
     return final
 
 
-def _stamp(path: Path | None) -> tuple[int, int, int, int] | None:
-    """The device, inode, size and modification time of the file at `path`, or None: for no path, for no file, and
+def _stamp(path: Path | None) -> tuple | None:
+    """The file version at `path`, or None: for no path, for no file, and
     for the error "File name too long" when the last name is over 255 bytes, which is Linux's answer for a name it
     cannot hold (macOS allows 255 characters and answers that there is no such file while the name is within them).
     The same error with a last name within 255 bytes means the path is too long as a whole: it is raised like every
@@ -1350,30 +1370,45 @@ def _stamp(path: Path | None) -> tuple[int, int, int, int] | None:
         if error.errno != errno.ENAMETOOLONG or len(os.fsencode(path.name)) <= _NAME_MAX:
             raise
         return None
-    return None if found is None else (found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns)
+    from .sink import _file_version
+
+    return None if found is None else _file_version(found)
 
 
-def _read_sources(path: Path) -> tuple[Any, Any, Path | None, list[str]]:
+def _saved_manifest_path(path: Path, run_id: Any) -> Path | None:
+    """A saved report reads only the manifest named by its recorded run ID."""
+    try:
+        return _manifest.local_manifest_path(path, run_id) if isinstance(run_id, str) else None
+    except ValueError:
+        return None
+
+
+def _read_sources(path: Path, *, receipt=None) -> tuple[Any, Any, Path | None, list[str]]:
     """The evidence at `path` and its run's manifest (`<run_id>.run.json` beside it, None when there is none), each
     stamped before and after both are read, read once more when a stamp changed; the names of the files that changed
     during the second reading too (an empty list when nothing did)."""
     changed: list[str] = []
     for _ in range(2):
         before = _stamp(path)
-        evidence = _jsontext.loads(path.read_bytes())
+        if receipt is not None:
+            receipt.clear()
+        read = Path.read_bytes if receipt is None else receipt.read_bytes
+        evidence = _jsontext.loads(read(path))
         run_id = evidence.get("run_id") if isinstance(evidence, Mapping) else None
-        try:
-            manifest_path = _manifest.local_manifest_path(path, run_id) if isinstance(run_id, str) else None
-        except ValueError:
-            manifest_path = None
+        manifest_path = _saved_manifest_path(path, run_id)
         manifest_before = _stamp(manifest_path)
-        manifest = (_jsontext.loads(manifest_path.read_bytes())
-                    if manifest_path is not None and manifest_before is not None else None)
+        manifest = _jsontext.loads(read(manifest_path)) if manifest_before is not None else None
+        if not isinstance(manifest, Mapping):
+            manifest = None
+        if receipt is not None and manifest_path is not None and manifest_before is None:
+            receipt[manifest_path] = None
         changed = [p.name for p, b in ((path, before), (manifest_path, manifest_before))
                    if p is not None and _stamp(p) != b]
         if not changed:
             break
-    return evidence, manifest if isinstance(manifest, Mapping) else None, manifest_path, changed
+    if receipt is not None and changed:
+        receipt.clear()
+    return evidence, manifest, manifest_path, changed
 
 
 def _stem(evidence: Mapping[str, Any], path: Path, scope: Mapping[str, Any]) -> str:

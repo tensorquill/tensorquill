@@ -22,8 +22,6 @@ from typing import Any, Iterable, Mapping
 
 from . import manifest as _manifest
 from .sink import (
-    GZIP_SUFFIX,
-    RECORDS_SUFFIX,
     is_gzip_records,
     is_records_path,
     other_form,
@@ -32,8 +30,11 @@ from .sink import (
     stop_notice_names,
     writers_of,
 )
-from .runs_scan import _first_record, _tail_from, _scan_file, _last_record, _record_of
-from .runs_ranks import _run_ids_by_rank, _several_run_ids, _named_rank
+from .runs_scan import _first_record, _membership_rows, _last_attempts
+from .runs_ranks import (
+    _file_roles, _source_role, _ordering_files, _run_ids_by_rank, _several_run_ids, _named_rank, _participating_files,
+    _recorded,
+)
 
 
 DEFAULT_SOURCE = "tensorquill-out"
@@ -63,7 +64,7 @@ def _is_run_folder(folder: Path) -> bool:
         if (folder / _manifest.STORE_MANIFEST).is_file() or (folder / "watchdog.json").is_file():
             return True
         with os.scandir(folder) as entries:
-            return any(entry.is_dir() and rank_number(entry.name) is not None for entry in entries)
+            return any(rank_number(entry.name) is not None and entry.is_dir() for entry in entries)
     except OSError:
         return False
 
@@ -83,48 +84,214 @@ def _store_runs(runs_folder: Path) -> list[dict[str, Any]]:
     return found
 
 
-def _local_runs(folder: Path, files: Iterable[Path] | None = None) -> list[dict[str, Any]]:
-    by_id: dict[str, dict[str, Any]] = {}
+def _record_forms(paths):
+    """Implicit readers use plain files in preference to their compressed twins."""
+    twins = {plain: p for p in paths if is_gzip_records(p) and (plain := other_form(p)) in paths}
+    return set(paths).difference(twins.values()), twins
 
-    def entry(run_id: str) -> dict[str, Any]:
-        return by_id.setdefault(run_id, {"run_id": run_id, "source": "local", "path": None, "files": {},
-                                         "manifest": None, **({"files_given": True} if files is not None else {})})
 
-    given = None if files is None else list(dict.fromkeys(p for path in files for p in writers_of(path)))
-    listed = sorted([*folder.glob(f"*{RECORDS_SUFFIX}"), *folder.glob(f"*{GZIP_SUFFIX}")]) if given is None else given
-    for path in listed:
-        if not path.is_file():
-            continue
-        twin = other_form(path) if given is None and is_gzip_records(path) else None
-        if twin is not None and twin.is_file():
-            parts = records_file_parts(path)
-            if parts is not None:
-                run_id = _manifest.run_id_of_file(path) or parts[0]
-                entry(run_id).setdefault("other_forms", {}).setdefault(parts[1], []).append(path)
-                continue
-        parts = records_file_parts(path)
-        if parts is not None and parts[2] is not None:
-            entry(parts[0]).setdefault("other_writers", {}).setdefault(parts[1], []).append(path)
-            continue
-        first = None
-        run_id = _manifest.run_id_of_file(path)
-        if run_id is None:
-            first = _first_record(path)
-            if first is None and (noticed := stop_notice_names(path)) is not None:
-                first = {"run_id": noticed[0], "rank": noticed[1]}
-            run_id = str(first["run_id"]) if first and first.get("run_id") else records_stem(path)
-        found = entry(run_id)
-        rank = _rank_of_file(path, first)
-        if found["files"].setdefault(rank, path) != path:
-            found.setdefault("more_files", {}).setdefault(rank, []).append(path)
+def _local_entries(folder: Path, unavailable, *, standalone=False):
+    """Classify each candidate once. Preserve observed files across entry or iterator failures."""
+    from . import evidence_records as _ev_records
+
+    records, manifests = set(), []
+    try:
+        if standalone and (not folder.is_dir() or (folder / "runs").is_dir() or _is_run_folder(folder)
+                           or _ev_records.rank_number(folder.resolve().name) is not None):
+            return [], [], {}
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                path = folder / entry.name
+                if entry.name.endswith(_manifest.MANIFEST_SUFFIX):
+                    manifests.append(path)
+                candidate = is_records_path(entry.name)
+                if not candidate and not standalone:
+                    continue
+                try:
+                    if entry.is_dir():
+                        if standalone and _is_run_folder(path):
+                            return [], [], {}
+                    elif candidate and path.is_file():
+                        records.add(path)
+                except OSError as error:
+                    if candidate:
+                        unavailable[path] = error
+    except OSError as error:
+        if records:
+            unavailable[folder] = error
+    active, twins = _record_forms(records)
+    return sorted(active), manifests, twins
+
+
+def _named_sources(named, missing, snapshots, receipt):
+    """Resolve connected collisions before any bare source is attached to a run."""
+    from collections import Counter
+    from . import evidence_report_runs as _report_runs
+
+    observed = {}
+    links = {}
+    for path, parts in named.items():
+        key = parts[:2]
+        owner = _report_runs._named_owner(path, receipt=receipt)
+        if owner and owner != key and owner[0] == key[0]:
+            recorded = _recorded(path, receipt=receipt)
+            snapshots[path] = recorded
+            if key[0] in recorded.owners.get(key[1], ()):
+                owner = key
+        observed[path] = owner
+        if owner and owner != key:
+            links.setdefault(key, set()).add(owner)
+            links.setdefault(owner, set()).add(key)
+
+    # Follow disagreements both ways. A file named for a colliding rank can itself
+    # belong to a third rank. An independent mismatch keeps its diagnostic label.
+    writers = Counter(observed[path] or parts[:2] for path, parts in named.items())
+    connected = {owner for owner in links if writers[owner] > 1}
+    connected.update(owner for path, owner in observed.items()
+                     if owner and owner != named[path][:2] and named[path][0] in missing)
+    pending = list(connected)
+    while pending:
+        further = links[pending.pop()] - connected
+        connected.update(further)
+        pending.extend(further)
+    for path, parts in named.items():
+        owner = observed[path]
+        assigned = owner if owner in connected else parts[:2]
+        yield path, assigned, assigned == owner and _source_role(parts, *assigned) != "competing"
+
+
+def _local_runs(folder: Path, files: Iterable[Path] | None = None, *, receipt=None, unavailable=None,
+                missing=None, standalone=False, listing=False) -> list[dict[str, Any]]:
+    from . import evidence_records as _ev_records
+    from . import sink as _sink
+
+    unavailable = {} if unavailable is None else unavailable
     if files is None:
-        for path in sorted(folder.glob(f"*{_manifest.MANIFEST_SUFFIX}")):
-            entry(path.name[: -len(_manifest.MANIFEST_SUFFIX)])
-    for run_id, found in by_id.items():
-        ranks = sorted(found["files"])
-        found["path"] = found["files"][ranks[0]] if ranks else folder / f"{run_id}{_manifest.MANIFEST_SUFFIX}"
-        found["manifest"] = _manifest.find_manifest(folder / f"{run_id}{_manifest.MANIFEST_SUFFIX}", run_id)
-    return [by_id[run_id] for run_id in sorted(by_id)]
+        listed, manifests, twins = _local_entries(folder, unavailable, standalone=standalone)
+    else:
+        listed = list(dict.fromkeys(p for path in files for p in writers_of(path)))
+        manifests, twins = [], {}
+
+    named, bare, legacy, snapshots = {}, {}, {}, {}
+    held, established = {}, set()
+    missing = set() if missing is None else missing
+    for path in listed:
+        if receipt is not None:
+            receipt.members.add(path.name)
+        if parts := records_file_parts(path):
+            named[path] = parts
+            continue
+        first = _first_record(path, receipt=receipt)
+        if first is None and (noticed := _sink._stop_notice_names(path, receipt)) is not None:
+            held.setdefault(noticed[0], {}).setdefault(path, set()).add(noticed[1])
+            established.add(noticed[0])
+            continue
+        label = records_stem(path)
+        rank = _rank_of_file(path, first)
+        if first and first.get("run_id"):
+            owner = str(first["run_id"])
+            bare[path] = owner, rank
+        elif first:
+            legacy.setdefault(label, {}).setdefault(path, set()).add(rank)
+        else:
+            if files is None:
+                try:
+                    with path.open("rb"):
+                        pass
+                except OSError as error:
+                    unavailable[path] = error
+                    missing.add(label)
+                    continue
+            held.setdefault(label, {}).setdefault(path, set()).add(rank)
+
+    if files is None:
+        for path, (owner, rank), confirmed in _named_sources(named, missing, snapshots, receipt):
+            if confirmed and listing and named[path][:2] != (owner, rank) and path not in snapshots:
+                snapshots[path] = _recorded(path, receipt=receipt)
+            ranks = snapshots[path].ranks_for(owner) if path in snapshots else set()
+            held.setdefault(owner, {})[path] = ranks or {rank}
+            if confirmed or ranks:
+                established.add(owner)
+    else:
+        for path, (owner, rank, _) in named.items():
+            held.setdefault(owner, {}).setdefault(path, set()).add(rank)
+
+    # A failed or contradicted observation cannot establish an owner for another file.
+    if files is None and len(established | {owner for owner, _ in bare.values()}) > 1:
+        for path, (owner, rank) in list(bare.items()):
+            observed = _recorded(path, receipt=receipt)
+            if observed.error or owner not in observed.owners.get(rank, ()):
+                unavailable[path] = observed.error or OSError()
+                missing.add(owner)
+                del bare[path]
+            else:
+                snapshots[path] = observed
+    established.update(owner for owner, _ in bare.values())
+    for path, (owner, rank) in bare.items():
+        held.setdefault(owner, {}).setdefault(path, set()).add(rank)
+        if path in snapshots:
+            for number, owners in snapshots[path].owners.items():
+                for other in (owners & established) - {owner}:
+                    held.setdefault(other, {}).setdefault(path, set()).add(number)
+
+    for path in manifests:
+        held.setdefault(path.name[: -len(_manifest.MANIFEST_SUFFIX)], {})
+    runs = []
+    for owner in sorted(held.keys() | legacy.keys()):
+        unnamed = owner not in held
+        roles = _file_roles(owner, legacy[owner] if unnamed else held[owner])
+        own = roles["files"]
+        manifest = folder / f"{owner}{_manifest.MANIFEST_SUFFIX}"
+        run = {"run_id": owner, "source": "local", "path": own[min(own)] if own else manifest,
+               "manifest": None, **roles}
+        if unnamed:
+            run["record_id"] = ""
+        elif "/" not in owner and "\\" not in owner and owner not in (".", ".."):
+            run["manifest"] = _ev_records._records_manifest(manifest, owner, receipt)
+        if files is not None:
+            run["files_given"] = True
+        if snapshots or twins:
+            members = _participating_files(own, roles.get("more_files"), writers=roles.get("other_writers"))
+            for path, ranks in members.items():
+                if path in snapshots:
+                    run.setdefault("observations", {})[path] = snapshots[path]
+                if path in twins:
+                    for rank in sorted(ranks):
+                        run.setdefault("other_forms", {}).setdefault(rank, []).append(twins[path])
+        runs.append(run)
+    return runs
+
+
+def _local_claim(run: dict[str, Any]) -> bool | None:
+    """Can this local candidate take precedence over the store's run of the same name?
+
+    One matching rank establishes ownership. A failed read cannot establish absence. A truly empty
+    canonical file retains its no-record outcome, but an anonymous label gives no claim.
+    """
+    owner = run["run_id"]
+    unread = canonical_empty = False
+    for path in _participating_files(run["files"], run.get("more_files")):
+        snapshot = run.get("observations", {}).get(path)
+        if snapshot is not None:
+            if snapshot.error:
+                unread = True
+                continue
+            held = snapshot.owners
+        else:
+            try:
+                held = _run_ids_by_rank(*_membership_rows(path))
+            except (OSError, ValueError):
+                unread = True
+                continue
+        if any(owner in ids for ids in held.values()):
+            return True
+        if not held:
+            notice = stop_notice_names(path)
+            if notice is not None and notice[0] == owner:
+                return True
+            if notice is None and _manifest.run_id_of_file(path) == owner:
+                canonical_empty = True
+    return None if unread else canonical_empty
 
 
 def _once(local: list[dict[str, Any]], stored: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -140,7 +307,15 @@ def _once(local: list[dict[str, Any]], stored: list[dict[str, Any]]) -> list[dic
         if index is None:
             kept.append(run)
         elif kept[index]["files"]:
-            kept[index]["also_in_store"] = run["path"]
+            mine = kept[index]
+            claimed = True if mine.get("other_writers") else _local_claim(mine)
+            if claimed is None:
+                kept[index] = {**run, "_unverified_local": True}
+            elif claimed:
+                mine.pop("record_id", None)
+                mine["also_in_store"] = run["path"]
+            else:
+                kept[index] = run
         else:
             mine = kept[index]
             kept[index] = {**run, "manifest": run["manifest"] or mine["manifest"], "also_local": mine["path"]}
@@ -160,10 +335,31 @@ def discover_runs(source: str | Path) -> list[dict[str, Any]]:
     left out (lane V4, CLI-13). A rank that two processes wrote at once has the second
     process's `<run_id>.rank<N>.<pid>.jsonl` files in `other_writers`, by rank (`sink.JsonlSink`),
     never in `more_files`: they are not a restart of the rank. A file given alone brings them."""
-    return _once(*_sources(Path(source)))
+    return _public_runs(source)
 
 
-def _sources(source: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _public_runs(source, *, newest=False):
+    from . import evidence_report as _report
+    from . import evidence_report_runs as _report_runs
+
+    try:
+        runs, _ = _report_runs._reader_runs(Path(source), newest=newest, listing=True)
+    except _report._Refused:
+        return []
+    for run in runs:
+        # Discovery displays an unopposed rank's files in name order.
+        for rank, more in run.get("more_files", {}).items():
+            if rank not in run.get("other_writers", {}):
+                ordered = sorted([run["files"][rank], *more])
+                run["files"][rank], run["more_files"][rank] = ordered[0], ordered[1:]
+        if run.get("files"):
+            run["path"] = run["files"][min(run["files"])]
+        for key in ("observations", "misnamed", "reassigned"):
+            run.pop(key, None)
+    return runs
+
+
+def _sources(source: Path, *, unavailable=None, missing=None, listing=False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Keep local and store candidates separate until a reader has identified the local writers."""
     if not source.exists():
         raise FileNotFoundError(f"{source} does not exist: nothing to list")
@@ -172,12 +368,12 @@ def _sources(source: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             raise ValueError(f"{source} is not a folder of runs or a .jsonl capture (or a .jsonl.gz one)")
         return _local_runs(source.parent, [source]), []
     if (source / "runs").is_dir() and not _is_run_folder(source):
-        return _local_runs(source), _store_runs(source / "runs")
+        return _local_runs(source, unavailable=unavailable, missing=missing, listing=listing), _store_runs(source / "runs")
     if _is_run_folder(source):
         folder = Path(os.path.abspath(source))
         return [], [{"run_id": folder.name, "source": "store", "path": source,
                  "manifest": _manifest.find_manifest(source, folder.name)}]
-    return _local_runs(source), _store_runs(source)
+    return _local_runs(source, unavailable=unavailable, missing=missing, listing=listing), _store_runs(source)
 
 
 def records_folder_runs(folder: str | Path) -> list[dict[str, Any]] | None:
@@ -193,44 +389,44 @@ def records_folder_runs(folder: str | Path) -> list[dict[str, Any]] | None:
     goes to the files changed last. It is not the order `list_runs` shows, which is by the time a run first
     started (the manifest keeps the first start's `created_at` when a run is resumed): a run started early and
     resumed after a later one is listed first there and is the newest here."""
-    runs = [run for run in _records_candidates(Path(folder)) if run["files"]]
-    return sorted(runs, key=_newest_records, reverse=True) or None
+    return _public_runs(folder, newest=True) or None
 
 
-def _records_candidates(folder: Path) -> list[dict[str, Any]]:
-    """Include a PID file even when no primary file exists under its name."""
-    from .evidence_records import rank_number
+def _has_primary(records):
+    """A PID file alone is not a standalone records folder."""
+    return any((named := records_file_parts(path)) is None or named[2] is None for path in records)
 
+
+def _records_candidates(folder: Path, *, receipt=None, unavailable=None, listing=False) -> list[dict[str, Any]]:
+    """Include PID files and preserve usable candidates alongside an uninspectable entry."""
     try:
-        if not folder.is_dir() or (folder / "runs").is_dir() or _is_run_folder(folder):
-            return []
-        if rank_number(folder.resolve().name) is not None:
-            return []
-        with os.scandir(folder) as entries:
-            if any(entry.is_dir() and _is_run_folder(Path(entry.path)) for entry in entries):
-                return []
-        return _local_runs(folder)
+        return _local_runs(folder, receipt=receipt, unavailable=unavailable, standalone=True, listing=listing)
     except OSError:
         return []
 
 
-def _newest_records(run: dict[str, Any]) -> tuple[float, float]:
-    written, attempt = 0.0, None
-    files = list(run["files"].values())
-    if run.get("misnamed"):
-        files.extend(p for group in run["other_writers"].values() for p in group)
-    for path in files:
+def _newest_records(run: dict[str, Any], *, receipt=None) -> tuple[int, int]:
+    """Latest attempt and last write in nanoseconds, including the last-write fallback."""
+    written, attempt = 0, None
+    owner = run.get("record_id", run["run_id"])
+    for path in _ordering_files(run):
+        snapshot = run.get("observations", {}).get(path)
         try:
-            written = max(written, path.stat().st_mtime)
+            latest = snapshot.latest if snapshot is not None else _last_attempts(path, receipt=receipt, owner=owner)
+        except Exception:  # noqa: BLE001  a last line that cannot be read: the files' time decides
+            if receipt is not None:
+                receipt.complete = False
+            latest = {}
+        if latest and owner not in latest:
+            continue
+        if found := latest.get(owner):
+            attempt = found if attempt is None else max(attempt, found)
+        version = receipt.version(path) if receipt is not None else None
+        try:
+            written = max(written, version.modified if version is not None else path.stat().st_mtime_ns)
         except OSError:
             pass
-        try:
-            found = (_last_record(path) or {}).get("attempt")
-        except Exception:  # noqa: BLE001  a last line that cannot be read: the files' time decides
-            found = None
-        if isinstance(found, int) and not isinstance(found, bool) and found > 0:
-            attempt = found if attempt is None else max(attempt, found)
-    return (attempt / 1000.0 if attempt is not None else written), written
+    return (attempt * 1_000_000 if attempt is not None else written), written
 
 
 def find_run(source: str | Path, wanted: str, project: str | None = None,
@@ -283,8 +479,9 @@ def files_holding_run(source: str | Path, wanted: str) -> list[dict[str, Any]]:
         paths += [path for more in (run.get("more_files") or {}).values() for path in more]
     run_ids: dict[Path, dict[int, set[str]]] = {}
     for path in dict.fromkeys(paths):
-        lines, whole, tail_starts = _tail_from(path)
-        tail = [r for r in map(_record_of, lines) if r is not None]
-        scanned = _scan_file(path, tail_starts)[0] if not whole else {}
+        try:
+            tail, scanned = _membership_rows(path)
+        except (OSError, ValueError):
+            continue
         run_ids[path] = _run_ids_by_rank(tail, scanned)
     return [item for item in _several_run_ids(run_ids, paths) if wanted in item["run_ids"]]

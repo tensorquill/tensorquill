@@ -22,10 +22,10 @@ records name.
 
 The reading (`_folder_report`): the all-ranks view of the folder (`evidence_all_ranks._records_read`, the run given),
 each rank's training records judged once, by the function the report of one rank's file judges it with
-(`evidence_report._judged`); the scalar-only records, which that reading does not read, are read from the same files
-inside the same stamped reading for the attempts and the evaluations, and so are the training records of each rank
-held out, for how far they reach. The run's membership (the names of the files its records are in) and every file the
-reading reads are stamped before the run and its manifest are read again and after the reading: each records file,
+(`evidence_report._judged`); its scalar-only records are kept from that same reading for the attempts and
+evaluations. The records of each rank held out are read separately for how far they reach. The run's membership
+(the names of the files its records are in) and every file the reading reads are stamped before the run and its
+manifest are read again and after the reading: each records file,
 its end marker, stop notice and rank settings file (the settings compared inside the reading), and the run's manifest.
 When one changed, or a file joined or left the run, everything is read once more; when that happens again the report
 says so and names the files. The folder is listed once to choose the run and twice a reading (before, for the
@@ -40,6 +40,8 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from .runs_ranks import _expanded_roles, _file_roles, _ordering_files, _recorded, _participating_files
+
 from . import evidence_common as _ev_common
 from . import manifest as _manifest
 
@@ -49,16 +51,6 @@ def _said(value: Any) -> str:
     if value is None:
         return "not recorded"
     return _ev_common.one_line(_manifest.sanitize_text(str(value)))
-
-
-def _records_files(folder: Path) -> list[Path]:
-    """The records files directly in `folder`, by name; a `.jsonl.gz` file beside its `.jsonl` twin is left out, as
-    the run listing leaves it out."""
-    from .sink import GZIP_SUFFIX, RECORDS_SUFFIX, is_gzip_records, other_form
-
-    found = sorted([*folder.glob(f"*{RECORDS_SUFFIX}"), *folder.glob(f"*{GZIP_SUFFIX}")])
-    return [path for path in found if path.is_file()
-            and not (is_gzip_records(path) and (twin := other_form(path)) is not None and twin.is_file())]
 
 
 def _misnamed_said(rank: int, names: list[str]) -> str:
@@ -87,43 +79,26 @@ def collision_refused(run: Mapping[str, Any], rank: int) -> str | None:
     return f"{said}. To read one process's records, give its file alone"
 
 
-def _unread_limits(unknown: list[tuple[str, str]], field: str) -> list[dict[str, Any]]:
-    """The source limitations of the files of a folder that could not be read and whose run is not known (`_folder_runs`):
-    each may hold any run's records, so none of them is in the report."""
+def _unavailable_owner(name):
+    """A canonical candidate limits its named run. A bare candidate could belong to any local run."""
     from .sink import records_file_parts
 
+    named = records_file_parts(name)
+    return named[0] if named is not None else None
+
+
+def _unread_limits(unknown: list[tuple[str, str]], field: str, run_id: str) -> list[dict[str, Any]]:
+    """The source limitations of the files of a folder that could not be read and whose run is not known (`_folder_runs`):
+    each may hold any run's records, so none of them is in the report."""
     return [{"section": "scope", "field": field, "reason": "not_read",
              "detail": f"its file {name} could not be read just now ({why}), so the run its records hold is not known and"
                        " none of them is in this report"} for name, why in unknown
-            if records_file_parts(Path(name)) is None]
+            if _unavailable_owner(name) in (None, run_id)]
 
 
 def _unread_reason(error: OSError) -> str:
     """Why a file could not be read, without its path."""
     return f"{type(error).__name__}: {error.strerror or 'not readable'}"
-
-
-def _recorded(path: Path) -> tuple[dict[int, set[str]], dict[str, int]] | str:
-    """The run IDs each rank of `path` holds, read as the run listing reads them, and the latest `attempt` (Unix
-    milliseconds) its last megabyte gives each run; for a file that cannot be read, why."""
-    from . import evidence_records as _ev_records
-    from .runs_ranks import _run_ids_by_rank
-    from .runs_scan import _record_of, _scan_file, _tail_from
-
-    try:
-        with path.open("rb"):
-            pass
-        lines, whole, tail_starts = _tail_from(path)
-        tail = [r for r in map(_record_of, lines) if r is not None]
-        scanned = _scan_file(path, tail_starts)[0] if not whole else {}
-    except OSError as error:
-        return _unread_reason(error)
-    latest: dict[str, int] = {}
-    for record in tail:
-        value = record.get("attempt")
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            latest[_ev_records.run_of(record)] = max(latest.get(_ev_records.run_of(record), 0), value)
-    return {rank: {i for i in ids if i} for rank, ids in _run_ids_by_rank(tail, scanned).items()}, latest
 
 
 def _folder_runs(folder: Path) -> tuple[list[dict[str, Any]], list[tuple[str, str]]] | None:
@@ -133,37 +108,42 @@ def _folder_runs(folder: Path) -> tuple[list[dict[str, Any]], list[tuple[str, st
     `folder` is not a folder of records files (`runs.records_folder_runs`) and holds no records file it cannot read.
     A file that cannot be read is a file of the run and rank its name names when the folder's records hold that run,
     so the all-ranks reading reads it and says it was not read; otherwise its run is not known."""
-    from .runs_find import records_folder_runs
+    from .runs_find import _has_primary, _local_entries
 
-    scanned = {path: _recorded(path) for path in _records_files(folder)}
-    if records_folder_runs(folder) is None and not any(isinstance(found, str) for found in scanned.values()):
+    unavailable = {}
+    records, _, _ = _local_entries(folder, unavailable, standalone=True)
+    scanned = {path: _recorded(path) for path in records}
+    if not unavailable and not _has_primary(records) and not any(found.error for found in scanned.values()):
         return None
-    return _by_identity(folder, scanned)
+    runs, unknown = _by_identity(folder, scanned)
+    # A failed classification establishes neither a writer nor a rank.
+    unknown.extend((path.name, _unread_reason(error)) for path, error in sorted(unavailable.items()))
+    for run in runs:
+        run["observations"] = scanned
+    return runs, unknown
 
 
-def _by_identity(folder: Path, scanned: dict) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+def _by_identity(folder: Path, scanned: dict, *, receipt=None) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
     """Group each record file by its observed run and rank, identifying competing writers before selection."""
+    from . import evidence_records as _ev_records
     from . import sink as _sink
     from .sink import records_file_parts
 
     files = sorted(scanned)
-    unreadable = {path: why for path, why in scanned.items() if isinstance(why, str)}
-    held: dict[str, dict[int, list[Path]]] = {}
-    latest: dict[str, int] = {}
+    unreadable = {path: _unread_reason(read.error) for path, read in scanned.items() if read.error}
+    held: dict[str, dict[Path, set[int]]] = {}
     disagree: list[tuple[set[str], dict[str, Any]]] = []
     for path in files:
         if path in unreadable:
             continue
-        by_rank, attempts = scanned[path]
-        if not by_rank and (noticed := _sink.stop_notice_names(path)) is not None:
-            held.setdefault(noticed[0], {}).setdefault(noticed[1], []).append(path)
+        by_rank = scanned[path].owners
+        if not by_rank and (noticed := _sink._stop_notice_names(path, receipt)) is not None:
+            held.setdefault(noticed[0], {}).setdefault(path, set()).add(noticed[1])
         for rank, ids in sorted(by_rank.items()):
-            for run_id in ids:
-                held.setdefault(run_id, {}).setdefault(rank, []).append(path)
-        for run_id, value in attempts.items():
-            latest[run_id] = max(latest.get(run_id, 0), value)
+            for run_id in ids - {""}:
+                held.setdefault(run_id, {}).setdefault(path, set()).add(rank)
         named = records_file_parts(path)
-        run_ids = sorted({i for ids in by_rank.values() for i in ids})
+        run_ids = sorted({i for ids in by_rank.values() for i in ids if i})
         ranks = sorted(by_rank)
         if named is not None and by_rank and (run_ids != [named[0]] or ranks != [named[1]]):
             disagree.append(({named[0], *run_ids}, {"file": path.name, "named_run_id": named[0],
@@ -173,35 +153,19 @@ def _by_identity(folder: Path, scanned: dict) -> tuple[list[dict[str, Any]], lis
     for path, why in unreadable.items():
         parts = records_file_parts(path)
         if parts is not None and parts[0] in held:
-            held[parts[0]].setdefault(parts[1], []).append(path)
+            held[parts[0]].setdefault(path, set()).add(parts[1])
         else:
             unknown.append((path.name, why))
     runs = []
     for run_id in sorted(held):
-        own: dict[int, Path] = {}
-        others: dict[int, list[Path]] = {}
-        more: dict[int, list[Path]] = {}
-        misnamed: dict[int, list[str]] = {}
-        for rank, paths in sorted(held[run_id].items()):
-            kept = sorted(p for p in paths if p not in own.values())
-            if not kept:
-                continue
-            exact = [p for p in kept if records_file_parts(p) == (run_id, rank, None)]
-            named = [p for p in kept if records_file_parts(p) is not None and p not in exact]
-            plain = [p for p in kept if records_file_parts(p) is None]
-            own[rank] = (exact or named or plain)[0]
-            if rest := [p for p in exact + named if p != own[rank]]:
-                others[rank] = rest
-                if any(records_file_parts(p)[:2] != (run_id, rank) for p in [own[rank], *rest]):
-                    misnamed[rank] = [p.name for p in [own[rank], *rest]]
-            if rest := [p for p in plain if p != own[rank]]:
-                more[rank] = rest
-        manifest = (_manifest.find_manifest(folder / f"{run_id}{_manifest.MANIFEST_SUFFIX}", run_id)
+        roles = _file_roles(run_id, held[run_id])
+        latest = max((scanned[p].latest.get(run_id, 0) for p in _ordering_files(roles)), default=0)
+        own = roles["files"]
+        first = own[min(own)] if own else min(held[run_id])
+        manifest = (_ev_records._records_manifest(folder / f"{run_id}{_manifest.MANIFEST_SUFFIX}", run_id, receipt)
                     if "/" not in run_id and "\\" not in run_id and run_id not in (".", "..") else None)
-        runs.append({"run_id": run_id, "source": "local", "path": own[min(own)], "files": own,
-                     **({"other_writers": others} if others else {}), **({"more_files": more} if more else {}),
-                     "misnamed": misnamed, "manifest": manifest,
-                     "latest_attempt": latest.get(run_id),
+        runs.append({"run_id": run_id, "source": "local", "path": first, **roles, "manifest": manifest,
+                     "latest_attempt": latest or None,
                      "file_name_disagreements": [entry for names, entry in disagree if run_id in names]})
     return runs, unknown
 
@@ -249,14 +213,14 @@ def _gzip_heads(source, limit: int):
         at = member.end
 
 
-def _named_owner(path: Path) -> tuple[str, int] | None:
+def _named_owner(path: Path, *, receipt=None) -> tuple[str, int] | None:
     """The first complete identity within the first megabyte. Never derive one from a torn record."""
     from . import sink as _sink
     from .identity import MalformedRecordError, check
-    from .runs_scan import _HEAD_BYTES, _record_of
+    from .runs_scan import _HEAD_BYTES, _reading, _record_of
 
     try:
-        with path.open("rb") as source:
+        with _reading(path, receipt) as source:
             left = _HEAD_BYTES
             heads = _gzip_heads(source, left) if _sink.is_gzip_records(path) else (source,)
             for head in heads:
@@ -276,83 +240,86 @@ def _named_owner(path: Path) -> tuple[str, int] | None:
                     break
     except OSError:
         return None
-    notice = _sink.stop_notice_names(path)
+    notice = _sink._stop_notice_names(path, receipt)
     return notice[:2] if notice is not None else None
 
 
-def _reader_runs(folder: Path, *, newest: bool = False) -> tuple[list[dict[str, Any]], str | None]:
-    """Identify collisions before dropping secondary writers or preferring local files to a store."""
-    from collections import Counter
-
+def _reader_runs(folder: Path, *, newest: bool = False, receipt=None,
+                 listing: bool = False) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Resolve writers and return the unread reason of each local run with incomplete coverage."""
     from . import compare as _compare
     from . import sink as _sink
     from .runs_find import _newest_records, _once, _records_candidates, _sources
 
-    local, stored = (_records_candidates(folder), []) if newest else _sources(folder)
-    files = {}
-    for run in local:
-        if run.get("files_given"):
-            continue
-        for rank, path in run["files"].items():
-            files[path] = (run["run_id"], rank)
-        for key in ("more_files", "other_writers"):
-            for rank, paths in (run.get(key) or {}).items():
-                for path in paths:
-                    files[path] = (run["run_id"], rank)
-
-    observed = {}
-    writers = Counter()
-    links = {}
-    unknown = set()
-    unread = None
-    for path, named in files.items():
-        if _sink.records_file_parts(path) is None:
-            try:
-                with path.open("rb"):
-                    pass
-            except OSError as error:
-                unknown.add(named[0])
-                unread = unread or _compare.not_read_just_now(path.name, error)
-                continue
-            observed[path] = named
-        else:
-            owner = _named_owner(path) or named
-            observed[path] = owner
-            writers[owner] += 1
-            if owner != named:
-                links.setdefault(named, set()).add(owner)
-                links.setdefault(owner, set()).add(named)
-
-    # Follow disagreements in both directions. A file named for a colliding rank can hold
-    # another rank, whose own file may in turn belong elsewhere. Independent mismatches
-    # keep their names for the other_run_id diagnostic.
-    connected = {owner for owner in links if writers[owner] > 1}
-    connected.update(owner for path, owner in observed.items()
-                     if owner != files[path] and files[path][0] in unknown)
-    pending = list(connected)
-    while pending:
-        further = links[pending.pop()] - connected
-        connected.update(further)
-        pending.extend(further)
-
-    affected = unknown | {run_id for run_id, _ in connected}
-    if affected:
-        held = {}
-        for path, owner in observed.items():
-            run_id, rank = owner if owner in connected else files[path]
-            if run_id in affected:
-                held[path] = ({rank: {run_id}}, {})
-        grouped, _ = _by_identity(folder, held)
-        local = [run for run in local if run["run_id"] not in affected] + grouped
+    unavailable, unknown = {}, set()
     if newest:
-        selected = sorted((run for run in local if run["files"]), key=_newest_records, reverse=True)
+        local = _records_candidates(folder, receipt=receipt, unavailable=unavailable, listing=listing)
+        stored = []
+    else:
+        local, stored = _sources(folder, unavailable=unavailable, missing=unknown, listing=listing)
+    if newest:
+        selected = sorted((run for run in local if run["files"]),
+                          key=lambda run: _newest_records(run, receipt=receipt), reverse=True)
     else:
         selected = _once(local, stored)
-    if unread and not selected:
+    if unavailable and not selected:
         from . import evidence_report as _ev_report
 
         raise _ev_report._Refused(f"{folder} holds no records file that can be read")
+    reasons = {}
+    for path, error in sorted(unavailable.items()):
+        owner = _unavailable_owner(path.name) if path != folder else None
+        if owner is not None and receipt is not None:
+            receipt.unavailable(path)
+        reasons.setdefault(owner, _compare.not_read_just_now(path.name, error))
+        if path != folder:
+            unknown.add(owner or _sink.records_stem(path))
+    unread = {}
+    for run in selected:
+        if run["source"] == "store":
+            if run["run_id"] in unknown:
+                run["_unverified_local"] = True
+        elif issue := reasons.get(run.get("record_id", run["run_id"]), reasons.get(None)):
+            unread[run["run_id"]] = issue
     return selected, unread
+
+
+def _local_projection(folder, owner=None, *, receipt=None):
+    """The newest folder run or a pinned owner, with the files of all its observed ranks."""
+    runs, unread = _reader_runs(folder, newest=True, receipt=receipt)
+    chosen = next((run for run in runs if owner is None or run.get("record_id", run["run_id"]) == owner), None)
+    if chosen is None:
+        return None, runs, None
+    chosen = _selected_sources(chosen, single=owner is not None, receipt=receipt)
+    return chosen, runs, unread.get(chosen["run_id"])
+
+
+def _selected_sources(run, *, single=True, receipt=None):
+    """Project observations onto selected ranks independently of the bounded collision lookup."""
+    from . import compare as _compare
+    from .runs_find import RunLookupError
+
+    observations = run.get("observations", {})
+    membership = {}
+    owner = run.get("record_id", run["run_id"])
+    for path in _ordering_files(run):
+        observed = observations.get(path) or _recorded(path, receipt=receipt)
+        if observed.error:
+            if receipt is not None:
+                receipt[path] = object()
+            if single:
+                raise RunLookupError(_compare.not_read_just_now(path.name, observed.error))
+            continue
+        membership[path] = observed.ranks_for(owner)
+    selected = _expanded_roles(run, membership)
+    if run.get("files_given"):
+        selected["expected"] = run["files"]
+    return {**selected, "source_ranks": membership}
+
+
+def _required_files(run, rank):
+    """Members observed with this rank before reading. Empty sessions have no recorded rows."""
+    return {p for p, ranks in run["source_ranks"].items() if rank in ranks}
 
 
 def _line(run: Mapping[str, Any]) -> str:
@@ -397,9 +364,7 @@ def _members(run: Mapping[str, Any], folder: Path) -> tuple[tuple[str, ...], lis
     records file, its end marker, stop notice and rank settings file, and the run's manifest."""
     from . import sink as _sink
 
-    files = list(dict.fromkeys([*run["files"].values(),
-                                *(p for more in (run.get("other_writers") or {}).values() for p in more),
-                                *(p for more in (run.get("more_files") or {}).values() for p in more)]))
+    files = _participating_files(run["files"], run.get("more_files"), writers=run.get("other_writers"))
     sources: list[Path] = []
     for path in files:
         sources += [path, _sink.end_marker_path(path), _sink.stop_notice_path(path)]
@@ -414,9 +379,7 @@ def _members(run: Mapping[str, Any], folder: Path) -> tuple[tuple[str, ...], lis
 def _one_reading(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]) -> dict[str, Any]:
     """One reading of `run`: the all-ranks view, each rank judged once (`evidence_report._judged`, keeping each
     rank's judge), and each judged rank's every record, the scalar-only ones in their place, with its count of lines
-    left out, for the rank's attempts and evaluations. A judged rank in several files is read again from the files
-    the all-ranks view names for it (`records.ranks`), by the same `compare._rank_reading`, every record of the rank
-    with the scalar-only ones, as the view reads them; the end it gives is not used here, the view's is. A rank the view did not judge
+    left out, for the rank's attempts and evaluations. A rank the view did not judge
     is still opened file by file for one fact alone, its reach: the highest step any of its files holds, with no
     order of attempts and no end."""
     from . import compare as _compare
@@ -425,13 +388,18 @@ def _one_reading(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]) 
     from . import evidence_report as _ev_report
 
     judges: dict[int, Any] = {}
+    every: dict[int, list[dict[str, Any]]] = {}
+    left_out: dict[int, int] = {}
 
-    def judge_rank(own: list[dict[str, Any]], *, rank: int, path: Path, end: Any, run_manifest: Any) -> dict[str, Any]:
+    def judge_rank(own: list[dict[str, Any]], *, rank: int, path: Path, end: Any, run_manifest: Any,
+                   recorded: list[dict[str, Any]], cut: int) -> dict[str, Any]:
+        every[rank], left_out[rank] = recorded, cut
         evidence, judges[rank] = _ev_report._judged(own, rank=rank, path=path, end=end, run_manifest=run_manifest)
         return evidence
 
     read = _ev_all_ranks._records_read(folder, (run, runs), judge_rank=judge_rank)
     view = _ev_all_ranks._records_view(folder, read)
+    run = read["run"]
     opened = read["opened"] or {}
     settings = (_compare._compare_rank_settings([{**read["run"], **opened}], [run["run_id"]]).get(run["run_id"])
                 if opened else None)
@@ -446,27 +414,12 @@ def _one_reading(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]) 
         steps: list[int] = []
         for path in paths:
             try:
-                steps += [int(r["step"]) for r in _ev_records._load_counted(path, rank)[0]]
+                steps += [int(r["step"]) for r in _ev_records._load_counted(path, rank)[0]
+                          if _ev_records.run_of(r) == run["run_id"]]
             except OSError as error:
                 unread[rank] = (path.name, _unread_reason(error))
                 break
         reach[rank] = None if rank in unread else max(steps, default=None)
-    every: dict[int, list[dict[str, Any]]] = {}
-    left_out: dict[int, int] = {}
-    ranks_files = ((read["opened"] or {}).get("records") or {}).get("ranks") or {}
-    for rank in sorted(judges):
-        where = ranks_files.get(rank)
-        read_paths = [Path(path) for path in ([where] if isinstance(where, str) else list(where or ()))]
-        if not read_paths:
-            every[rank] = []
-            continue
-        rows, torn = _ev_records._load_counted(read_paths[0], rank, scalars=True)
-        if read_paths[1:]:
-            rows, torn, _, _ = _compare._rank_reading(
-                read_paths[0], tuple(read_paths[1:]), rank, rows, torn, {},
-                lambda p, rank=rank: _ev_records._load_counted(p, rank, scalars=True))
-        left_out[rank] = torn
-        every[rank] = rows
     return {"read": read, "view": view, "judges": judges, "every": every, "left_out": left_out, "settings": settings,
             "reach": reach, "reach_unread": unread}
 
@@ -570,7 +523,7 @@ def _folder_report(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]
         "rank_states": states,
         "file_name_disagreements": run.get("file_name_disagreements") or [],
         "ranks_missing": sorted(said["rank"] for said in states if said["rank"] not in parts),
-        "unread": _unread_limits(unknown, "rank_states"),
+        "unread": _unread_limits(unknown, "rank_states", run["run_id"]),
         "stop_details": {int(n): end.get("detail") for n, end in (rows_read.get("run_ends") or {}).items()
                          if isinstance(end, Mapping) and end.get("state") == "capture_stopped"},
         "ranks": places,
@@ -599,11 +552,7 @@ def _folder_report(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]
 
 
 def _from_folder(args: Any, parser: Any, now: str) -> tuple[dict[str, Any], list[str], dict[str, Any], list[Path]] | None:
-    """`tensorquill report <folder>`: the run chosen (`_choose`) and, without `--rank`, its report, the names of the
-    files that changed twice, the evidence the files are named from and the files read; with `--rank N`, None, and
-    `args.input` is the run's records file of that rank, reported as one rank's file, or, when the rank's records are
-    in more than one file of a name of its own, the report of that rank's files read together. Every refusal is the
-    parser's error, which ends the command with status 2."""
+    """Report the selected run or one rank of it. Preserve the selection through each file read."""
     from . import evidence_common as _common
     from . import evidence_report as _ev_report
 
@@ -616,31 +565,32 @@ def _from_folder(args: Any, parser: Any, now: str) -> tuple[dict[str, Any], list
                      " directly in it")
     run, runs = found
     if args.rank is not None:
+        try:
+            run = _selected_sources(run)
+        except ValueError as error:
+            parser.error(str(error))
         from . import evidence_rank as _ev_rank
 
         if refused := collision_refused(run, args.rank):
             parser.error(refused)
         more = tuple((run.get("more_files") or {}).get(args.rank, ()))
-        unknown = _unread_limits((_folder_runs(args.input) or ([], []))[1], "rank_files")
+        unknown = _unread_limits((_folder_runs(args.input) or ([], []))[1], "rank_files", run["run_id"])
         selected = _ev_rank._folder_file(run, args.rank) if args.rank in run["files"] else None
-        if selected is not None and (more or unknown or isinstance(selected, _ev_rank._ReassignedFile)):
+        if selected is not None:
             try:
                 report, changed = _ev_report._rank_file_report(
                     run["files"][args.rank], generated_at_utc=now, rank=args.rank, more=more, unread=unknown,
-                    records_file=selected,
+                    records_file=selected, expected_run=run["run_id"], required=_required_files(run, args.rank),
                     **{name: getattr(args, name) for name in _ev_report._RECORDS_ONLY if name != "rank"})
             except _ev_report._Refused as error:
                 parser.error(str(error))
             except (OSError, ValueError) as error:
                 parser.error(f"{args.input} cannot be read as a folder of records files: {_said(error)}")
             return report, changed, {"run_id": run["run_id"]}, [run["files"][args.rank], *more]
-        if args.rank not in run["files"]:
-            ranks = sorted(run["files"])
-            parser.error(f"run {_said(run['run_id'])} in {args.input} has no records file of rank "
-                         f"{args.rank}; its records files are of rank{'s' if len(ranks) > 1 else ''} "
-                         f"{_common._rank_ranges(ranks, 8)}")
-        args.input = run["files"][args.rank]
-        return None
+        ranks = sorted(run["files"])
+        parser.error(f"run {_said(run['run_id'])} in {args.input} has no records file of rank "
+                     f"{args.rank}; its records files are of rank{'s' if len(ranks) > 1 else ''} "
+                     f"{_common._rank_ranges(ranks, 8)}")
     for name in _ev_report._RECORDS_ONLY:
         if name != "rank" and getattr(args, name) is not None:
             parser.error(f"--{name.replace('_', '-')} is read with one rank's records file; with a folder of records"

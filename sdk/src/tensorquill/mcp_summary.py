@@ -50,13 +50,13 @@ from __future__ import annotations
 
 import copy
 import time
-from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import evidence_report as _ev_report
 from . import evidence_report_store as _ev_report_store
 from . import mcp_context as _mcp_context
 from . import mcp_incidents as _mcp_incidents
+from . import sink as _sink
 from .evidence_all_ranks import _discover_rank_folders
 from .evidence_common import ALL_RANKS_VIEW
 from .mcp_expert_load import get_expert_load
@@ -93,9 +93,51 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _folder_stamp(path: Path) -> tuple[Any, ...]:
-    """Every entry of the folder `path` is in, with its stamp: the files any reading of `path` reads are among them."""
-    return tuple(sorted((entry.name, _ev_report._stamp(entry)) for entry in path.parent.iterdir()))
+class _Inputs(_sink._FileInputs):
+    """The inputs of a local report or all pages of its incident list."""
+
+    def clear(self):
+        super().clear()
+        self.versions = {}
+        self.peers = self.writers = self.settings = None
+
+    def current(self, source, path):
+        from . import mcp_source as _mcp_source
+
+        if path not in self:
+            return False
+        try:
+            for file, proof in self.items():
+                stat = _ev_report._stamp(file)
+                if stat is None:
+                    if proof is not None:
+                        return False
+                    continue
+                previous = self.versions.get(file)
+                seen = (source._file_stamp(file, stat) if file == path else _mcp_source._stamp(file, previous, stat))
+                if not self.matches(file, seen) or previous is not None and seen is not previous:
+                    return False
+                self.versions[file] = seen
+            if self.settings is not None and _ev_report._stamp(self.settings[0]) != self.settings[1]:
+                return False
+            if self.peers is not None:
+                return (self.writers == _sink.writers_block(path)
+                        and self.peers == _ev_report._rank_file_peers(path, _sink.records_file_parts(path)))
+            return True
+        except (OSError, ToolError):
+            return False
+
+
+def _keep_reading(source, key, path, make, receipt):
+    held = source._kept.get(key)
+    if held is not None and held[0].current(source, path):
+        return held[1]
+    value = make()
+    if receipt.current(source, path):
+        source._kept[key] = (receipt, value)
+    else:
+        source._kept.pop(key, None)
+    return value
 
 
 def _readings(source: Source, rank: int | None) -> tuple[int | None, Source | None]:
@@ -126,10 +168,11 @@ def _sealed(source: Source, rank: int | None) -> dict[str, Any]:
             raise ToolError(str(error)) from None
         except (OSError, ValueError) as error:
             raise ToolError(f"{folder} cannot be read as a folder of a server's store: {error}") from None
+    receipt = _Inputs()
     if kind == "capture":
         def made() -> dict[str, Any]:
             try:
-                return _ev_report._rank_file_report(where, generated_at_utc=_now(), rank=rank)[0]
+                return _ev_report._rank_file_report(where, generated_at_utc=_now(), rank=rank, receipt=receipt)[0]
             except _ev_report._Refused as error:
                 raise ToolError(str(error).replace("--rank N", "`rank`")) from None
             except (OSError, ValueError) as error:
@@ -137,7 +180,7 @@ def _sealed(source: Source, rank: int | None) -> dict[str, Any]:
     else:
         def made() -> dict[str, Any]:
             try:
-                evidence, manifest, _, changed = _ev_report._read_sources(where)
+                evidence, manifest, _, changed = _ev_report._read_sources(where, receipt=receipt)
                 if isinstance(evidence, Mapping) and evidence.get("view") == ALL_RANKS_VIEW and rank is not None:
                     raise ToolError(f"{where} is saved evidence of every rank, reported whole: leave `rank` out.")
                 mine = _judged_rank(evidence) if isinstance(evidence, Mapping) else None
@@ -147,7 +190,7 @@ def _sealed(source: Source, rank: int | None) -> dict[str, Any]:
                                            changed_sources=tuple(changed), concurrent_modification_detected=bool(changed))
             except (OSError, ValueError, AttributeError) as error:
                 raise ToolError(f"{where} cannot be read as a saved evidence file: {error}") from None
-    return source._keep(("summary", kind, str(where), rank), _folder_stamp(where), made)
+    return _keep_reading(source, ("summary", kind, str(where), rank), where, made, receipt)
 
 
 def _kept_sequence(source: Source, rank: int | None) -> tuple[list[dict[str, Any]], Callable[[int], dict[str, Any]], bool]:
@@ -156,8 +199,14 @@ def _kept_sequence(source: Source, rank: int | None) -> tuple[list[dict[str, Any
     kind, where, _ = source.locate()
     if kind == "store":
         return _sequence(source, rank)
-    return source._keep(("summary-sequence", kind, str(where), rank), _folder_stamp(where),
-                        lambda: _sequence(source, rank))
+    receipt = _Inputs()
+
+    def read():
+        pages = copy.copy(source)
+        pages._inputs = receipt
+        return _sequence(pages, rank)
+
+    return _keep_reading(source, ("summary-sequence", kind, str(where), rank), where, read, receipt)
 
 
 def _sequence(source: Source, rank: int | None) -> tuple[list[dict[str, Any]], Callable[[int], dict[str, Any]], bool]:

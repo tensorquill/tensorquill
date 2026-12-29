@@ -11,6 +11,8 @@ another `mcp_*` module: every other module of the server imports this one.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import threading
 from collections import OrderedDict
@@ -18,11 +20,12 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from . import manifest as _manifest
+from . import sink as _sink
 from .jsontext import loads as _json_loads
 from .identity import MalformedRecordError, check as check_identity, in_file, is_scalar_record
 from . import evidence_rank as _ev_rank
 from . import evidence_batch as _ev_batch
-from .sink import GZIP_SUFFIX, RECORDS_SUFFIX, is_records_path, read_end_marker, read_records, writers_block
+from .sink import GZIP_SUFFIX, RECORDS_SUFFIX, _FileObservation, _file_version, _rank_marker, is_records_path, read_end_marker, read_records, writers_block
 from .evidence_common import ALL_RANKS_VIEW
 from . import evidence_all_ranks as _ev_all_ranks
 from .evidence_all_ranks import _discover_rank_folders, all_ranks_evidence
@@ -86,12 +89,11 @@ class SeriesIndex:
 
 
 
-def _stamp(path: Path) -> tuple[int, int]:
+def _stamp(path: Path, previous, version=None) -> _FileObservation:
     try:
-        found = path.stat()
+        return _FileObservation.observe(path, version or _file_version(path.stat()), previous, decoded=True)
     except OSError as error:
         raise ToolError(f"{path} cannot be read ({error}).") from None
-    return found.st_mtime_ns, found.st_size
 
 
 def _parts_stamp(folder: Path, rank: int) -> tuple[tuple[str, int | None, int | None], ...]:
@@ -113,6 +115,13 @@ def _parts_stamp(folder: Path, rank: int) -> tuple[tuple[str, int | None, int | 
 def _rank_of(record: Mapping[str, Any]) -> int:
     rank = record.get("rank", 0)
     return rank if isinstance(rank, int) and not isinstance(rank, bool) else 0
+
+
+def _capture_owner(records, rank):
+    """An implicit rank comes from training, even when another rank logged a scalar first."""
+    if rank is None:
+        rank = next((_rank_of(r) for r in records if not is_scalar_record(r)), None)
+    return next((_ev_records.run_of(r) for r in records if rank is None or _rank_of(r) == rank), None)
 
 
 def _step_of(record: Mapping[str, Any]) -> int | None:
@@ -221,6 +230,32 @@ class Source:
         self.records_path = Path(records) if records is not None else None
         self.runs_path = Path(runs) if runs is not None else None
         self._kept: dict[Any, tuple[Any, Any]] = {}
+        self._observed: dict[Path, _FileObservation] = {}
+        self._inputs = None
+
+    def _file_stamp(self, path: Path, version=None) -> _FileObservation:
+        """The same pre-read observation for all caches of this file."""
+        stamp = _stamp(path, self._observed.get(path), version)
+        self._observed[path] = stamp
+        return stamp
+
+    def _decoded(self, key, path, read):
+        """A decode belongs to the observed generation only if it consumed those bytes.
+        A racing read has its own token, shared by its derivatives but never reused."""
+        stamp = self._file_stamp(path)
+        held = self._kept.get(key)
+        if held is not None and held[0] is stamp:
+            value = held[1]
+        else:
+            receipt = {}
+            value = read(receipt)
+            if stamp.digest is None or stamp.digest != receipt.get(path):
+                self._observed.pop(path, None)
+                stamp = object()
+            self._kept[key] = (stamp, value)
+        if self._inputs is not None:
+            self._inputs[path] = getattr(stamp, "digest", object())
+        return value
 
     def _keep(self, key: Any, stamp: Any, make: Callable[[], Any]) -> Any:
         held = self._kept.get(key)
@@ -266,9 +301,11 @@ class Source:
         return folder
 
     def document(self, path: Path, keep: tuple[str, ...] = ()) -> dict[str, Any]:
-        def read() -> dict[str, Any]:
+        def read(receipt) -> dict[str, Any]:
             try:
-                found = _json_loads(path.read_text(encoding="utf-8"))
+                raw = path.read_bytes()
+                receipt[path] = hashlib.sha256(raw).digest()
+                found = _json_loads(raw.decode("utf-8"))
             except OSError as error:
                 raise ToolError(f"{path} cannot be read ({error}).") from None
             except ValueError:
@@ -287,7 +324,8 @@ class Source:
             _ev_status._read_checks(found)
             return found
 
-        return _answered_from(self._keep(("document", path), _stamp(path), read), keep)
+        key = ("document", path)
+        return _answered_from(self._decoded(key, path, read), keep)
 
     def capture(self, path: Path) -> tuple[list[dict[str, Any]], int]:
         """Every record of a `.jsonl` capture, all ranks and attempts, and the lines left out, as
@@ -297,9 +335,9 @@ class Source:
         The scalar-only records are among them, in their place (WAVE_AL_CONTRACT.md section 4.6):
         whoever reads these sets them apart (`build_evidence` does), and only a series reads them."""
 
-        def read() -> tuple[list[dict[str, Any]], int]:
+        def read(receipt) -> tuple[list[dict[str, Any]], int]:
             try:
-                return _load_counted(path, None, scalars=True)
+                return _load_counted(path, None, scalars=True, receipt=receipt)
             except MalformedRecordError as error:
                 raise ToolError(str(error)) from None
             except OSError as error:
@@ -307,7 +345,8 @@ class Source:
             except (TypeError, KeyError) as error:
                 raise ToolError(f"{path} does not hold TensorQuill step records ({error!r}).") from None
 
-        return self._keep(("capture", path), _stamp(path), read)
+        key = ("capture", path)
+        return self._decoded(key, path, read)
 
     def _capture_stamp(self, path: Path) -> Any:
         """The stamp the capture's records now held were read under. What is built from them is
@@ -323,7 +362,9 @@ class Source:
 
     def _capture_end(self, path: Path) -> dict[str, Any] | None:
         """The capture's end marker, read before its records: a run that closes in between is still open."""
-        return read_end_marker(path) if is_records_path(path) else None
+        if not is_records_path(path):
+            return None
+        return read_end_marker(path) if self._inputs is None else _sink._read_end_marker(path, self._inputs)
 
     def _capture_evidence(self, path: Path, rank: int, records: list[dict[str, Any]],
                           end: dict[str, Any] | None) -> dict[str, Any]:
@@ -336,12 +377,14 @@ class Source:
             except (KeyError, TypeError, ValueError, OverflowError) as error:
                 raise ToolError(f"the detectors could not read the records in {path} ({error!r}).") from None
 
+        owner = _capture_owner(records, rank)
+        end = _rank_marker(end, owner, rank)
         stamp = self._capture_stamp(path)
         if stamp is not None and end is not None:
-            stamp = (stamp, _ev_batch.end_stamp(end))
+            stamp = (stamp, hashlib.sha256(json.dumps(_ev_batch.end_stamp(end)).encode("ascii")).digest())
         evidence = self._keep(("evidence", path, rank), stamp, build)
         run_id = evidence.get("run_id")
-        evidence = {**evidence, "run": _manifest.run_block(run_id, _manifest.find_manifest(path, run_id))}
+        evidence = {**evidence, "run": _manifest.run_block(run_id, _ev_records._records_manifest(path, owner))}
         if not is_records_path(path):
             return evidence
         return _ev_rank.with_writers(_ev_rank.with_run_end(evidence, end), writers_block(path))

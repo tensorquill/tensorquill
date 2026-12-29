@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import errno
-import glob
+import hashlib
 import itertools
 import json
 import math
@@ -175,24 +175,36 @@ def writers_of(path: str | Path) -> list[Path]:
     the form its first writer's file has). `[path]` for a file of another name, and for one whose
     folder cannot be read. Never raises."""
     path = Path(path)
-    parts = records_file_parts(path)
-    if parts is None:
-        return [path]
-    run_id, rank, _ = parts
-    suffix = records_suffix(path) or RECORDS_SUFFIX
     try:
-        names = glob.glob(glob.escape(str(path.parent / f"{run_id}.rank{rank}")) + "*" + suffix)
+        return _writer_files(path)[0]
     except Exception:  # noqa: BLE001
         return [path]
-    found: list[tuple[int, Path]] = []
-    for name in names:
-        theirs = records_file_parts(name)
-        if (theirs is not None and theirs[:2] == (run_id, rank) and records_suffix(name) == suffix
-                and Path(name).is_file()):
-            found.append((-1 if theirs[2] is None else theirs[2], path.parent / Path(name).name))
-    found.sort()
-    files = [file for _, file in found]
-    return files if path in files else [path, *files]
+
+
+def _writer_files(path: Path) -> tuple[list[Path], bool]:
+    """Return the confirmed writers and whether the listing was incomplete."""
+    parts = records_file_parts(path)
+    if parts is None:
+        return [path], False
+    run_id, rank, pid = parts
+    prefix = f"{run_id}.rank{rank}"
+    suffix = records_suffix(path)
+    found = {path: -1 if pid is None else pid}
+    incomplete = False
+    try:
+        with os.scandir(path.parent) as entries:
+            for entry in entries:
+                if not entry.name.startswith(prefix) or records_suffix(entry.name) != suffix:
+                    continue
+                try:
+                    theirs = records_file_parts(entry.name)
+                    if theirs is not None and theirs[:2] == (run_id, rank) and entry.is_file():
+                        found[path.parent / entry.name] = -1 if theirs[2] is None else theirs[2]
+                except (OSError, ValueError):
+                    incomplete = True
+    except OSError:
+        incomplete = True
+    return sorted(found, key=lambda file: (found[file], file)), incomplete
 
 
 def writers_block(path: str | Path) -> dict[str, Any] | None:
@@ -200,7 +212,10 @@ def writers_block(path: str | Path) -> dict[str, Any] | None:
     it (`writers_of`): `{"state": "several", "files": [...names...], "detail": ...}`; None when
     `path` is its rank's only file. Two processes wrote the same run ID and rank at once: each file
     holds one process's records, and neither is the rank's whole."""
-    files = writers_of(path)
+    return _writers_block(path, writers_of(path))
+
+
+def _writers_block(path, files):
     if len(files) < 2:
         return None
     names = [file.name for file in files]
@@ -422,19 +437,22 @@ def records_lines(path: str | Path) -> Iterator[bytes]:
     member as one `CUT_LINE`. One member is read at a time: its text, the pieces it was joined from and
     its lines are held together, about three times the text at the peak. Raises what opening raises."""
     path = Path(path)
-    if not is_gzip_records(path):
-        with path.open("rb") as file:
-            yield from file
-        return
     with path.open("rb") as file:
-        size = os.fstat(file.fileno()).st_size
-        at = 0
-        while at < size:
-            found = read_members(file, at, size, most_bytes=1, final=True)
-            if found.end <= at:
-                return
-            yield from found.data.splitlines(keepends=True)
-            at = found.end
+        if is_gzip_records(path):
+            yield from _gzip_lines(file)
+        else:
+            yield from file
+
+
+def _gzip_lines(file) -> Iterator[bytes]:
+    size = os.fstat(file.fileno()).st_size
+    at = 0
+    while at < size:
+        found = read_members(file, at, size, most_bytes=1, final=True)
+        if found.end <= at:
+            return
+        yield from found.data.splitlines(keepends=True)
+        at = found.end
 
 
 def resolve_records_path(path: str | Path, compress: str | None) -> tuple[Path, str | None]:
@@ -1017,7 +1035,7 @@ def write_stop_notice(
 STOP_REASON_CHARS = 40
 
 
-def _last_stored_step(records: Path) -> int | None:
+def _last_stored_step(records: Path, run_id: Any, rank: Any) -> int | None:
     """The step of the last whole record of a plain `.jsonl` file, read from its last 64 KiB, or None (a gzip file, no
     whole record there, or one that cannot be read). Never raises."""
     try:
@@ -1032,7 +1050,8 @@ def _last_stored_step(records: Path) -> int | None:
                 record = _json_loads(line)
             except ValueError:
                 continue
-            if not isinstance(record, dict) or is_scalar_record(record):
+            if (not isinstance(record, dict) or is_scalar_record(record)
+                    or record.get("run_id") != run_id or record.get("rank", 0) != rank):
                 continue
             step = record.get("step")
             if isinstance(step, int) and not isinstance(step, bool) and step >= 0:
@@ -1042,15 +1061,137 @@ def _last_stored_step(records: Path) -> int | None:
     return None
 
 
-def _read_stop_notice(records: Path) -> dict[str, Any] | None:
+_read_clock_ns = time.time_ns
+
+
+class _FileVersion(NamedTuple):
+    identity: tuple[int, int]
+    size: int
+    modified: int
+    changed: int
+    mode: int
+
+    def settled(self, started=None) -> bool:
+        """Call before the read. Local POSIX ctime can repeat within a one-second clock tick."""
+        before = _read_clock_ns() if started is None else started
+        return os.name == "posix" and 0 < self.changed <= before - 1_000_000_000
+
+
+def _file_version(stat: os.stat_result) -> _FileVersion:
+    """Include replacement and in-place rewrite signals even when size and mtime are preserved."""
+    return _FileVersion((stat.st_dev, stat.st_ino), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_mode)
+
+
+class _FileObservation:
+    """A cache token. Verify equal recent metadata by content until a read starts past its ctime tick."""
+
+    def __init__(self, version, settled, digest):
+        self.version, self.settled, self.digest = version, settled, digest
+
+    @classmethod
+    def observe(cls, path, version, previous, *, decoded=False):
+        if not isinstance(previous, cls) or previous.version != version:
+            previous = None
+        if previous is not None and previous.settled:
+            return previous
+        settled = version.settled()
+        if settled and previous is None and not decoded:
+            return cls(version, True, None)
+        with path.open("rb") as file:
+            if decoded and is_gzip_records(path):
+                proof = hashlib.sha256()
+                for piece in _gzip_lines(file):
+                    proof.update(piece)
+                digest = proof.digest()
+            else:
+                digest = hashlib.file_digest(file, "sha256").digest()
+            if decoded:
+                try:
+                    actual = _file_version(os.fstat(file.fileno()))
+                except OSError:
+                    actual = None
+                if actual != version:
+                    return cls(version, False, None)
+        if previous is not None and previous.digest == digest:
+            previous.settled = settled
+            return previous
+        return cls(version, settled, digest)
+
+
+class _FileInputs(dict):
+    """Content proofs, absences and records sizes consulted in one local read, without retaining the data."""
+
+    def __init__(self):
+        super().__init__()
+        self.clear()
+
+    def clear(self):
+        super().clear()
+        self.sizes = {}
+
+    def matches(self, path, seen):
+        return (isinstance(seen, _FileObservation) and seen.digest is not None and seen.digest == self[path]
+                and (path not in self.sizes or self.sizes[path] == seen.version.size))
+
+    def records_size(self, path):
+        try:
+            size = path.stat().st_size
+        except OSError:
+            self[path] = object()
+            raise
+        self.sizes[path] = size if self.sizes.get(path) in (None, size) else object()
+        return size
+
+    def __setitem__(self, path, proof):
+        if path in self and self[path] != proof:
+            proof = object()
+        super().__setitem__(path, proof)
+
+    def read_bytes(self, path):
+        try:
+            data = path.read_bytes()
+        except OSError as error:
+            self[path] = None if isinstance(error, FileNotFoundError) else object()
+            raise
+        self[path] = hashlib.sha256(data).digest()
+        return data
+
+    def read_text(self, path):
+        return self.read_bytes(path).decode("utf-8")
+
+class _FileEnd(dict):
+    """Keep the marker's identity with this read, outside the public end fields."""
+
+    def __init__(self, fields, document):
+        super().__init__(fields)
+        self.run_id = document.get("run_id")
+        self.rank = document.get("rank")
+        self.empty = document["records_bytes"] == 0
+
+
+def _rank_marker(end, run_id, rank):
+    """A marker beside a shared file says nothing about the other writers."""
+    if not isinstance(end, _FileEnd):
+        return end
+    if (end["state"] == "closed" and end.run_id is None and end.rank is None):
+        return end
+    if (isinstance(end.run_id, str) and end.run_id and type(end.rank) is int and end.rank >= 0
+            and (run_id == end.run_id or run_id is None and end.empty) and (rank is None or rank == end.rank)):
+        return end
+    return {"state": "not_closed", "detail": "no end marker or stop notice of this run and rank"}
+
+
+def _read_stop_notice(records: Path, receipt=None) -> dict[str, Any] | None:
     """The stop notice beside `records` as `read_end_marker` gives it, or None when there is none
     that holds: no file, one that cannot be read or is not one TensorQuill wrote, or one whose
     `records_bytes` is not the file's size now (the file was written after it). Never raises."""
     try:
-        document = _json_loads(stop_notice_path(records).read_text(encoding="utf-8"))
+        path = stop_notice_path(records)
+        document = _json_loads(path.read_text(encoding="utf-8") if receipt is None else receipt.read_text(path))
         size = document.get("records_bytes") if isinstance(document, dict) else None
         if (not isinstance(document, dict) or document.get("marker") != STOP_MARKER
-                or not isinstance(size, int) or isinstance(size, bool) or records.stat().st_size != size):
+                or not isinstance(size, int) or isinstance(size, bool)
+                or (records.stat().st_size if receipt is None else receipt.records_size(records)) != size):
             return None
     except Exception:  # noqa: BLE001  no notice that holds: the end marker decides, as before
         return None
@@ -1065,7 +1206,9 @@ def _read_stop_notice(records: Path) -> dict[str, Any] | None:
         at = f"after step {step}" if step is not None else "before any step was committed"
     else:
         found["step_not_read"] = True
-        last = _last_stored_step(records)
+        if receipt is not None:
+            receipt[records] = object()
+        last = _last_stored_step(records, document.get("run_id"), document.get("rank"))
         if last is not None:
             found["last_stored_step"] = last
         at = ("its step not readable from the stop notice"
@@ -1076,7 +1219,7 @@ def _read_stop_notice(records: Path) -> dict[str, Any] | None:
                        "nothing that session recorded can be read")
     if document.get("attempt") is not None:
         found["attempt"] = document["attempt"]
-    return found
+    return _FileEnd(found, document)
 
 
 def stop_notice_names(records_file: str | Path) -> tuple[str, int, int] | None:
@@ -1085,14 +1228,14 @@ def stop_notice_names(records_file: str | Path) -> tuple[str, int, int] | None:
     only its notice places in a run and rank, never the file's name. A file so placed whose name names a rank (a
     second process's `<run_id>.rank<N>.<pid>.jsonl`) is still another writer of the rank (`rank_collision`). None
     otherwise, also for a notice that names no run ID, rank or attempt. Never raises."""
-    records = Path(records_file)
-    try:
-        if records.stat().st_size or _read_stop_notice(records) is None:
-            return None
-        document = _json_loads(stop_notice_path(records).read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001  no notice that places the file: it is read as before
+    return _stop_notice_names(records_file, None)
+
+
+def _stop_notice_names(records_file, receipt):
+    end = _read_stop_notice(Path(records_file), receipt)
+    if not isinstance(end, _FileEnd) or not end.empty:
         return None
-    run_id, rank, attempt = (document.get(key) for key in ("run_id", "rank", "attempt"))
+    run_id, rank, attempt = end.run_id, end.rank, end.get("attempt")
     if (not isinstance(run_id, str) or not run_id or not isinstance(rank, int) or isinstance(rank, bool) or rank < 0
             or not isinstance(attempt, int) or isinstance(attempt, bool)):
         return None
@@ -1127,13 +1270,17 @@ def read_end_marker(records_file: str | Path) -> dict[str, Any]:
       file has grown past, or one that is not one TensorQuill wrote, is no notice, and the end
       marker is read as if it were not there.
     Every state but `closed` means "not known to have finished"; each has a `detail`."""
+    return _read_end_marker(records_file, None)
+
+
+def _read_end_marker(records_file, receipt):
     records = Path(records_file)
-    stopped = _read_stop_notice(records)
+    stopped = _read_stop_notice(records, receipt)
     if stopped is not None:
         return stopped
     path = end_marker_path(records)
     try:
-        document = _json_loads(path.read_text(encoding="utf-8"))
+        document = _json_loads(path.read_text(encoding="utf-8") if receipt is None else receipt.read_text(path))
     except FileNotFoundError:
         return {"state": "not_closed", "detail": (
             "no end marker beside the file: the job may still be running, or it was killed or never called"
@@ -1147,7 +1294,7 @@ def read_end_marker(records_file: str | Path) -> dict[str, Any]:
         return {"state": "unreadable", "path": str(path),
                 "detail": "the end marker is not one TensorQuill wrote, so the run is not known to have closed"}
     try:
-        now = records.stat().st_size
+        now = records.stat().st_size if receipt is None else receipt.records_size(records)
     except OSError as error:
         return {"state": "unreadable", "path": str(records), "detail": f"an end marker is there but {records.name}"
                 f" cannot be read ({error}), so the run is not known to have closed"}
@@ -1161,4 +1308,4 @@ def read_end_marker(records_file: str | Path) -> dict[str, Any]:
     for key in ("exception", "closed_at", "attempt", "last_step", "batch_pass_end", "batch_plan"):
         if document.get(key) is not None:
             found[key] = document[key]
-    return found
+    return _FileEnd(found, document)

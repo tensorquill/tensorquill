@@ -42,7 +42,7 @@ def list_runs(source: str | Path = DEFAULT_SOURCE, project: str | None = None) -
         rows = [run_row(run) for run in runs]
     if unread:
         for run, row in zip(runs, rows):
-            if run["source"] == "local" and run.get("files"):
+            if run["run_id"] in unread and run.get("files"):
                 if row.get("run_state") != "unhealthy":
                     row["run_state"] = "unknown"
                 end = row.get("end") or {}
