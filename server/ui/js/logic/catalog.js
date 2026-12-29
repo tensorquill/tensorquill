@@ -1,3 +1,4 @@
+import { isProbeRecord, matchesSample, stepReading, timingNote } from "./selection.js";
 import { utcText } from "./words.js";
 import { withheld } from "./routes.js";
 
@@ -39,11 +40,12 @@ export function metricEntry(item) {
     (readable || item.label_omitted) && "Ref\u00a0" + item.id.slice(0, 12)]);
   const heading = join([family, isolate(name), isolate(source), isolate(entity), isolate(units)]);
   const identity = join([heading, scope, variant]);
-  const support = readable ? join([positionRange(item.first, item.last),
+  const probe = isProbeRecord(item);
+  const support = readable ? join([positionRange(item.first, item.last, probe),
     item.count + (item.count === 1 ? " entry" : " entries"), omissions(item, "Descriptor")]) : null;
   const description = join([identity, status, support]);
   return { item, name, source, entity, family, units, scope, status, direction, description, heading, identity,
-    variant, readable, support };
+    variant, readable, support, probe };
 }
 
 function catalogState(page) {
@@ -69,6 +71,7 @@ export function sampleQuery(item, generation, attempt, sample) {
   if (attempt != null) params.attempt = attempt;
   if (!sample) return { ...params, mode: "rows", limit: 256 };
   const exact = { ...params, mode: "point", step: sample.step };
+  if (sample.occurrence || sample.status) exact.occurrence = true;
   if (sample.seq != null) exact.seq = sample.seq;
   if (sample.ordinal != null) exact.ordinal = sample.ordinal;
   return exact;
@@ -111,12 +114,32 @@ export function sampleKey(sample) {
   return [sample.attempt, sample.step, sample.seq, sample.ordinal].join("_");
 }
 
-export function sampleRows(samples) {
+function probeIndex(value) {
+  if (Number.isSafeInteger(value) && value >= 0) return String(value);
+  if (typeof value !== "string" || !/^[1-9]\d{15,18}$/.test(value)) return null;
+  const n = BigInt(value);
+  return n > Number.MAX_SAFE_INTEGER && n < 2n ** 63n ? value : null;
+}
+
+function probeFields(descriptor, sample) {
+  const facts = { observed: probeIndex(sample.metadata?.observed_step), order: probeIndex(sample.metadata?.order) };
+  if (descriptor.kind === "calls" && sample.status === "available" && Array.isArray(sample.value) && sample.value.length === 1) {
+    const outcome = probeIndex(sample.value[0]?.outcome);
+    const cause = probeIndex(sample.value[0]?.cause);
+    if (outcome != null && cause != null) facts.codes = { outcome, cause };
+    else facts.value = "1 entry";
+  }
+  return facts;
+}
+
+export function sampleRows(samples, descriptor) {
+  const probe = isProbeRecord(descriptor);
   return [...samples].sort(comparePosition).map((sample) => ({
     sample,
     key: sampleKey(sample),
     ...sampleValue(sample),
-    canPin: sample.status === "available",
+    probe: probe ? probeFields(descriptor, sample) : null,
+    canPin: !probe && sample.status === "available",
     context: join([sampleClock(sample), omissions(sample, "Shared record"), sample.displaced && "Displaced", sample.projection_omitted && "Partial"]),
   }));
 }
@@ -135,15 +158,15 @@ export function metricSearch(q, rank, attempt) {
   return query;
 }
 
-function positionText(point) {
-  return join(["Step " + point.step, point.seq != null && "Seq " + point.seq,
+function positionText(point, probe) {
+  return join([(probe ? "Attached at step " : "Step ") + point.step, point.seq != null && "Seq " + point.seq,
     point.ordinal != null && "Ordinal " + point.ordinal]);
 }
 
-function positionRange(first, last) {
+function positionRange(first, last, probe) {
   if (!first || !last) return null;
-  const start = positionText(first);
-  const end = positionText(last);
+  const start = positionText(first, probe);
+  const end = positionText(last, probe);
   return start === end ? start : start + " → " + end;
 }
 
@@ -183,14 +206,23 @@ export function sampleNotice(page, number) {
 }
 
 export function sampleSelection(page, sample, at) {
+  if (isProbeRecord(page.descriptor)) return null;
   const entry = metricEntry(page.descriptor);
-  const hit = page.status === "available" && page.items[0];
+  const target = sample.status ? { ...sample, occurrence: true } : sample;
+  const complete = page.complete === true && !page.next_page_token;
+  let result = stepReading(page.items, target, complete);
+  if (page.status !== "available" && result.item?.status !== page.status) result = { status: page.status };
+  else if (page.mode === "point" && result.status === "no_sample") result = { status: "unknown" };
+  const hit = result.item;
   const reading = hit && sampleValue(hit);
-  const position = join([positionText(sample), hit?.displaced && "Displaced", !page.complete && "Partial"]);
+  const { attempt, step, seq, ordinal } = hit ?? sample;
+  const position = join([positionText(hit ?? sample), hit?.displaced && "Displaced", !page.complete && "Partial"]);
   const text = join([entry.identity, hit && label(hit.precision),
-    hit && sampleClock(hit), hit && omissions(hit, "Shared record"), "Read " + utcText(at)]);
-  return { value: reading?.value ?? words(page.status), position, id: page.id, generation: page.generation, sample: { attempt: sample.attempt, step: sample.step,
-    seq: sample.seq, ordinal: sample.ordinal }, text, at, expansion: reading?.expansion, available: Boolean(hit) };
+    hit && (timingNote(hit, page.descriptor, at) || sampleClock(hit)), hit && omissions(hit, "Shared record"), "Read " + utcText(at)]);
+  return { value: reading?.value ?? words(result.status), position, id: page.id, generation: page.generation,
+    sample: { attempt, step, seq, ordinal }, history: page.history, rank: page.rank, entity: page.descriptor.entity, source: page.descriptor.source,
+    status: result.status, item: hit, displaced: hit?.displaced, text, at, expansion: reading?.expansion,
+    available: result.status === "available" && Boolean(hit) };
 }
 
 export function catalogRetry(error, failures, random) {
@@ -229,7 +261,7 @@ export function measurementMatches(query, page) {
   const exact = query.mode === "point";
   const matches = (item) => item.attempt === page.descriptor.attempt && decimal(item.step) &&
     (item.ordinal == null || decimal(item.ordinal)) && (item.seq == null || decimal(item.seq)) && (!exact ||
-      item.step === query.step && item.seq === (query.seq ?? null) && item.ordinal === (query.ordinal ?? null));
+      matchesSample(query, item) && (!item.displaced || page.history === "historical"));
   return page.id === query.id && page.descriptor?.id === query.id && page.rank === query.rank &&
     page.descriptor.rank === query.rank && page.mode === query.mode && page.resolution === "exact" &&
     page.history === (query.attempt == null ? "resolved" : "historical") &&
@@ -244,13 +276,14 @@ export function catalogAccess(state, generation, draft, pending, hasTable = fals
     request.q !== query.q || request.rank !== query.rank || request.attempt !== query.attempt);
   const locked = Boolean(changed(draft) || changed(pending));
   const previous = Boolean(selected && (selected.generation !== generation || state.conflict));
-  const historical = Boolean(pin && (pin.generation !== generation || state.conflict));
+  const historical = Boolean(pin && (pin.stale || pin.generation !== generation || state.conflict));
   const id = !previous && selected ? selected.id : null;
   return {
     locked, previous, historical, selected: id,
     pinLabel: join([historical && "Previous snapshot", pin?.available && "Pinned"]),
     conflict: state.conflict,
-    marker: !historical && pin?.available && pin.id === id ? sampleKey(pin.sample) : null,
+    marker: !historical && pin?.available && pin.id === id &&
+      (pin.history === "historical" ? selected?.history === pin.sample.attempt : selected?.history == null) ? sampleKey(pin.sample) : null,
     applied: join([isolate(query.q) || "All measurements", query.rank && "Rank " + query.rank,
       query.attempt && "Attempt " + query.attempt]),
     prior: previous && join(["Previous table", !hasTable && selected.description, "Read " + utcText(selected.at),

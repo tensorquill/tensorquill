@@ -1,7 +1,7 @@
 import { h, on } from "../dom.js";
 import { metricReader, rankOptions } from "../catalog-data.js";
 import {
-  catalogAccess, catalogFailure, catalogRetry, catalogNotice, catalogPage, gapText, metricDetails, metricEntry, metricSearch,
+  comparisonSeries, catalogAccess, catalogFailure, catalogRetry, catalogNotice, catalogPage, gapText, metricDetails, metricEntry, metricSearch,
   sampleNotice, sampleQuery, sampleRows, sampleSelection,
 } from "../logic.js";
 
@@ -25,6 +25,11 @@ function disclosure(value) {
     h("bdi", { tabindex: "0" }, value)) : null;
 }
 
+function probePosition(step, label, index) {
+  const number = (value) => value == null ? "Unknown" : h("data", { value }, value);
+  return h("td", null, "Step ", number(step), h("small", null, label, " ", number(index)));
+}
+
 function field(id, title, value, placeholder, cls) {
   const input = h("input", { type: "search", dir: "auto", id, placeholder, autocomplete: "off" });
   input.value = value || "";
@@ -36,12 +41,12 @@ function advance(tokens, direction, next) {
   return [...tokens, next];
 }
 
-export function metricCatalog(run, ctx) {
+export function metricCatalog(run, ctx, onPage, request) {
   function restorePager(container) {
     container.querySelector(".metric-pages")?.focusAfter?.focus({ preventScroll: true });
   }
   const state = ctx.place.catalog ??= { query: { limit: 100 }, pages: [] };
-  const reader = metricReader(run);
+  const reader = metricReader(run, request);
   const search = field("metric-search", "Metric, entity or source", state.query.q, "All measurements", "entity-filter");
   const rank = field("metric-rank", "Rank", state.query.rank, "All", "rank-filter");
   const attempt = field("metric-attempt", "Attempt", state.query.attempt, "Resolved history", "attempt-filter");
@@ -119,7 +124,7 @@ export function metricCatalog(run, ctx) {
 
   function access() {
     const draft = metricSearch(search.input.value, rank.input.value, attempt.input.value);
-    return catalogAccess(state, page?.generation, draft, pending?.query, Boolean(detail));
+    return catalogAccess({ ...state, pin: ctx.inspect.current().pin }, page?.generation, draft, pending?.query, Boolean(detail));
   }
 
   function reflectScope() {
@@ -205,6 +210,7 @@ export function metricCatalog(run, ctx) {
       state.query = query;
       state.pages = answer.restarted ? [] : pages;
       page = { ...answer, at: Date.now() };
+      onPage?.(page, query);
       if (access().previous) state.selected.pages = [];
       drawList(samePage);
       drawPin();
@@ -273,9 +279,20 @@ export function metricCatalog(run, ctx) {
   function inspect(sample) {
     if (access().locked || access().previous) return;
     const query = sampleQuery(detail.descriptor, detail.generation, detail.attempt, sample);
+    const signal = ctx.inspect.begin(() => pending?.query === query);
+    signal.addEventListener("abort", () => {
+      if (pending?.query !== query) return;
+      cancelRead();
+      pending = null;
+      status.textContent = "";
+    }, { once: true });
     return load(query, "Checking this sample…", (answer) => {
-      state.pin = sampleSelection(answer, sample, Date.now());
-      drawPin();
+      if (signal.aborted) return;
+      const selected = sampleSelection(answer, sample, Date.now());
+      if (!selected) return;
+      ctx.inspect.choose("pin", { ...selected, run });
+      const marked = samples.querySelector(".sample-pin[aria-current]");
+      if (marked && marked === document.activeElement) marked.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     });
   }
 
@@ -306,41 +323,90 @@ export function metricCatalog(run, ctx) {
       button.textContent = current ? "Pinned" : "Pin";
     }
     picked.replaceChildren();
-    const pin = state.pin;
-    if (!pin) return;
+    const pin = ctx.inspect.current().pin;
+    if (!pin?.id) return;
+    if (display.historical && !pin.stale) {
+      ctx.inspect.choose("invalidate");
+      return;
+    }
     picked.append(h("div", { class: "pin-value" }, h("span", {
       class: display.historical ? "metric-history" : "metric-selection", "data-seq": pin.sample.seq },
       display.pinLabel && display.pinLabel + " · ", h("strong", null, pin.value), " · ", pin.position,
       h("small", null, pin.text)), disclosure(pin.expansion)), button("metric-release", "Dismiss", () => {
-      if (pending?.query.mode === "point") {
-        cancelRead();
-        pending = null;
-        status.textContent = "";
-      }
-      delete state.pin;
-      drawPin();
+      ctx.inspect.choose("dismiss");
       search.input.focus();
     }));
   }
 
+  let prior = ctx.inspect.current().pin;
+  ctx.inspect.watch(({ pin }) => {
+    if (pin === prior) return;
+    prior = pin;
+    if (page) drawPin();
+  });
+  on(picked, "keydown", (event) => {
+    if (event.key === "Escape") {
+      ctx.inspect.choose("dismiss");
+      search.input.focus();
+    }
+  });
+
   function drawSamples() {
     const { descriptor, pages, next_page_token: next } = detail;
     const entry = metricEntry(descriptor);
+    const source = detail;
     const body = h("tbody");
-    for (const { sample, key, value, expansion, context, canPin } of sampleRows(detail.items)) {
+    for (const { sample, key, value, expansion, context, canPin, probe } of sampleRows(detail.items, descriptor)) {
+      const record = probe?.codes ? ["Outcome code ", probe.codes.outcome, h("small", null, "Cause code ", probe.codes.cause)] :
+        [h("bdi", null, probe?.value ?? value), disclosure(expansion)];
+      const cell = h("td", { class: "sample-value" }, record, context && h("small", null, context));
+      if (probe) {
+        body.append(h("tr", null, probePosition(probe.observed, "Order", probe.order),
+          probePosition(sample.step, "Ordinal", sample.ordinal), cell));
+        continue;
+      }
       const pin = on(h("button", { type: "button", class: "sample-pin", id: "point-" + detail.id + "-" + key, "data-seq": sample.seq,
         disabled: !canPin }, "Pin"),
-      "click", () => inspect(sample));
-      body.append(h("tr", null, h("td", null, sample.step), h("td", null, sample.seq ?? "—"),
-        h("td", null, sample.ordinal ?? "—"), h("td", { class: "sample-value" }, h("bdi", null, value), disclosure(expansion), context && h("small", null, context)), h("td", null, pin)));
+      "click", () => detail === source && canPin && inspect(sample));
+      const row = h("tr");
+      const preview = (pointer) => {
+        if (detail !== source || access().locked || access().previous || !canPin) return;
+        const point = { ...sampleSelection(detail, sample, state.selected.at), run };
+        if (pointer) ctx.inspect.hover(point);
+        else ctx.inspect.choose("preview", point);
+      };
+      on(row, "pointerenter", () => preview(true));
+      on(pin, "focus", () => preview(false));
+      on(pin, "keydown", (event) => {
+        if (event.key === "Escape") ctx.inspect.choose("escape");
+      });
+      row.append(h("td", null, sample.step), h("td", null, sample.seq ?? "—"),
+        h("td", null, sample.ordinal ?? "—"), cell, h("td", null, pin));
+      body.append(row);
     }
-    samples.replaceChildren(h("h3", { tabindex: "-1" }, "Recorded samples"),
+    const comparison = comparisonSeries(detail);
+    const compare = comparison && button("compare-series", "Compare on incident", () => {
+      if (detail !== source || access().locked || access().previous) return;
+      ctx.inspect.peer = comparing() ? null : comparison;
+      showComparison();
+    });
+    const comparing = () => ctx.inspect.peer?.id === comparison.id && ctx.inspect.peer.generation === comparison.generation;
+    function showComparison() {
+      compare.setAttribute("aria-pressed", String(comparing()));
+      compare.textContent = comparing() ? "Remove from incident" : "Compare on incident";
+    }
+    if (comparison) showComparison();
+    const columns = entry.probe ? ["Observed", "Attached", "Record"] : ["Step", "Seq", "Ordinal", "Value", "Inspect"];
+    const title = entry.probe ? "Raw probe records" : "Recorded samples";
+    const note = entry.probe ? [h("p", { class: "small" }, "Sorted by attachment. The probe may report a different step. Raw records cannot be pinned.")] : [];
+    samples.replaceChildren(h("h3", { tabindex: "-1" }, title), ...note,
     h("p", { class: "small soft" }, metricDetails(entry)),
     h("div", { class: "metric-bar" }, h("span", { class: "small" }, sampleNotice(detail, pages.length + 1)),
+      compare,
       pager("samples", pages.length, next,
         (direction) => !access().previous && readRows(descriptor, advance(pages, direction, next), detail.attempt))),
-    h("div", { class: "sample-scroll" }, h("table", { "aria-label": "Recorded samples" },
-      h("thead", null, h("tr", null, ["Step", "Seq", "Ordinal", "Value", "Inspect"].map((text) => h("th", { scope: "col" }, text)))), body)));
+    h("div", { class: "sample-scroll", tabindex: entry.probe ? "0" : null }, h("table", { "aria-label": title },
+      h("thead", null, h("tr", null, columns.map((text) => h("th", { scope: "col" }, text)))), body)));
     restorePager(samples);
     drawPin();
   }

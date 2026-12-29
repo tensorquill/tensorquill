@@ -1,7 +1,3 @@
-// What the chart hands uPlot: every point the server gave, in its order; a value that is not a finite number as a null where
-// it stands; and no null for a distance, so a series the server thinned (each bucket's lowest and highest point, unevenly
-// spaced by design) is drawn whole.
-
 import { readFileSync } from "node:fs";
 import { element, installFakeDom } from "./fake-dom.mjs";
 import * as L from "../../ui/js/logic.js";
@@ -60,20 +56,20 @@ export const tests = {
       globalThis.getComputedStyle = computed;
     }
   },
-  "an unevenly spaced series, as a thinned answer is, gives the chart every point and no null"() {
-    // 720 points whose steps stand 1, 2, ... 30, 1, 2, ... apart.
+  "an unevenly spaced series, as a thinned answer is, gives the chart every point with bounded gap separators"() {
+    // 720 points whose steps stand 2, 3, ... 30, 1, 2, ... apart.
     const points = [];
     for (let at = 0, step = 0; at < 720; at += 1, step += 1 + (at % 30)) points.push([step, 1 + (at % 7) / 10]);
     const [xs, ys] = L.chartData(points);
-    equal([xs.length, ys.length, ys.filter((value) => value === null).length], [720, 720, 0], "points and nulls");
-    equal(xs, points.map((point) => point[0] + 0.5), "steps");
-    equal(ys, points.map((point) => point[1]), "values");
+    equal([xs.length, ys.length, ys.filter((value) => value === null).length], [1416, 1416, 696], "points and nulls");
+    equal(xs.filter((_, i) => ys[i] !== null), points.map((point) => point[0] + 0.5), "steps");
+    equal(ys.filter((y) => y !== null), points.map((point) => point[1]), "values");
   },
 
-  "steps 0, 1, 2, 6 and 7 give the chart five points and no null"() {
+  "steps 0, 1, 2, 6 and 7 give the chart five points and a break after step 2"() {
     const points = [[0, 1], [1, 2], [2, 3], [6, 4], [7, 5]];
-    equal(L.chartData(points), [[0.5, 1.5, 2.5, 6.5, 7.5], [1, 2, 3, 4, 5]]);
-    equal(drawn(points), [[0.5, 1.5, 2.5, 6.5, 7.5], [1, 2, 3, 4, 5]], "what the chart hands uPlot");
+    equal(L.chartData(points), [[0.5, 1.5, 2.5, 3.5, 6.5, 7.5], [1, 2, 3, null, 4, 5]]);
+    equal(drawn(points), [[0.5, 1.5, 2.5, 3.5, 6.5, 7.5], [1, 2, 3, null, 4, 5]], "what the chart hands uPlot");
   },
 
   "a value that is not a finite number is a null at its own place"() {
@@ -85,8 +81,8 @@ export const tests = {
     const points = answer.points;
     equal([answer.downsampled, answer.of >= 5000, points.length >= 700], [true, true, true], "the answer is a thinned one");
     const [xs, ys] = drawn(points);
-    equal(xs, points.map((point) => point[0] + 0.5), "steps");
-    equal(ys, points.map((point) => point[1]), "values");
+    equal(xs.filter((_, i) => ys[i] !== null), points.map((point) => point[0] + 0.5), "steps");
+    equal(ys.filter((y) => y !== null), points.map((point) => point[1]), "values");
   },
 
   "past 60 points a finite value with a non-finite one on each side is marked, as it has no stroke, and no other point is"() {

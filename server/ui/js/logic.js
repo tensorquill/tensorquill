@@ -1,3 +1,5 @@
+export { ownAttempt } from "./logic/incidents.js";
+export { inspectionZoom, incidentRow, stepAtPixel, timingNote, comparisonSeries, comparisonPoints, compatiblePeer, cursorStep, cursorCenter, adjacentUpdate, stepReading, inspectedHere, seriesReadout, stepInput, trainingRow, inspectionLabel } from "./logic/selection.js";
 export { ago, formatNumber, formatStep, joinWords, moreText, plural, stepText, utcText } from "./logic/words.js";
 export {
   CLASS_HEADINGS, CLASS_WORDS, CLASSES, classOf, classWords, countsByClass, entryLabel, fieldLabel, KIND_CLASS, KIND_WORDS,
@@ -47,3 +49,7 @@ export { SETUP_KEYS, SETUP_LINES_SHOWN, setupView } from "./logic/setup.js";
 export { displayStatus, readStatus, statusNotReadSentence } from "./logic/status-read.js";
 export { catalogAccess, catalogPage, measurementMatches, metricEntry, metricSearch, sampleKey, sampleQuery, sampleRows } from "./logic/catalog.js";
 export { metricDetails, catalogNotice, gapText, sampleNotice, sampleSelection, catalogFailure, catalogRetry } from "./logic/catalog.js";
+export {
+  chartGroups, chartMatches, chartQuery, expertColumns, gridSource, gridSpans, histogram, matrixCells, panelNote, panelReading,
+  panelValue, plotAxes, plotExtent, rankDots, traceMarks, zoomRange,
+} from "./logic/grid.js";

@@ -1,6 +1,7 @@
+import { inspection } from "../selection.js";
 import { apiPath, read } from "../api.js";
 import { h, incidentHref, on, shape } from "../dom.js";
-import { AREAS, lastKnown, routeHash, setupView, workspaceFacts, ago, freshnessWords, isLastKnownText, JUDGE_WAIT_MS, judgeProgress, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
+import { inspectionLabel, AREAS, lastKnown, routeHash, setupView, workspaceFacts, ago, freshnessWords, isLastKnownText, JUDGE_WAIT_MS, judgeProgress, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
 import { oldByClock } from "../run-data.js";
 
 export function freshness(state, live, note, stale, again, listed, readAt = Date.now()) {
@@ -159,16 +160,36 @@ export function failed(target, headline, error) {
 
 export function workspace(route, ctx, state) {
   const detail = route.view === "incident";
+  ctx.inspect = inspection(state, ctx);
+  const pause = () => {
+    if (document.visibilityState === "hidden") ctx.inspect.cancel();
+  };
+  document.addEventListener("visibilitychange", pause);
+  ctx.onTeardown(() => document.removeEventListener?.("visibilitychange", pause));
   if (detail && route.key === state.selection?.key) ctx.place.selection ??= state.selection;
   const active = detail ? "incidents" : route.view;
   const nav = h("nav", { class: "areas", "aria-label": "Investigation" },
     Object.entries(AREAS).map(([view, label]) => h("a", { href: routeHash({ view, run: route.run }),
       "aria-current": view === active ? "page" : null }, label)));
   const facts = h("div", { class: "context-facts" });
+  const selection = h("div", { class: "inspection-state small" });
+  const release = h("button", { type: "button", id: "release-point" }, "Clear selection");
+  const selected = h("span");
+  selection.append(selected, release);
+  ctx.inspect.watch((value) => {
+    selected.textContent = inspectionLabel(value);
+    selection.hidden = !selected.textContent;
+    selection.setAttribute("data-step", value.pin?.sample.step ?? "");
+    selection.setAttribute("data-stale", String(Boolean(value.pin?.stale)));
+  });
   const setup = h("section", { class: "setup" });
   const close = h("button", { type: "button" }, "Close");
   const dialog = h("dialog", { class: "drawer", "aria-labelledby": "setup-head" }, close, setup);
   const open = h("button", { id: "setup", type: "button", "aria-haspopup": "dialog" }, "Setup");
+  on(release, "click", () => {
+    ctx.inspect.choose("dismiss");
+    open.focus({ preventScroll: true });
+  });
   let latest;
   let stale;
   let renderedSetup;
@@ -208,6 +229,7 @@ export function workspace(route, ctx, state) {
 
   function update(data, problem = null) {
     if (!ctx.current() || !data) return;
+    ctx.inspect.observe(data, problem);
     latest = data;
     stale = problem;
     const model = workspaceFacts(data, route, detail ? ctx.place.selection : state.selection);
@@ -228,6 +250,6 @@ export function workspace(route, ctx, state) {
     if (problem) markLastKnown(facts);
     return model;
   }
-  const element = h("div", { class: "workspace" }, nav, h("div", { class: "context" }, facts, open), dialog);
+  const element = h("div", { class: "workspace" }, nav, h("div", { class: "context" }, facts, open), selection, dialog);
   return { element, update, stale: (problem) => update(latest, problem) };
 }

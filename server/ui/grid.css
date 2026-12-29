@@ -1,0 +1,74 @@
+.chart-grid { margin: 24px 0; }
+.chart-grid .step-controls { margin: 12px 0; }
+.chart-grid .step-controls[hidden] { display: none; }
+.chart-grid h3, .chart-grid h4 { margin: 0; }
+.chart-grid h3 { border-top: 1px solid var(--rule); }
+.grid-bar, .grid-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.grid-bar > :first-child { margin-right: auto; }
+.grid-bar > button, .grid-actions button, .grid-scroll button { font-size: var(--s-small); }
+.chart-grid .grid-toggle {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; min-height: 48px; padding: 4px; border: none;
+  background: var(--ground); font-size: var(--s-sub); font-weight: 600;
+}
+.grid-toggle::before {
+  content: ""; width: 8px; height: 8px;
+  border-right: 2px solid; border-bottom: 2px solid; transform: rotate(-45deg);
+}
+.grid-toggle[aria-expanded="true"]::before { transform: rotate(45deg); }
+.chart-grid .grid-toggle:hover, .grid-plot:hover { background: var(--hover); }
+.chart-grid .grid-toggle:active { background: var(--selected); }
+.grid-list:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 4px 0 16px; }
+.grid-panel { min-width: 0; overflow-wrap: anywhere; }
+.grid-wide, .grid-needs { grid-column: 1 / -1; }
+.grid-panel > .grid-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
+.grid-panel > .grid-bar .grid-value { text-align: right; }
+.grid-panel h4 { font-size: 1rem; font-weight: 600; }
+.grid-value { font-size: var(--s-small); line-height: 1.4; font-weight: 600; }
+.grid-status, .grid-scope, .grid-local, .grid-needs, .grid-panel summary, .grid-scroll {
+  color: var(--secondary); font-size: var(--s-small);
+}
+.grid-scope { display: flex; align-items: center; min-height: 48px; padding: 4px 0; color: var(--soft); }
+.grid-scope select { width: 100%; text-overflow: ellipsis; }
+.grid-plot {
+  position: relative; width: 100%; min-height: 192px;
+  background: var(--surface); color: var(--ink); cursor: crosshair;
+}
+.grid-plot > svg { display: block; position: relative; z-index: 1; width: 100%; }
+.grid-plot > small, .grid-local { display: block; padding: 4px 8px; font-size: var(--s-small); }
+.grid-axis text { fill: var(--axis); font-size: 12px; }
+.grid-line { stroke: var(--trace); stroke-width: 1.75; fill: none; }
+.grid-dot, .grid-envelope { fill: var(--trace); }
+.grid-rule { stroke: var(--rule); }
+.grid-bin { fill: var(--compare); stroke: var(--surface); }
+.grid-local-focus { stroke: var(--cursor); stroke-width: 3; }
+.grid-guide { stroke: var(--cursor); stroke-dasharray: 4 3; stroke-width: 1.5; }
+.grid-selected { fill: var(--surface); stroke: var(--cursor); stroke-width: 2; }
+.grid-pin { fill: var(--cursor); stroke: var(--outline); stroke-width: 2; }
+.grid-span { fill: var(--band); }
+.grid-flag { fill: var(--anomaly); }
+.grid-heat { position: absolute; inset: 0; width: 100%; height: 192px; }
+.grid-status { min-height: 1.45em; color: var(--soft); margin: 8px 0; }
+.grid-actions { float: right; max-width: 100%; }
+.grid-panel summary { min-height: 40px; padding: 10px 0; width: fit-content; }
+.grid-scroll { overflow: auto; max-height: 18rem; clear: both; padding: 4px; }
+.grid-scroll table { width: 100%; }
+.grid-scroll th, .grid-scroll td:not(:last-child) { white-space: nowrap; }
+.grid-scroll td:last-child { text-align: right; overflow-wrap: anywhere; }
+.grid-scroll .grid-chosen { background: var(--selected); }
+.grid-chosen button { text-decoration: underline; text-underline-offset: 4px; }
+.grid-needs { padding: 0; margin: 0; list-style: none; display: flex; gap: 8px 24px; flex-wrap: wrap; color: var(--soft); }
+.grid-needs strong { font-weight: 500; color: var(--secondary); }
+.grid-progress { max-height: 192px; overflow: auto; }
+.grid-progress svg { flex: 1; min-width: 24px; }
+@media (max-width: 980px) {
+  .grid-list:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+}
+@media (forced-colors: active) {
+  .grid-line, .grid-guide, .grid-rule { stroke: CanvasText; }
+  .grid-dot, .grid-envelope, .grid-bin, .grid-axis text, .grid-flag { fill: CanvasText; }
+}
+.grid-controls { min-height: 40px; }
+.grid-identity { clear: both; padding: 8px 0; }
+.grid-scroll th:last-child { text-align: right; }
+.grid-pages { display: flex; justify-content: flex-end; gap: 8px; }

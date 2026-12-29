@@ -1,0 +1,32 @@
+.context:has(.local-toggle) .context-facts { flex: 1 1 30rem; }
+.local-toggle[aria-expanded="true"] { background: var(--selected); text-decoration: underline; text-underline-offset: .2em; }
+.local-panel {
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 8px;
+  margin-block: 4px 24px; padding: 16px 20px; font-size: var(--s-body);
+}
+.local-panel h2 { font-size: var(--s-sub); font-weight: 600; margin: 0 0 4px; }
+.local-panel p { margin: 4px 0 12px; color: var(--secondary); max-width: var(--measure); }
+.local-panel .local-status { margin: 12px 0; font-weight: 600; color: var(--ink); }
+.local-panel .local-caution { color: var(--anomaly); }
+.local-actions, .local-choice, .local-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.local-choice { gap: 8px; font-size: var(--s-small); }
+.local-choice button, .local-panel .local-copy, .local-panel .local-link { min-height: 44px; }
+.local-choice span { color: var(--soft); }
+.local-panel > .local-actions { align-items: flex-start; }
+.local-panel details { min-width: 0; }
+.local-panel .local-references { flex: 1 1 16rem; }
+.local-panel summary { color: var(--ink); min-height: 44px; font-weight: 500; padding-block: 12px; }
+.local-panel summary:hover { text-decoration: underline; text-underline-offset: .2em; }
+.local-results > details, .local-share { border-top: 1px solid var(--rule); }
+.local-facts { list-style: none; padding: 0; margin: 8px 0 12px; color: var(--soft); font-size: var(--s-small); }
+.local-scroll { overflow: auto; max-height: 21rem; margin: 0 0 12px; }
+.local-panel table { width: 100%; border-collapse: collapse; font-size: var(--s-small); }
+.local-panel th, .local-panel td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--rule); }
+.local-panel th { color: var(--secondary); font-weight: 500; position: sticky; top: 0; background: var(--hover); }
+.local-panel td { white-space: nowrap; }
+.local-panel pre, .local-panel code {
+  display: block; background: var(--ground); color: var(--ink); border-radius: 4px;
+  font-size: var(--s-small); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto;
+  margin: 0 0 12px; padding: 12px; max-height: 18rem;
+}
+.local-panel details > button { margin-bottom: 12px; }

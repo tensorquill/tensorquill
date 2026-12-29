@@ -1,3 +1,5 @@
+import { h } from "./dom.js";
+import { cursorCenter, cursorStep } from "./logic.js";
 import { bandDrawn, chartData, formatNumber, formatStep, markedPoints, niceTicks, tickLabels } from "./logic.js";
 import { gutter, RIGHT } from "./ribbon.js";
 
@@ -15,7 +17,7 @@ export function drawChart(holder, options) {
   const { points, range, span, cls, rule, step, onZoom, extent } = options;
   const [xs, ys] = chartData(points);
   const marked = markedPoints(ys);
-  const ink = () => token("--trace");
+  const ink = () => token(options.scatter ? "--compare" : "--trace");
   const soft = () => token("--axis");
   const line = () => token("--rule");
   const classColour = () => token("--" + (cls === "unknown" ? "soft" : cls));
@@ -31,7 +33,7 @@ export function drawChart(holder, options) {
     height: HEIGHT,
     padding: [14, RIGHT, 0, 0],
     legend: { show: false },
-    cursor: { drag: { x: true, y: false, setScale: false }, points: { show: false }, y: false },
+    cursor: { drag: { x: !options.scatter, y: false, setScale: false }, points: { show: false }, y: false },
     scales: {
       x: { time: false, range: () => [range.first, range.last + 1] },
       y: { range: () => [low - pad, high + pad] },
@@ -51,10 +53,10 @@ export function drawChart(holder, options) {
         values: (u, splits) => tickLabels(splits),
       },
     ],
-    series: [{}, { stroke: ink, width: 1.5, points: { show: false, filter: () => marked, size: 4, fill: ink, stroke: ink } }],
+    series: [{}, { stroke: ink, width: options.scatter ? 0 : 1.5, points: { show: !!options.scatter, filter: options.scatter ? undefined : () => marked, size: options.scatter ? 7 : 4, fill: ink, stroke: ink } }],
     hooks: {
       drawClear: [(u) => {
-        if (!bandDrawn(span, extent)) return;
+        if (!span || !bandDrawn(span, extent)) return;
         const ctx = u.ctx;
         const a = u.valToPos(span.first, "x", true);
         const b = u.valToPos(span.last + 1, "x", true);
@@ -119,4 +121,52 @@ export function drawChart(holder, options) {
   observer.observe(holder);
   plot.stopObserving = () => observer.disconnect();
   return plot;
+}
+
+// uPlot uses CSS pixels relative to the plot, and steps occupy [n, n + 1).
+export function linkPlot(plot, range, binding) {
+  if (!plot?.over) return () => {};
+  const surface = plot.over;
+  const guide = h("div", { class: "step-guide", "aria-hidden": "true", hidden: true });
+  surface.append(guide);
+  surface.classList.add("linked");
+  let down, center;
+  const position = () => {
+    if (center != null) guide.style.left = plot.valToPos(center, "x") + "px";
+  };
+  const stop = binding.watch((point, pinned) => {
+    center = cursorCenter(point?.sample.step, range);
+    guide.hidden = point?.stale || center == null;
+    guide.setAttribute("data-pinned", String(pinned));
+    position();
+  });
+  const observer = new ResizeObserver(position);
+  observer.observe(surface);
+  function choose(event, action) {
+    const box = surface.getBoundingClientRect();
+    const x = (event.clientX - box.left) * surface.clientWidth / box.width;
+    const step = cursorStep(plot.posToVal(x, "x"), range);
+    if (step !== null) binding.choose(action, step);
+  }
+  function move(event) {
+    if (!event.buttons) choose(event, "preview");
+  }
+  function start(event) {
+    down = event.clientX;
+  }
+  function click(event) {
+    if (down == null || Math.abs(down - event.clientX) < 4) choose(event, "pin");
+    down = null;
+  }
+  surface.addEventListener("pointermove", move);
+  surface.addEventListener("pointerdown", start);
+  surface.addEventListener("click", click);
+  return () => {
+    stop();
+    observer.disconnect();
+    guide.remove();
+    surface.removeEventListener("pointermove", move);
+    surface.removeEventListener("pointerdown", start);
+    surface.removeEventListener("click", click);
+  };
 }

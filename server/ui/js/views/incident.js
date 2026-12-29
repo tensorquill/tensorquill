@@ -1,9 +1,10 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  bandDrawn, batchDisplay, coverageNow, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, workspaceFacts, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, liveCoverage, locate,
+  incidentRow, ownAttempt, bandDrawn, batchDisplay, coverageNow, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, workspaceFacts, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, liveCoverage, locate,
   locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText, unopenedAddress,
 } from "../logic.js";
+import { inspectSeries } from "./inspection.js";
 import { drawChart } from "../chart.js";
 import { routerHeatmap } from "../heatmap.js";
 import { drawRibbon } from "../ribbon.js";
@@ -48,6 +49,8 @@ function release(own) {
 }
 
 function dropPlot(own) {
+  own?.unlink?.();
+  if (own) own.unlink = null;
   if (own && own.plot) {
     own.plot.stopObserving();
     own.plot.destroy();
@@ -271,6 +274,13 @@ async function chart(part, state) {
       } });
     note.replaceChildren(noteWords(series, spec, span, incident, data, zoom).join(""));
     kept.points = pointsTable(values, points);
+    if (ctx.inspect) kept.unlink = inspectSeries(state, range, series, holder, head, kept.points, async (next) => {
+      if (!current()) return;
+      kept.zoom = next;
+      ribbon(next);
+      await drawWith(next);
+      if (ctx.current() && document.activeElement === document.body) holder.focus();
+    });
     if (table.open && ctx.place?.points) kept.points.scrollTop = ctx.place.points;
   };
   on(reset, "click", () => {
@@ -297,7 +307,8 @@ function noteWords(series, spec, span, incident, data, zoom) {
 
 function pointsTable(values, points) {
   const body = h("tbody", null, points.map((point) =>
-    h("tr", null, h("td", { class: "num-cell" }, formatStep(point[0])), h("td", { class: "num-cell" }, formatNumber(point[1])))));
+    h("tr", null, h("td", { class: "num-cell" }, h("button", { type: "button", class: "point-action", id: "step-" + point[0],
+      "data-step": point[0], "aria-label": "Pin step " + formatStep(point[0]) }, formatStep(point[0]))), h("td", { class: "num-cell" }, formatNumber(point[1])))));
   const table = h("div", { class: "points-table" }, h("table", { class: "plain" },
     h("thead", null, h("tr", null, h("th", { class: "num-cell", scope: "col" }, "Step"), h("th", { class: "num-cell", scope: "col" }, "Value"))), body));
   values.replaceChildren(table);
@@ -319,7 +330,7 @@ async function fillScalars(target, run, rank, incident, needsGradientRow, curren
   try {
     const columns = needsGradientRow ? "scalars,clip_grad_norm" : "scalars";
     const page = await read(apiPath("runs", run, "ranks", rank, "rows") + "?columns=" + columns + "&page_size=1&from_step=" + incident.step + "&to_step=" + (incident.step + 1), { missing: true });
-    row = page && Array.isArray(page.rows) ? page.rows[0] : null;
+    row = incidentRow(page, run, rank, ownAttempt(incident), incident.step);
     if (row && row.scalars && typeof row.scalars === "object") logged = row.scalars;
   } catch (error) {
     failure = error;

@@ -1,7 +1,7 @@
 import { apiPath, read } from "./api.js";
 import { h, on } from "./dom.js";
 import {
-  canvasPoint, formatStep, HEATMAP_EMPTY, HEATMAP_HINT, heatmapCell, heatmapCellAt, heatmapCellText, heatmapColour, heatmapGeometry, heatmapLabel, heatmapLegend,
+  stepAtPixel, canvasPoint, formatStep, HEATMAP_EMPTY, HEATMAP_HINT, heatmapCell, heatmapCellAt, heatmapCellText, heatmapColour, heatmapGeometry, heatmapLabel, heatmapLegend,
   heatmapMarks, heatmapRowLabels, heatmapSummary, heatmapTitle, niceTicks, routerQuery,
 } from "./logic.js";
 import { gutter, RIGHT } from "./ribbon.js";
@@ -92,7 +92,6 @@ export function routerHeatmap(part, options) {
   let lastWidth = 0;
   let drawn = null;
   let known = null;
-
   function paint() {
     if (!matrix || !Number.isFinite(matrix.experts)) return;
     const width = Math.max(260, holder.clientWidth || 800);
@@ -197,10 +196,15 @@ export function routerHeatmap(part, options) {
     canvas.setAttribute("aria-label", known ? known.lead(label) : label);
   }
 
-  function point(event) {
+  function hit(event) {
     if (!geometry || !drawn || !matrix || !Number.isFinite(matrix.experts)) return;
     const place = canvasPoint(event.clientX, event.clientY, canvas.getBoundingClientRect(), drawn);
     const cell = heatmapCellAt(geometry, place.x, place.y);
+    if (!cell) return;
+    return { cell, step: stepAtPixel(place.x, geometry.x(range.first), geometry.x(range.last + 1), range) };
+  }
+  function point(event) {
+    const cell = hit(event)?.cell;
     if (!cell) return;
     hover.textContent = heatmapCellText(matrix, cell.at, cell.row.first, cell.row.last, cell.row.holds);
   }
@@ -250,6 +254,8 @@ export function routerHeatmap(part, options) {
 
   return {
     draw,
+    canvas, holder, hit, top: TOP,
+    geometry: () => geometry,
     repaint() {
       if (!matrix) return;
       paint();

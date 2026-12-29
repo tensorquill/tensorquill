@@ -1,3 +1,4 @@
+import { localEvidence } from "./views/local.js";
 import { h, reporter } from "./dom.js";
 import { drawTroubleText, failureReport, retryDelay, troubleText } from "./logic.js";
 import { workspace, drawFreshness, forgetDrawn, retimeAgesIn, retimeLastKnownIn } from "./views/common.js";
@@ -9,6 +10,7 @@ export function makeShell(options) {
   const visible = options.visible || (() => true);
   const clock = options.clock || ((ms) => new Date(ms).toLocaleTimeString());
   let shown = null;
+  let local;
   const list = { query: "", more: 0 };
   const places = new Map();
   const selections = new Map();
@@ -198,9 +200,21 @@ export function makeShell(options) {
     token.target = h("div", { class: "view" });
     shown = token;
     if (route.run && route.view !== "unavailable") token.header = workspace(route, token.ctx, revisit(selections, route.run));
+    if (local && (!token.header || route.run !== local.run)) {
+      local.dispose();
+      local = null;
+    }
+    const focusedLocal = local?.focused();
+    let restoreLocal;
+    if (token.header) {
+      local ??= localEvidence(route.run);
+      restoreLocal = local.mount(token.header.element, route);
+    }
     main.replaceChildren(...(token.header ? [token.header.element] : []), token.trouble, token.target);
+    restoreLocal?.();
+    if (focusedLocal && main.contains(focusedLocal)) focusedLocal.focus({ preventScroll: true });
+    else window.scrollTo?.(0, 0);
     const initial = document.activeElement;
-    window.scrollTo?.(0, 0);
     await refresh(token);
     if (shown === token && place.disclosed) {
       for (const item of token.target.querySelectorAll("details[data-fold]")) {
@@ -232,6 +246,6 @@ export function makeShell(options) {
       retimeAgesIn(main, Date.now());
       redrawFreshness(shown);
     },
-    leave: () => shown && leave(shown),
+    leave: () => { local?.dispose(); local = null; if (shown) leave(shown); },
   };
 }

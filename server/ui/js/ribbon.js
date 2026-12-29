@@ -110,14 +110,18 @@ function ribbonSvg(width, options) {
   }
   const axisY = layout.height + 0.5;
   const ticks = niceTicks(first, last, Math.max(2, Math.floor((x1 - x0) / 110)));
+  const labeled = new Set();
   for (const step of ticks) {
     const x = x0 + (step - first + 0.5) * layout.scale;
     svg.append(s("line", { class: "tick", x1: x, x2: x, y1: axisY, y2: axisY + 4 }));
     const near = Math.abs(x - x0) < 30 || Math.abs(x1 - x) < 44;
-    if (!near) svg.append(s("text", { class: "tick-label", x, y: axisY + 17, "text-anchor": "middle" }, formatStep(step)));
+    if (!near) {
+      labeled.add(step);
+      svg.append(s("text", { class: "tick-label", x, y: axisY + 17, "text-anchor": "middle" }, formatStep(step)));
+    }
   }
-  svg.append(s("text", { class: "tick-label", x: x0, y: axisY + 17, "text-anchor": "start" }, formatStep(first)));
-  svg.append(s("text", { class: "tick-label", x: x1, y: axisY + 17, "text-anchor": "end" }, formatStep(last)));
+  if (!labeled.has(first)) svg.append(s("text", { class: "tick-label", x: x0, y: axisY + 17, "text-anchor": "start" }, formatStep(first)));
+  if (last !== first && !labeled.has(last)) svg.append(s("text", { class: "tick-label", x: x1, y: axisY + 17, "text-anchor": "end" }, formatStep(last)));
   return svg;
 }
 

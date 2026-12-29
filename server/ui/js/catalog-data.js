@@ -2,7 +2,7 @@ import { apiPath, read, ReadFailure } from "./api.js";
 import { measurementMatches } from "./logic.js";
 
 // A scan token advances the bounded index build. Sorted result pages are user-driven.
-export function metricReader(run, request = read) {
+export function metricReader(run, request = read, matches = measurementMatches) {
   const base = apiPath("runs", run, "measurements");
   let current;
   function cancel() {
@@ -14,6 +14,7 @@ export function metricReader(run, request = read) {
     current = new AbortController();
     const { signal } = current;
     const params = new URLSearchParams(query);
+    params.delete("occurrence");
     let generation = query.generation;
     let restarted = false;
     while (!signal.aborted) {
@@ -31,7 +32,7 @@ export function metricReader(run, request = read) {
       if (signal.aborted) return;
       if (generation && page.generation !== generation) throw new ReadFailure(base, 409);
       generation = page.generation;
-      if (!measurementMatches(query, page)) throw new ReadFailure(base, 409);
+      if (!matches(query, page)) throw new ReadFailure(base, 409);
       if (!page.scan_in_progress && page.status !== "scanning") return { ...page, restarted };
       const token = page.next_page_token;
       if (!token || token === params.get("page_token")) throw new Error("Invalid measurement continuation");

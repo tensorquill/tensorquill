@@ -7,6 +7,7 @@ import {
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
+import { chartGrid } from "./grid.js";
 import { metricCatalog } from "./catalog.js";
 
 const catalogs = new WeakMap();
@@ -28,8 +29,14 @@ export async function render(target, route, ctx, again) {
   if (!ctx.current()) return;
   ctx.workspace?.(data);
   if (route.view === "curves") {
-    if (!catalogs.has(target)) catalogs.set(target, metricCatalog(route.run, ctx));
-    catalogs.get(target).refresh();
+    if (!catalogs.has(target)) {
+      const grid = chartGrid(route.run, ctx);
+      const catalog = metricCatalog(route.run, ctx, grid.accept, grid.request);
+      catalogs.set(target, { grid, catalog });
+    }
+    const { grid, catalog } = catalogs.get(target);
+    grid.update(data);
+    catalog.refresh();
   }
   data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   if (again && unchanged(target, "run/" + route.run, signature(data))) {
@@ -63,12 +70,13 @@ function follow(target, route, ctx) {
 
 export function draw(target, data, route, stale, restored) {
   const known = lastKnown(stale, Date.now());
+  catalogs.get(target)?.grid.update(known.stale ? { ...data, old: true } : data);
   const live = known.live(liveCoverage(data));
   const expanded = new Set(restored);
   for (const fold of target.querySelectorAll("details.related")) {
     if (fold.open) expanded.add(fold.getAttribute("data-fold"));
   }
-  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target)?.element));
+  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target)));
   if (typeof data.readAt === "number") {
     for (const line of target.querySelectorAll(".freshness")) {
       line.setAttribute("data-read-ms", String(data.readAt));
@@ -123,7 +131,7 @@ function build(data, route, live, known, expanded, catalog) {
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
   if (data.progress !== null) out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));
-  if (catalog) out.push(catalog);
+  if (catalog) out.push(catalog.grid.element, catalog.catalog.element);
   out.push(...areaParts(data, route, known, expanded, parts));
   return out;
 }

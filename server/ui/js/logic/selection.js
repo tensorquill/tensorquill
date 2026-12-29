@@ -1,0 +1,234 @@
+import { partsChanged } from "./reports.js";
+import { utcText } from "./words.js";
+
+export function inspectionBasis(ranks, rank) {
+  const row = ranks?.find((item) => item.rank === rank);
+  if (!row) return null;
+  return { attempt: row.attempt, last: row.last_step, judged: row.report?.last_step, parts: row.report?.training_parts,
+    rebuilt: row.report?.rebuilds, changed: partsChanged(row) };
+}
+
+export function displacedBasis(previous, next) {
+  if (!previous) return false;
+  if (!next || previous.attempt !== next.attempt || next.changed || next.last < previous.last) return true;
+  return previous.rebuilt !== next.rebuilt || previous.parts !== next.parts &&
+    !((next.last > previous.last || next.judged >= previous.last && previous.judged < previous.last) && next.parts === previous.parts + 1);
+}
+
+export function inspectionLabel({ pin, preview, following }) {
+  const point = pin ?? (following && preview);
+  if (!point) return "";
+  const when = point.stale && point.at != null ? " · Read " + utcText(point.at) : "";
+  const where = point.sample.seq == null ? "" : " · Seq " + point.sample.seq;
+  const state = point.pending ? "Checking" : point.stale ? "Previous selection" : point.displaced ? "Displaced" : following ? "Following" : "Pinned";
+  return state + " · Rank " + point.rank + " · Attempt " + point.sample.attempt + " · Step " + point.sample.step + where + when;
+}
+
+// A finding address and a zoom range belong to the view. Inspection belongs to the run.
+export function selectUpdate(state, action, point) {
+  const { pin = null, preview } = state;
+  if (action === "invalidate") return { pin: pin && { ...pin, pending: false, stale: true }, preview: null, following: false };
+  if (action === "follow" && !state.following) return state;
+  if (action === "live" || action === "follow") return { pin: null, preview: point, following: true };
+  if (action === "preview" && pin) return state;
+  if (action === "dismiss") return { pin: null, preview: null, following: false };
+  if (action === "escape") return { pin: preview ? pin : null, preview: null, following: false };
+  if (action === "pin") return { pin: point, preview: null, following: false };
+  return { pin, preview: point, following: false };
+}
+
+export function cursorStep(x, range) {
+  const n = Math.floor(x);
+  return n >= range.first && n <= range.last && !Number.isInteger(n + 0.5) ? String(n) : null;
+}
+
+export function cursorCenter(step, range) {
+  const n = Number(step);
+  return step != null && cursorStep(n, range) === step ? n + 0.5 : null;
+}
+
+// A table occurrence fixes even a missing selector. A coordinate can acquire its unique identity.
+export function matchesSample(sample, row) {
+  return sample.step === row.step && (sample.attempt == null || sample.attempt === row.attempt) &&
+    ["seq", "ordinal"].every((k) => (!sample.occurrence && sample[k] == null) || (sample[k] ?? null) === (row[k] ?? null));
+}
+
+// One descriptor and history at a time. A thinned or unfinished page cannot prove absence.
+export function stepReading(rows, sample, complete) {
+  const step = BigInt(sample.step);
+  let before = null;
+  let after = null;
+  let item = null;
+  for (const row of rows) {
+    const n = BigInt(row.step);
+    if (n === step) {
+      if (!matchesSample(sample, row)) continue;
+      if (item) return { status: "ambiguous" };
+      item = row;
+    } else if (!row.status || row.status === "available") {
+      if (n < step && (before == null || n > before)) before = row.step;
+      if (n > step && (after == null || n < after)) after = row.step;
+    }
+  }
+  if (item && (complete || sample.occurrence)) return { status: item.status ?? "available", item };
+  return { status: complete ? "no_sample" : "unknown", before, after };
+}
+
+function sameScope(a, b) {
+  return ["run", "rank", "launch", "group", "generation", "revision"].every((key) => a[key] === b[key]);
+}
+
+export function answersObservation(a, b) {
+  return sameScope(a, b) && ["occurrence", "id", "entity", "series", "history"].every((key) => a[key] === b[key]) &&
+    a.sample.attempt === b.sample.attempt && matchesSample(a.sample, b.sample) &&
+    (matchesSample(b.sample, a.sample) || Boolean(b.item && matchesSample({ ...b.sample, occurrence: true }, b.item)));
+}
+
+export function sameObservation(a, b) {
+  return answersObservation(a, b) && answersObservation(b, a);
+}
+
+export function adjacentUpdate(updates, origin, direction) {
+  const step = BigInt(origin.sample.step);
+  let best = null;
+  for (const update of updates) {
+    if (update.sample.seq != null || update.sample.attempt !== origin.sample.attempt ||
+        !sameScope(update, origin)) continue;
+    const n = BigInt(update.sample.step);
+    if (direction < 0 ? n < step && (!best || n > best.sample.step) : n > step && (!best || n < best.sample.step)) best = update;
+  }
+  return best;
+}
+
+export function stepInput(value, range) {
+  const text = value.trim();
+  return /^-?\d{1,16}$/.test(text) ? cursorStep(Number(text), range) : null;
+}
+
+export function incidentRow(page, run, rank, attempt, step) {
+  const row = page?.rows?.[0];
+  if (page?.rows?.length !== 1 || page.next_page_token || !Number.isSafeInteger(step) || row?.step !== step ||
+      row.run_id != null && row.run_id !== run || row.rank != null && row.rank !== rank ||
+      attempt != null && attempt !== row.attempt) return null;
+  return row;
+}
+
+export function trainingRow(page, point) {
+  if (page?.rows?.length !== 1 || page.next_page_token) return null;
+  const row = page.rows[0];
+  return row?.run_id === point.run && row.rank === point.rank && Number.isSafeInteger(row.attempt) &&
+    Number.isSafeInteger(row.step) && String(row.step) === point.sample.step &&
+    (point.sample.attempt == null || String(row.attempt) === point.sample.attempt) ? row : null;
+}
+
+// A resolved trend omits attempt. Only the scoped series can supply the exact value,
+// and the final resolved row must still identify that same training update.
+export function incidentReading(point, kind, page, series, at) {
+  const row = trainingRow(page, point);
+  if (!row || point.sample.attempt == null || point.latest &&
+      (page.stored_through?.step !== row.step || page.stored_through.attempt !== row.attempt)) return null;
+  let reading = row[kind];
+  if (kind !== "grad_norm" && kind !== "clip_grad_norm") {
+    if (!Array.isArray(series?.points) || series.downsampled ||
+        series.stored_through?.attempt !== page.stored_through?.attempt ||
+        series.stored_through?.step !== page.stored_through?.step) return null;
+    const hits = series.points.filter(([attempt, step]) => attempt === row.attempt && step === row.step);
+    if (hits.length > 1 || series.points.length && !hits.length) return null;
+    reading = hits[0]?.[2];
+  }
+  return { ...point, reading: reading ?? null, status: reading == null ? "no_sample" : "available", at };
+}
+
+// Cross-rank membership is supplied by the launch reader, never inferred from attempt numbers.
+export function inspectedHere(state, scope, mapping) {
+  const point = state.preview ?? state.pin;
+  if (!point || point.run !== scope.run || point.launch !== scope.launch || point.group !== scope.group ||
+      point.generation != null && scope.generation != null && point.generation !== scope.generation ||
+      (point.history ?? "resolved") !== (scope.history ?? "resolved") ||
+      point.sample.attempt == null || scope.sample.attempt == null) return null;
+  if (point.displaced && (point.history !== "historical" || !point.id || point.id !== scope.id ||
+      point.generation !== scope.generation)) return null;
+  if (point.rank === scope.rank) return point.sample.attempt === scope.sample.attempt ? point : null;
+  const confirms = (proof, target) => proof?.sample && !proof.stale && sameScope(proof, target) &&
+    proof.sample.attempt === target.sample.attempt && proof.sample.step === point.sample.step;
+  if (!point.launch || point.stale || point.pending || point.displaced || !confirms(mapping?.from, point) ||
+      !confirms(mapping?.to, scope)) return null;
+  return { run: scope.run, rank: scope.rank, launch: scope.launch, group: scope.group, history: scope.history,
+    generation: scope.generation, sample: { attempt: scope.sample.attempt, step: point.sample.step }, origin: point };
+}
+
+export function selectedReading(point, series) {
+  return point.at != null && point.series === series ? point.reading : undefined;
+}
+
+export function seriesReadout(point, rows, complete, series) {
+  if (!point) return "Point or use ← → to inspect";
+  const prior = selectedReading(point, series);
+  if (point.stale) return prior == null ? "Step " + point.sample.step + " · Unavailable" :
+    "Step " + point.sample.step + " · " + prior + " · Read " + utcText(point.at);
+  const sample = { step: point.sample.step };
+  const reading = stepReading(rows, sample, complete);
+  const exact = prior !== undefined;
+  const value = exact ? prior : reading.item?.value;
+  const before = reading.before == null ? "" : " · Earlier " + reading.before;
+  const after = reading.after == null ? "" : " · Later " + reading.after;
+  const gap = exact || reading.status === "no_sample" ? "No sample" :
+    reading.status === "unknown" ? "Checking…" : "Unavailable";
+  return "Step " + sample.step + " · " + (value == null ? gap + before + after : String(value));
+}
+
+// Probe records are attached to training rows independently of their observed update.
+export function isProbeRecord(descriptor) {
+  return descriptor?.family === "measurement" && descriptor.source === "probe";
+}
+
+export function comparisonSeries(page) {
+  if (isProbeRecord(page.descriptor)) return null;
+  const { rank, attempt, id, attachment, status, kind } = page.descriptor;
+  if (page.history !== "resolved" || attachment !== "training" || status !== "available" ||
+      !["scalar", "sample"].includes(kind) || !page.items.some((item) => item.status === "available" && Number.isFinite(item.value))) return null;
+  const steps = new Set();
+  for (const row of page.items) {
+    if (row.seq != null || row.ordinal != null || row.displaced || steps.has(row.step) || !Number.isSafeInteger(Number(row.step))) return null;
+    steps.add(row.step);
+  }
+  return { rank, attempt, id, generation: page.generation, token: page.pages?.at(-1) };
+}
+
+export function compatiblePeer(peer, scope) {
+  return peer.rank === scope.rank && peer.attempt === scope.sample.attempt &&
+    peer.launch === scope.launch && peer.group === scope.group;
+}
+
+export function comparisonPoints(page, range) {
+  return page.items.filter(({ step }) => Number(step) >= range.first && Number(step) <= range.last)
+    .map((row) => [Number(row.step), row.status === "available" ? row.value : null]).sort((a, b) => a[0] - b[0]);
+}
+
+export function observationTime(row, descriptor, now) {
+  const observed = row?.observed_at;
+  if (!Number.isFinite(observed)) return null;
+  const elapsed = now / 1000 - observed;
+  return { observed, age: descriptor.clock === "unix_seconds" && elapsed >= 0 ? elapsed : null,
+    attachment: row.step, window: row.window ?? null, shared: descriptor.population === "shared" };
+}
+
+export function timingNote(row, descriptor, now) {
+  const time = observationTime(row, descriptor, now);
+  if (!time) return "";
+  const age = time.age == null ? "age unknown" : time.age.toFixed(2) + " s old at read";
+  const window = time.window == null ? "window unknown" : "window " + time.window;
+  return (time.shared ? "Shared · " : "") + "Observed " + time.observed + " s · " + age + " · " + window + " · Attached at " + time.attachment;
+}
+
+export function stepAtPixel(x, left, right, range) {
+  return cursorStep(range.first + (x - left) / (right - left) * (range.last + 1 - range.first), range);
+}
+
+export function inspectionZoom(extent, range, step, closer) {
+  const span = range.last - range.first + 1;
+  const width = closer ? Math.ceil(span / 2) : span * 2;
+  if (width >= extent.last - extent.first + 1) return null;
+  const from = Math.max(extent.first, Math.min(extent.last + 1 - width, step - Math.floor(width / 2)));
+  return { from, to: from + width - 1 };
+}
