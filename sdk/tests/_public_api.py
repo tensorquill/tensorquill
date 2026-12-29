@@ -375,6 +375,8 @@ def interfaces(package, read=None):
                            ("offline_devices", "scope_devices"),
                            ("offline_research", "export_research"), ("offline_research", "read_research"),
                            ("offline_research", "scope_research"),
+                           ("offline_traces", "export_traces"), ("offline_traces", "read_traces"),
+                           ("offline_traces", "scope_traces"),
                            ("evidence_host", "read_host"),
                            ("capture_host", "HostMonitor"), ("capture_host", "HostSubscription"),
                            ("capture_host", "HostTicks"), ("capture_host", "ProcessTicks"),

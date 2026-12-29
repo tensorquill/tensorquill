@@ -34,6 +34,9 @@ def compare_compiled(factory, *, blocks, backend, atol=1e-7, rtol=1e-5, lr=None)
     run once and return a single tensor. Use aot_eager or inductor. A target requests MSE.
     A positive lr requests gradients and plain SGD updates and repeats all cases from the
     first eager update. Only the instrumented forward is passed to torch.compile.
+    For multi-element comparisons, peaks records support inside and outside
+    tolerance, with one or two [absolute, relative] error pairs per populated
+    class. These pairs retain both extrema, including their companion errors.
     """
     request: dict = {}
     try:
@@ -71,11 +74,24 @@ def compare_compiled(factory, *, blocks, backend, atol=1e-7, rtol=1e-5, lr=None)
 
 
 def _valid_result(report, request):
+    from .offline_traces import _error_peaks
+
     if report.keys() != _unavailable(None).keys() or report["experimental"] is not True:
         return False
+    cases = report["cases"]
+    for case in cases:
+        for row in case["comparisons"]:
+            if row["status"] == "unavailable":
+                if (report["status"] != "unavailable" or not row["reason"] or "peaks" in row
+                        or any(row[k] is not None for k in ("outside", "elements", "max_abs", "max_rel"))):
+                    return False
+            else:
+                _error_peaks(row)
+                if (row["reason"] is not None or row["elements"] != math.prod(row["shape"])
+                        or row["status"] != ("different" if row["outside"] else "agree")):
+                    return False
     if report["status"] == "unavailable":
         return bool(report["reason"])
-    cases = report["cases"]
     states = 2 if request["lr"] is not None else 1
     width, remainder = divmod(len(cases), states)
     if (remainder or not 1 <= width <= 8 or report["compiled_entries"] != 3 * len(cases)
@@ -96,11 +112,6 @@ def _valid_result(report, request):
         if states == 2:
             grads = [r["name"] for r in rows if r["kind"] == "gradient"]
             if "loss" not in kinds or not grads or grads != [r["name"] for r in rows if r["kind"] == "update"]:
-                return False
-        for row in rows:
-            if (not 0 <= row["outside"] <= row["elements"] or row["elements"] <= 0
-                    or not all(math.isfinite(row[k]) and row[k] >= 0 for k in ("max_abs", "max_rel"))
-                    or row["status"] != ("different" if row["outside"] else "agree")):
                 return False
         differs = any(r["outside"] for r in rows)
         if case["status"] != ("different" if differs else "agree"):
@@ -381,6 +392,18 @@ def _run(model, runner, slots, state, pair, lr, rng, config):
     return values
 
 
+def _peaks(error, relative, mask, count):
+    """Keep the largest companion error at each maximum, independent of row order."""
+    if not count:
+        return dict(count=0, pairs=[])
+    absolute = torch.where(mask, error, -1.).max()
+    ratio = torch.where(mask, relative, -1.).max()
+    at_absolute = torch.where(mask & (error == absolute), relative, -1.).max()
+    at_ratio = torch.where(mask & (relative == ratio), error, -1.).max()
+    first, second = torch.stack((absolute, at_absolute, at_ratio, ratio)).view(2, 2).tolist()
+    return dict(count=count, pairs=[first] if first == second else [first, second])
+
+
 def _summary(key, eager, actual, atol, rtol):
     reason = None
     if isinstance(eager, str) or isinstance(actual, str):
@@ -393,9 +416,9 @@ def _summary(key, eager, actual, atol, rtol):
     reference = eager.double()
     error = (actual.double() - reference).abs()
     if eager.is_floating_point():
-        outside = int((error > atol + rtol * reference.abs()).sum())
+        different = error > atol + rtol * reference.abs()
     else:
-        outside = int((actual != eager).sum())
+        different = actual != eager
         if eager.dtype == torch.uint64:
             # Each word difference is exact. Only the final sum can round.
             left, right = eager.view(torch.int64), actual.view(torch.int64)
@@ -407,9 +430,15 @@ def _summary(key, eager, actual, atol, rtol):
             # Opposite signs can overflow a signed difference.
             left, right = eager.long(), actual.long()
             error = torch.where((left < 0) == (right < 0), (left - right).double().abs(), error)
-    return dict(kind=key[0], name=key[1], shape=list(eager.shape), elements=eager.numel(),
-                max_abs=float(error.max()), max_rel=float((error / reference.abs().clamp_min(1e-12)).max()),
-                outside=outside, status="different" if outside else "agree", reason=None)
+    outside = int(different.sum())
+    relative = error / reference.abs().clamp_min(1e-12)
+    row = dict(kind=key[0], name=key[1], shape=list(eager.shape), elements=eager.numel(),
+               max_abs=float(error.max()), max_rel=float(relative.max()),
+               outside=outside, status="different" if outside else "agree", reason=None)
+    if eager.numel() > 1:
+        row["peaks"] = dict(inside=_peaks(error, relative, ~different, eager.numel() - outside),
+                            outside=_peaks(error, relative, different, outside))
+    return row
 
 
 def _repeat(first, second):

@@ -57,6 +57,32 @@ def test_repeated_shapes_and_changed_weights(clean):
     json.dumps(clean, allow_nan=False)
 
 
+class PairedColumns(nn.Module):
+    def forward(self, x):
+        return x[:, 1] if torch.compiler.is_compiling() else x[:, 0]
+
+
+def paired_errors():
+    pairs = torch.tensor([[128., 132.], [64., 68.], [16., 18.], [8., 9.],
+                          [4., 6.], [2., 3.], [1., 2.], [1., 0.]])
+    return nn.Sequential(PairedColumns()), [(x, None) for x in (pairs, pairs.flip(0), pairs[:4], pairs[4:])]
+
+
+def test_each_tolerance_class_has_actual_paired_extrema_and_support():
+    report = compare("paired_errors", blocks=["0"], lr=None, rtol=0.25)
+    assert report["status"] == "different", report
+    inside = dict(count=4, pairs=[[4, 1/16], [2, 1/8]])
+    outside = dict(count=4, pairs=[[2, 1/2], [1, 1]])
+    empty = dict(count=0, pairs=[])
+    for index, case in enumerate(report["cases"]):
+        for row in case["comparisons"]:
+            assert row["peaks"] == dict(inside=empty if index == 3 else inside,
+                                         outside=empty if index == 2 else outside)
+            assert row["max_abs"] == (2 if index == 3 else 4)
+            assert row["max_rel"] == (1/8 if index == 2 else 1)
+            assert row["outside"] == (0 if index == 2 else 4)
+
+
 class Perturbed(Scale):
     def forward(self, x):
         result = super().forward(x)
@@ -626,7 +652,8 @@ def test_incomplete_child_results_cannot_pass_as_agreement(monkeypatch, clean):
     from pathlib import Path
     import subprocess
 
-    for fault in ("row", "state", "nonfinite", "missing_block", "wrong_status"):
+    for fault in ("row", "state", "nonfinite", "missing_block", "wrong_status", "missing_peaks", "false_peak",
+                  "wrong_support", "partial_report", "missing_relative"):
         report = deepcopy(clean)
         first = report["cases"][0]
         if fault == "row":
@@ -638,8 +665,19 @@ def test_incomplete_child_results_cannot_pass_as_agreement(monkeypatch, clean):
             first["comparisons"][0]["max_abs"] = float("nan")
         elif fault == "missing_block":
             first["comparisons"].pop(1)
-        else:
+        elif fault == "wrong_status":
             first["comparisons"][0]["outside"] = 1
+        elif fault == "missing_relative":
+            first["comparisons"][0]["max_abs"] = 1
+            first["comparisons"][0]["peaks"]["inside"]["pairs"] = [[1, 0]]
+        elif fault == "false_peak":
+            first["comparisons"][0]["peaks"]["inside"]["pairs"] = [[1, 1]]
+        elif fault == "wrong_support":
+            first["comparisons"][0]["peaks"]["inside"]["count"] = 1
+        else:
+            first["comparisons"][0].pop("peaks")
+            if fault == "partial_report":
+                report.update(status="unavailable", reason="missing_block")
 
         def pretend(cmd, **kwargs):
             Path(cmd[-1]).write_text(json.dumps(report))
