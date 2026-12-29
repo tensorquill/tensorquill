@@ -15,8 +15,8 @@ function token(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-function dark() {
-  return token("color-scheme").includes("dark");
+function heatScale() {
+  return { fewer: token("--heat-low"), even: token("--heat-mid"), more: token("--heat-high") };
 }
 
 function swatch(item) {
@@ -109,7 +109,7 @@ export function routerHeatmap(part, options) {
     const g = canvas.getContext("2d");
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     g.clearRect(0, 0, width, height);
-    const isDark = dark();
+    const scale = heatScale();
     const snap = (value) => Math.round(value * ratio) / ratio;
     for (const place of geometry.paintedColumns) {
       const column = matrix.columns[place.at];
@@ -122,12 +122,12 @@ export function routerHeatmap(part, options) {
         const tall = place.bottom - place.top;
         if (cell.state === "read" && cell.split) {
           const half = Math.max(1 / ratio, snap(tall / 2));
-          g.fillStyle = heatmapColour(cell.split.fewer, isDark);
+          g.fillStyle = heatmapColour(cell.split.fewer, scale);
           g.fillRect(left, top, wide, half);
-          g.fillStyle = heatmapColour(cell.split.more, isDark);
+          g.fillStyle = heatmapColour(cell.split.more, scale);
           g.fillRect(left, top + half, wide, Math.max(1 / ratio, tall - half));
         } else if (cell.state === "read") {
-          g.fillStyle = heatmapColour(cell.value, isDark);
+          g.fillStyle = heatmapColour(cell.value, scale);
           g.fillRect(left, top, wide, tall);
         } else {
           empty(g, HEATMAP_EMPTY[cell.state], left, top, wide, tall);
@@ -189,7 +189,7 @@ export function routerHeatmap(part, options) {
   function words() {
     const band = geometry ? geometry.band : 1;
     const marked = geometry ? geometry.rows.some((row) => row.holds > 0) : false;
-    legend.replaceChildren(...heatmapLegend(dark(), band, marked).map((item) => h("li", null, swatch(item), h("span", null, item.label))));
+    legend.replaceChildren(...heatmapLegend(heatScale(), band, marked).map((item) => h("li", null, swatch(item), h("span", null, item.label))));
     const lines = heatmapSummary(matrix, spec, geometry || band);
     if (known) lines[0] = known.lead(lines[0]);
     summary.replaceChildren(...lines.map((line) => h("li", null, line)));
@@ -217,11 +217,11 @@ export function routerHeatmap(part, options) {
 
   async function draw(zoom) {
     const mine = ++seq;
-    range = zoom ? { first: zoom.from, last: zoom.to } : { first: extent.first, last: extent.last };
+    const requested = zoom ? { first: zoom.from, last: zoom.to } : { first: extent.first, last: extent.last };
     const points = Math.round((holder.clientWidth || 800) - gutter() - RIGHT);
     let answer;
     try {
-      answer = await read(apiPath("runs", run, "ranks", rank, "router") + "?" + routerQuery(spec.router, { from: range.first, to: range.last + 1, points }));
+      answer = await read(apiPath("runs", run, "ranks", rank, "router") + "?" + routerQuery(spec.router, { from: requested.first, to: requested.last + 1, points }));
     } catch (error) {
       if (mine !== seq || !ctx.current()) return null;
       matrix = null;
@@ -235,6 +235,7 @@ export function routerHeatmap(part, options) {
       return error;
     }
     if (mine !== seq || !ctx.current()) return null;
+    range = requested;
     matrix = answer;
     if (!holder.contains(canvas)) holder.replaceChildren(canvas);
     canvas.hidden = !Number.isFinite(matrix && matrix.experts);
@@ -249,6 +250,11 @@ export function routerHeatmap(part, options) {
 
   return {
     draw,
+    repaint() {
+      if (!matrix) return;
+      paint();
+      words();
+    },
     stale(lastKnownOf) {
       known = lastKnownOf;
       if (matrix) words();

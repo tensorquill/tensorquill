@@ -92,8 +92,8 @@ export function firstStored(starts, attempts) {
   return steps.length ? Math.min(...steps) : 0;
 }
 
-export function judgeHint(ranks) {
-  if ((ranks || []).some(reportMatchesAttempt)) return null;
+export function judgeHint(ranks, last) {
+  if (last === null || (ranks || []).some(reportMatchesAttempt)) return null;
   if (earlierReports(ranks).length) return { command: false, text: "The judge has not yet reported on the ranks' latest attempts." };
   return { command: true, text: "Start the server with its judge, with the flags this one was given" };
 }

@@ -407,9 +407,13 @@ export function coversStoredSteps(ranks, status) {
 }
 
 // Refresh schedules use the server's state independently of whether the latest evidence supports a live dot.
+export function completeCoverage(data, ranks) {
+  return !data.pending && !data.old && !data.notRead?.length && !data.summary?.ranks_omitted && !data.reading?.omitted &&
+    !data.reading?.pending && !data.reading?.failed?.length && coversStoredSteps(ranks, data.status);
+}
+
 export function liveCoverage(data) {
-  return isLive(data.summary.state) && !data.pending && !data.old && !data.summary.ranks_omitted &&
-    !data.reading?.pending && !data.reading?.failed?.length && coversStoredSteps(judgedRanks(data.ranks, data.reports), data.status);
+  return isLive(data.summary.state) && completeCoverage(data, judgedRanks(data.ranks, data.reports));
 }
 
 // The run list samples reports only after their summary groups agree. A contradiction

@@ -198,7 +198,7 @@ export const tests = {
       if (path.includes("/series")) series += 1;
       return refuse && path === "./v1/runs/theme-stale" ? BUSY : answers(path);
     });
-    // The view's theme listener, called by hand: a change of theme draws the series again from a read of its own.
+    // The view's theme listener, called by hand: a change of theme repaints the retained series.
     const themed = [];
     const add = window.addEventListener;
     window.addEventListener = (type, listener) => { if (type === "tensorquill-theme") themed.push(listener); };
@@ -216,7 +216,8 @@ export const tests = {
         const before = series;
         const said = main.querySelector(".chart-note").childNodes[0];
         themed[0]();
-        await page.until(() => series > before && main.querySelector(".chart-note").childNodes[0] !== said, () => "the series was not read and drawn again (reads of the series " + before + " then " + series + "): " + text(".chart-note"));
+        equal(series, before, "a palette change must not read new evidence");
+        check(main.querySelector(".chart-note").childNodes[0] === said, "the note and its original clock survive");
         equal(text(".chart-note").slice(0, 27), "Last known, read 30 s ago: ", "the note drawn again while last known");
         check(main.querySelector(".chart-note").hasAttribute("data-last-known"), "the note drawn again is not marked for its age to move on");
       });
@@ -261,7 +262,7 @@ export const tests = {
         await page.until(() => !main.querySelector(".read-trouble").hidden, () => "the dropped read did not show: " + text(".read-trouble"));
         const lines = [...main.querySelectorAll(".coverage-now li")].map((item) => item.textContent);
         check(lines.length > 0 && lines.every((line) => line.startsWith("Last known, read 30 s ago: ")), "a fact of now not said as last known: " + lines.join(" | "));
-        check(/no answer/.test(text(".read-trouble")), "the reason is not said: " + text(".read-trouble"));
+        check(/did not answer/.test(text(".read-trouble")), "the reason is not said: " + text(".read-trouble"));
       });
     })();
   },
@@ -304,7 +305,7 @@ export const tests = {
     check(text(".chart-note") === "", "a late answer drew the note while the view's latest read failed: " + text(".chart-note"));
     check(/answered 503/.test(text(".chart")), "a late answer drew the series while the view's latest read failed: " + text(".chart"));
     check(!main.querySelector(".read-trouble").hidden, "a late answer cleared the trouble line");
-    check(/not answering/.test(text(".freshness")), "a late answer drew the read line as answering: " + text(".freshness"));
+    check(/Refresh failed/.test(text(".freshness")), "a late answer drew the read line as answering: " + text(".freshness"));
     } finally {
       // A failed check leaves no read held back for the tests after it.
       release();

@@ -93,17 +93,17 @@ export function heardAt(watched, status) {
 // itself, none as "unknown"; in a sentence, "attempt N" or "the attempt started YYYY-MM-DD HH:MM:SS UTC"; as the title of the
 // ranks view's cell, "Attempt N" or "The attempt started" and its time, and none for no attempt.
 export function attemptText(attempt) {
-  if (typeof attempt !== "number") return "unknown";
-  return attempt > 1e11 ? "started " + utcText(attempt) : String(attempt);
+  if (!Number.isSafeInteger(attempt)) return "unknown";
+  return attempt > 1e11 && validTime(attempt) ? "started " + utcText(attempt) : String(attempt);
 }
 
 export function attemptWords(attempt) {
-  return (typeof attempt === "number" && attempt > 1e11 ? "the attempt " : "attempt ") + attemptText(attempt);
+  return (typeof attempt === "number" && attempt > 1e11 && validTime(attempt) ? "the attempt " : "attempt ") + attemptText(attempt);
 }
 
 export function attemptTitle(attempt) {
-  if (typeof attempt !== "number") return null;
-  return attempt > 1e11 ? "The attempt started " + utcText(attempt) : "Attempt " + attempt;
+  if (!Number.isSafeInteger(attempt)) return null;
+  return attempt > 1e11 && validTime(attempt) ? "The attempt started " + utcText(attempt) : "Attempt " + attempt;
 }
 
 export function rankCount(ranks, summary) {
@@ -129,6 +129,10 @@ function raisedWords(ranks) {
 }
 
 // Such a run reads finished, as one whose sessions closed by themselves: how it ended is said beside that.
+export function captureOutcome(state, status) {
+  return { ended: state === "finished", raised: Boolean(status?.ranks?.some(raised)) };
+}
+
 export function raisedLines(status) {
   const ranks = (status && Array.isArray(status.ranks) ? status.ranks : []).filter(raised);
   if (!ranks.length) return [];
@@ -172,6 +176,14 @@ export function notStoredLines(status) {
     const count = counted(held, key);
     return count ? ["The server " + verb + " " + plural(count, one, many) + " of " + rankList(held.map((rank) => rank.rank)) + ": " + why(held, count)] : [];
   });
+}
+
+export function hostAliases(ranks) {
+  const aliases = new Map();
+  for (const { host } of ranks) {
+    if (typeof host === "string" && host && !aliases.has(host)) aliases.set(host, "Host " + (aliases.size + 1));
+  }
+  return aliases;
 }
 
 export function rankColumns(ranks) {

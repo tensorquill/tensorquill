@@ -12,6 +12,454 @@ const summary = (...groups) => ({ ...run, ranks: groups.map((threshold_group, ra
 const current = (ranks) => ranks.filter(L.hasCurrentReport).map((rank) => rank.rank);
 
 export const tests = {
+  "the overview and its projections need stored steps for a timeline and a judge action": onOpenPage(async (page) => {
+    for (const view of ["run", "curves", "incidents", "model", "data"]) {
+      const id = "before-steps-" + view;
+      let last = null;
+      let outcome = "raised";
+      let failed = false;
+      const route = { view, run: id };
+      const entry = () => ({ ended: { state: "closed", outcome }, stream: "finished", attempt_without_steps: last === null });
+      page.serve((path) => {
+        if (failed) return BUSY;
+        if (last === null && path.includes("/rows?")) return { rows: [], stored_through: null };
+        return runAnswers(id, { state: "finished", entry: entry(), last, judged: null })(path);
+      });
+      const { main, shell } = await page.open(route, { polls: false });
+      const verify = (steps) => {
+        assert.equal(Boolean(main.querySelector(".ribbon")), steps, view);
+        assert.equal(Boolean(main.querySelector(".commands button")), steps, view);
+        assert.equal(Boolean(main.querySelector(".exception")), outcome === "raised", view);
+      };
+      verify(false);
+      failed = true;
+      await shell.refresh();
+      verify(false);
+      failed = false;
+      outcome = "closed";
+      await shell.refresh();
+      verify(false);
+      last = 0;
+      await shell.refresh();
+      verify(true);
+      last = null;
+      await shell.refresh();
+      verify(false);
+    }
+  }),
+
+  "the listing and the overview agree on an empty or unresolved step range"() {
+    const empty = { last_step: null, ranks: [{ rank: 0, last_step: null }] };
+    const listed = { ...run, last_step: null };
+    const state = { summary: empty, status: empty, last: null };
+    for (const [patch, last, noSteps, progress = null] of [
+      [{ starts: [{ step: 0, through: 0 }] }, 0, true],
+      [{}, null, true],
+      [{ status: null }, null, false],
+      [{ summary: { ...empty, last_step: undefined } }, null, false],
+      [{ status: { ranks: [{ rank: 0, last_step: 1 }] } }, null, false],
+      [{ starts: [{ step: 5, through: 19 }] }, 19, true],
+      [{ status: null, starts: [{ step: 5, through: 19 }] }, 19, false, 19],
+      [{ summary: { ...empty, last_step: 0 }, status: null }, 0, false, 0],
+      [{ summary: { ...empty, state: "finished" }, status: null, starts: [{ step: 100 }] }, 100, false],
+      [{ summary: { ...empty, ranks: [{ rank: 0, attempt: 2, last_step: null }] },
+        status: null, starts: [{ step: 100, attempt: 1 }] }, 100, false],
+    ]) {
+      const read = { ...state, ...patch };
+      const range = L.trainingRange(read);
+      assert.deepEqual([range.last, range.noSteps], [last, noSteps]);
+      assert.equal(L.listedEntry(listed, read).noSteps, noSteps);
+      assert.equal(range.progress, progress);
+    }
+  },
+
+  "a restart without steps keeps sampled storage separate from current progress": onOpenPage(async (page) => {
+    for (const outcome of ["closed", "raised"]) for (const prior of ["reported", "unreported", "unsampled"]) {
+      const id = "restart-" + outcome + "-" + prior;
+      const base = "./v1/runs/" + id;
+      const sampled = prior !== "unsampled";
+      const report = prior === "reported" ? { attempt: 1, last_step: 100, threshold_group: 0 } : null;
+      const entry = { attempt_without_steps: true, stream: "finished", ended: { state: "closed", outcome } };
+      const summary = { ranks: [{ rank: 0, attempt: 2, last_step: null, report }], ranks_omitted: sampled ? 0 : 1 };
+      const answer = runAnswers(id, { state: "finished", last: null, attempt: 2, entry, summary });
+      const row = { ...run, run_id: id, last_step: null, ranks: sampled ? 1 : 2 };
+      const reads = page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [row] };
+        if (path.includes("/rows?")) return !sampled && path.includes("/ranks/0/") ? NONE :
+          { rows: [{ attempt: 1, step: 100 }], stored_through: { attempt: 1, step: 100 } };
+        return answer(path);
+      });
+      const list = await page.open({ view: "runs" }, { polls: false });
+      assert.ok(!reads.some((path) => path.includes("/rows?")));
+      assert.equal(Boolean(list.main.querySelector(".finding-note")), outcome === "raised");
+      assert.ok(!list.main.querySelector(".mini-ribbon"));
+      const overview = await page.open({ view: "run", run: id }, { polls: false });
+      assert.ok(reads.includes(base + "/ranks/0/rows?page_size=1"));
+      assert.ok(!reads.some((path) => path.includes("/ranks/1/rows?")));
+      assert.ok(!overview.main.querySelector(".ribbon") && !overview.main.querySelector(".commands"));
+      assert.equal(Boolean(overview.main.querySelector(".exception")), outcome === "raised");
+      const data = await loadRun(id, { reports: false });
+      assert.deepEqual([data.progress, data.noSteps, data.judged, data.hasJudge], [null, true, null, false]);
+      assert.deepEqual([data.storedRank, data.first, data.last], sampled ? [0, 100, 100] : [null, null, null]);
+      assert.deepEqual(L.earlierReports(data.ranks), report ? [0] : []);
+      assert.equal(data.summary.ranks_omitted, summary.ranks_omitted);
+    }
+  }),
+
+  "missing status does not fabricate coordinates before the first training row": onOpenPage(async (page) => {
+    const id = "unresolved-first";
+    let first = null;
+    const answer = runAnswers(id, { state: null, judged: null });
+    page.serve((path) => path.includes("/rows?") ?
+      first === null ? NONE : { rows: [{ rank: 0, step: first, attempt: 1 }], stored_through: { attempt: 1, step: first } } : answer(path));
+    const { main, shell } = await page.open({ view: "run", run: id }, { polls: false });
+    assert.ok(!main.querySelector(".ribbon") && !main.querySelector(".commands"));
+    first = 0;
+    await shell.refresh();
+    assert.ok(main.querySelector(".ribbon") && main.querySelector(".commands button"));
+  }),
+
+  "a close before training has its own evidence and clock without a plotted step": onOpenPage(async (page) => {
+    for (const outcome of ["raised", "closed"]) for (const start of ["empty", "scalar", "busy"]) {
+      const id = "before-training-" + outcome + "-" + start;
+      const ended = { state: "closed", outcome, exception: outcome === "raised" ? "LoaderError" : undefined };
+      const entry = { ended, stream: "finished", attempt_without_steps: start === "scalar" };
+      let failed = false;
+      let last = null;
+      let written = 10000;
+      const listed = () => ({ ...run, run_id: id, last_step: last, ranks: 1, status_written_ms: written });
+      const answer = (path) => runAnswers(id, { state: "finished", entry, last,
+        status: { written_at_ms: written } })(path);
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [listed()] };
+        if (failed) return BUSY;
+        if (last === null && path.includes("/rows?")) return start === "busy" ? BUSY : start === "scalar" ? { rows: [], stored_through: null } : NONE;
+        return answer(path);
+      });
+      const status = answer("./v1/runs/" + id + "/status");
+      const snapshot = L.listedEntry(listed(), { last, summary: answer("./v1/runs/" + id), status, at: written, incidents: [] });
+      const row = L.listingModel({ entries: [snapshot] }, null, written).rows[0];
+      assert.deepEqual(row.findings, L.raisedLines(status));
+      assert.equal(L.runsCounts([row]).raised, outcome === "raised" ? 1 : 0);
+      assert.equal(row.readAt, written);
+      assert.deepEqual([row.view.first, row.view.last, row.view.judged], [null, null, null]);
+      assert.ok(!row.live && !row.view.standing && row.state === "finished" && row.category === "partial");
+      const { main, shell } = await atFixedClock(written, () => page.open({ view: "runs" }, { polls: false }));
+      const verify = (at) => {
+        assert.equal(main.querySelector(".details-age")?.getAttribute("data-age-ms"), String(at));
+        assert.equal(Boolean(main.querySelector(".finding-note")), outcome === "raised");
+        assert.ok(!main.querySelector(".stroke-clear") && !main.querySelector(".mini-ribbon") && !main.querySelector(".live-dot"));
+      };
+      verify(10000);
+      written = 20000;
+      failed = true;
+      await atFixedClock(written, () => shell.refresh());
+      assert.ok(main.querySelector(".failed-read"));
+      verify(10000);
+      if (outcome === "raised") assert.equal(main.querySelector(".finding-note").getAttribute("data-last-known"), "10000");
+      written = 26000;
+      failed = false;
+      await atFixedClock(written, () => shell.refresh());
+      verify(written);
+      assert.ok(!main.querySelector(".failed-read"));
+      last = 0;
+      written = 32000;
+      await atFixedClock(written, () => shell.refresh());
+      assert.ok(main.querySelector(".mini-ribbon"));
+    }
+  }),
+
+  "a live listing retries conflicting evidence without a new step and dates each read": onOpenPage(async (page) => {
+    const id = "held-range";
+    let conflict = true;
+    const row = { ...run, run_id: id, state: "active", status_written_ms: 10000, ranks: 1, incidents: { invariant: 1 } };
+    page.serve((path) => {
+      if (path.startsWith("./v1/runs?")) return { runs: [row] };
+      const last = conflict ? 14 : 9;
+      return runAnswers(id, { last, status: { written_at_ms: 10000 }, entry: { seconds_since_progress: 3 },
+        incidents: [{ kind: "hardware_errors", rank: 0, step: last, attempt: 1 }] })(path);
+    });
+    const { shell, main } = await atFixedClock(10000, () => page.open({ view: "runs" }, { polls: false }));
+    assert.ok(!main.querySelector(".finding-note"));
+    conflict = false;
+    const read = globalThis.fetch;
+    let now = 15000;
+    globalThis.fetch = async (path, options) => {
+      if (path === "./v1/runs/" + id) now = 19000;
+      return read(path, options);
+    };
+    const clock = Date.now;
+    try {
+      Date.now = () => now;
+      await shell.refresh();
+    } finally {
+      Date.now = clock;
+      globalThis.fetch = read;
+    }
+    assert.ok(main.querySelector(".finding-note"));
+    assert.equal(main.querySelector(".details-age").getAttribute("data-age-ms"), "19000");
+    assert.equal(main.querySelector(".freshness").getAttribute("data-read-ms"), "15000");
+    assert.equal(main.querySelector(".moved").getAttribute("data-age-ms"), "7000");
+  }),
+
+  "a listing qualifies its own details before showing an occurrence or a ribbon": onOpenPage(async (page) => {
+    for (const [listed, detail, step] of [[100, 140, 140], [140, 100, 100], [null, 100, 100], [100, null, 100],
+      [null, null, 100], [100, 100, 140], [100, undefined, 100]]) {
+      const id = "range-" + [listed, detail, step].join("-");
+      let phase = "first";
+      page.serve((path) => {
+        const last = phase === "recovered" ? step : listed;
+        if (path.startsWith("./v1/runs?")) return { runs: [{ ...run, run_id: id, last_step: last,
+          ranks: 1, status_written_ms: phase === "first" ? 1 : 2, incidents: { invariant: 1 } }] };
+        if (phase === "failed") return BUSY;
+        return runAnswers(id, { last: phase === "first" ? detail ?? step : step, state: "finished",
+          summary: { last_step: phase === "first" ? detail : step },
+          incidents: [{ rank: 0, kind: "hardware_errors", step, attempt: 1, xid: [79] }] })(path);
+      });
+      const { shell, main } = await atFixedClock(50000, () => page.open({ view: "runs" }, { polls: false }));
+      const filter = main.querySelector("input[type]");
+      filter.value = id;
+      filter.listeners.input[0]();
+      const exposed = () => Boolean(main.querySelector(".finding-note") || main.querySelector(".ribbon-cell svg"));
+      assert.equal(exposed(), false, id);
+      assert.ok(main.querySelector(".counts") && !main.querySelector(".details-age"), id);
+      assert.ok(shell.shown().live, id);
+      phase = "failed";
+      await atFixedClock(55000, () => shell.refresh());
+      assert.ok(main.querySelector(".failed-read") && !exposed(), id);
+      phase = "recovered";
+      await atFixedClock(61000, () => shell.refresh());
+      assert.ok(main.querySelector(".finding-note") && !main.querySelector(".failed-read"), id);
+    }
+  }),
+
+  "an attention count cannot suppress incomplete coverage on an incompatible read"() {
+    const listing = { ...run, incidents: { invariant: 1 } };
+    const hit = { kind: "hardware_errors", rank: 0, attempt: 1, step: 9 };
+    const kept = { last: 9, counts: listing.incidents, summary: summary(0, 0), status, at: 1000, incidents: [hit] };
+    for (const changed of [{ summary: { ...kept.summary, last_step: 10 } },
+      { status: { ...status, ranks: [{ rank: 0, last_step: 12, attempt: 1 }] } },
+      { incidents: [{ ...hit, through_step: 12 }] }, { first: 12 }, { first: 5, incidents: [{ ...hit, step: 3 }] },
+      { starts: [{ step: 0, through: 12 }] }, { summary: { ...kept.summary, ranks: [
+        { rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 12 } }] } }]) {
+      const { rows } = L.listingModel({ entries: [L.listedEntry(listing, { ...kept, ...changed })] }, null, 1500);
+      const counts = L.runsCounts(rows);
+      assert.equal(counts.look, 1);
+      assert.equal(counts.partial, 1);
+      assert.equal(rows[0].readAt, null);
+      assert.deepEqual(rows[0].findings, []);
+    }
+  },
+
+  "a list redraw keeps the last focus chosen during an outstanding request": onOpenPage(async (page) => {
+    for (const kind of ["changed", "initial", "failed", "removed", "search"]) {
+      const ids = ["first", "second", "peer"].map((name) => "focus-" + kind + "-" + name);
+      let changed = kind === "initial";
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) {
+          if (changed && kind === "failed") return BUSY;
+          return { runs: ids.filter((id) => !(changed && kind === "removed" && id === ids[1]))
+            .map((run_id) => ({ ...run, run_id, ranks: 1, status_written_ms: changed ? 2 : 1 })) };
+        }
+        return runAnswers(path.split("/")[3], { state: "finished", incidents: changed ? [{ rank: 0, kind: "hardware_errors", step: 6 }] : [] })(path);
+      });
+      const { main, shell } = await page.open(kind === "initial" ? { view: "run", run: ids[0] } : { view: "runs" }, { polls: false });
+      const link = (id) => Array.from(main.querySelectorAll(".run-cell a")).find((a) => a.getAttribute("href").endsWith(id));
+      const input = () => main.querySelector("input[type]");
+      if (!changed) link(ids[0]).focus();
+      changed = true;
+      const read = globalThis.fetch;
+      let release;
+      const waiting = new Promise((resolve) => { release = resolve; });
+      let suspended = false;
+      globalThis.fetch = async (path, options) => {
+        if (kind === "failed" ? path.startsWith("./v1/runs?") : path === "./v1/runs/" + ids[2]) {
+          suspended = true;
+          await waiting;
+        }
+        return read(path, options);
+      };
+      const request = kind === "initial" ? shell.show({ view: "runs" }) : shell.refresh();
+      try {
+        await page.until(() => suspended, () => kind);
+        (kind === "search" ? input() : link(ids[1])).focus();
+      } finally {
+        release();
+        await request;
+        globalThis.fetch = read;
+      }
+      assert.equal(document.activeElement === (kind === "search" ? input() : kind === "removed" ? main : link(ids[1])), true, kind);
+    }
+  }),
+
+  "a failed reread of an incompatible listing keeps its failure and loses earlier evidence": onOpenPage(async (page) => {
+    for (const [change, latest] of [["newer", 61], ["earlier", 40], ["same", 59]]) {
+      const id = "incompatible-" + change;
+      let state = "open";
+      const event = { kind: "hardware_errors", rank: 0, attempt: 1, step: latest, xid: [79] };
+      const listed = () => ({ ...run, run_id: id, last_step: state === "open" ? 59 : latest, ranks: 1,
+        state: state === "open" ? "finished" : "unknown", status_written_ms: 30000,
+        incidents: state !== "open" && latest === 59 ? { invariant: 1 } : {} });
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [listed()] };
+        if (state === "failed") return BUSY;
+        return runAnswers(id, { last: listed().last_step, state: "finished", incidents: state === "open" || latest !== 59 ? [] : [event],
+          entry: { seconds_since_progress: 8, ended: { state: "closed", outcome: "raised" } }, status: { written_at_ms: 25000 } })(path);
+      });
+      const { main, shell } = await atFixedClock(30000, () => page.open({ view: "runs" }, { polls: false }));
+      assert.ok(main.querySelector(".finding-note"));
+      state = "failed";
+      await atFixedClock(40000, () => shell.refresh());
+      assert.ok(main.querySelector(".failed-read"), change);
+      assert.ok(!main.querySelector(".finding-note") && !main.querySelector(".details-age"));
+      assert.equal(main.querySelector(".moved").getAttribute("data-age-ms"), "30000");
+      const model = L.listingModel({ entries: [L.listedEntry(listed(), { last: 59, at: 30000, summary: {}, incidents: [],
+        status: { summary: "finished" }, failed: { error: BUSY } })] }, null, 40000);
+      assert.equal(model.rows[0].state, "unknown");
+      assert.ok(model.note && model.rows[0].view.note);
+      state = "recovered";
+      await atFixedClock(46000, () => shell.refresh());
+      assert.ok(!main.querySelector(".failed-read"));
+      assert.equal(main.querySelector(".details-age").getAttribute("data-age-ms"), "46000");
+      assert.ok(main.querySelector(".finding-note"));
+    }
+  }),
+
+  "a changed incident tally rejects superseded details even under a matching last step"() {
+    const kept = { last: 9, at: 100, summary: summary(0, 0), status, counts: { invariant: 1 },
+      incidents: [{ kind: "hardware_errors", rank: 0, step: 8 }], failed: { error: BUSY, at: 200 } };
+    for (const incidents of [{}, { invariant: 2 }, { observation: 1 }, { invariant: 1, observation: 0 }]) {
+      const entry = L.listedEntry({ ...run, incidents }, kept);
+      const row = L.listingModel({ entries: [entry] }, null, 300).rows[0];
+      assert.ok(row.view.failed);
+      const compatible = incidents.invariant === 1;
+      assert.equal(Boolean(row.findings.length), compatible);
+      assert.equal(row.readAt, compatible ? 100 : null);
+    }
+  },
+
+  "a rewound listing never publishes cached details beyond its last step"() {
+    const newer = { ...run, run_id: "rolled", last_step: 140 };
+    const kept = { summary: { ...newer, ranks: [] }, last: 140, incidents: [{ kind: "grad_spike", step: 140 }], first: 0, at: 1 };
+    const older = { ...newer, last_step: 100 };
+    const model = L.listingModel({ entries: [L.listedEntry(older, kept)] }, null, 1500);
+    const row = model.rows[0];
+    assert.equal(row.readAt, null);
+    assert.deepEqual(row.findings, []);
+    assert.deepEqual(row.view.incidents, []);
+  },
+
+  "search publishes the list and its details together across delayed or interrupted refresh": onOpenPage(async (page) => {
+    const id = "publish-first", peer = "publish-peer";
+    let step = 100;
+    const runs = () => [id, peer].map((run_id) => ({ ...run, run_id, ranks: 1, status_written_ms: step, last_step: step }));
+    const asked = page.serve((path) => {
+      if (path.startsWith("./v1/runs?")) return { runs: runs() };
+      const run = path.split("/")[3];
+      return runAnswers(run, { last: step, state: "finished", incidents: [{ rank: 0, kind: "hardware_errors", step, xid: [79] }] })(path);
+    });
+    const { main, shell } = await page.open({ view: "runs" }, { polls: false });
+    const observed = () => {
+      const input = main.querySelector("input[type]");
+      input.value = id;
+      input.listeners.input[0]();
+      const row = main.querySelector("tbody tr");
+      return [row.querySelector(".num-cell").textContent, row.querySelector(".finding-note").textContent];
+    };
+    const original = observed();
+    for (const interrupt of [false, true]) {
+      const before = observed();
+      step += 40;
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
+      const fetch = globalThis.fetch;
+      globalThis.fetch = async (path, options) => {
+        if (path === "./v1/runs/" + peer) await held;
+        return fetch(path, options);
+      };
+      asked.length = 0;
+      const reading = shell.refresh();
+      try {
+        await page.until(() => asked.includes("./v1/runs/" + id + "/ranks/0/rows?page_size=1"), () => asked.join());
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.deepEqual(observed(), before);
+        if (interrupt) await shell.show({ view: "run", run: "elsewhere" });
+      } finally {
+        release();
+        await reading;
+        globalThis.fetch = fetch;
+      }
+      if (!interrupt) {
+        assert.notDeepEqual(observed(), original);
+        assert.equal(observed()[0], String(step));
+      } else assert.equal(shell.shown().route.run, "elsewhere");
+    }
+  }),
+
+  "detail failures advance their own finding and exception ages while the list answers": onOpenPage(async (page) => {
+    const id = "retained-clocks";
+    const entry = { ended: { state: "closed", outcome: "raised" } };
+    let failed = false;
+    const answer = runAnswers(id, { state: "finished", entry, incidents: [{ rank: 0, step: 5, kind: "grad_spike" }] });
+    page.serve((path) => path.startsWith("./v1/runs?") ?
+      { runs: [{ ...run, run_id: id, ranks: 1, status_written_ms: failed ? 2 : 1 }] } : failed ? BUSY : answer(path));
+    const at = (seconds, fn) => atFixedClock(200000 + seconds * 1000, fn);
+    const { main, shell } = await at(0, () => page.open({ view: "runs" }, { polls: false }));
+    failed = true;
+    await at(59, () => shell.refresh());
+    assert.equal(shell.shown().failures, 0);
+    const filter = main.querySelector("input[type]");
+    await at(59, () => { filter.value = "retained"; filter.listeners.input[0](); });
+    const states = () => Array.from(main.querySelectorAll(".finding-note"), (item) => item.textContent);
+    const previous = states();
+    assert.ok(previous.length > 1);
+    await at(61, () => shell.tick());
+    assert.deepEqual(states(), previous.map((text) => L.retimeLastKnown(text, 200000, 261000)));
+    assert.notDeepEqual(states(), previous);
+    failed = false;
+    await at(65, () => shell.refresh());
+    assert.ok(states().every((text) => !L.isLastKnownText(text)));
+  }),
+
+  "the list filter follows unchanged rows after a detail refresh": onOpenPage(async (page) => {
+    const id = "detail-refreshed";
+    const answers = runAnswers(id, { state: "active", status: { refresh_seconds: 120 } });
+    page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ ...run, state: "active", run_id: id, ranks: 1 }] } : answers(path));
+    const { main, shell } = await atFixedClock(100000, () => page.open({ view: "runs" }, { polls: false }));
+    await atFixedClock(180000, () => shell.refresh());
+    const filter = main.querySelector("input[type]");
+    const age = () => main.querySelector(".details-age").getAttribute("data-age-ms");
+    assert.equal(age(), "180000");
+    filter.value = "detail";
+    filter.listeners.input[0]();
+    assert.equal(age(), "180000");
+  }),
+
+  "filtered details retain their own clock through relisting and failure": onOpenPage(async (page) => {
+    const id = "age-chronology";
+    const entry = { ended: { state: "closed", outcome: "raised" } };
+    const answers = runAnswers(id, { state: "finished", entry });
+    let failed = false;
+    page.serve((path) => path.startsWith("./v1/runs?") ? failed ? BUSY : { runs: [{ ...run, run_id: id, ranks: 1 }] } : answers(path));
+    const { main, shell } = await atFixedClock(100000, () => page.open({ view: "runs" }, { polls: false }));
+    await atFixedClock(3700000, () => shell.refresh());
+    failed = true;
+    await atFixedClock(3710000, () => shell.refresh());
+    for (const time of [3711000, 3712000]) {
+      await atFixedClock(time, () => {
+        const filter = main.querySelector("input[type]");
+        filter.value = "age";
+        filter.listeners.input[0]();
+        shell.tick();
+        assert.equal(main.querySelector(".finding-note").getAttribute("data-last-known"), "100000");
+        assert.equal(main.querySelector(".details-age").getAttribute("data-age-ms"), "100000");
+      });
+    }
+    failed = false;
+    await atFixedClock(3720000, () => shell.refresh());
+    assert.equal(main.querySelector(".finding-note").getAttribute("data-last-known"), null);
+  }),
+
   "a changed part count preserves earlier attempts without attributing same-attempt replacements to them"() {
     const rank = (n, attempt, behind) => ({ rank: n, attempt: 2, last_step: 9,
       report: { attempt, last_step: 9, training_parts: 1, behind, threshold_group: 0 } });
@@ -228,7 +676,7 @@ export const tests = {
       check({ training_parts }, true);
     }
     check({ training_parts: { 0: 1, 1: 2 } }, false);
-    const asked = (training_parts) => L.reportsAsked(run, { summary: detail,
+    const asked = (training_parts) => L.reportsAsked(run, { last: run.last_step, summary: detail,
       status: { ...status, replica: { ...replica, made_with: { loss_weighting: 1 }, training_parts } } });
     assert.deepEqual(asked({ 0: 1, 1: 2 }), [0]);
     assert.deepEqual(asked({ 0: 1, 1: 1 }), [0, 1]);
@@ -501,7 +949,7 @@ export const tests = {
   }),
 
   "the runs list needs comparable threshold evidence for every eligible rank"() {
-    const view = (detail) => L.rowView({ run, kept: { summary: detail, status } });
+    const view = (detail) => L.rowView({ run, kept: { last: run.last_step, summary: detail, status } });
     for (const groups of [[null, null], [undefined, undefined], [0, 1], [0, null], ["0", "0"]]) {
       assert.equal(view(summary(...groups)).mark, "not_checked");
       assert.ok(view(summary(...groups)).judged < 0);

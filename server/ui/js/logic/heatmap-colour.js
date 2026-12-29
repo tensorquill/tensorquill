@@ -29,13 +29,7 @@ function oklabToHex([L, a, b]) {
   return "#" + rgb.map((c) => Math.round(Math.max(0, Math.min(1, fromLinear(c))) * 255).toString(16).padStart(2, "0")).join("");
 }
 
-export const HEATMAP_SCALE = {
-  light: { fewer: "#0f4a96", even: "#e9ecf1", more: "#a8400c" },
-  dark: { fewer: "#8cc4ff", even: "#333333", more: "#ffad66" },
-};
-
-export function heatmapColour(value, dark) {
-  const scale = dark ? HEATMAP_SCALE.dark : HEATMAP_SCALE.light;
+export function heatmapColour(value, scale) {
   const v = finite(value) ? Math.max(-1, Math.min(1, value)) : 0;
   const step = Math.round(Math.abs(v) * HEATMAP_STEPS);
   if (step === 0) return scale.even;

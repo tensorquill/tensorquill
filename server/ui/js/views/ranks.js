@@ -1,23 +1,22 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  atLastStatus, attemptText, attemptTitle, formatStep, heardAt, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
+  atLastStatus, attemptText, attemptTitle, formatStep, heardAt, hostAliases, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
   needsRunState, readStatus, statusNotReadSentence, unwatched, unwatchedLine,
 } from "../logic.js";
 import { oldByClock, statusOld } from "../run-data.js";
 import { drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 1000;
-let shown = 0;
 
 // The listing's first page, and with it the pages that hold the ranks already added to it: a rank's step moves in every page.
-async function readRanks(run) {
+async function readRanks(run, ctx) {
   const listed = { ranks: [], token: null };
   do {
     const page = await read(ranksPath(run, listed.token));
     listed.ranks = listed.ranks.concat(Array.isArray(page.ranks) ? page.ranks : []);
     listed.token = page.next_page_token || null;
-  } while (listed.token && listed.ranks.length < shown);
+  } while (listed.token && ctx.current() && listed.ranks.length < ctx.place?.ranks);
   return listed;
 }
 
@@ -29,7 +28,6 @@ export async function render(target, route, ctx, again) {
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, href: routeHash({ view: "run", run: route.run }), title: route.run },
     { text: "Ranks" }]);
   if (!again && !target.childElementCount) loading(target, "Reading the ranks of run " + route.run + " ...");
-  if (!again) shown = 0;
   let listed;
   let status;
   let notRead;
@@ -37,7 +35,7 @@ export async function render(target, route, ctx, again) {
   try {
     let answered;
     [listed, answered] = await Promise.all([
-      readRanks(route.run),
+      readRanks(route.run, ctx),
       read(apiPath("runs", route.run, "status"), { missing: true }),
     ]);
     ({ status, notRead } = readStatus(answered));
@@ -49,6 +47,7 @@ export async function render(target, route, ctx, again) {
   }
   if (!ctx.current()) return;
   const model = { ...listed, status, notRead, old: statusOld(route.run, status, state), byClock: oldByClock(route.run) };
+  ctx.workspace?.(model);
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
   if (unchanged(target, "ranks/" + route.run, [listed, statusShown, status?.world_size, neverConnected(status), goesOn(model), unwatchedLine(status, model.old), notRead]) && again) {
     lastDrawn.model.status = status;
@@ -56,7 +55,7 @@ export async function render(target, route, ctx, again) {
     ctx.read(goesOn(model));
     return;
   }
-  draw(target, model, route, null);
+  ctx.redraw(() => draw(target, model, route, null, ctx));
   ctx.read(goesOn(model));
 }
 
@@ -70,8 +69,8 @@ function goesOn(model) {
 
 let lastDrawn = null;
 
-export function draw(target, model, route, stale) {
-  lastDrawn = { model, route };
+export function draw(target, model, route, stale, ctx) {
+  lastDrawn = { target, model, route };
   const known = lastKnown(stale, Date.now());
   const { status, old } = model;
   const past = unwatched(status, old);
@@ -86,7 +85,7 @@ export function draw(target, model, route, stale) {
     headline.textContent = known.lead(atLastStatus(status, old, ranksHeadline(ranks, status, Boolean(model.token), model.notRead)));
     const furthest = Math.max(0, ...ranks.map((rank) => (typeof rank.last_step === "number" ? rank.last_step : 0)));
     const heads = rankColumns(ranks);
-    const hosts = heads.includes("Host");
+    const hosts = heads.includes("Host") ? hostAliases(ranks) : null;
     list.classList.toggle("no-host", !hosts);
     hostNote.textContent = hosts ? "" : "Host not given by any rank.";
     list.replaceChildren(
@@ -104,15 +103,17 @@ export function draw(target, model, route, stale) {
     hostNote,
   ];
   if (model.token && !known.stale) {
-    const more = h("button", { type: "button", class: "more" }, "Show more ranks");
+    const more = h("button", { type: "button", id: "more-ranks", class: "more" }, "Show more ranks");
     on(more, "click", async () => {
       more.disabled = true;
       more.textContent = "Reading more ranks ...";
       try {
         const next = await read(ranksPath(route.run, model.token));
+        if (!target.contains(more) || (ctx && !ctx.current())) return;
         model.ranks = model.ranks.concat(Array.isArray(next.ranks) ? next.ranks : []);
         model.token = next.next_page_token || null;
-        shown = model.ranks.length;
+        if (ctx?.place) ctx.place.ranks = model.ranks.length;
+        ctx?.workspace?.(model);
         drawList();
         if (!model.token) more.remove();
         more.textContent = "Show more ranks";
@@ -128,7 +129,7 @@ export function draw(target, model, route, stale) {
 }
 
 export function stale(target, info) {
-  if (lastDrawn) draw(target, lastDrawn.model, lastDrawn.route, info);
+  if (lastDrawn?.target === target) draw(target, lastDrawn.model, lastDrawn.route, info);
 }
 
 function mark(state, known, past) {
@@ -150,6 +151,6 @@ function row(rank, watched, furthest, status, hosts, known, past) {
     h("span", { role: "cell", class: "step-bar" }, h("span", { class: "bar-track", "aria-hidden": "true" }, fill),
       h("span", { class: "step-num num" }, last === null ? "none" : formatStep(last))),
     h("span", { role: "cell", class: "soft num attempt", title: attemptTitle(rank.attempt) }, attemptText(rank.attempt)),
-    hosts ? h("span", { role: "cell", class: "host code" }, typeof rank.host === "string" && rank.host ? rank.host : h("span", { class: "soft" }, "not given")) : null,
+    hosts ? h("span", { role: "cell", class: "host code" }, hosts.get(rank.host) || h("span", { class: "soft" }, "not given")) : null,
     drawAge(h("span", { role: "cell", class: "soft" }), rank.rank, heardAt(watched, status)));
 }

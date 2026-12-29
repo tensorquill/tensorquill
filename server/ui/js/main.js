@@ -1,47 +1,23 @@
 import { apiPath, read } from "./api.js";
-import { parseRoute, storeLabel, themeButton } from "./logic.js";
+import { openRoute } from "./dom.js";
+import { storeLabel, themeButton } from "./logic.js";
 import { makeShell } from "./shell.js";
 import * as views from "./views/index.js";
 
-const THEME_KEY = "tensorquill-theme";
-
-function chosenTheme() {
-  const asked = new URLSearchParams(location.search).get("theme");
-  if (asked === "dark" || asked === "light") return asked;
-  try {
-    const kept = localStorage.getItem(THEME_KEY);
-    if (kept === "dark" || kept === "light") return kept;
-  } catch (error) {
-  }
-  return null;
-}
-
-function shownTheme() {
-  const chosen = document.documentElement.getAttribute("data-theme");
-  if (chosen) return chosen;
-  return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
-function setTheme(theme, keep) {
-  if (theme) document.documentElement.setAttribute("data-theme", theme);
-  else document.documentElement.removeAttribute("data-theme");
-  if (keep) {
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch (error) {
-    }
-  }
+function showTheme() {
   const button = document.getElementById("theme");
-  const words = themeButton(shownTheme());
+  const words = themeButton(document.documentElement.getAttribute("data-theme"));
   button.textContent = words.text;
   button.setAttribute("aria-pressed", words.pressed);
   button.setAttribute("aria-label", words.label);
-  window.dispatchEvent(new Event("tensorquill-theme"));
 }
 
-setTheme(chosenTheme(), false);
-document.getElementById("theme").addEventListener("click", () => setTheme(shownTheme() === "dark" ? "light" : "dark", true));
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => setTheme(chosenTheme(), false));
+showTheme();
+document.getElementById("theme").addEventListener("click", () => {
+  toggleTheme();
+  showTheme();
+  window.dispatchEvent(new Event("tensorquill-theme"));
+});
 
 read(apiPath("status")).then((status) => {
   const label = storeLabel(status ? status.store_id : null);
@@ -58,14 +34,16 @@ const shell = makeShell({
   visible: () => document.visibilityState === "visible",
 });
 
+let shownHash;
 async function show() {
-  await shell.show(parseRoute(location.hash));
+  if (shownHash === location.hash) return;
+  shownHash = location.hash;
+  const route = openRoute(shownHash);
+  await shell.show(route);
 }
 
-window.addEventListener("hashchange", () => {
-  window.scrollTo(0, 0);
-  show();
-});
+history.scrollRestoration = "manual";
+window.addEventListener("hashchange", show);
 document.addEventListener("visibilitychange", () => shell.seen());
 
 setInterval(() => shell.tick(), 1000);

@@ -33,6 +33,33 @@ function drawn(points) {
 }
 
 export const tests = {
+  "resizing and repainting uPlot resolve the current axis and series with the same samples"() {
+    const before = window.uPlot;
+    const computed = globalThis.getComputedStyle;
+    let palette = "dark";
+    let gutter = 64;
+    try {
+      globalThis.getComputedStyle = () => ({ getPropertyValue: (name) => name === "--gutter" ? gutter + "px" : palette });
+      window.uPlot = function (opts) {
+        const ticks = opts.axes[0].splits;
+        const wide = ticks({ width: 1200 });
+        const narrow = ticks({ width: 440 });
+        equal(wide.length > narrow.length, true);
+        equal(opts.axes[1].size(), 64);
+        gutter = 56;
+        equal(opts.axes[1].size(), 56);
+        const stroke = opts.series[1].stroke;
+        equal(stroke(), "dark");
+        palette = "light";
+        equal(stroke(), "light");
+        equal(opts.axes[0].stroke(), "light");
+      };
+      drawChart(element("div"), { points: [[0, 1], [100, 3]], range: { first: 0, last: 100 } });
+    } finally {
+      window.uPlot = before;
+      globalThis.getComputedStyle = computed;
+    }
+  },
   "an unevenly spaced series, as a thinned answer is, gives the chart every point and no null"() {
     // 720 points whose steps stand 1, 2, ... 30, 1, 2, ... apart.
     const points = [];

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { onOpenPage, runAnswers } from "./open-page.mjs";
+import { openRoute } from "../../ui/js/dom.js";
 import * as L from "../../ui/js/logic.js";
 
 import { installFakeDom, element } from "./fake-dom.mjs";
@@ -36,6 +38,42 @@ function draw(target, items, entry = {}, stale = null) {
 }
 
 export const tests = {
+  "history restores a group and focused member after its lead and position change": onOpenPage(async (page) => {
+    const id = "revisit-group";
+    const incidents = [gradient, activation];
+    page.serve(runAnswers(id, { state: "finished", attempt: 101, last: 12, incidents }));
+    const route = { view: "run", run: id };
+    const { main, shell } = await page.open(route, { polls: false });
+    const related = main.querySelector("details.related");
+    related.open = true;
+    const member = related.querySelector("a");
+    member.focus();
+    const href = member.getAttribute("href");
+    await shell.show({ view: "data", run: id });
+    incidents.push(loss, ...Array.from({ length: 12 }, (_, step) => ({ kind: "hardware_errors", step, rank: 0 })));
+    await shell.show(route);
+    assert.ok(main.querySelector("details.related")?.open);
+    assert.equal(document.activeElement.getAttribute("href"), href);
+  }),
+
+  "projected areas cannot hide evidence that defeats a batch group"() {
+    const repeated = { rank: 0, kind: "repeated_steps", step: 10, steps: [10], repeated: 1 };
+    const conflict = finding("activation_spike", { batch_hash: null });
+    for (const view of ["model", "curves", "data"]) {
+      for (const other of [repeated, conflict]) {
+        const incidents = L.mergeIncidents([gradient, update, other]);
+        const target = element("div");
+        const summary = { state: "finished", ranks: [] };
+        run.draw(target, { runId: "area", summary, ranks: [], reports: [], incidents, first: 0, last: 12, judged: -1 },
+          { view, run: "area" }, null);
+        assert.ok(!target.querySelector(".related"));
+        const shown = Array.from(target.querySelectorAll(".incident-row"), (a) => openRoute(a.getAttribute("href")).key);
+        assert.deepEqual(shown, L.areaEvidence(view, { incidents }).incidents.map(L.incidentKey));
+        assert.equal(target.querySelector(".all-incidents").getAttribute("href"), "#/runs/area/incidents");
+      }
+    }
+  },
+
   "grouped run text stays text"() {
     const target = element("div");
     const hostile = '<img src=x onerror="bad()"><script>bad()</script>';
@@ -53,7 +91,11 @@ export const tests = {
       for (const tag of ["img", "script", "[onerror]"]) assert.equal(node.querySelectorAll(tag).length, 0);
     }
     assert.equal(group.querySelectorAll("a").length, 1);
-    assert.ok(group.querySelector("a").getAttribute("href").includes("%3Cimg"));
+    const href = group.querySelector("a").getAttribute("href");
+    assert.ok(!decodeURIComponent(href).includes(hostile));
+    assert.ok(Array.from(target.querySelectorAll(".ribbon a")).some((a) => a.getAttribute("href") === href));
+    assert.equal(openRoute(href).key, L.incidentKey(g));
+    assert.equal(openRoute(href.replace("/run/", "/other/")).view, "unavailable");
   },
 
   "a collapsed group keeps partial evidence and stopped and missing ranks visible"() {
@@ -109,7 +151,7 @@ export const tests = {
       assert.equal(group.querySelectorAll(".incident-row").length, 3);
       assert.equal(target.querySelector("h2 .count").textContent, "4");
       for (const [i, link] of links.entries()) {
-        const route = L.parseRoute(link.getAttribute("href"));
+        const route = openRoute(link.getAttribute("href"));
         assert.equal(route.key, "rank0:" + expected[i] + ":10~attempt=101");
         const item = items[L.findIncident(items, route.key)];
         assert.deepEqual(JSON.parse(detail.fieldsPart(item, []).querySelector(".raw pre").textContent), items[i]);

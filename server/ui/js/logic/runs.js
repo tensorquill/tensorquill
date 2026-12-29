@@ -2,7 +2,48 @@ import { ago, formatStep, joinWords, plural } from "./words.js";
 import { coversStoredSteps } from "./checked.js";
 import { coversParts, coversReport, hasCurrentReport, partsChanged, omittedRanks, staleComparison, summaryRanks } from "./reports.js";
 import { joinRanks, runStanding } from "./verdict.js";
-import { lastKnown } from "./freshness.js";
+import { captureOutcome, isLive, raisedLines } from "./ranks.js";
+import { lastKnown, stateNow } from "./freshness.js";
+import { visibleText } from "./guidance.js";
+import { runLocator, withheld } from "./routes.js";
+import { incidentSpan } from "./incidents.js";
+import { kindWords } from "./kinds.js";
+
+// Initial listing and paging share one admission rule. Withheld IDs never join the reader cache.
+export function admitRuns(before, rows) {
+  const seen = new Set(before.map((run) => run.run_id));
+  const added = [];
+  let withheld = 0;
+  for (const run of Array.isArray(rows) ? rows : []) {
+    if (!runLocator(run?.run_id)) withheld++;
+    else if (!seen.has(run.run_id)) {
+      seen.add(run.run_id);
+      added.push(run);
+    }
+  }
+  return { runs: before.concat(added), added, withheld, seen };
+}
+
+export function runLabel(value) {
+  if (typeof value !== "string" || !value) return "";
+  if (withheld(value) || !/^[\p{L}\p{M}\p{N}\p{Cf}\p{Cc} ._()-]+$/u.test(value) || /(?:password|token|secret|bearer|credential|api[_ -]?key)\b/i.test(value)) return "Label withheld";
+  const points = Array.from(visibleText(value));
+  return points.length <= 160 ? points.join("") : points.slice(0, 159).join("") + "…";
+}
+
+export function matchingRuns(rows, query) {
+  const match = query.trim().toLowerCase();
+  if (!match) return rows;
+  return rows.filter(({ run }) => runLocator(run.run_id) && [run.run_id, runLabel(run.name), runLabel(run.project)]
+    .some((text) => text !== "Label withheld" && text.toLowerCase().includes(match)));
+}
+
+function listedFinding(view, kept, known) {
+  const first = view.incidents[0];
+  const finding = first ? kindWords(first.kind) + (Number.isSafeInteger(first.step) ? " · Step " + formatStep(first.step) : "") : "";
+  const raised = raisedLines(kept?.status);
+  return [finding, ...raised].filter(Boolean).map((text) => known.fact(text));
+}
 
 export function sortRuns(rows) {
   return rows
@@ -27,58 +68,107 @@ export function movedAt(run, status) {
   return run.status_written_ms;
 }
 
-// Whether the listing's row of a run is another than the row its details were last read for (`kept`): another status, another
-// last step, or other counts of incidents by class, which come from the ranks' reports and can change under the same status.
-// Both are rows of the listing, never what the details said, so that two sources that disagree are not read at every listing.
-export function rowChanged(run, kept) {
-  const counts = (row) => JSON.stringify(Object.entries(row && typeof row === "object" ? row : {}).map(([name, count]) => [name, Number(count) || 0])
+function tally(counts) {
+  return JSON.stringify(Object.entries(counts || {}).map(([name, count]) => [name, Number(count) || 0])
     .filter(([, count]) => count).sort());
-  return kept.written !== run.status_written_ms || kept.last !== run.last_step || counts(kept.counts) !== counts(run.incidents);
+}
+
+// Compare listings for scheduling, independently of the evidence returned for a request.
+function sameListing(run, kept) {
+  return kept.last === run.last_step && tally(kept.counts) === tally(run.incidents);
+}
+
+export function rowChanged(run, kept) {
+  return kept.written !== run.status_written_ms || !sameListing(run, kept);
+}
+
+// A listed step is the request position. Summary, rank reads and occurrences can
+// all cross it before the detail read completes, including on a rewind.
+function fitsRange(last, detail) {
+  if (!Number.isSafeInteger(last) || last !== detail.summary.last_step || detail.first > last) return false;
+  const beyond = (step) => step != null && (!Number.isSafeInteger(step) || step > last);
+  if (detail.starts?.some((row) => beyond(row?.through) || beyond(row?.step))) return false;
+  if (detail.status?.ranks?.some((rank) => beyond(rank.last_step))) return false;
+  if (detail.summary.ranks?.some((rank) => beyond(rank.last_step) ||
+    (rank.report && rank.report.attempt === rank.attempt && beyond(rank.report.last_step)))) return false;
+  return !(detail.incidents || []).some((item) => {
+    const span = incidentSpan(item);
+    return beyond(span.last) || (item.step != null && span.first < (detail.first ?? 0));
+  });
+}
+
+// The lowest rank can retain training rows across a restart. Its range can stand
+// in for progress only before the run has a status.
+export function trainingRange({ summary, status, starts }) {
+  const last = summary.last_step ?? starts?.[0]?.through ?? starts?.[0]?.step ?? null;
+  const beforeStatus = !status && summary.state == null && !summary.ranks?.some((rank) => rank.attempt != null || rank.last_step != null);
+  const progress = beforeStatus ? last : summary.last_step ?? null;
+  const noSteps = Boolean(summary.last_step === null && status?.ranks?.every((rank) => rank.last_step === null) &&
+    summary.ranks?.every((rank) => rank.last_step === null));
+  return { last, progress, noSteps };
+}
+
+export function listedEntry(run, read) {
+  const counted = Object.values(run.incidents || {}).some((count) => count > 0);
+  const matches = read?.summary && sameListing(run, read);
+  const noSteps = Boolean(matches && run.last_step === null && trainingRange(read).noSteps);
+  const conflict = Boolean(matches && !noSteps && !fitsRange(run.last_step, read));
+  const kept = matches && !conflict && (noSteps || !counted || read.incidents?.length) ? read : null;
+  const attention = counted || Boolean((noSteps || conflict) && !read.failed && read.incidents?.length);
+  return { run, kept, noSteps, conflict, attention, failure: read?.failed };
 }
 
 export function rowView(options) {
-  const { run, now } = options;
-  const listed = run && run.incidents && typeof run.incidents === "object" ? Object.values(run.incidents).reduce((a, b) => a + (Number(b) || 0), 0) : 0;
-  const covers = !options.kept || ((typeof options.kept.last !== "number" || !(run && typeof run.last_step === "number") ||
-    options.kept.last >= run.last_step) && !(listed > 0 && options.kept.summary && !(options.kept.incidents || []).length));
-  const kept = covers ? options.kept : undefined;
-  const known = lastKnown(options.stale, now);
-  const last = run && typeof run.last_step === "number" ? run.last_step : 0;
-  const read = kept && kept.summary;
-  const incidents = kept && kept.incidents ? kept.incidents : [];
-  const first = kept && typeof kept.first === "number" ? Math.min(kept.first, last) : 0;
+  return presentRow(listedEntry(options.run, options.kept), options.now, options.stale, options.old, options.live);
+}
+
+function presentRow(entry, now, stale, old, live) {
+  const { run, kept, noSteps, attention, conflict, failure } = entry;
+  const state = stateNow(run.state, kept?.status, old);
+  const known = lastKnown(kept?.at < stale?.lastGood ? { lastGood: kept.at } : stale, now);
+  const last = run.last_step ?? null;
+  const read = !noSteps && kept?.summary;
+  const incidents = read && kept.incidents ? kept.incidents : [];
+  const first = last === null ? null : kept?.first ?? 0;
   const omitted = read && omittedRanks(read, kept.status);
   const ranks = read && summaryRanks(joinRanks(Array.isArray(read.ranks) ? read.ranks : [], kept.status), omitted);
   const standing = read ? runStanding({ incidents, ranks,
-    status: kept.status, notRead: kept.notRead, first, last, omitted, parts: kept.parts, pending: kept.pending, old: options.old }) : null;
-  const failed = Boolean(kept && kept.failed);
-  const look = listed > 0 || Boolean(standing && standing.look);
+    status: kept.status, notRead: kept.notRead, first, last, omitted, parts: kept.parts, pending: kept.pending, old }) : null;
+  const failed = Boolean(failure);
+  const look = attention || Boolean(standing?.look);
   let category = "fine";
   if (look) category = "look";
   else if (failed) category = "failed";
+  else if (noSteps || conflict) category = "partial";
   else if (!standing) category = "unread";
   else if (standing.partial) category = "partial";
   let mark = standing ? standing.mark : "unknown";
   let words = standing ? standing.words : failed ? "Could not be read" : "Not read yet";
   let counts = !standing ? (failed ? "not read" : "reading") : standing.partial ? standing.why : "none";
+  if (noSteps || conflict) {
+    mark = "not_checked";
+    counts = (look ? "Finding reported. " : "") + (noSteps ? "No training step in the latest status." : "Step range unconfirmed.");
+    words = counts;
+  }
   let note = "";
   if (failed) {
-    const error = kept.failed.error || {};
+    const error = failure.error || {};
     note = "The latest read failed (" + (error.path || "a read") + (error.status ? " answered " + error.status : " had no answer") + ")" +
-      (kept.at ? "; shown as last known, read " + ago(kept.at, now) : "") + ".";
-    if (!look) {
+      (kept?.at != null ? "; shown as last known, read " + ago(kept.at, now) : "") + ".";
+    if (!look && standing) {
       mark = "unknown";
-      words = "Last known" + (kept.at ? ", read " + ago(kept.at, now) : "") + ": " + (standing ? standing.words : "nothing") + "; the latest read failed";
-      if (standing && !standing.partial) counts = "none, as last known";
+      words = "Last known" + (kept.at != null ? ", read " + ago(kept.at, now) : "") + ": " + standing.words + "; the latest read failed";
+      if (!standing.partial) counts = "none, as last known";
     }
   }
   if (known.stale) {
     mark = known.mark(mark);
     if (!failed) words = known.lead(words);
-    else if (look) words = lastKnown({ lastGood: kept.at }, now).lead(words);
+    else if (look && kept) words = lastKnown({ lastGood: kept.at }, now).lead(words);
   }
-  return { category, look, mark, words, counts, note, standing, judged: standing && standing.judged !== null && !kept.stepsChanged ? standing.judged : first - 1, first, last, incidents,
-    live: known.live(Boolean(options.live) && coversStoredSteps(ranks, kept?.status), failed || kept?.pending) };
+  return { category, look, conflict, noSteps, mark, words, counts, note, standing, failed, state, moved: movedAt(run, kept?.status),
+    judged: first === null ? null : standing && standing.judged !== null && !kept.stepsChanged ? standing.judged : first - 1, first, last, incidents,
+    live: known.live((live ?? isLive(state)) && coversStoredSteps(ranks, kept?.status), failed || kept?.pending) };
 }
 
 // The ranks whose reports the runs list reads of a run that would read clear, for `kept.parts`: only a report tells that the judge
@@ -106,10 +196,13 @@ export function listingChanged(known, listed, token, reads) {
 }
 
 export function runsCounts(rows) {
-  const counts = { total: rows.length, look: 0, failed: 0, unread: 0, partial: 0, fine: 0, live: 0 };
+  const counts = { total: rows.length, look: 0, raised: 0, failed: 0, unread: 0, partial: 0, fine: 0, live: 0 };
   for (const row of rows) {
     const category = row.category || (row.look ? "look" : row.failed ? "failed" : row.unread ? "unread" : row.partial ? "partial" : "fine");
     counts[category] += 1;
+    if (row.raised) counts.raised += 1;
+    if (category === "look" && row.view?.failed) counts.failed += 1;
+    if (category !== "partial" && (row.view?.conflict || row.view?.noSteps)) counts.partial += 1;
     if (row.live) counts.live += 1;
   }
   return counts;
@@ -120,7 +213,7 @@ export function runsReadNote(counts) {
     counts.unread ? plural(counts.unread, "run", "runs") + " not read yet" : ""].filter(Boolean).join("; ");
 }
 
-export function runsSentence(rows, more, changed = false) {
+export function runsSentence(rows, more, changed = false, withheld = 0) {
   const counts = runsCounts(rows);
   const runs = more || changed ? "the " + plural(counts.total, "run", "runs") + " listed" : plural(counts.total, "run", "runs");
   const end = changed ? "; the listing changed while it was read." : more ? "; the store holds more runs." : ".";
@@ -128,10 +221,42 @@ export function runsSentence(rows, more, changed = false) {
   if (counts.partial) rest.push(formatStep(counts.partial) + (counts.partial === 1 ? " is" : " are") + " not judged whole");
   if (counts.failed) rest.push(formatStep(counts.failed) + " could not be read now");
   if (counts.unread) rest.push(formatStep(counts.unread) + (counts.unread === 1 ? " is" : " are") + " not read yet");
+  if (withheld || counts.raised) {
+    const scope = withheld ? plural(counts.total, "visible run", "visible runs") : runs;
+    const result = counts.look ? plural(counts.look, "needs a look", "need a look") : counts.raised ? null : "none known to need a look";
+    if (counts.raised) rest.unshift(plural(counts.raised, "run reported a training exception", "runs reported training exceptions"));
+    return [scope, result, ...rest, formatStep(counts.live) + " live"].filter(Boolean).join(" · ") + end;
+  }
   if (counts.look > 0) return formatStep(counts.look) + " of " + runs + (counts.look === 1 ? " needs a look" : " need a look") + (rest.length ? "; " + joinWords(rest) : "") + end;
   if (rest.length) return "No run is known to need a look, but of " + runs + " " + joinWords(rest) + end;
   if (more || changed) return "None of " + runs + " needs a look, " + formatStep(counts.live) + " live" + end;
   return "No run needs a look. " + runs + ", " + formatStep(counts.live) + " live.";
+}
+
+// Each row uses the listing and detail pair published together. A later poll cannot
+// change this snapshot while a peer is outstanding or the user filters the table.
+export function listingModel(listing, stale, now) {
+  const { entries, token, changed, withheld, readsOn } = listing;
+  const known = lastKnown(stale, now);
+  const rows = sortRuns(entries.map((entry) => {
+    const { run, kept, old, failure } = entry;
+    const { state, moved, ...view } = presentRow(entry, now, stale, old);
+    const readAt = kept?.at ?? null;
+    const lastGood = stale || failure ? readAt : null;
+    const evidence = lastGood != null ? lastKnown({ lastGood }, now) : known;
+    return { run, state, view, readAt, lastGood, raised: captureOutcome(state, kept?.status).raised, findings: listedFinding(view, kept, evidence),
+      labels: [run.project, run.name].map(runLabel).filter(Boolean).join(", "),
+      category: view.category, look: view.look, live: view.live, written: run.status_written_ms,
+      moved, failed: failure?.at };
+  }));
+  const counts = runsCounts(rows);
+  const note = runsReadNote(counts);
+  const heading = rows.length ? runsSentence(rows, Boolean(token), changed, withheld) : "No displayable runs in this listing.";
+  const omissions = withheld ? known.fact(plural(withheld, "run withheld", "runs withheld") + " for privacy.") : null;
+  const visible = rows.map(({ run, labels, findings, state, view, failed }) =>
+    [run.run_id, labels, findings, state, run.last_step, run.ranks, run.incidents, view, failed]);
+  return { rows, known, readsOn, token, listedAt: listing.listedAt, live: counts.live > 0, headline: known.lead(heading), omissions,
+    note: withheld && note ? "Visible runs, " + note : note, signature: [visible, token, changed, withheld, readsOn] };
 }
 
 const outcomes = {

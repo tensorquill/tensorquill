@@ -2,7 +2,7 @@ import { apiPath, limited, read } from "./api.js";
 import { reporter } from "./dom.js";
 import {
   comparisonChanged, failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedRanks, judgedThrough, mergeIncidents, omittedRanks, displayStatus, reportMatches,
-  stateNow, statusLook, stepsChanged, summaryRanks, thresholdsChanged,
+  stateNow, statusLook, stepsChanged, summaryRanks, thresholdsChanged, trainingRange,
 } from "./logic.js";
 
 export const PAGE_RANKS = 16;
@@ -26,6 +26,7 @@ export function oldByClock(runId) {
 }
 
 export async function loadRun(runId, options) {
+  const current = options?.current || (() => true);
   const withReports = !options || options.reports !== false;
   const withAttempts = Boolean(options && options.attempts);
   const [summary, answered, listed] = await Promise.all([
@@ -33,6 +34,7 @@ export async function loadRun(runId, options) {
     read(apiPath("runs", runId, "status"), { missing: true }),
     read(apiPath("runs", runId, "incidents")),
   ]);
+  if (!current()) return null;
   const { status, notRead } = displayStatus(answered);
   const old = statusOld(runId, status, summary.state);
   const held = Array.isArray(summary.ranks) ? summary.ranks : [];
@@ -44,8 +46,8 @@ export async function loadRun(runId, options) {
     held.map((rank) => ({ ...rank.report, rank: rank.rank })));
   const shown = options && options.incident ? incidents[findIncident(incidents, options.incident)] : null;
   const starts = await firstRows(runId, ranks, incidents, shown);
+  if (!current()) return null;
   const lowest = starts[0] || null;
-  const lastStep = typeof summary.last_step === "number" ? summary.last_step : lowest?.through || lowest?.step || 0;
   const base = {
     runId,
     summary: { ...summary, state: stateNow(summary.state, status, old), ranks_omitted: omittedRanks(summary, status) },
@@ -57,7 +59,7 @@ export async function loadRun(runId, options) {
     listed,
     incidents,
     starts,
-    last: lastStep,
+    ...trainingRange({ summary, status, starts }),
     storedRank: lowest ? lowest.rank : null,
     hasJudge: judgedRanks.length > 0,
     withReports,
@@ -100,14 +102,14 @@ export function withReads(data, given) {
   attempts.reading.omitted = data.withAttempts ? omitted : 0;
   // Before the run's first status the page says what its lowest rank stores, not what the run does.
   const known = typeof data.summary.last_step === "number";
-  const first = Math.min(data.last, known ? firstStored(data.starts, attempts.attempts) : firstStored(data.starts.slice(0, 1), []));
+  const first = data.last === null ? null : Math.min(data.last, known ? firstStored(data.starts, attempts.attempts) : firstStored(data.starts.slice(0, 1), []));
   const evidence = incidentEvidence(data.listed, data.summary, data.status, reports.reports);
   return Object.assign({}, data, {
     incidents: evidence.incidents,
     pending: data.stepsChanged || evidence.pending || reports.unmatched === true || comparisonChanged(data.summary, data.status, data.ranks) ||
       thresholdsChanged(data.ranks, reports.reports),
     first,
-    judged: judgedThrough(judgedRanks(data.ranks, reports.reports), data.last, first, reports.reading),
+    judged: data.last === null ? null : judgedThrough(judgedRanks(data.ranks, reports.reports), data.last, first, reports.reading),
     reports: reports.reports,
     reading: Object.assign({ omitted }, reports.reading),
     attempts: attempts.attempts,
@@ -117,6 +119,9 @@ export function withReads(data, given) {
 }
 
 export function listenReads(runId, listener, failed) {
+  // A read still draining after the last listener left belongs to the old view.
+  const old = readers.get(runId);
+  if (old && !old.listeners.size && old.pass) readers.delete(runId);
   return readerFor(runId).listen(listener, failed);
 }
 

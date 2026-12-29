@@ -1,13 +1,13 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
-  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, listingChanged, LISTING_MS, mergeIncidents, moreFailedText, movedAt, displayStatus, reportsAsked, roundingLines, routeHash, rowView,
-  reportMatches, retryDelay, rowChanged, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow, stepsChanged, thresholdsChanged,
+  admitRuns, checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, joinRanks, listedEntry, listingModel, matchingRuns, listedStatus, listingChanged, LISTING_MS, mergeIncidents, moreFailedText, displayStatus, reportsAsked, roundingLines, routeHash,
+  reportMatches, retryDelay, rowChanged, stepsChanged, thresholdsChanged,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { firstRows, statusOld } from "../run-data.js";
 import { POLL_MS } from "../shell.js";
-import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged, waitingForJudge } from "./common.js";
+import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, retimeLastKnownIn, unchanged, waitingForJudge } from "./common.js";
 
 const PAGE = 100;
 // The most runs that one answer lists.
@@ -31,26 +31,30 @@ function runsPath(limit, token) {
 // As many runs as are shown, listed again in one answer where it holds them all: a run whose status is written between two answers moves
 // to the front and is in neither.
 async function listRuns(requested) {
-  const runs = new Map();
+  let listing = { runs: [] };
   const limit = PAGE + requested.more;
   let token = null;
+  let listedAt;
   let reads = 0;
+  let withheld = 0;
   do {
-    const answer = await read(runsPath(limit - runs.size, token));
+    const answer = await read(runsPath(limit - listing.runs.length, token));
+    listedAt ??= Date.now();
     reads += 1;
     const rows = Array.isArray(answer.runs) ? answer.runs : [];
-    for (const row of rows) if (!runs.has(row.run_id)) runs.set(row.run_id, row);
+    listing = admitRuns(listing.runs, rows);
+    withheld += listing.withheld;
     token = answer.next_page_token || null;
-    if (rows.length < MOST && runs.size >= requested.runs.length) break;
-  } while (pages === requested && token && runs.size < limit && reads < limit / PAGE);
-  return { runs: [...runs.values()], token, changed: listingChanged(requested.runs, runs, token, reads) };
+    if (rows.length < MOST && listing.runs.length >= requested.runs.length) break;
+  } while (pages === requested && token && listing.runs.length < limit && reads < limit / PAGE);
+  return { runs: listing.runs, token, listedAt, withheld, changed: listingChanged(requested.runs, listing.seen, token, reads) };
 }
 
 export async function render(target, route, ctx, again, pressed = false) {
   ctx.crumbs([{ text: "Runs" }]);
   if (!again) {
     if (!target.childElementCount) loading(target, "Reading the runs ...");
-    pages = { runs: [], token: null, more: 0 };
+    pages = { runs: [], token: null, more: ctx.list?.more || 0 };
   }
   const requested = pages;
   const overtaken = failureSince();
@@ -71,49 +75,36 @@ export async function render(target, route, ctx, again, pressed = false) {
   // A refused press's words go with the token they were said of: a listing that showed the store's end drops them.
   pages = { ...listing, more: requested.more, moreFailed: listing.token ? requested.moreFailed : undefined };
   // A listing made while no run was read on is the slow one: it reads a run's details only where its row changed.
-  await fill(target, ctx, again && !pressed, pages.runs, !again, again && !pressed && requested.readsOn === false && !requested.pressed);
+  await fill(target, ctx, again && !pressed, !again, again && !pressed && requested.readsOn === false && !requested.pressed);
 }
 
-async function fill(target, ctx, again, listed, opening = false, slow = false) {
+async function fill(target, ctx, again, opening = false, slow = false) {
   const filling = pages;
   const overtaken = failureSince();
   const current = () => ctx.current() && filling === pages && !overtaken();
-  const runs = pages.runs;
   if (!again) {
-    lookAt(listed);
-    // At the opening no timer reads the list again until the details are in, so the line names no period until then.
-    pages.readsOn = opening ? null : goesOn(runs, again);
-    draw(target, ctx, runs, null);
-    // The listing is already usable while its details load. A failed expansion
-    // must retry from this listing, even if it was pressed during that first fill.
-    if (opening) ctx.read(false);
+    publish(target, ctx, false, opening);
+    // Even while the first details load, a failed expansion can retry this listing.
+    if (opening) ctx.read(false, null, pages.listedAt);
   }
-  await readDetails(runs, again, current, slow);
+  const staged = await readDetails(filling.runs, again, current, slow);
   if (!current()) return;
-  lookAt(listed);
-  pages.readsOn = goesOn(runs, again);
-  const rows = runs.map((run) => rowOf(run, null, details));
-  const shown = rows.map(({ run, state, view }) => [run.run_id, state, run.last_step, run.ranks, run.incidents, view, pages.token, pages.changed]);
-  const failures = runs.filter((run) => details.get(run.run_id) && details.get(run.run_id).failed).map((run) => run.run_id + ":" + details.get(run.run_id).failed.at);
-  if (!unchanged(target, "runs", [shown, failures, pages.readsOn]) || !again) draw(target, ctx, runs, null);
-  else redrawAgesIn(target, new Map(rows.map((row) => [row.run.run_id, row.moved])), details);
-  ctx.read(pages.readsOn, LISTING_MS);
+  for (const [id, result] of staged) details.set(id, result);
+  publish(target, ctx, again, false);
+  ctx.read(pages.readsOn, LISTING_MS, pages.listedAt);
 }
 
-// Whether the statuses of the runs just listed have stopped coming. Of a status only its period is taken from what is kept of a run.
-function lookAt(listed) {
-  for (const run of listed) {
-    const { status } = details.get(run.run_id) || {};
-    if (status) run.old = statusOld(run.run_id, listedStatus(run, status), run.state);
-  }
-}
-
-function goesOn(runs, again) {
-  const each = runs.map((run) => {
-    const { summary, status, failed, pending } = details.get(run.run_id) || {};
-    return readsOn(run.run_id, run.state, status, joinRanks(summary && summary.ranks, status), again, pending) || Boolean(failed);
+function publish(target, ctx, again, opening) {
+  const { token, changed, withheld, runs, listedAt } = pages;
+  const entries = runs.map((run) => {
+    const entry = listedEntry(run, details.get(run.run_id));
+    const { status, summary, pending } = entry.kept || {};
+    const old = status && statusOld(run.run_id, listedStatus(run, status), run.state);
+    const reading = !opening && readsOn(run.run_id, run.state, status, joinRanks(summary?.ranks, status), again, pending || entry.conflict);
+    return { ...entry, old, reading };
   });
-  return pages.changed || !runs.length || each.includes(true);
+  pages.readsOn = opening ? null : changed || !runs.length || entries.some((entry) => entry.reading || entry.failure);
+  ctx.redraw(() => draw(target, ctx, { entries, token, changed, withheld, listedAt, readsOn: pages.readsOn }, null, again));
 }
 
 // Whether a run whose latest read failed has waited as long as the shell waits after a failed read of its own.
@@ -122,7 +113,8 @@ function waited(run) {
   return !failed || Date.now() - failed.at >= retryDelay(failed.tries, POLL_MS);
 }
 
-function readDetails(runs, again, current, slow) {
+async function readDetails(runs, again, current, slow) {
+  const staged = new Map();
   const tasks = runs
     .filter((run) => !again || waited(run))
     .filter((run) => {
@@ -134,15 +126,16 @@ function readDetails(runs, again, current, slow) {
       if (!current()) return;
       try {
         const result = await readRun(run);
-        if (current()) details.set(run.run_id, result);
+        if (current()) staged.set(run.run_id, result);
       } catch (error) {
         if (!current()) return;
         const before = details.get(run.run_id) || {};
         const tries = again && before.failed ? before.failed.tries + 1 : 1;
-        details.set(run.run_id, Object.assign({}, before, { failed: { error, at: Date.now(), tries } }));
+        staged.set(run.run_id, Object.assign({}, before, { failed: { error, at: Date.now(), tries } }));
       }
     });
-  return limited(tasks, 3);
+  await limited(tasks, 3);
+  return staged;
 }
 
 async function readRun(run) {
@@ -155,8 +148,8 @@ async function readRun(run) {
   const { status, notRead } = displayStatus(answered);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
     (summary.ranks || []).map((rank) => ({ ...rank.report, rank: rank.rank })));
-  // A first row that cannot be read fails the run's read, as on the run's own page: its first step is never made up.
-  const first = firstStored(await firstRows(id, summary.ranks, incidents), []);
+  // With no listed step the capture can still have ended, even if a row read would fail.
+  const starts = run.last_step == null ? [] : await firstRows(id, summary.ranks, incidents);
   const ranks = joinRanks(summary.ranks, status);
   const kept = {
     stepsChanged: stepsChanged(summary, status, ranks, run),
@@ -167,7 +160,8 @@ async function readRun(run) {
     status,
     notRead,
     incidents,
-    first,
+    first: firstStored(starts, []),
+    starts,
     at: Date.now(),
     failed: null,
   };
@@ -185,30 +179,13 @@ async function readRun(run) {
   }
   const changed = thresholdsChanged(ranks, reports);
   const evidence = incidentEvidence(listed, summary, status, reports);
-  return { ...kept, incidents: evidence.incidents, pending: pending || evidence.pending || changed,
+  const result = { ...kept, incidents: evidence.incidents, pending: pending || evidence.pending || changed,
     stepsChanged: kept.stepsChanged || changed, parts: checkedParts(reports, evidence.incidents, status) };
+  if (listedEntry(run, result).conflict) result.pending = true;
+  return result;
 }
 
-function rowOf(run, stale, reads) {
-  // Listed by a poll or a press whose own reads are not done yet.
-  if (run.old === undefined) lookAt([run]);
-  const kept = reads.get(run.run_id);
-  const state = stateNow(run.state, kept && kept.status, run.old);
-  const view = rowView({ run, kept, now: Date.now(), stale, live: isLive(state), old: run.old });
-  return {
-    run,
-    state,
-    kept,
-    view,
-    category: view.category,
-    look: view.look,
-    live: view.live,
-    written: run.status_written_ms,
-    moved: movedAt(run, kept?.status),
-  };
-}
-
-let lastDrawn = null;
+const published = new WeakMap();
 
 function roundingPanel() {
   const input = h("input", { type: "file", accept: ".json,application/json" });
@@ -236,14 +213,22 @@ function roundingPanel() {
     output);
 }
 
-export function draw(target, ctx, runs, stale, reads, token) {
-  const moreToken = token === undefined ? pages.token : token;
-  lastDrawn = { ctx, runs };
-  const known = lastKnown(stale, Date.now());
-  const rows = sortRuns(runs.map((run) => rowOf(run, stale, reads || details)));
-  const view = [freshness(null, rows.some((row) => row.live), runsReadNote(runsCounts(rows)), stale, pages.readsOn, pages.readsOn === false)];
+export function draw(target, ctx, listing, stale, again = false) {
+  const model = listingModel(listing, stale, Date.now());
+  published.set(target, { ctx, listing, model });
+  if (unchanged(target, "runs", model.signature, listing.listedAt) && again) {
+    redrawAgesIn(target, new Map(model.rows.map((row) => [row.run.run_id, row.moved])), new Map(model.rows.map((row) => [row.run.run_id, row.readAt])));
+    return;
+  }
+  display(target, ctx, model);
+}
+
+function display(target, ctx, model) {
+  const { rows, known, token: moreToken, live, note, readsOn, headline, omissions } = model;
+  const view = [freshness(null, live, note, known.info, readsOn, readsOn === false, model.listedAt)];
   const rounding = target.querySelector("details.rounding") || roundingPanel();
-  if (!rows.length) {
+  if (omissions) view.push(h("p", { class: "withheld" }, omissions));
+  if (!rows.length && !omissions) {
     view.push(
       h("h1", { class: "headline" }, "No runs in this store yet."),
       h("p", { class: "prose soft", text: "A run appears here once its records reach the server. Two commands make one: the first records a short run on the CPU, the second starts this page's server with its judge on the folder it writes." }),
@@ -254,7 +239,23 @@ export function draw(target, ctx, runs, stale, reads, token) {
     target.replaceChildren(...view, rounding);
     return;
   }
-  view.push(h("h1", { class: "headline" }, known.lead(runsSentence(rows, Boolean(moreToken), pages.changed))));
+  view.push(h("h1", { class: "headline" }, headline));
+  const filter = ctx.list || { query: "" };
+  const search = h("input", { type: "search", id: "run-filter", autocomplete: "off", placeholder: "Run ID, name or project" });
+  search.value = filter.query;
+  const body = h("tbody");
+  const matches = h("p", { class: "matches small soft", role: "status" });
+  const apply = (source) => {
+    filter.query = search.value;
+    const filtered = matchingRuns(source, filter.query);
+    body.replaceChildren(...filtered.map((row) => rowElement(row, known)));
+    if (known.stale) markLastKnown(body);
+    retimeLastKnownIn(body, known.info?.lastGood, Date.now());
+    matches.textContent = filter.query.trim() ? formatStep(filtered.length) + (omissions ? " matches among visible runs" : " matching runs in the loaded list") : "";
+  };
+  on(search, "input", () => apply(published.get(target).model.rows));
+  apply(rows);
+  view.push(h("div", { class: "run-search" }, h("label", { for: "run-filter" }, "Find a run"), search, matches));
   const table = h("table", { class: "runs" },
     h("thead", null, h("tr", null,
       h("th", { scope: "col" }, h("span", { class: "visually-hidden" }, "State")),
@@ -264,11 +265,11 @@ export function draw(target, ctx, runs, stale, reads, token) {
       h("th", { scope: "col", class: "num-cell" }, "Last step"),
       h("th", { scope: "col", class: "num-cell" }, "Ranks"),
       h("th", { scope: "col" }, "Last moved"))),
-    h("tbody", null, rows.map((row) => rowElement(row, known))));
+    body);
   view.push(table);
   if (moreToken && !known.stale) {
     // What a refused press said stays on the button, whichever read draws the list, until it is pressed again.
-    const more = h("button", { type: "button", class: "more" }, pages.moreFailed || "Show " + PAGE + " more");
+    const more = h("button", { type: "button", id: "more-runs", class: "more" }, pages.moreFailed || "Show " + PAGE + " more");
     on(more, "click", async () => {
       more.disabled = true;
       more.textContent = "Reading more runs ...";
@@ -291,17 +292,19 @@ export function draw(target, ctx, runs, stale, reads, token) {
       if (!ctx.current() || overtaken()) return;
       try {
         // A press on the button drawn before this one can have added them.
-        const shown = new Set(pages.runs.map((run) => run.run_id));
-        const added = (Array.isArray(next.runs) ? next.runs : []).filter((run) => !shown.has(run.run_id));
+        const accepted = admitRuns(pages.runs, next.runs);
+        const withheld = (pages.withheld || 0) + accepted.withheld;
+        const { added, runs } = accepted;
         const moreAsked = Math.max(pages.more, asked);
+        filter.more = moreAsked;
         // Even a nonempty last page can miss a run that moved ahead of the cursor.
         // Keep the old token and its warning until the expanded listing succeeds.
         if (!next.next_page_token || !added.length) {
-          pages = { ...pages, more: moreAsked, runs: pages.runs.concat(added) };
+          pages = { ...pages, withheld, more: moreAsked, runs };
           await render(target, null, ctx, true, true);
         } else {
-          pages = { runs: pages.runs.concat(added), token: next.next_page_token, more: moreAsked, moreFailed: pages.moreFailed };
-          await fill(target, ctx, false, added);
+          pages = { withheld, runs, listedAt: pages.listedAt, token: next.next_page_token, more: moreAsked, moreFailed: pages.moreFailed };
+          await fill(target, ctx, false);
         }
       } catch (error) {
         // Its reads fail inside `render` and `fill`: what comes here is a drawing that threw, which also leaves no poll timed
@@ -319,24 +322,25 @@ function rowElement(row, known) {
   const { run, state, view } = row;
   const counts = countsByClass(view.incidents);
   const href = routeHash({ view: "run", run: run.run_id });
-  const sub = [run.project, run.name].filter((part) => typeof part === "string" && part).join(", ");
+  const sub = row.labels;
   const countCell = h("div", { class: "counts" });
   for (const cls of [...CLASSES, "unknown"]) {
     if (counts[cls] > 0) countCell.append(h("span", { title: SHAPE_WORDS[cls] }, markShape(known, cls, SHAPE_WORDS[cls]), formatStep(counts[cls])));
   }
   if (!countCell.childElementCount) countCell.append(h("span", { class: "soft" }, view.counts));
-  const failure = view.note ? h("span", { class: "sub failed-read", "data-last-known": row.kept.at }, view.note) : null;
+  const failure = view.note ? h("span", { class: "sub failed-read", "data-last-known": row.readAt }, view.note) : null;
   return h("tr", null,
     h("td", { class: "mark-cell" }, markShape(known, view.mark, view.words)),
     h("td", { class: "run-cell" },
       h("a", { href, class: "code" }, breakable(run.run_id)),
       h("span", { class: "sub" }, liveDot(known, row.live),
         (row.live ? " live" : state ? String(state).replace(/_/g, " ") : "") + (sub ? (state ? ", " : "") + sub : "")),
-      view.standing && row.kept.at != null ? h("span", { class: "sub" }, "Details read ",
-        drawAge(h("span", { class: "details-age" }), run.run_id, row.kept.at)) : null,
+      row.readAt != null ? h("span", { class: "sub" }, "Details read ",
+        drawAge(h("span", { class: "details-age" }), run.run_id, row.readAt)) : null,
       failure),
     h("td", { class: "ribbon-cell" }, view.standing ? miniRibbon({ first: view.first, last: view.last, judged: view.judged, incidents: view.incidents }) : null),
-    h("td", { "data-label": "Incidents" }, countCell),
+    h("td", { "data-label": "Incidents" }, countCell,
+      row.findings.map((text) => h("span", { class: "finding-note small", "data-last-known": row.lastGood }, text))),
     h("td", { class: "num-cell", "data-label": "Last step" }, formatStep(run.last_step)),
     h("td", { class: "num-cell", "data-label": "Ranks" }, formatStep(run.ranks)),
     drawAge(h("td", { class: "moved", "data-label": "Last moved" }), run.run_id, row.moved),
@@ -345,5 +349,9 @@ function rowElement(row, known) {
 
 
 export function stale(target, info) {
-  if (lastDrawn) draw(target, lastDrawn.ctx, lastDrawn.runs, info);
+  const current = published.get(target);
+  if (!current) return;
+  const model = listingModel(current.listing, info, Date.now());
+  published.set(target, { ...current, model });
+  display(target, current.ctx, model);
 }

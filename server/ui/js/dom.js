@@ -1,3 +1,37 @@
+import { parseRoute, publicIncident, routeHash, runLocator } from "./logic.js";
+
+// Event keys may contain labels. Only this document can resolve their local references.
+const pointers = new Map();
+const events = new Map();
+
+export function incidentHref(run, key) {
+  if (!key) return routeHash({ view: "local", run, pointer: "unavailable" });
+  if (publicIncident(key)) return routeHash({ view: "incident", run, key });
+  const id = JSON.stringify([run, key]);
+  let pointer = pointers.get(id);
+  if (!pointer) {
+    pointer = crypto.randomUUID();
+    pointers.set(id, pointer);
+    events.set(pointer, { run, key });
+  }
+  return routeHash({ view: "local", run, pointer });
+}
+
+export function openRoute(hash) {
+  if (String(hash).includes("//")) return { view: "missing" };
+  const route = parseRoute(hash);
+  if (route.run !== undefined && !runLocator(route.run)) return { view: "missing" };
+  if (route.view === "local") {
+    const event = events.get(route.pointer);
+    return event?.run === route.run ? { view: "incident", ...event, local: true } : { view: "unavailable", run: route.run };
+  }
+  if (route.view === "incident" && !publicIncident(route.key)) {
+    if (route.key.length > 1024 || !/^(rank\d+|run):[a-z_]+:[a-zA-Z0-9_.:=~, @#-]+$/.test(route.key)) return { view: "unavailable", run: route.run };
+    route.legacy = true;
+  }
+  return route;
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 function apply(element, props) {

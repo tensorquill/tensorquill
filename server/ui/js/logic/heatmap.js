@@ -96,8 +96,8 @@ export function heatmapCell(column, expert, experts, last) {
 
 export const HEATMAP_EMPTY = { idle: "hatch", absent: "dots" };
 
-export function heatmapLegend(dark, band, marked) {
-  const at = (value) => heatmapColour(value, dark);
+export function heatmapLegend(scale, band, marked) {
+  const at = (value) => heatmapColour(value, scale);
   const rows = band > 1 ? [{ band, label: heatmapBandWords(band) + ", its cell the band's lowest and highest share; " +
     "an expert shown on its own row is labelled" }] : [];
   if (marked) rows.push({ tick: true, label: "a mark at the left: the row holds an expert the report names that has no row of its own" });

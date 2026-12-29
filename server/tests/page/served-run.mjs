@@ -10,7 +10,7 @@ const { render } = await import(pathToFileURL(modules + "/views/run.js"));
 const target = element("main");
 const fail = (error) => { throw error; };
 const ctx = {
-  crumbs() {}, current: () => true, onTeardown() {}, read() {}, failedRead: fail, failedDraw: fail,
+  crumbs() {}, current: () => true, redraw: (draw) => draw(), onTeardown() {}, read() {}, failedRead: fail, failedDraw: fail,
 };
 await render(target, { run }, ctx);
 
@@ -23,10 +23,10 @@ while (target.querySelector(".reports-read")) {
 
 const details = [];
 for (const link of target.querySelectorAll(".incident-row")) {
-  const { parseRoute } = await import(pathToFileURL(modules + "/logic/routes.js"));
+  const { openRoute } = await import(pathToFileURL(modules + "/dom.js"));
   const incident = await import(pathToFileURL(modules + "/views/incident.js"));
   const detail = element("main");
-  await incident.render(detail, parseRoute(link.getAttribute("href")), ctx);
+  await incident.render(detail, openRoute(link.getAttribute("href")), ctx);
   details.push({
     rank: link.querySelector(".rank").textContent,
     metadata: Array.from(detail.querySelectorAll(".incident-meta span"), (node) => node.textContent),

@@ -71,8 +71,9 @@ function capital(text) {
 
 // A time in milliseconds as the page says it: its UTC date and time, the zone named.
 function utcText(ms) {
-  const iso = new Date(ms).toISOString();
-  return iso.slice(0, 10) + " " + iso.slice(11, 19) + " UTC";
+  const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return "unknown";
+  return date.toISOString().split(".")[0].replace("T", " ") + " UTC";
 }
 
 export { capital, finite, rankList, trimZeros, utcText };

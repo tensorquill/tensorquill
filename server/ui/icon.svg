@@ -1,1 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="3" fill="#16213A"/><rect x="5" y="19" width="22" height="2" fill="#9AA6BD"/><rect x="9" y="13" width="3" height="8" fill="#FF6B6B"/><rect x="17" y="16" width="7" height="5" fill="#F2B24B"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>TensorQuill</title>
+  <desc>A white quill on black with a training trace down its center. A white dot marks the spike.</desc>
+  <rect width="512" height="512" fill="#000000"/>
+  <path fill="#FFFFFF" d="
+    M88 420
+    Q90 397 112 354
+    C100 282 146 220 208 176
+    Q195 207 198 236
+    Q210 190 240 158
+    C296 118 367 118 424 92
+    Q416 139 389 210
+    L334 236 304 166 248 271
+    H212 L137 331
+    Q122 356 114 381
+    L151 343 218 289
+    H259 L302 208 325 261 381 230
+    C351 294 339 304 243 323
+    Q280 329 317 325
+    C268 368 211 374 164 374
+    Q147 374 133 378
+    Q115 395 103 417
+    Q96 420 88 420Z"/>
+  <circle cx="304" cy="176" r="28" fill="#000000"/>
+  <circle cx="304" cy="176" r="17" fill="#FFFFFF"/>
+</svg>

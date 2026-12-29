@@ -5,6 +5,8 @@
 // namedItem, iteration; no forEach), classList a DOMTokenList's add, remove, toggle and contains. Its own lists are
 // private arrays, so code that treats a NodeList as an array fails here as it fails in a browser.
 
+import { heatScale } from "./style.test.mjs";
+
 function nodeList(items) {
   const list = Object.create(null);
   items.forEach((item, at) => { list[at] = item; });
@@ -201,7 +203,9 @@ export function installFakeDom() {
   globalThis.document = doc;
   globalThis.Node = FakeNode;
   globalThis.window = globalThis.window || { addEventListener() {}, removeEventListener() {}, devicePixelRatio: 1 };
-  globalThis.getComputedStyle = () => ({ getPropertyValue: () => "64px" });
+  const scale = heatScale(true);
+  const tokens = { "--heat-low": scale.fewer, "--heat-mid": scale.even, "--heat-high": scale.more };
+  globalThis.getComputedStyle = () => ({ getPropertyValue: (name) => tokens[name] || "64px" });
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
   return doc;
 }

@@ -1,7 +1,8 @@
 export class ReadFailure extends Error {
   constructor(path, status, code, message) {
     super(message || "the read did not answer");
-    this.path = path;
+    const [endpoint, query] = path.split("?");
+    this.path = query && /^(?:limit|page_size)=\d+(?:&page_token=[a-zA-Z0-9_-]{1,64})?$/.test(query) ? path : endpoint;
     this.status = status;
     this.code = code || "";
   }
@@ -46,8 +47,13 @@ export async function read(path, options) {
   }
   if (answer.ok) return body;
   if (missing && answer.status === 404) return null;
-  const detail = body && body.error ? body.error : {};
-  throw new ReadFailure(path, answer.status, detail.code, detail.message);
+  const code = body?.error?.code;
+  const category = ["busy", "not_found", "run_not_found", "unknown_column", "store_unavailable", "bad_parameter"].includes(code) ? code : "";
+  const message = answer.status === 401 || answer.status === 403 ? "Access denied. Check access to the local server." :
+    answer.status === 404 ? "This evidence is unavailable. Check the run and source." :
+    answer.status === 503 && category === "store_unavailable" ? "The store is unavailable. Check the server log before retrying." :
+    answer.status === 503 && category === "busy" ? "The server is busy. Try again shortly." : "This read failed. Check the source and retry.";
+  throw new ReadFailure(path, answer.status, category, message);
 }
 
 export async function limited(tasks, width) {

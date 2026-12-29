@@ -165,7 +165,8 @@ export function verdictLines(options) {
     if (earlier.length) detector += " " + capital(rankList(earlier)) + (earlier.length === 1 ? " has a report" : " have reports") +
       " of an earlier attempt.";
     if (missing.length) detector += " No matching report for " + rankList(missing) + ".";
-  } else if (!standing.reported) detector = noJudge;
+  } else if (options.noSteps && !standing.reported && !stored.length && !options.pending) detector = "The latest status reports no training steps.";
+  else if (!standing.reported) detector = noJudge;
   else if (detected.length) {
     detector = withClause(verdictSentence({ incidents: detected, parts, first, last }));
     if (standing.unreported.length) detector += " " + capital(plural(standing.unreported.length, "rank has", "ranks have")) +
@@ -245,10 +246,13 @@ export function serverLines(options) {
 export function storedFact(options) {
   const { first, last, lastStep, storedRank } = options;
   if (typeof lastStep === "number") return stepText(first, last);
-  return storedRank === null ? "none known" : stepText(first, last) + " on rank " + storedRank + "; the run's last step is not known";
+  if (storedRank === null) return options.noSteps ? "no step in the latest status" : "none known";
+  const stored = stepText(first, last) + " on rank " + storedRank;
+  return stored + (options.noSteps ? " (stored history). No step in the latest status." : "; the run's last step is not known");
 }
 
 export function judgedFact(options) {
+  if (options.noSteps && !options.pending) return "no step reported for the current attempts";
   const { ranks, judged, last } = options;
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
   if ((ranks || []).some(partsChanged)) return PARTS_CHANGED;
@@ -271,6 +275,7 @@ export function judgedFact(options) {
 export function incidentsNote(options) {
   if ((options.ranks || []).some(partsChanged)) return PARTS_CHANGED;
   if (options.pending) return READS_PENDING;
+  if (options.noSteps && !options.count) return "None reported for the current attempts.";
   const judged = (options.ranks || []).some(hasCurrentReport);
   if (!judged && earlierReports(options.ranks).length) {
     if (thresholdIssue(options.ranks)) return "No current judge report is available.";

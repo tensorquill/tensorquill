@@ -1,8 +1,8 @@
-import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
+import { command, h, incidentHref, on, s, SHAPE_WORDS } from "../dom.js";
 import {
-  batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
+  AREAS, areaEvidence, batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, findingLead, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, liveCoverage, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
-  setupView, stepText, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
+  notchWords, runLabel, stepText, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
@@ -10,7 +10,6 @@ import { breakable, capital, drawFreshness, failed, freshness, loading, markLast
 
 const FIRST_ROWS = 10;
 const opened = new Set();
-const disclosureKeys = new WeakMap();
 
 export async function render(target, route, ctx, again) {
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, title: route.run }]);
@@ -18,20 +17,21 @@ export async function render(target, route, ctx, again) {
   follow(target, route, ctx);
   let data;
   try {
-    data = await loadRun(route.run, { attempts: true });
+    data = await loadRun(route.run, { attempts: true, current: ctx.current });
   } catch (error) {
     if (ctx.current() && !again) failed(target, "Run " + route.run + " could not be read.", error);
     ctx.failedRead(error);
     return;
   }
   if (!ctx.current()) return;
+  ctx.workspace?.(data);
   data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   if (again && unchanged(target, "run/" + route.run, signature(data))) {
     ctx.read(data.readsOn);
     return;
   }
   if (!again) unchanged(target, "run/" + route.run, signature(data));
-  draw(target, data, route, null);
+  ctx.redraw(() => draw(target, data, route, null, again ? null : ctx.place?.disclosed));
   ctx.read(data.readsOn);
 }
 
@@ -42,22 +42,25 @@ function follow(target, route, ctx) {
   if (following.has(ctx)) return;
   following.add(ctx);
   ctx.onTeardown(listenReads(route.run, () => {
-    if (!ctx.current() || !lastDrawn || lastDrawn.data.runId !== route.run || lastDrawn.stale) return;
+    if (!ctx.current() || !lastDrawn || lastDrawn.target !== target || lastDrawn.data.runId !== route.run || lastDrawn.stale) return;
     const data = withReads(lastDrawn.data);
     if (JSON.stringify(signature(data)) === lastDrawn.signature) return;
     const restart = !data.readsOn && data.pending && readsOn(route.run, data.summary.state, data.status, data.ranks, true, data.pending);
     if (restart) data.readsOn = true;
-    draw(target, data, route, lastDrawn.stale);
+    ctx.redraw(() => {
+      ctx.workspace?.(data);
+      draw(target, data, route, lastDrawn.stale);
+    });
     if (restart) ctx.read(true);
   }, (error) => ctx.failedDraw(error)));
 }
 
-export function draw(target, data, route, stale) {
+export function draw(target, data, route, stale, restored) {
   const known = lastKnown(stale, Date.now());
   const live = known.live(liveCoverage(data));
-  const expanded = new Set();
+  const expanded = new Set(restored);
   for (const fold of target.querySelectorAll("details.related")) {
-    if (fold.open) expanded.add(disclosureKeys.get(fold));
+    if (fold.open) expanded.add(fold.getAttribute("data-fold"));
   }
   target.replaceChildren(...build(data, route, live, known, expanded));
   if (typeof data.readAt === "number") {
@@ -73,16 +76,16 @@ export function draw(target, data, route, stale) {
       notches: resumeNotches(data.attempts), say: known.fact });
   }
   if (known.stale) markLastKnown(target);
-  lastDrawn = { data, route, stale, signature: JSON.stringify(signature(data)) };
+  lastDrawn = { target, data, route, stale, signature: JSON.stringify(signature(data)) };
 }
 
 export function stale(target, info) {
-  if (lastDrawn) draw(target, lastDrawn.data, lastDrawn.route, info);
+  if (lastDrawn?.target === target) draw(target, lastDrawn.data, lastDrawn.route, info);
 }
 
 export function signature(data) {
   const state = data.status && data.status.run_state;
-  return [data.summary.state, data.first, data.last, data.storedRank, data.judged, data.incidents, state, data.reports.map((report) => report && [report.kind_checks, report.thresholds]),
+  return [data.summary.state, data.progress, data.noSteps, data.first, data.last, data.storedRank, data.judged, data.incidents, state, data.reports.map((report) => report && [report.kind_checks, report.thresholds]),
     data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading,
     data.status?.missing_ranks, data.status?.missing_ranks_omitted,
     data.readsOn, data.pending, data.stepsChanged, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old), data.notRead];
@@ -91,27 +94,50 @@ export function signature(data) {
 function build(data, route, live, known, expanded) {
   const parts = checkedParts(data.reports, data.incidents, data.status, data.pending);
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
-  const verdict = verdictLines({ incidents: data.incidents, parts, first: data.first, last: data.last, ranks: judgedRanks(data.ranks, data.reports),
+  const verdict = verdictLines({ incidents: data.incidents, noSteps: data.noSteps, parts, first: data.first, last: data.last, ranks: judgedRanks(data.ranks, data.reports),
     status: data.status, notRead: data.notRead, omitted: data.summary.ranks_omitted, reading: data.reading, old: data.old, pending: data.pending });
-  out.push(h("h1", { class: "verdict" }, known.lead(verdict.lead)));
+  if (route.view && route.view !== "run") {
+    out.push(h("h1", { class: "headline" }, AREAS[route.view]));
+    out.push(h("p", { class: "run-verdict" }, known.lead(verdict.lead)));
+  } else {
+    const item = data.incidents[0];
+    if (item) {
+      const href = LIVENESS_KINDS.includes(item.kind) ? routeHash({ view: "ranks", run: route.run }) : incidentHref(route.run, incidentKey(item));
+      out.push(h("a", { class: "finding-lead", href }, markShape(known, classOf(item), null), known.lead(findingLead(item))));
+    }
+    out.push(h("h1", { class: "verdict" }, known.lead(verdict.lead)));
+  }
   if (verdict.second) out.push(h("p", { class: "verdict-next" }, verdict.second));
-  const hint = judgeHint(data.ranks);
+  const hint = judgeHint(data.ranks, data.progress);
   if (hint && hint.command) out.push(h("div", { class: "commands" }, command(hint.text, "python -m tensorquill serve --ui <this server's flags>")));
   else if (hint) out.push(h("p", { class: "under-verdict small" }, hint.text));
   const notes = [...serverLines({ status: data.status, ranks: data.ranks, shown: [verdict.lead, verdict.second], stopped: Boolean(verdict.standing.stopped),
     old: data.old, notRead: data.notRead }),
     ...raisedLines(data.status), ...notStoredLines(data.status)].filter(Boolean);
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
-  out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
+  if (data.progress !== null) out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));
-  out.push(incidentsPart(data, route, known, expanded));
-  if (data.hasJudge) out.push(checkedPart(parts, data, known));
-  out.push(factsPart(data, route, known, parts));
-  out.push(setupPart(data.summary.manifest, known));
+  out.push(...areaParts(data, route, known, expanded, parts));
   return out;
 }
 
 
+
+function areaParts(data, route, known, expanded, parts) {
+  const area = areaEvidence(route.view, data, parts);
+  const out = [];
+  if (area.scope) out.push(h("a", { class: "all-incidents", href: routeHash({ view: "incidents", run: route.run }) },
+    data.progress === null ? "View all findings" : "View all findings on this timeline"));
+  out.push(incidentsPart(data, route, known, expanded, area));
+  if (route.view === "data") {
+    const resumes = resumeNotches(data.attempts);
+    if (resumes.length) out.push(h("section", { class: "part" }, h("h2", null, "Attempt changes"),
+      h("ul", null, resumes.map((entry) => h("li", null, known.fact(notchWords(entry)))))));
+  }
+  if (data.hasJudge && route.view !== "curves") out.push(checkedPart(area.checks, data, known));
+  if (!route.view || route.view === "run" || route.view === "data" || route.view === "curves") out.push(factsPart(data, route, known, parts));
+  return out;
+}
 
 export function ribbonCaption(target, data, known) {
   const caption = target.querySelector(".ribbon-caption");
@@ -128,15 +154,15 @@ export function ribbonCaption(target, data, known) {
   return caption;
 }
 
-function incidentsPart(data, route, known, expanded) {
+function incidentsPart(data, route, known, expanded, area) {
   const section = h("section", { class: "part", "aria-labelledby": "incidents-head" },
-    h("h2", { id: "incidents-head" }, "Incidents", h("span", { class: "count" }, formatStep(data.incidents.length))));
-  const note = known.fact(incidentsNote({ ranks: judgedRanks(data.ranks, data.reports), count: data.incidents.length, omitted: data.summary.ranks_omitted, pending: data.pending }));
-  if (note) section.append(h("p", { class: data.incidents.length ? "soft small prose" : "soft prose" }, note));
-  if (!data.incidents.length) return section;
+    h("h2", { id: "incidents-head" }, area.scope || "Incidents", h("span", { class: "count" }, formatStep(area.incidents.length))));
+  const note = known.fact(area.scope ? area.note : incidentsNote({ noSteps: data.noSteps, ranks: judgedRanks(data.ranks, data.reports), count: data.incidents.length, omitted: data.summary.ranks_omitted, pending: data.pending }));
+  if (note) section.append(h("p", { class: area.incidents.length ? "soft small prose" : "soft prose" }, note));
+  if (!area.incidents.length) return section;
   const list = h("ol", { class: "rows" });
   const key = route.run;
-  const rows = incidentRows(key, data.incidents);
+  const rows = incidentRows(key, data.incidents, area.incidents);
   let shown = opened.has(key) ? rows.length : Math.min(FIRST_ROWS, rows.length);
   if (expanded.size) rows.forEach((row, index) => {
     if (expanded.has(row.key)) shown = Math.max(shown, index + 1);
@@ -145,9 +171,8 @@ function incidentsPart(data, route, known, expanded) {
     const member = (item) => incidentRow(item, incidentKey(item), key, known, data.ranks);
     const lead = member(row.members[0]);
     if (row.label) {
-      const details = h("details", { class: "related" }, h("summary", null, row.label),
+      const details = h("details", { class: "related", "data-fold": row.key }, h("summary", null, row.label),
         h("ol", { class: "rows" }, row.members.slice(1).map(member)));
-      disclosureKeys.set(details, row.key);
       details.open = expanded.has(row.key);
       lead.append(details);
     }
@@ -176,7 +201,7 @@ function incidentRow(incident, key, run, known, ranks) {
   const span = incidentSpan(incident);
   const where = locate(incident);
   const proven = provenLabel(incident);
-  const href = LIVENESS_KINDS.includes(incident.kind) ? routeHash({ view: "ranks", run }) : routeHash({ view: "incident", run, key });
+  const href = LIVENESS_KINDS.includes(incident.kind) ? routeHash({ view: "ranks", run }) : incidentHref(run, key);
   return h("li", null, h("a", { class: "incident-row", href },
     markShape(known, cls, SHAPE_WORDS[cls]),
     h("span", null, h("span", { class: "sentence" }, breakable(incidentSentence(incident)),
@@ -240,14 +265,6 @@ function checkedPart(parts, data, known) {
 }
 
 
-function setupPart(manifest, known) {
-  const setup = setupView(manifest, known.stale ? known.info : null, Date.now());
-  const item = (line) => h("li", null, line);
-  return h("section", { class: "part setup", "aria-labelledby": "setup-head" }, h("h2", { id: "setup-head" }, setup.heading),
-    h("ul", { class: "setup-lines small" }, setup.shown.map(item)),
-    setup.folded.length ? h("details", null, h("summary", null, setup.more), h("ul", { class: "setup-lines small" }, setup.folded.map(item))) : null);
-}
-
 function factsPart(data, route, known, parts) {
   const summary = data.summary;
   const attempts = [...new Set(data.ranks.map((rank) => rank.attempt).filter((value) => typeof value === "number"))];
@@ -256,11 +273,11 @@ function factsPart(data, route, known, parts) {
     ["Ranks", h("span", null, formatStep(rankCount(data.ranks, summary)) + ", ", h("a", { href: routeHash({ view: "ranks", run: route.run }) }, "each rank's state"))],
     ["World size", typeof summary.world_size === "number" ? formatStep(summary.world_size) : "not recorded"],
     ["Latest attempt", started && started > 1e11 ? "started " + utcText(started) + (attempts.length > 1 ? ", its first rank's" : "") : "unknown"],
-    ["Steps stored", storedFact({ first: data.first, last: data.last, lastStep: summary.last_step, storedRank: data.storedRank })],
-    ["Judged through", known.fact(judgedFact({ parts, pending: data.pending, ranks: judgedRanks(data.ranks, data.reports), judged: data.judged, last: data.last, omitted: data.summary.ranks_omitted }))],
+    ["Steps stored", storedFact({ noSteps: data.noSteps, first: data.first, last: data.last, lastStep: summary.last_step, storedRank: data.storedRank })],
+    ["Judged through", known.fact(judgedFact({ parts, noSteps: data.noSteps, pending: data.pending, ranks: judgedRanks(data.ranks, data.reports), judged: data.judged, last: data.last, omitted: data.summary.ranks_omitted }))],
   ];
-  if (summary.project) facts.push(["Project", h("span", { class: "code" }, String(summary.project))]);
-  if (summary.name) facts.push(["Name", h("span", { class: "code" }, String(summary.name))]);
+  if (summary.project) facts.push(["Project", h("span", { class: "code" }, runLabel(summary.project))]);
+  if (summary.name) facts.push(["Name", h("span", { class: "code" }, runLabel(summary.name))]);
   const list = h("dl", { class: "facts" });
   for (const [term, value] of facts) list.append(h("dt", null, term), h("dd", null, value));
   return h("section", { class: "part", "aria-labelledby": "facts-head" }, h("h2", { id: "facts-head" }, "The run"), list);

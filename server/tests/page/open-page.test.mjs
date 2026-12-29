@@ -54,6 +54,29 @@ function readsOf(asked) {
 }
 
 export const tests = {
+  "late reports restore focus on the current finding or scoped list link": onOpenPage(async (page) => {
+    for (const selector of [".incident-row", ".all-incidents", "#setup"]) {
+      const run = "focus-" + selector.slice(1);
+      const item = { kind: "grad_spike", step: 5, rank: 0, attempt: 1 };
+      page.serve(runAnswers(run, { state: "finished", incidents: [item] }));
+      const fetch = globalThis.fetch;
+      let release;
+      const waiting = new Promise((resolve) => { release = resolve; });
+      globalThis.fetch = async (path, options) => {
+        if (path.endsWith("/report")) await waiting;
+        return fetch(path, options);
+      };
+      const { main } = await page.open({ view: "model", run }, { polls: false });
+      const before = main.querySelector(".incident-row");
+      const focused = () => selector === "#setup" ? main.querySelector(".context button") : main.querySelector(selector);
+      focused().focus();
+      release();
+      await page.until(() => !main.contains(before), () => "the late report did not redraw the view");
+      check(focused() === document.activeElement, selector + " lost focus");
+      globalThis.fetch = fetch;
+    }
+  }),
+
   async "a test of the open page leaves the process its own fetch and timers, also when it throws"() {
     const real = [globalThis.fetch, globalThis.setTimeout];
     let shell;
@@ -951,14 +974,14 @@ export const tests = {
       : runAnswers("slow-busy", { state: "finished" })(path));
     const timers = page.hold();
     const { shell, text } = await page.open({ view: "runs" });
-    const trouble = () => shell.shown().trouble.hidden ? "" : shell.shown().trouble.textContent.split(". What is shown")[0];
-    const said = () => [timers.waits(), trouble(), text(".freshness").split(";")[0], readsOf(asked)].join(" | ");
+    const trouble = () => shell.shown().trouble.hidden ? "" : shell.shown().trouble.textContent.split(". Last successful read")[0];
+    const said = () => [timers.waits(), trouble(), text(".freshness").split(". ")[0], readsOf(asked)].join(" | ");
     equal(said(), "30000 |  | Read 0 s ago, listed again every 30 s while this tab shows | 1 listing, details of slow-busy", "opened");
     busy = true;
     await timers.fire();
-    equal(said(), "5000 | The server did not answer (./v1/runs?limit=100 answered 503); trying again in 5 s | The server is not answering | 1 listing, details of ", "the slow listing refused");
+    equal(said(), "5000 | Read failed (./v1/runs?limit=100 answered 503), trying again in 5 s | Refresh failed | 1 listing, details of ", "the slow listing refused");
     await timers.fire();
-    equal(said(), "10000 | The server did not answer (./v1/runs?limit=100 answered 503); trying again in 10 s | The server is not answering | 1 listing, details of ", "refused again");
+    equal(said(), "10000 | Read failed (./v1/runs?limit=100 answered 503), trying again in 10 s | Refresh failed | 1 listing, details of ", "refused again");
     busy = false;
     await timers.fire();
     equal(said(), "30000 |  | Read 0 s ago, listed again every 30 s while this tab shows | 1 listing, details of ", "answered");
@@ -1229,10 +1252,11 @@ export const tests = {
   }),
 
   "runs that \"Show 100 more\" added while a poll reads the runs it listed stay when that poll is drawn, and none is live whose server was killed": onOpenPage(async (page) => {
-    for (const [name, state, said] of [["goes-on-", "active", "No run needs a look. 150 runs, 150 live."],
-      ["killed-", "unknown", "No run is known to need a look, but of 150 runs 150 are not judged whole."]]) {
+    for (const [prefix, state, said] of [["goes-on-", "active", "No run needs a look. 150 runs, 150 live."],
+      ["killed-", "unknown", "No run is known to need a look, but of 150 runs 150 are not judged whole."]]) for (const total of [150, 201]) {
+      const name = prefix + total + "-";
       const written = state === "active" ? NOW + 3600 * 1000 : NOW;
-      const runs = Array.from({ length: 150 }, (_, n) => ({ run_id: name + n, state, last_step: 9, ranks: 1, status_written_ms: written, incidents: {} }));
+      const runs = Array.from({ length: total }, (_, n) => ({ run_id: name + n, state, last_step: 9, ranks: 1, status_written_ms: written, incidents: {} }));
       const asked = page.serve((path) => path.startsWith("./v1/runs?") ? listingOf(() => runs, path)
         : runAnswers(path.split("/")[3], { status: { server_running: true, refresh_seconds: 60, written_at_ms: written } })(path));
       const answer = globalThis.fetch;
@@ -1255,14 +1279,18 @@ export const tests = {
         await page.until(() => held.length === 1, () => "the poll does not read the runs again");
         const pressed = opened.main.querySelector(".more").listeners.click[0]();
         await page.until(() => asked.includes("./v1/runs/" + name + "149/ranks/0/report"), () => "the added runs are not read");
-        drawn(150, "once the press was answered", 100);
+        drawn(Math.min(200, total), "once the press was answered", 100);
         held[0]();
         await polled;
-        drawn(150, "once the poll is drawn", 100);
+        drawn(Math.min(200, total), "once the poll is drawn", 100);
         held[1]();
         await pressed;
-        drawn(150, "once the added runs are read");
-        equal(opened.text(".headline") + opened.text(".more"), said);
+        drawn(Math.min(200, total), "once the added runs are read");
+        if (total === 150) equal(opened.text(".headline") + opened.text(".more"), said);
+        else {
+          await opened.main.querySelector(".more").listeners.click[0]();
+          drawn(201, "after the end of the listing");
+        }
       });
     }
   }),
@@ -1749,6 +1777,195 @@ export const tests = {
     equal(said(), "2 rows, 1 read, Show 100 more", "after the press");
     await shell.refresh();
     equal(said(), "2 rows, 2 read, Show 100 more", "read again after the press");
+  }),
+
+  "the plotted norm and its focused table change together across a step retry": onOpenPage(async (page) => {
+    const timers = page.hold();
+    const original = window.uPlot;
+    try {
+      for (const result of ["busy", "refused", "matched", "empty", "changed"]) {
+        const run = "retry-norm-" + result;
+        const incident = { rank: 0, kind: "grad_spike", step: 4, grad_norm: result === "matched" ? 1 : 100 };
+        const answer = runAnswers(run, { state: "finished", incidents: [incident] });
+        let closed = false;
+        let reread = false;
+        let recovering = false;
+        window.uPlot = function () { this.destroy = () => { closed = true; }; };
+        const asked = page.serve((path) => {
+          if (path.includes("/rows?columns=")) return reread ? { rows: [{ step: 4, grad_norm: 1, clip_grad_norm: 100 }] } : BUSY;
+          if (!path.includes("/series?")) return answer(path);
+          if (path.includes("kind=grad_norm&")) return { points: [[4, 1]], of: 1 };
+          if (!recovering && result === "busy") return BUSY;
+          if (result === "refused") return NONE;
+          return { points: result === "empty" ? [] : [[4, 100]], of: 1 };
+        });
+        const { main, shell } = await page.open({ view: "incident", run, key: L.incidentKey(incident) }, { polls: false });
+        const table = main.querySelector("details.points");
+        const summary = table.querySelector("summary");
+        const values = () => Array.from(main.querySelectorAll(".points-table tbody td"), (cell) => cell.textContent).join();
+        equal(values(), "4,1");
+        table.open = true;
+        summary.focus();
+        reread = true;
+        const read = globalThis.fetch;
+        let release;
+        globalThis.fetch = async (path, options) => {
+          if (path.includes("kind=clip_grad_norm&")) await new Promise((resolve) => { release = resolve; });
+          return read(path, options);
+        };
+        const retry = timers.fire();
+        try {
+          if (result !== "matched") {
+            await page.until(() => release, () => asked.join());
+            equal(values(), "", "pending " + result);
+            check(table.querySelector('p[role]'), "the open disclosure explains its missing values");
+            check(closed && !main.querySelector(".chart-note").textContent, "released the earlier plot and note");
+          }
+        } finally {
+          release?.();
+          await retry;
+          globalThis.fetch = read;
+        }
+        if (result === "busy" || result === "refused") {
+          equal(values(), "", result);
+          check(main.querySelector(".chart .error"), result);
+          recovering = true;
+          await timers.fire();
+        }
+        const shown = result === "empty" || result === "refused" ? "" : result === "matched" ? "4,1" : "4,100";
+        equal(values(), shown, result);
+        check(Boolean(table.querySelector('p[role]')) === !shown, "the status follows availability");
+        check(document.activeElement === summary && main.contains(summary) && table.open && !table.hidden, "focused disclosure " + result);
+        if (result === "refused") equal(asked.filter((path) => path.includes("kind=clip_grad_norm&")).length, 1);
+        if (result === "matched") check(!closed, "retained the matching plot");
+        shell.leave();
+      }
+    } finally {
+      window.uPlot = original;
+    }
+  }),
+
+  "a reset from a displaced series cannot reopen a prior range": onOpenPage(async (page) => {
+    const original = window.uPlot;
+    const run = "clip-zoom-change";
+    const incident = { rank: 0, kind: "grad_spike", step: 4, grad_norm: 100 };
+    let last = 9;
+    const asked = page.serve((path) => {
+      if (path.includes("/series?")) return { points: [[4, 100]], of: 1 };
+      return runAnswers(run, { state: "finished", last, incidents: [incident] })(path);
+    });
+    let zoom;
+    window.uPlot = function (opts) {
+      this.destroy = () => {};
+      zoom = () => opts.hooks.setSelect[0]({ select: { left: 3, width: 4 }, posToVal: (v) => v, setSelect() {} });
+    };
+    try {
+      const { shell, main } = await page.open({ view: "incident", run, key: L.incidentKey(incident) }, { polls: false });
+      zoom();
+      await page.until(() => main.querySelector(".points-table"), () => asked.join());
+      const old = main.querySelector(".chart-head button");
+      last++;
+      await shell.refresh();
+      check(!main.contains(old), "previous reset button removed");
+      const settled = asked.length;
+      old.listeners.click[0]();
+      equal(asked.length, settled);
+      check(main.querySelector(".points-table"), "the newer table survived");
+    } finally {
+      window.uPlot = original;
+    }
+  }),
+
+  "a late first series cannot publish or retry after the step chooses a different norm": onOpenPage(async (page) => {
+    const timers = page.hold();
+    for (const response of ["delayed", "busy"]) {
+      const run = "slow-norm-" + response;
+      const incident = { rank: 0, kind: "grad_spike", step: 4, grad_norm: 100 };
+      let pre = false;
+      const asked = page.serve((path) => {
+        if (path.includes("/rows?columns=")) return pre ? { rows: [{ step: 4, grad_norm: 1, clip_grad_norm: 100 }] } : BUSY;
+        if (path.includes("kind=clip_grad_norm&")) return { points: [[4, 100]], of: 1 };
+        if (path.includes("kind=grad_norm&")) return response === "busy" ? BUSY : { points: [[4, 1]], of: 1 };
+        return runAnswers(run, { state: "finished", incidents: [incident] })(path);
+      });
+      const read = globalThis.fetch;
+      let release;
+      globalThis.fetch = async (path, options) => {
+        if (path.includes("kind=grad_norm&")) await new Promise((resolve) => { release = resolve; });
+        return read(path, options);
+      };
+      const opening = page.open({ view: "incident", run, key: L.incidentKey(incident) }, { polls: false });
+      try {
+        await page.until(() => release, () => asked.join());
+        pre = true;
+        await timers.fire();
+      } finally {
+        release?.();
+        globalThis.fetch = read;
+      }
+      const { main, shell } = await opening;
+      equal(timers.waits(), "");
+      check(!main.querySelector(".chart .error"), "late response was dropped");
+      equal(Array.from(main.querySelectorAll(".points-table td"), (cell) => cell.textContent).join(), "4,100");
+      shell.leave();
+    }
+  }),
+
+  "a superseded plot cannot change the range or publish a late series": onOpenPage(async (page) => {
+    const timers = page.hold();
+    const original = window.uPlot;
+    const incident = { rank: 0, kind: "grad_spike", step: 4, parameters: [{ name: "w" }] };
+    const plots = [];
+    window.uPlot = function (opts, data) {
+      this.destroy = () => {};
+      this.zoom = () => opts.hooks.setSelect[0]({ select: { left: 3, width: 4 }, posToVal: (v) => v, setSelect() {} });
+      plots.push(this);
+    };
+    try {
+      for (const response of ["ok", "busy", "leave"]) {
+        const run = "zoom-race-" + response;
+        const answer = runAnswers(run, { state: "finished", incidents: [incident] });
+        const asked = page.serve((path) => {
+          if (!path.includes("/series?")) return answer(path);
+          if (path.includes("from_step=3")) return response === "busy" ? BUSY : { points: [[4, 2]], of: 1 };
+          return { points: [[0, 1], [4, 2]], of: 2 };
+        });
+        const route = { view: "incident", run, key: L.incidentKey(incident) };
+        const { main, shell } = await page.open(route, { polls: false });
+        const before = plots.at(-1);
+        const read = globalThis.fetch;
+        let release;
+        globalThis.fetch = async (path, options) => {
+          if (path.includes("from_step=3")) await new Promise((resolve) => { release = resolve; });
+          return read(path, options);
+        };
+        try {
+          before.zoom();
+          check(release, "zoom read started");
+          check(!main.querySelector(".points-table"), "a new domain clears earlier points");
+          if (response === "leave") await shell.show({ view: "run", run });
+          else {
+            const reset = main.querySelector(".chart-head button");
+            check(reset && !reset.hidden, "reset while zoom loads");
+            reset.listeners.click[0]();
+            await page.until(() => main.querySelector(".points-table"), () => asked.join());
+          }
+        } finally {
+          release?.();
+          await new Promise((resolve) => setImmediate(resolve));
+          globalThis.fetch = read;
+        }
+        const loaded = asked.length;
+        before.zoom();
+        await timers.fire();
+        equal(asked.length, loaded, "a released callback cannot start another read");
+        check(!main.querySelector(".chart .error"), "late series refusal");
+        equal(main.querySelectorAll(".points-table tbody tr").length, response === "leave" ? 0 : 2);
+        shell.leave();
+      }
+    } finally {
+      window.uPlot = original;
+    }
   }),
 
   "a part of the incident view whose read failed is read again until the server answers it": onOpenPage(async (page) => {

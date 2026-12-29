@@ -486,7 +486,7 @@ export const tests = {
     const ranks = summaryRanks(40);
     fakeServer({ ranks: () => ranks, reports: (rank) => reportOf(rank), delay: 120 });
     const teardowns = [];
-    const ctx = { crumbs() {}, current: () => true, read() {}, failedRead(error) { throw error; }, onTeardown: (release) => teardowns.push(release) };
+    const ctx = { crumbs() {}, current: () => true, redraw: (draw) => draw(), read() {}, failedRead(error) { throw error; }, onTeardown: (release) => teardowns.push(release) };
     const target = element("div");
     await runView.render(target, { view: "run", run: "r" }, ctx, false);
     // Drawn before every report was read: the view did not wait for them all.

@@ -60,7 +60,11 @@ export function capSentence(text) {
 }
 
 export function incidentSentence(incident) {
-  if (typeof incident.sentence === "string" && incident.sentence.trim()) return capSentence(incident.sentence.trim());
+  if (typeof incident.sentence === "string" && incident.sentence.trim()) {
+    const sentence = incident.sentence.trim().replace(/\bstep (\d+)\b/g,
+      (text, step) => Number(step) === incident.step ? "step " + formatStep(incident.step) : text);
+    return capSentence(sentence);
+  }
   if (PACKED_KINDS.includes(incident.kind)) {
     return capSentence(kindWords(incident.kind) + " on rank " + incident.rank + ", " + attemptWords(incident.attempt) +
       ", step " + formatStep(incident.step) + ", training microbatch " + incident.train_mb + ". " + (incident.reason || ""));
@@ -110,7 +114,7 @@ export function stoppedRanks(incident) {
   const ranks = Array.isArray(incident.ranks) ? incident.ranks.filter((rank) => rank && typeof rank === "object" && typeof rank.rank === "number") : [];
   if (!ranks.length) return "";
   const named = ranks.slice(0, 3).map((rank) => "rank " + rank.rank +
-    (typeof rank.last_step === "number" ? " stopped at step " + formatStep(rank.last_step) : " has stored no step") +
+    (typeof rank.last_step === "number" ? " stopped at step " + formatStep(rank.last_step) : " reported no step at the time") +
     (rank.state ? " (" + stateWords(rank.state) + ")" : ""));
   if (ranks.length > 3) named.push(plural(ranks.length - 3, "more", "more"));
   return joinWords(named);
@@ -146,6 +150,21 @@ const BATCH_KINDS = ["non_finite", "grad_spike", "activation_spike", "update_spi
 function ownsBatch(incident) {
   const b = incident.batch;
   return BATCH_KINDS.includes(incident.kind) && b && b.rank === incident.rank && b.step === incident.step;
+}
+
+function impreciseKey(incident) {
+  const unsafe = (value) => typeof value === "number" && !Number.isSafeInteger(value);
+  if (unsafe(incident.rank) || unsafe(incident.step)) return true;
+  if (ownsBatch(incident) ? impreciseBatchKey(incident) : unsafe(incident.attempt)) return true;
+  if (LIVENESS_KINDS.includes(incident.kind)) {
+    return incident.ranks != null && (!Array.isArray(incident.ranks) || incident.ranks.some((entry) =>
+      !Number.isSafeInteger(entry?.rank) || !Number.isSafeInteger(entry?.attempt)));
+  }
+  const group = incident.group;
+  if (Array.isArray(group) && rankNumbers(group).some(unsafe)) return true;
+  if (Array.isArray(incident.experts) && incident.experts.some((item) => unsafe(item?.expert))) return true;
+  return [group?.id, group?.size, incident.launch, incident.collective, incident.source,
+    incident.layer, incident.category, incident.reason, incident.epoch].some(unsafe);
 }
 
 function impreciseBatchKey(incident) {
@@ -367,7 +386,7 @@ function addressKey(incident) {
   return [where, incident.kind, String(incident.step), ...shown].join(":");
 }
 
-function ownAttempt(incident) {
+export function ownAttempt(incident) {
   if (ownsBatch(incident)) return Number.isSafeInteger(incident.batch.attempt) ? incident.batch.attempt : null;
   return Number.isSafeInteger(incident.attempt) ? incident.attempt : null;
 }
@@ -378,9 +397,7 @@ function withAttempt(incident, attempt) {
 
 // A stall or a silence is an episode of the ranks it names, each in its attempt: a rank that starts again is in another one.
 function episode(incident) {
-  const ranks = Array.isArray(incident.ranks) ? incident.ranks : [];
-  return [...new Set(ranks.filter((rank) => rank && Number.isSafeInteger(rank.rank) && Number.isSafeInteger(rank.attempt))
-    .map((rank) => rank.rank + "@" + rank.attempt))].sort();
+  return [...new Set((incident.ranks || []).map(({ rank, attempt }) => rank + "@" + attempt))].sort();
 }
 
 function ownParts(incident) {
@@ -400,6 +417,7 @@ function ownParts(incident) {
 }
 
 export function incidentKey(incident) {
+  if (impreciseKey(incident)) return null;
   const ranks = LIVENESS_KINDS.includes(incident.kind) ? episode(incident) : [];
   const own = LIVENESS_KINDS.includes(incident.kind) ? (ranks.length ? ["ranks=" + ranks.join(",")] : []) : ownParts(incident);
   return own.length ? addressKey(incident) + "~" + own.join(":") : addressKey(incident);
@@ -408,7 +426,7 @@ export function incidentKey(incident) {
 // The same episode: every rank the address named is still in it, in the attempt it named.
 function sameEpisode(incident, key) {
   const lead = addressKey(incident) + "~ranks=";
-  if (!LIVENESS_KINDS.includes(incident.kind) || !key.startsWith(lead)) return false;
+  if (!LIVENESS_KINDS.includes(incident.kind) || impreciseKey(incident) || !key.startsWith(lead)) return false;
   const now = new Set(episode(incident));
   return key.slice(lead.length).split(",").every((pair) => now.has(pair));
 }
@@ -428,6 +446,7 @@ export function incidentKeys(incidents) {
 function legacyMatches(incidents, key) {
   const named = [];
   incidents.forEach((incident, at) => {
+    if (impreciseKey(incident)) return;
     const dated = !ownsBatch(incident) && ownAttempt(incident) !== null;
     if (!ownsBatch(incident) && (addressKey(incident) === key || (dated && incidentKey({ ...incident, attempt: undefined }) === key))) named.push(at);
   });
@@ -437,11 +456,13 @@ function legacyMatches(incidents, key) {
 // An incident is found by its identity, never by its place in the list. An address made before that identity held the
 // attempt opens the one incident that has it now and nothing when several do; after a rollback that one can be the
 // incident written again at the same step, since nothing in such an address tells the attempt it was made for.
-export function findIncident(incidents, key) {
-  const exact = incidents.findIndex((incident) => !impreciseBatchKey(incident) && incidentKey(incident) === key);
+export function findIncident(incidents, key, allowLegacy = true) {
+  if (!key) return -1;
+  const exact = incidents.findIndex((incident) => incidentKey(incident) === key);
   if (exact >= 0 || /~\d+$/.test(key)) return exact;
   const episodes = episodesNamed(incidents, key);
   if (episodes.length) return episodes.length === 1 ? episodes[0] : -1;
+  if (!allowLegacy) return -1;
   const named = legacyMatches(incidents, key);
   return named.length === 1 ? named[0] : -1;
 }
@@ -466,7 +487,7 @@ export function unopenedAddress(incidents, key, ranks) {
   }
   for (const [, given] of key.matchAll(/attempt=(\d+)/g)) {
     const was = Number(given);
-    const now = incidents.find((incident) => ownAttempt(incident) !== null && ownAttempt(incident) > was && !impreciseBatchKey(incident) &&
+    const now = incidents.find((incident) => ownAttempt(incident) !== null && ownAttempt(incident) > was && !impreciseKey(incident) &&
       incidentKey(withAttempt(incident, was)) === key);
     if (now) {
       return { reason: "replaced", sentence: "It named a finding of " + attemptWords(was) + ", which was replaced: step " + formatStep(now.step) +
@@ -483,7 +504,7 @@ export function unopenedAddress(incidents, key, ranks) {
   }
   for (const incident of incidents) {
     const lead = addressKey(incident) + "~ranks=";
-    if (!LIVENESS_KINDS.includes(incident.kind) || !key.startsWith(lead)) continue;
+    if (!LIVENESS_KINDS.includes(incident.kind) || impreciseKey(incident) || !key.startsWith(lead)) continue;
     const now = new Map(episode(incident).map((pair) => pair.split("@")));
     const moved = key.slice(lead.length).split(",").filter((pair) => /^\d+@\d+$/.test(pair)).map((pair) => pair.split("@"))
       .find(([rank, was]) => now.has(rank) && now.get(rank) !== was);
@@ -532,7 +553,8 @@ function ambiguousStep(repeat, step) {
     !list.every((n, i) => Number.isSafeInteger(n) && n >= 0 && (!i || n > list[i - 1])) || list.includes(step);
 }
 
-export function incidentRows(run, incidents) {
+export function incidentRows(run, incidents, visible = incidents) {
+  const included = new Set(visible);
   const repeats = new Map();
   const updates = new Map();
   const keyCounts = new Map();
@@ -559,14 +581,17 @@ export function incidentRows(run, incidents) {
     if (repeats.get(first.rank)?.some((repeat) => ambiguousStep(repeat, first.step))) continue;
     const support = new Set(members.map(supportingBatch));
     if (support.size !== 1 || support.has(null)) continue;
+    const shown = members.filter((item) => included.has(item));
+    if (shown.length < 2) continue;
     const b = first.batch;
     const key = JSON.stringify([run, b.rank, b.attempt, b.step, b.batch_hash, b.microbatches]);
-    const label = members.length + " findings share this update and batch hash. Cause unknown.";
-    for (const other of members.slice(1)) grouped.set(other, null);
-    members.sort((a, b) => CLASS_RANK[a.class] - CLASS_RANK[b.class] || (a.kind < b.kind ? -1 : 1));
-    grouped.set(first, { key, members, label });
+    const label = shown.length + " findings share this update and batch hash. Cause unknown.";
+    const position = shown[0];
+    for (const other of shown.slice(1)) grouped.set(other, null);
+    shown.sort((a, b) => CLASS_RANK[a.class] - CLASS_RANK[b.class] || (a.kind < b.kind ? -1 : 1));
+    grouped.set(position, { key, members: shown, label });
   }
-  return incidents.map((item) => grouped.has(item) ? grouped.get(item) : { key: null, members: [item], label: null }).filter(Boolean);
+  return visible.map((item) => grouped.has(item) ? grouped.get(item) : { key: null, members: [item], label: null }).filter(Boolean);
 }
 
 export function rankText(incident) {

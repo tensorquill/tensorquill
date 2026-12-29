@@ -56,7 +56,7 @@ export const tests = {
   async "local rounding results render as text and late reads cannot overwrite a newer selection"() {
     installFakeDom();
     const target = element("main");
-    draw(target, {}, [], null);
+    draw(target, {}, { entries: [] }, null);
     const input = target.querySelector("input");
     assert.equal(input.getAttribute("type"), "file");
     function select(text, size = 30) {

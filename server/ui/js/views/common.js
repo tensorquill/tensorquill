@@ -1,10 +1,11 @@
-import { h, shape } from "../dom.js";
-import { ago, freshnessWords, isLastKnownText, JUDGE_WAIT_MS, judgeProgress, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
+import { apiPath, read } from "../api.js";
+import { h, incidentHref, on, shape } from "../dom.js";
+import { AREAS, lastKnown, routeHash, setupView, workspaceFacts, ago, freshnessWords, isLastKnownText, JUDGE_WAIT_MS, judgeProgress, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
 import { oldByClock } from "../run-data.js";
 
-export function freshness(state, live, note, stale, again, listed) {
+export function freshness(state, live, note, stale, again, listed, readAt = Date.now()) {
   const line = h("p", { class: "freshness", "data-freshness": JSON.stringify({ state: state || null, live: Boolean(live), again: Boolean(again), listed: Boolean(listed), note: note || "" }),
-    "data-read-ms": String(Date.now()) });
+    "data-read-ms": String(readAt) });
   drawFreshness(line, stale ? Object.assign({ failing: true }, stale) : null);
   return line;
 }
@@ -71,7 +72,7 @@ function retimeAge(element, now) {
 export function redrawAgesIn(target, times, details) {
   for (const element of target.querySelectorAll("[data-age-of]")) {
     const key = element.getAttribute("data-age-of");
-    drawAge(element, key, element.classList.contains("details-age") ? details.get(key)?.at : times.get(key));
+    drawAge(element, key, element.classList.contains("details-age") ? details.get(key) : times.get(key));
   }
 }
 
@@ -109,13 +110,13 @@ export function forgetDrawn() {
   drawn.clear();
 }
 
-export function unchanged(target, key, data) {
+export function unchanged(target, key, data, readAt = Date.now()) {
   const text = JSON.stringify(data);
   const same = drawn.get(key) === text && target.childElementCount > 0;
   drawn.set(key, text);
   if (same) {
     for (const line of target.querySelectorAll(".freshness")) {
-      line.setAttribute("data-read-ms", String(Date.now()));
+      line.setAttribute("data-read-ms", String(readAt));
       drawFreshness(line, null);
     }
   }
@@ -127,7 +128,7 @@ const waits = new Map();
 // A different run can keep the list polling after this run's wait has ended.
 export function waitingForJudge(run) {
   const wait = waits.get(run);
-  return wait && Date.now() - wait.since < JUDGE_WAIT_MS;
+  return !wait || Date.now() - wait.since < JUDGE_WAIT_MS;
 }
 
 // Whether a view that has just read a run goes on reading it. `waits` holds how far each rank of a run that is over was judged and
@@ -154,4 +155,79 @@ export function failed(target, headline, error) {
       h("p", null, h("span", { class: "code" }, error && error.path ? error.path : "the read"), " " + status + "."),
       error && error.message ? h("p", { class: "soft" }, error.message) : null),
   );
+}
+
+export function workspace(route, ctx, state) {
+  const detail = route.view === "incident";
+  if (detail && route.key === state.selection?.key) ctx.place.selection ??= state.selection;
+  const active = detail ? "incidents" : route.view;
+  const nav = h("nav", { class: "areas", "aria-label": "Investigation" },
+    Object.entries(AREAS).map(([view, label]) => h("a", { href: routeHash({ view, run: route.run }),
+      "aria-current": view === active ? "page" : null }, label)));
+  const facts = h("div", { class: "context-facts" });
+  const setup = h("section", { class: "setup" });
+  const close = h("button", { type: "button" }, "Close");
+  const dialog = h("dialog", { class: "drawer", "aria-labelledby": "setup-head" }, close, setup);
+  const open = h("button", { id: "setup", type: "button", "aria-haspopup": "dialog" }, "Setup");
+  let latest;
+  let stale;
+  let renderedSetup;
+  const drawSetup = (manifest) => {
+    const info = setupView(manifest, stale, Date.now());
+    const content = JSON.stringify(info);
+    if (renderedSetup === content && setup.querySelector("h2")) return;
+    renderedSetup = content;
+    const focused = setup.contains(document.activeElement);
+    const scroll = dialog.scrollTop;
+    const item = (line) => h("li", null, line);
+    const folded = info.folded.length ? h("details", null, h("summary", null, info.more),
+      h("ul", { class: "setup-lines small" }, info.folded.map(item))) : null;
+    if (folded && setup.querySelector("details")?.open) folded.open = true;
+    setup.replaceChildren(h("h2", { id: "setup-head" }, info.heading),
+      h("ul", { class: "setup-lines small" }, info.shown.map(item)), ...(folded ? [folded] : []));
+    if (stale) markLastKnown(setup);
+    dialog.scrollTop = scroll;
+    if (focused && dialog.open) (folded?.querySelector("summary") || close).focus();
+  };
+  let request = 0;
+  on(open, "click", async () => {
+    dialog.showModal();
+    if (latest?.summary) return;
+    const mine = ++request;
+    loading(setup, "Reading setup…");
+    try {
+      const summary = await read(apiPath("runs", route.run));
+      if (mine === request && ctx.current()) drawSetup(summary.manifest);
+    } catch {
+      if (mine === request && ctx.current()) setup.replaceChildren(h("p", { role: "alert" }, "Setup unavailable. Reopen to retry."));
+    }
+  });
+  on(close, "click", () => dialog.close());
+  on(dialog, "close", () => { request++; if (ctx.current()) open.focus({ preventScroll: true }); });
+  ctx.onTeardown(() => { if (dialog.open) dialog.close(); });
+
+  function update(data, problem = null) {
+    if (!ctx.current() || !data) return;
+    latest = data;
+    stale = problem;
+    const model = workspaceFacts(data, route, detail ? ctx.place.selection : state.selection);
+    if (detail) ctx.place.selection = model.selection;
+    state.selection = model.selection;
+    const known = lastKnown(problem, Date.now());
+    const selected = model.selection ? h("a", { class: "selected-event", href: incidentHref(route.run, model.selection.key) },
+      model.update, model.previousRead != null ? [" · ", drawAge(h("span"), "selection", model.previousRead)] : null) : null;
+    const restore = facts.contains(document.activeElement);
+    facts.replaceChildren(...[h("strong", null, model.scope), selected, h("span", null, known.fact(model.capture)),
+      model.training ? h("strong", { class: "exception" }, known.fact(model.training)) : null,
+      h("span", null, known.fact(model.coverage))].filter(Boolean));
+    if (restore && selected) selected.focus({ preventScroll: true });
+    if (data.summary) {
+      request++;
+      drawSetup(data.summary.manifest);
+    }
+    if (problem) markLastKnown(facts);
+    return model;
+  }
+  const element = h("div", { class: "workspace" }, nav, h("div", { class: "context" }, facts, open), dialog);
+  return { element, update, stale: (problem) => update(latest, problem) };
 }

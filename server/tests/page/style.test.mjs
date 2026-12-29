@@ -1,12 +1,4 @@
-// The page's style sheet (server/ui/app.css). Its two themes: the dark tokens are written twice, once for a system that
-// prefers dark and once for the theme button's choice, and the two must be alike; dark is black with neutral greys;
-// every text colour is at least 4.5:1 (WCAG 2) on the ground and on the surface in both themes (the style sheet's
-// header comment, which gave each figure, went on Dec 10, 2026). The colours are read as a browser applies them: every
-// rule of the sheet, in or out of a media query, by specificity and then order, so a later rule that sets a colour
-// token again is read too (and refused). Also the theme button's and the store label's words, which main.js only
-// renders from what logic.js returns. And the layout: no line of the runs list wider than a phone's screen, and the
-// current page's crumb never cut while the run ID's can still shrink.
-
+// Resolve the page palette through the cascade, including narrow windows and explicit overrides.
 import { readFileSync } from "node:fs";
 
 import * as L from "../../ui/js/logic.js";
@@ -24,6 +16,11 @@ export function tokens(css, selector) {
   check(at >= 0, "no rule " + selector);
   const body = css.slice(at + selector.length + 2, css.indexOf("}", at));
   return [...body.matchAll(/^\s*(--[a-z-]+):\s*([^;]+);/gm)].map((m) => [m[1], m[2].trim()]);
+}
+
+export function heatScale(dark) {
+  const css = Object.fromEntries(tokens(CSS, dark ? ":root" : ':root[data-theme="light"]'));
+  return { fewer: css["--heat-low"], even: css["--heat-mid"], more: css["--heat-high"] };
 }
 
 export function luminance(hex) {
@@ -68,7 +65,7 @@ export function rules(css) {
 }
 
 // The tokens that are colours: the theme's whole palette.
-const COLOURS = ["--ground", "--surface", "--ink", "--soft", "--rule", "--invariant", "--anomaly", "--observation", "--clear", "--band", "--cursor"];
+const COLOURS = ["--ground", "--surface", "--ink", "--soft", "--rule", "--invariant", "--anomaly", "--observation", "--clear", "--band", "--cursor", "--focus", "--trace", "--axis", "--secondary", "--hover", "--selected", "--edge"];
 // The states a page can be in: the system's preference, the theme button's choice (none, light or dark) and a narrow
 // window or not.
 const STATES = ["light", "dark"].flatMap((system) => [null, "light", "dark"].flatMap((chosen) => [false, true].map((narrow) => ({ system, chosen, narrow }))));
@@ -115,7 +112,7 @@ export function cascade(css, state) {
 }
 
 function shownTheme(state) {
-  return state.chosen || state.system;
+  return state.chosen || "dark";
 }
 
 // The light and the dark palettes as a browser applies them, once checked that every state of a theme gives the same.
@@ -136,34 +133,30 @@ function neutral(hex) {
   return /^#[0-9a-fA-F]{6}$/.test(hex) && hex.slice(1, 3) === hex.slice(3, 5) && hex.slice(3, 5) === hex.slice(5, 7);
 }
 
-const LIGHT = ":root";
-const SYSTEM_DARK = ':root:not([data-theme="light"])';
-const CHOSEN_DARK = ':root[data-theme="dark"]';
+const LIGHT = ':root[data-theme="light"]';
+const CHOSEN_DARK = ":root";
 // The text colours, by the names the failure messages use.
-const TEXT = { ink: "--ink", "ink-soft": "--soft", crimson: "--invariant", amber: "--anomaly", indigo: "--observation", teal: "--clear" };
+const TEXT = { ink: "--ink", "ink-soft": "--soft", crimson: "--invariant", amber: "--anomaly", information: "--observation", checked: "--clear", secondary: "--secondary", axis: "--axis" };
 
 function theme(selector) {
   return selector === LIGHT ? palettes().light : palettes().dark;
 }
 
 export const tests = {
-  "the dark theme is written alike in its two blocks: the system's preference and the button's choice"() {
-    const system = tokens(CSS, SYSTEM_DARK);
-    const chosen = tokens(CSS, CHOSEN_DARK);
-    check(system.length >= 10, "the system's dark block read: " + JSON.stringify(system));
-    check(JSON.stringify(system) === JSON.stringify(chosen), "the two dark blocks differ: " + JSON.stringify(system) + " and " + JSON.stringify(chosen));
-    check(CSS.indexOf("@media (prefers-color-scheme: dark)") < CSS.indexOf(SYSTEM_DARK + " {"), "the system's block sits in the media query");
-    const scheme = (selector) => /color-scheme: dark;/.test(CSS.slice(CSS.indexOf(selector + " {"), CSS.indexOf("}", CSS.indexOf(selector + " {"))));
-    check(scheme(SYSTEM_DARK) && scheme(CHOSEN_DARK), "both dark blocks set color-scheme: dark, which heatmap.js reads");
+  "the system preference cannot override a black default or explicit light choice"() {
+    for (const state of STATES) {
+      const { values } = cascade(CSS, state);
+      check(values["--ground"] === (state.chosen === "light" ? "#F7F7F7" : "#000000"), JSON.stringify(state));
+    }
   },
 
-  "the colour tokens are set by the light block and one dark block for each state, and by no other rule"() {
+  "the shared palette applies across both themes"() {
     const outside = rules(CSS).filter((rule) => rule.declarations.some(([name]) => COLOURS.includes(name)))
       .filter((rule) => rule.selectors.some((selector) => !/^:root/.test(selector)));
     check(!outside.length, "a colour token set off the root: " + outside.map((rule) => rule.selectors.join(", ")).join(" | "));
     for (const state of STATES) {
       const { setters } = cascade(CSS, state);
-      const want = [LIGHT, ...(state.system === "dark" && state.chosen !== "light" ? [SYSTEM_DARK] : []), ...(state.chosen === "dark" ? [CHOSEN_DARK] : [])];
+      const want = [CHOSEN_DARK, ...(state.chosen === "light" ? [LIGHT] : [])];
       check(JSON.stringify(setters) === JSON.stringify(want), "in " + JSON.stringify(state) + " the colours are set by " + setters.join(" then ") +
         ", not " + want.join(" then "));
     }
@@ -175,8 +168,14 @@ export const tests = {
     const dark = theme(CHOSEN_DARK);
     check(dark["--ground"] === "#000000", "the dark ground is black: " + dark["--ground"]);
     for (const name of ["--ground", "--surface", "--rule", "--ink", "--soft"]) check(neutral(dark[name]), name + " is not a neutral grey: " + dark[name]);
-    check(dark["--cursor"] === "var(--soft)", "the chart's cursor line takes the dark soft grey: " + dark["--cursor"]);
-    check(!("--cursor" in theme(LIGHT)), "the light theme keeps uPlot's own cursor colour");
+    for (const t of [dark, theme(LIGHT)]) {
+      for (const name of ["--ground", "--surface", "--rule", "--ink", "--soft"]) check(neutral(t[name]), name);
+      for (const name of ["--cursor", "--focus", "--edge", "--trace"]) {
+        for (const under of ["--ground", "--surface", "--hover", "--selected"]) {
+          check(contrast(t[name], t[under]) >= 3, name + " on " + under);
+        }
+      }
+    }
   },
 
   "every text colour is at least 4.5:1 on the ground and on the surface in both themes"() {
@@ -184,7 +183,7 @@ export const tests = {
     for (const state of STATES) {
       const t = cascade(CSS, state).values;
       for (const [name, token] of Object.entries(TEXT)) {
-        for (const under of ["--ground", "--surface"]) {
+        for (const under of ["--ground", "--surface", "--hover", "--selected"]) {
           const ratio = contrast(t[token], t[under]);
           check(ratio >= 4.5, JSON.stringify(state) + " " + name + " on " + under + " is " + ratio.toFixed(2) + ":1");
         }
@@ -211,14 +210,11 @@ export const tests = {
     check(crumbs && /order: 3;/.test(crumbs[1]) && /flex-basis: 100%;/.test(crumbs[1]), "the narrow crumbs fill a line after the button");
   },
 
-  "the current page's crumb after a run's keeps its words, and the run ID's takes the ellipsis"() {
-    // With the button reading "Theme: dark", a 75-character run ID left "Ranks" and "Incident" cut at 1280 px as well
-    // as the ID, in Chromium, WebKit and Firefox: every crumb shrank alike. The first crumb (Runs) and a last crumb from
-    // the third on keep their size; a run ID, the middle crumb or the last of two, is the one that shrinks.
+  "the run ID wraps without clipping the current area or the runs link"() {
     const rule = (selector) => rules(CSS).find((one) => one.media.length === 0 && one.selectors.includes(selector));
     const value = (selector, name) => { const found = rule(selector); const pair = found && found.declarations.find(([key]) => key === name); return pair && pair[1]; };
-    check(value(".crumbs li", "min-width") === "0" && value(".crumbs li", "overflow") === "hidden" && value(".crumbs li", "text-overflow") === "ellipsis",
-      "a crumb may shrink, with an ellipsis");
+    check(value(".crumbs li", "min-width") === "0" && value(".crumbs li", "overflow-wrap") === "anywhere" && value(".crumbs li", "overflow") !== "hidden",
+      "a crumb can shrink and wrap");
     check(value(".crumbs li:first-child", "flex-shrink") === "0", "the first crumb keeps its words");
     check(value(".crumbs li:nth-child(n+3):last-child", "flex-shrink") === "0", "the current page's crumb after a run's keeps its words");
     check(!rules(CSS).some((one) => one.selectors.some((selector) => /\.crumbs li(:last-child|:nth-child\(2\))?$/.test(selector) && selector !== ".crumbs li") &&
@@ -262,9 +258,9 @@ export const tests = {
     check(!other, "main.js writes to the page another way: " + (other && other[0]));
     // The strings left: names, events, element IDs, and "dark" and "light" as data-theme and stored values.
     const plain = code.replace(/getElementById\("\w+"\)/g, "getElementById()");
-    const allowed = new Set(["./api.js", "./logic.js", "./shell.js", "./views/index.js", "tensorquill-theme", "theme", "dark", "light",
+    const allowed = new Set(["./api.js", "./dom.js", "./logic.js", "./shell.js", "./views/index.js", "tensorquill-theme", "theme", "dark", "light",
       "(prefers-color-scheme: dark)", "data-theme", "aria-pressed", "aria-label", "click", "change", "status", "title",
-      "visible", "hashchange", "visibilitychange", "#/runs", ""]);
+      "manual", "visible", "hashchange", "visibilitychange", "#/runs", ""]);
     const words = [...plain.matchAll(/"([^"\\]*)"/g)].map((m) => m[1]).filter((text) => !allowed.has(text));
     check(!words.length, "words written in main.js, not in logic.js: " + words.join(" | "));
     check(!/'[^']*[a-z]{3}[^']*'|`[^`]*[a-z]{3}/i.test(code.replace(/"[^"]*"/g, "")), "no other quotes in main.js");

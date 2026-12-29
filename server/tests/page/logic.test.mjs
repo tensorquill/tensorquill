@@ -4,6 +4,7 @@
 
 import { spawnSync } from "node:child_process";
 import * as L from "../../ui/js/logic.js";
+import { heatScale } from "./style.test.mjs";
 
 function equal(actual, expected, what) {
   const a = JSON.stringify(actual);
@@ -292,34 +293,34 @@ export const tests = {
     equal(L.heatmapCell({ steps: 3, tokens: [0, 0], low: null, high: null }, 0, 2), { state: "idle" });
   },
 
-  "the colours run from blue through grey to orange, in each theme its own"() {
+  "the colours run from violet through grey to green, in each theme its own"() {
     for (const dark of [false, true]) {
-      const scale = dark ? L.HEATMAP_SCALE.dark : L.HEATMAP_SCALE.light;
-      equal([L.heatmapColour(-1, dark), L.heatmapColour(0, dark), L.heatmapColour(1, dark), L.heatmapColour(0.04, dark)],
+      const scale = heatScale(dark);
+      equal([L.heatmapColour(-1, scale), L.heatmapColour(0, scale), L.heatmapColour(1, scale), L.heatmapColour(0.04, scale)],
         [scale.fewer, scale.even, scale.more, scale.even]);
-      const steps = [-1, -2 / 3, -1 / 3, 0, 1 / 3, 2 / 3, 1].map((v) => L.heatmapColour(v, dark));
+      const steps = [-1, -2 / 3, -1 / 3, 0, 1 / 3, 2 / 3, 1].map((v) => L.heatmapColour(v, scale));
       if (new Set(steps).size !== 7) throw new Error("seven distinct steps: " + steps);
-      if (!/^#[0-9a-f]{6}$/.test(L.heatmapColour(-0.5, dark))) throw new Error("a hex colour");
-      const legend = L.heatmapLegend(dark);
+      if (!/^#[0-9a-f]{6}$/.test(L.heatmapColour(-0.5, scale))) throw new Error("a hex colour");
+      const legend = L.heatmapLegend(scale);
       equal(legend.map((item) => item.colour || item.empty || (item.split && "split")).slice(-3), ["idle", "absent", "split"]);
       equal(legend[legend.length - 1].split, { fewer: scale.fewer, more: scale.more });
-      const banded = L.heatmapLegend(dark, 4);
+      const banded = L.heatmapLegend(scale, 4);
       if (!banded[banded.length - 1].label.startsWith("a row is a band of up to 4 experts")) throw new Error("the band in the legend");
-      equal(L.heatmapLegend(dark, 1).length, legend.length);
+      equal(L.heatmapLegend(scale, 1).length, legend.length);
       equal(legend[0].colour, scale.fewer);
       equal(L.HEATMAP_EMPTY, { idle: "hatch", absent: "dots" });
     }
-    if (L.heatmapColour(-1, true) === L.heatmapColour(-1, false)) throw new Error("the dark theme has its own ends");
-    // The dark middle is a grey with no tint, apart from the black ground (#000000), the surface (#111111) and the rule
-    // (#2B2B2B) of the dark theme, and far from both ends.
-    const even = L.HEATMAP_SCALE.dark.even;
+    if (L.heatmapColour(-1, heatScale(true)) === L.heatmapColour(-1, heatScale(false))) throw new Error("the dark theme has its own ends");
+    // The dark middle is a grey with no tint, apart from the black ground (#000000), the surface (#101010) and the rule
+    // (#303030) of the dark theme, and far from both ends.
+    const even = heatScale(true).even;
     check(/^#([0-9a-f]{2})\1\1$/.test(even), "the dark middle is a neutral grey: " + even);
-    check(!["#000000", "#111111", "#2b2b2b"].includes(even), "the dark middle is none of the ground, the surface and the rule");
+    check(!["#000000", "#101010", "#303030"].includes(even), "the dark middle is none of the ground, the surface and the rule");
     const lum = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255)
       .map((c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4))).reduce((sum, c, at) => sum + c * [0.2126, 0.7152, 0.0722][at], 0);
     const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
-    check(ratio(even, "#111111") >= 1.4 && ratio(even, "#2b2b2b") >= 1.1, "the dark middle stands apart from the surface and the rule");
-    check(ratio(even, L.HEATMAP_SCALE.dark.fewer) >= 4.5 && ratio(even, L.HEATMAP_SCALE.dark.more) >= 4.5, "the dark middle stands apart from both ends");
+    check(ratio(even, "#101010") >= 1.4 && ratio(even, "#303030") >= 1.1, "the dark middle stands apart from the surface and the rule");
+    check(ratio(even, heatScale(true).fewer) >= 4.5 && ratio(even, heatScale(true).more) >= 4.5, "the dark middle stands apart from both ends");
   },
 
   "a share in words is never rounded to nothing"() {
@@ -407,7 +408,7 @@ export const tests = {
       if (!text.includes(want)) throw new Error("missing: " + want + "\n" + text);
     }
     if (text.includes("Expert 100 ") || lines.length > 20) throw new Error("the summary lists named experts past the cap: " + lines.length);
-    if (!L.heatmapLegend(false, layout.band, true).some((item) => item.tick)) throw new Error("the mark at the left in the legend");
+    if (!L.heatmapLegend(heatScale(false), layout.band, true).some((item) => item.tick)) throw new Error("the mark at the left in the legend");
   },
 
   "eight adjacent featured rows are each labelled at every screen's pixels, though their y are sums of fractions"() {
@@ -439,7 +440,7 @@ export const tests = {
     equal(bands, "a row is a band of up to 2 experts");
     if (!label.includes(", with more experts than rows: " + bands + "; experts 15, 16, 17, 18, 19, 20, 21 and 22 have rows of their own;")) throw new Error(label);
     if (label.includes("one row an expert")) throw new Error("a banded map said one row an expert: " + label);
-    if (!L.heatmapLegend(false, banded.band, true).some((item) => item.label.startsWith(bands + ","))) throw new Error("the legend's bands");
+    if (!L.heatmapLegend(heatScale(false), banded.band, true).some((item) => item.label.startsWith(bands + ","))) throw new Error("the legend's bands");
     if (!L.heatmapSummary(matrix, spec, banded).some((line) => line.includes(bands + ","))) throw new Error("the summary's bands");
     const one = L.heatmapRows(512, { router: "r", named: [7], ranked: [{ expert: 7, why: "starved" }] }, 360, 1);
     if (!L.heatmapLabel("r", range, one).includes("expert 7 has a row of its own;")) throw new Error(L.heatmapLabel("r", range, one));
@@ -1012,7 +1013,7 @@ export const tests = {
     // A view that is read every 5 s says so, and one whose reads fail names no interval.
     equal(L.freshnessWords({ listed: true, again: true, readMs: 0, now: 3000 }).text, "Read 3 s ago, read again every 5 s while this tab shows");
     equal(L.freshnessWords({ listed: true, live: true, readMs: 0, now: 3000 }).text, "Read 3 s ago, read again every 5 s while this tab shows");
-    equal(L.freshnessWords({ listed: true, now: 3000, failing: true, lastGood: null }).text, "The server is not answering; no read has succeeded yet");
+    equal(L.freshnessWords({ listed: true, now: 3000, failing: true, lastGood: null }).text, "Refresh failed. No read has succeeded yet");
     equal(L.freshnessWords({ readMs: 0, now: 3000 }).text, "Read 3 s ago");
   },
 
@@ -1022,15 +1023,15 @@ export const tests = {
     equal(words, { dot: true, text: "Live, read 3 s ago, read again every 5 s while this tab shows" });
     words = L.freshnessWords({ state: "active", live: true, readMs: now - 54000, now, failing: true, lastGood: now - 54000, lastGoodClock: "18:25:20" });
     equal(words.dot, false);
-    equal(words.text, "The server is not answering; the last good read was at 18:25:20 (54 s ago); the run was live then");
-    equal(L.freshnessWords({ live: false, now, failing: true, lastGood: null }).text, "The server is not answering; no read has succeeded yet");
+    equal(words.text, "Refresh failed. The last good read was at 18:25:20 (54 s ago); the run was live then");
+    equal(L.freshnessWords({ live: false, now, failing: true, lastGood: null }).text, "Refresh failed. No read has succeeded yet");
     equal(L.rankNotes({ liveness: "not_checked", ended: { state: "without_notice" } }), ["liveness not checked", "without notice"]);
   },
 
   "a row whose latest read failed shows what was last known and never the check"() {
     const now = 10_000_000;
     const healthy = { run_state: { state: "healthy", reasons: [] }, ranks: [{ rank: 0, attempt: 1 }] };
-    const kept = { summary: { ranks: [{ rank: 0, last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] }, status: healthy, incidents: [], first: 0, at: now - 30000, failed: null };
+    const kept = { last: 9, summary: { last_step: 9, ranks: [{ rank: 0, last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] }, status: healthy, incidents: [], first: 0, at: now - 30000, failed: null };
     const run = { run_id: "r", last_step: 9, incidents: {} };
     let view = L.rowView({ run, kept, now });
     equal([view.category, view.mark, view.words], ["fine", "clear", "Judged, nothing fired"]);
@@ -1208,7 +1209,7 @@ export const tests = {
   "a row whose kept read holds no incident where the listing counts some is not read yet, never the check"() {
     const now = 1_000_000;
     const healthy = { run_state: { state: "healthy", reasons: [] }, ranks: [{ rank: 0, attempt: 1 }] };
-    const kept = { summary: { ranks: [{ rank: 0, last_step: 100, report: { attempt: 1, last_step: 100, threshold_group: 0 } }] }, status: healthy, incidents: [], first: 0, last: 100,
+    const kept = { summary: { last_step: 100, ranks: [{ rank: 0, last_step: 100, report: { attempt: 1, last_step: 100, threshold_group: 0 } }] }, status: healthy, incidents: [], first: 0, last: 100,
       at: now - 30000, written: 1 };
     // The judge reported two incidents since the row was read; the status and the last step did not move.
     const view = L.rowView({ run: { run_id: "r", last_step: 100, status_written_ms: 1, incidents: { invariant: 2 } }, kept, now });
@@ -1227,7 +1228,7 @@ export const tests = {
   "a row kept from before that does not reach the listing is not read yet, and a stale view has no dot or check"() {
     const now = 1_000_000;
     const healthy = { run_state: { state: "healthy", reasons: [] }, ranks: [{ rank: 0, attempt: 1 }] };
-    const kept = { summary: { ranks: [{ rank: 0, last_step: 100, report: { attempt: 1, last_step: 100, threshold_group: 0 } }] }, status: healthy, incidents: [], first: 0, last: 100, at: now - 1000 };
+    const kept = { summary: { last_step: 100, ranks: [{ rank: 0, last_step: 100, report: { attempt: 1, last_step: 100, threshold_group: 0 } }] }, status: healthy, incidents: [], first: 0, last: 100, at: now - 1000 };
     equal(L.rowView({ run: { run_id: "r", last_step: 100 }, kept, now }).mark, "clear");
     const later = L.rowView({ run: { run_id: "r", last_step: 160 }, kept, now });
     equal([later.category, later.mark], ["unread", "unknown"]);
@@ -1237,7 +1238,7 @@ export const tests = {
     equal([known.lead("Nothing fired."), known.mark("clear"), known.mark("live"), known.mark("anomaly"), known.live(true)],
       ["Last known, read 5 s ago: Nothing fired.", "unknown", "unknown", "anomaly", false]);
     equal(L.troubleText({ path: "./v1/runs", status: 503, wait: 10000, lastGoodClock: "8:00:00 PM" }),
-      "The server did not answer (./v1/runs answered 503); trying again in 10 s. What is shown is from before: the last good read was at 8:00:00 PM.");
+      "Read failed (./v1/runs answered 503), trying again in 10 s. Last successful read at 8:00:00 PM.");
     equal(L.moreFailedText("runs", { path: "./v1/runs", status: 0 }), "Reading more runs failed (./v1/runs had no answer). Try again");
   },
 

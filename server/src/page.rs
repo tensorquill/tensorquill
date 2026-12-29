@@ -50,6 +50,7 @@ pub static FILES: &[File] = &[
     file!("fonts/recursive.woff2", WOFF2),
     file!("fonts/OFL.txt", TEXT),
     file!("fonts/README", TEXT),
+    file!("js/theme.js", JS),
     file!("js/main.js", JS),
     file!("js/shell.js", JS),
     file!("js/api.js", JS),

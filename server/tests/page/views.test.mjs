@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { atFixedClock, element, installFakeDom } from "./fake-dom.mjs";
 import * as L from "../../ui/js/logic.js";
+import { heatScale } from "./style.test.mjs";
 
 installFakeDom();
 const run = await import("../../ui/js/views/run.js");
@@ -36,7 +37,7 @@ function serveRun() {
   };
 }
 
-const STAND_IN_CTX = { crumbs() {}, current: () => true, read() {}, failedRead() {}, onTeardown() {} };
+const STAND_IN_CTX = { crumbs() {}, redraw: (draw) => draw(), current: () => true, read() {}, failedRead() {}, onTeardown() {} };
 
 // What no view drawn as last known may show: a check mark, a live dot, or one of these words without "last known".
 const UNQUALIFIED = ["up to date", "Every stored step judged", "None in the steps judged", "Judged, nothing fired", "checked and clear",
@@ -150,7 +151,7 @@ export const tests = {
       target = element("div");
       run.draw(target, reading, { view: "run", run: "r" }, stale);
       assertLastKnown(target, "run while reading");
-      check(target.querySelector(".freshness").textContent.startsWith("The server is not answering"), target.querySelector(".freshness").textContent);
+      check(target.querySelector(".freshness").textContent.startsWith("Refresh failed"), target.querySelector(".freshness").textContent);
       check(target.querySelector("h1").textContent.startsWith("Last known, read 30 s ago: "), target.querySelector("h1").textContent);
       check(/\(last known, read 30 s ago\)$/.test(target.querySelector(".reports-read").textContent), target.querySelector(".reports-read").textContent);
       const notch = target.querySelector(".notch");
@@ -166,10 +167,10 @@ export const tests = {
       check(rowLabel && rowLabel.textContent === L.PROVEN_LABELS.gpu, "the row's proven label while last known");
 
       const listing = [{ run_id: "r", state: "active", last_step: 9, ranks: 1, incidents: {}, status_written_ms: 1 }];
-      const reads = new Map([["r", { summary: { ranks: [{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] },
+      const reads = new Map([["r", { summary: { last_step: 9, ranks: [{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] },
         status: HEALTHY, incidents: [], first: 0, last: 9, at: NOW - 1000, failed: null, written: 1 }]]);
       target = element("div");
-      runs.draw(target, { current: () => true }, listing, stale, reads);
+      runs.draw(target, { current: () => true }, { entries: [L.listedEntry(listing[0], reads.get("r"))] }, stale);
       assertLastKnown(target, "runs");
 
       target = element("div");
@@ -228,7 +229,7 @@ export const tests = {
     check(lead().startsWith("Last known"), "stale after a failed read: " + lead());
     check(!token.trouble.hidden && token.trouble.textContent.startsWith("The server did not answer"), "the trouble line");
     shell.tick();
-    check(token.target.querySelector(".freshness").textContent.startsWith("The server is not answering"), "the read line after a tick: " +
+    check(token.target.querySelector(".freshness").textContent.startsWith("Refresh failed"), "the read line after a tick: " +
       token.target.querySelector(".freshness").textContent);
     check(lead().startsWith("Last known"), "still last known after a tick");
     server.down = false;
@@ -319,10 +320,10 @@ export const tests = {
     check(!target.textContent.includes("Show 2 more"), "more incidents offered while last known");
     const listing = [{ run_id: "r", state: "finished", last_step: 9, ranks: 1, incidents: {}, status_written_ms: 1 }];
     target = element("div");
-    runs.draw(target, { current: () => true }, listing, null, new Map(), "next");
+    runs.draw(target, { current: () => true }, { entries: [L.listedEntry(listing[0])], token: "next" }, null);
     check(target.textContent.includes("Show 100 more"), "more runs offered when fresh");
     target = element("div");
-    runs.draw(target, { current: () => true }, listing, { lastGood: Date.now() - 5000 }, new Map(), "next");
+    runs.draw(target, { current: () => true }, { entries: [L.listedEntry(listing[0])], token: "next" }, { lastGood: Date.now() - 5000 });
     check(!target.textContent.includes("Show 100 more"), "more runs offered while last known");
   },
 
@@ -376,7 +377,7 @@ export const tests = {
     }
     check(thrown instanceof TypeError, "the drawing's error is not swallowed");
     check(token.failures === 1, "the failed read is counted once: " + token.failures);
-    check(!token.trouble.hidden && token.trouble.textContent.startsWith("The server did not answer"), "the trouble line is shown");
+    check(!token.trouble.hidden && token.trouble.textContent.startsWith("Read failed"), "the trouble line is shown");
     const said = Number(token.trouble.textContent.match(/trying again in (\d+) s/)[1]) * 1000;
     check(token.timer !== null && token.timer !== before && waits.includes(said), "the retry is scheduled for the wait it names: " + waits);
     shell.leave();
@@ -607,21 +608,21 @@ export const tests = {
   async "the runs list and the ranks view draw no live dot and no check while the latest read failed"() {
     await atFixedClock(NOW, async () => {
       const listing = [{ run_id: "r", state: "active", last_step: 9, ranks: 1, incidents: {}, status_written_ms: 1 }];
-      const reads = new Map([["r", { summary: { ranks: [{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] },
+      const reads = new Map([["r", { summary: { last_step: 9, ranks: [{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] },
         status: HEALTHY, incidents: [], first: 0, last: 9, at: NOW - 1000, failed: null, written: 1 }]]);
       const ctx = { current: () => true };
       let target = element("div");
-      runs.draw(target, ctx, listing, null, reads);
+      runs.draw(target, ctx, { entries: [L.listedEntry(listing[0], reads.get("r"))] }, null);
       check(target.querySelectorAll(".stroke-clear").length === 1, "the check when judged whole");
       check(target.querySelectorAll("td .live-dot").length === 1, "the row's live dot");
       target = element("div");
-      runs.draw(target, ctx, listing, { lastGood: NOW - 30000 }, reads);
+      runs.draw(target, ctx, { entries: [L.listedEntry(listing[0], reads.get("r"))] }, { lastGood: NOW - 30000 });
       check(target.querySelectorAll(".stroke-clear").length === 0, "no check while the latest read failed");
       check(target.querySelectorAll(".live-dot").length === 0, "no live dot while the latest read failed");
       check(target.querySelector("h1").textContent.startsWith("Last known, read 30 s ago: "), target.querySelector("h1").textContent);
       // A kept row that does not reach the listing's last step: not read yet, no check.
       target = element("div");
-      runs.draw(target, ctx, [Object.assign({}, listing[0], { last_step: 16 })], null, reads);
+      runs.draw(target, ctx, { entries: [L.listedEntry({ ...listing[0], last_step: 16 }, reads.get("r"))] }, null);
       check(target.querySelectorAll(".stroke-clear").length === 0, "no check for a row read before the listing moved");
 
       const model = { ranks: [{ rank: 0, state: "active", last_step: 9, attempt: 1 }], token: null, status: null };
@@ -635,12 +636,12 @@ export const tests = {
     });
   },
 
-  "the read line drawn failing has no dot and says the server is not answering"() {
+  "the read line drawn failing has no dot and reports a failed refresh"() {
     const line = common.freshness("active", true, "");
     check(line.querySelectorAll(".live-dot").length === 1, "live");
     common.drawFreshness(line, { failing: true, lastGood: Date.now() - 12000 });
     check(line.querySelectorAll(".live-dot").length === 0, "no dot while failing");
-    check(line.textContent.startsWith("The server is not answering; the last good read was at "), line.textContent);
+    check(line.textContent.startsWith("Refresh failed. The last good read was at "), line.textContent);
   },
 
   async "the shell draws the view as last known and the read line as failing when a read fails after a good one"() {
@@ -671,8 +672,8 @@ export const tests = {
     shell.tick();
     check(staleWith === null, "the tick does not rebuild the view");
     check(token.target.querySelectorAll(".freshness .live-dot").length === 0, "the read line lost its dot");
-    check(token.target.querySelector(".freshness").textContent.startsWith("The server is not answering"), "the read line says so");
-    check(token.trouble.textContent === "The server did not answer (./v1/runs/r answered 503); trying again in 5 s. What is shown is from before: the last good read was at 8:00:00 PM.",
+    check(token.target.querySelector(".freshness").textContent.startsWith("Refresh failed"), "the read line says so");
+    check(token.trouble.textContent === "Read failed (./v1/runs/r answered 503), trying again in 5 s. Last successful read at 8:00:00 PM.",
       token.trouble.textContent);
     shell.leave();
   },
@@ -705,7 +706,7 @@ export const tests = {
     check(lines.length === want.length && lines.every((line, at) => line === want[at]), "the summary is logic's: " + lines.join(" | "));
     check(lines.some((line) => line.startsWith("Expert 1 (starved): no token on a step")), "the named expert, from 1");
     const legend = Array.from(part.querySelectorAll(".heatmap-legend li")).map((li) => li.textContent);
-    check(legend.join("|") === L.heatmapLegend(false).map((item) => item.label).join("|"), legend.join("|"));
+    check(legend.join("|") === L.heatmapLegend(heatScale(false)).map((item) => item.label).join("|"), legend.join("|"));
     const label = part.querySelector("canvas.heatmap-canvas").getAttribute("aria-label");
     check(label === L.heatmapLabel("g", { first: 0, last: 9 }, L.heatmapRows(2, spec, 360, 1)) && label.includes(", one row an expert;"), "the label: " + label);
     check(part.querySelector("h2").textContent === L.heatmapTitle("g"), "the title");
@@ -755,7 +756,7 @@ export const tests = {
     const layout = L.heatmapRows(experts, spec, 360, 1);
     check(layout.banded && layout.rows[0].last >= 1, "expert 2 shares a band with expert 1");
     const painted = L.heatmapPaintRows(layout.rows, 16, 1);
-    const fewer = [L.heatmapColour(-1, false), L.heatmapColour(-1, true)];
+    const fewer = [L.heatmapColour(-1, heatScale(false)), L.heatmapColour(-1, heatScale(true))];
     const firstBand = calls.filter((call) => call.y === painted[0].top && call.x >= 64 && fewer.includes(call.fill));
     check(firstBand.length === 1, "the first band's cell keeps expert 2's step with no token: " + JSON.stringify(calls.filter((call) => call.y === painted[0].top)));
     // The label for screen readers says the bands as the legend and the summary do, and which expert has a row of its own.
@@ -807,7 +808,7 @@ export const tests = {
 
   "the heatmap's file holds no words of its own: every string in it is a name, a token or the failed read's words"() {
     const code = strip(readFileSync(drawers[0], "utf8"));
-    const allowed = new Set(["./api.js","./dom.js","./logic.js","./ribbon.js","color-scheme","dark","canvas","heatmap-swatch","aria-hidden","true","2d","idle","--rule","--soft","div","heatmap","heatmap-canvas","img","p","heatmap-hover","aria-live","polite","ul","heatmap-legend","heatmap-summary","chart-head","h2","label","span","soft small"," rank ","read","--ink","--font","right","middle","600 ","","11px ","--","unknown","soft","center","top","li","aria-label","pointermove","pointerdown","pointerleave","touch","function","runs","ranks","router","?","error","code","the router's counts"," ","answered "," (",")","did not answer",".","hatch","dots"]);
+    const allowed = new Set(["./api.js","./dom.js","./logic.js","./ribbon.js","--heat-low","--heat-mid","--heat-high","canvas","heatmap-swatch","aria-hidden","true","2d","idle","--rule","--soft","div","heatmap","heatmap-canvas","img","p","heatmap-hover","aria-live","polite","ul","heatmap-legend","heatmap-summary","chart-head","h2","label","span","soft small"," rank ","read","--ink","--font","right","middle","600 ","","11px ","--","unknown","soft","center","top","li","aria-label","pointermove","pointerdown","pointerleave","touch","function","runs","ranks","router","?","error","code","the router's counts"," ","answered "," (",")","did not answer",".","hatch","dots"]);
     const own = [...code.matchAll(/"([^"\\]*)"/g)].map((m) => m[1]).filter((text) => !allowed.has(text));
     check(!own.length, "words written in heatmap.js, not in logic.js: " + own.join(" | "));
     check(!/'[^']*[a-z]{3}[^']*'|`[^`]*[a-z]{3}/i.test(code.replace(/"[^"]*"/g, "")), "no other quotes in heatmap.js");

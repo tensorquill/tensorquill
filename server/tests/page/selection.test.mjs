@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { openRoute } from "../../ui/js/dom.js";
 import * as L from "../../ui/js/logic.js";
 
 import { installFakeDom, element } from "./fake-dom.mjs";
@@ -31,13 +32,13 @@ function opened(list, key) {
 }
 
 function links(target) {
-  return Array.from(target.querySelectorAll(".incident-row"), (link) => L.parseRoute(link.getAttribute("href")).key);
+  return Array.from(target.querySelectorAll(".incident-row"), (link) => openRoute(link.getAttribute("href")).key);
 }
 
 // Each drawn link, with the record it opens in `list` and what its own row shows: the sentence and the place.
 function rowsOpen(target, list) {
   return Array.from(target.querySelectorAll(".incident-row"), (row) => {
-    const record = opened(list, L.parseRoute(row.getAttribute("href")).key);
+    const record = opened(list, openRoute(row.getAttribute("href")).key);
     const where = record && L.locate(record);
     return { record, shows: [row.querySelector(".sentence").textContent, row.querySelector(".where").textContent],
       opens: record && [L.incidentSentence(record), where ? L.locationText(where) : ""] };
@@ -52,6 +53,83 @@ function draw(target, items) {
 }
 
 export const tests = {
+  "a held address keeps its resolved attempt and clock after another finding and a rollback": onOpenPage(async (page) => {
+    for (const legacy of [true, false]) {
+      const run = "held-" + legacy;
+      const item = (attempt) => ({ rank: 0, step: 1, kind: "hardware_errors", attempt, xid: [79] });
+      const other = { ...item(1), step: 2 };
+      let first = item(1);
+      page.serve((path) => runAnswers(run, { incidents: [first, other], attempt: first.attempt })(path));
+      const route = { view: "incident", run, key: legacy ? L.incidentKey({ ...first, attempt: undefined }) : L.incidentKey(first) };
+      const { main, shell } = await page.open(route, { polls: false });
+      const held = main.querySelector(".selected-event").getAttribute("href");
+      const at = shell.shown().place.selection?.at;
+      await shell.show({ ...route, key: L.incidentKey(other) });
+      first = item(2);
+      await shell.show(route);
+      assert.ok(!main.querySelector("details.raw"));
+      assert.equal(main.querySelector(".selected-event")?.getAttribute("href"), held);
+      const saved = shell.shown().place.selection;
+      assert.ok(saved.lost && Number.isFinite(at));
+      assert.equal(saved.at, at);
+      assert.equal(saved.attempt, 1);
+      if (legacy) {
+        const dated = openRoute(held);
+        await shell.show(dated);
+        assert.deepEqual(shell.shown().place.selection, saved);
+        assert.equal(main.querySelector(".selected-event")?.getAttribute("href"), held);
+        assert.ok(!main.querySelector("details.raw"));
+      }
+      await shell.show({ ...route, key: L.incidentKey(item(2)) });
+      assert.ok(main.querySelector("details.raw"));
+    }
+  }),
+
+  "a first visit to the dated link from another area carries only the same run's selection": onOpenPage(async (page) => {
+    const item = { rank: 0, step: 5, kind: "hardware_errors", attempt: 1 };
+    let incidents = [item];
+    const run = "selection-return";
+    page.serve((path) => runAnswers(path.split("/")[3], { incidents })(path));
+    const legacy = { view: "incident", run, key: L.incidentKey({ ...item, attempt: undefined }) };
+    const { main, shell } = await page.open(legacy, { polls: false });
+    const saved = shell.shown().place.selection;
+    incidents = [{ ...item, attempt: 2 }];
+    await shell.show({ view: "incidents", run });
+    const dated = openRoute(main.querySelector(".selected-event").getAttribute("href"));
+    await shell.show(dated);
+    assert.deepEqual(shell.shown().place.selection, { ...saved, lost: true });
+    await shell.show({ ...dated, run: "elsewhere" });
+    assert.ok(!shell.shown().place.selection);
+    await shell.show({ ...legacy, run: "elsewhere" });
+    assert.equal(shell.shown().place.selection.attempt, 2);
+    incidents = [item];
+    await shell.show(dated);
+    assert.ok(main.querySelector("details.raw"));
+    assert.equal(shell.shown().place.selection.attempt, 1);
+    assert.ok(!shell.shown().place.selection.lost);
+  }),
+
+  "an imprecise finding cannot emit a legacy address for a later exact replacement"() {
+    const target = element("div");
+    const exact = judged(11);
+    for (const field of ["attempt", "rank", "step"]) {
+      const bad = { ...exact, [field]: 2 ** 53 };
+      draw(target, [bad]);
+      for (const selector of [".incident-row", ".ribbon a", ".finding-lead"]) {
+        const href = target.querySelector(selector)?.getAttribute("href");
+        if (href) assert.equal(openRoute(href).view, "unavailable");
+      }
+      assert.equal(opened([exact], L.incidentKey(bad)), null);
+    }
+    const unsafe = 2 ** 53;
+    for (const patch of [{ group: [{ rank: unsafe }] }, { group: [1, unsafe] }, { group: { id: unsafe, size: 4 } },
+      { experts: [{ router: "layer", expert: unsafe }] }, { launch: unsafe }, { epoch: unsafe }]) {
+      assert.equal(L.incidentKey({ ...exact, ...patch }), null);
+    }
+    draw(target, [exact]);
+    assert.equal(opened([exact], links(target)[0]), exact);
+  },
+
   "an address of the first attempt at 12,480 never opens the second attempt's finding there"() {
     for (const make of [(a) => spike("grad_spike", a), plan, packed, judged, (a) => ({ ...judged(a), kind: "grad_spike", class: L.KIND_CLASS.grad_spike })]) {
       const first = make(1);
@@ -79,6 +157,27 @@ export const tests = {
     assert.equal(opened(hung, L.incidentKey(unnamed)), hung[0], "an older address with other parts of its own");
     assert.equal(opened([hang(1), hang(2)], L.incidentKey(unnamed)), null, "two attempts have it now: it names neither");
     assert.equal(L.unopenedAddress([hang(1), hang(2)], L.incidentKey(unnamed)).reason, "ambiguous");
+  },
+
+  "an episode with an imprecise member cannot name or match a subset"() {
+    for (const kind of ["job_stalled", "rank_silent"]) {
+      const first = silent(0, 1);
+      const exact = { ...stall(first), kind };
+      const key = L.incidentKey(exact);
+      for (const bad of [silent(1, 2 ** 53), silent(2 ** 53, 2), silent(1, null)]) {
+        for (const ranks of [[bad], [first, bad], [first, silent(1, 1), bad]]) {
+          const event = { ...exact, ranks };
+          assert.equal(L.incidentKey(event), null);
+          assert.equal(opened([event], key), null);
+          assert.equal(opened([event], key.split("~")[0]), null);
+          const target = element("div");
+          draw(target, [event]);
+          for (const link of target.querySelectorAll(".ribbon a")) assert.equal(openRoute(link.getAttribute("href")).view, "unavailable");
+        }
+      }
+      const grown = { ...exact, ranks: [first, silent(1, 2)] };
+      assert.equal(opened([grown], key), grown);
+    }
   },
 
   "a new stall at the old step is another episode, and a stall that grows is the same one"() {

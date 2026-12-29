@@ -15,13 +15,11 @@ export function drawChart(holder, options) {
   const { points, range, span, cls, rule, step, onZoom, extent } = options;
   const [xs, ys] = chartData(points);
   const marked = markedPoints(ys);
-  const ink = token("--ink");
-  const soft = token("--soft");
-  const line = token("--rule");
-  const classColour = token("--" + (cls === "unknown" ? "soft" : cls));
-  const bandColour = token("--band");
+  const ink = () => token("--trace");
+  const soft = () => token("--axis");
+  const line = () => token("--rule");
+  const classColour = () => token("--" + (cls === "unknown" ? "soft" : cls));
   const font = "11px " + token("--font");
-  const left = gutter();
   const values = ys.filter((value) => value !== null);
   if (rule && Number.isFinite(rule.value)) values.push(rule.value);
   const low = values.length ? Math.min(...values) : 0;
@@ -43,11 +41,11 @@ export function drawChart(holder, options) {
         stroke: soft, font, size: 28, gap: 4,
         grid: { show: false },
         ticks: { stroke: line, width: 1, size: 4 },
-        splits: () => niceTicks(range.first, range.last, Math.max(2, Math.floor((width - left) / 110))).map((s) => s + 0.5),
+        splits: (u) => niceTicks(range.first, range.last, Math.max(2, Math.floor((u.width - gutter()) / 110))).map((s) => s + 0.5),
         values: (u, splits) => splits.map((s) => formatStep(s - 0.5)),
       },
       {
-        stroke: soft, font, size: left, gap: 6,
+        stroke: soft, font, size: gutter, gap: 6,
         grid: { stroke: line, width: 1 },
         ticks: { show: false },
         values: (u, splits) => tickLabels(splits),
@@ -61,7 +59,7 @@ export function drawChart(holder, options) {
         const a = u.valToPos(span.first, "x", true);
         const b = u.valToPos(span.last + 1, "x", true);
         ctx.save();
-        ctx.fillStyle = bandColour;
+        ctx.fillStyle = token("--band");
         ctx.fillRect(Math.max(u.bbox.left, a), u.bbox.top, Math.max(1, Math.min(b, u.bbox.left + u.bbox.width) - Math.max(u.bbox.left, a)), u.bbox.height);
         ctx.restore();
       }],
@@ -71,7 +69,7 @@ export function drawChart(holder, options) {
         ctx.save();
         if (rule && Number.isFinite(rule.value)) {
           const y = Math.round(u.valToPos(rule.value, "y", true)) + 0.5;
-          ctx.strokeStyle = soft;
+          ctx.strokeStyle = soft();
           ctx.lineWidth = ratio;
           ctx.setLineDash([4 * ratio, 3 * ratio]);
           ctx.beginPath();
@@ -79,7 +77,7 @@ export function drawChart(holder, options) {
           ctx.lineTo(u.bbox.left + u.bbox.width, y);
           ctx.stroke();
           ctx.setLineDash([]);
-          ctx.fillStyle = soft;
+          ctx.fillStyle = soft();
           ctx.font = (11 * ratio) + "px " + token("--font");
           ctx.textAlign = "right";
           ctx.textBaseline = "bottom";
@@ -87,13 +85,13 @@ export function drawChart(holder, options) {
         }
         if (Number.isFinite(step) && step >= range.first && step <= range.last) {
           const x = Math.round(u.valToPos(step + 0.5, "x", true)) + 0.5;
-          ctx.strokeStyle = classColour;
+          ctx.strokeStyle = classColour();
           ctx.lineWidth = 1.5 * ratio;
           ctx.beginPath();
           ctx.moveTo(x, u.bbox.top);
           ctx.lineTo(x, u.bbox.top + u.bbox.height);
           ctx.stroke();
-          ctx.fillStyle = classColour;
+          ctx.fillStyle = classColour();
           ctx.beginPath();
           ctx.moveTo(x - 5 * ratio, u.bbox.top - 1);
           ctx.lineTo(x + 5 * ratio, u.bbox.top - 1);

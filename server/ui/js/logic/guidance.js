@@ -160,7 +160,7 @@ export function guidanceView(incident) {
   if (!readable(g)) return { sentence: GUIDANCE_UNREAD, parts: [] };
   const check = g.next_check;
   const bodies = [
-    [shown(g.observed.summary), ...g.observed.facts.map((f) => (isObject(f) ? shown(f.label) + ": " + shown(f.value) + " [" + shown(f.source_field) + "]" : shown(f)))],
+    [shown(g.observed.summary), ...g.observed.facts.map((f) => (isObject(f) ? shown(f.label) + ": " + (f.value == null ? "unavailable" : shown(f.value)) + " [" + shown(f.source_field) + "]" : shown(f)))],
     g.supporting_measurements.length ? g.supporting_measurements.map(measurement) : ["none"],
     location(g),
     timing(g.timing),

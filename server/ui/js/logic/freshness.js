@@ -16,9 +16,10 @@ export function partRetryDelay(error, failures, poll) {
 
 export function troubleText(options) {
   const { path, status, wait, lastGoodClock } = options;
-  const what = path ? path + (status ? " answered " + status : " had no answer") : "a read failed";
-  const last = lastGoodClock ? "the last good read was at " + lastGoodClock : "no read has succeeded yet";
-  return "The server did not answer (" + what + "); trying again in " + Math.round(wait / 1000) + " s. What is shown is from before: " + last + ".";
+  const what = status ? "Read failed (" + (path || "server") + " answered " + status + ")" :
+    "The server did not answer" + (path ? " (" + path + ")" : "");
+  const last = lastGoodClock ? "Last successful read at " + lastGoodClock : "No read has succeeded yet";
+  return what + ", trying again in " + Math.round(wait / 1000) + " s. " + last + ".";
 }
 
 // What the button for more of a list says once a read of them failed: it can be pressed again.
@@ -118,8 +119,8 @@ export function freshnessWords(options) {
   if (failing) {
     const when = typeof lastGood === "number" ? "the last good read was at " + (lastGoodClock || "") + " (" + ago(lastGood, now) + ")" : "no read has succeeded yet";
     const known = state ? "; the run was " + stateWords(state) + " then" : "";
-    const lead = drawFailed ? "The latest reads could not be drawn; " : "The server is not answering; ";
-    return { dot: false, text: lead + when + known + (note ? "; " + note : "") };
+    const lead = drawFailed ? "The latest reads could not be drawn; " : "Refresh failed. ";
+    return { dot: false, text: lead + (drawFailed ? when : capital(when)) + known + (note ? "; " + note : "") };
   }
   const next = live || again ? ", read again every 5 s while this tab shows" : listed ? ", listed again every " + LISTING_MS / 1000 + " s while this tab shows" : "";
   const text = (lead ? lead + "read " : "Read ") + ago(readMs, now) + next + (note ? "; " + note : "");

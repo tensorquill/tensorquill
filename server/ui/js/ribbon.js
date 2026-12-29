@@ -1,5 +1,5 @@
-import { on, s, shape, SHAPE_WORDS } from "./dom.js";
-import { formatStep, incidentSentence, niceTicks, notchLabel, notchMarks, plural, ribbonLayout, routeHash, stepText } from "./logic.js";
+import { incidentHref, on, s, shape, SHAPE_WORDS } from "./dom.js";
+import { formatStep, incidentSentence, niceTicks, notchLabel, notchMarks, plural, ribbonLayout, stepText } from "./logic.js";
 
 export const RIGHT = 8;
 const AXIS = 24;
@@ -36,14 +36,14 @@ function ribbonSvg(width, options) {
   const height = layout.height + AXIS;
   const label = "The run's steps " + formatStep(first) + " to " + formatStep(last) + ", with " +
     plural(incidents.length, "incident", "incidents") + (layout.open ? "; dashed outline over " + stepText(layout.open.first, layout.open.last) : "") +
-    notchLabel(notches.length) + ". The list of incidents below says each.";
+    notchLabel(notches.length) + ". Open Incidents for the complete list.";
   const svg = s("svg", { class: "ribbon" + (emphasis !== null && emphasis !== undefined ? " has-emphasis" : ""), width, height,
     viewBox: "0 0 " + width + " " + height, role: "group", "aria-label": label });
   svg.append(s("rect", { class: "track", x: x0 + 0.5, y: 0.5, width: Math.max(0, x1 - x0 - 1), height: layout.height - 1 }));
   layout.rows.forEach((cls, row) => {
     const y = layout.pad + row * (layout.rowHeight + layout.rowGap) + layout.rowHeight / 2;
     svg.append(s("line", { class: "row-line", x1: x0 + 4, x2: x1 - 4, y1: y, y2: y }));
-    if (cls) {
+    if (cls && layout.rows.length > 1) {
       const mark = shape(cls, null);
       mark.setAttribute("x", String(x0 - 22));
       mark.setAttribute("y", String(y - 6));
@@ -84,7 +84,7 @@ function ribbonSvg(width, options) {
     const incident = incidents[span.index];
     const sentence = incidentSentence(incident);
     const words = stepText(span.first, span.last) + ": " + sentence;
-    const link = s("a", { href: routeHash({ view: "incident", run, key: keys[span.index] }), "aria-label": "Incident " + (span.index + 1) + ", " + words });
+    const link = s("a", { href: incidentHref(run, keys[span.index]), "aria-label": "Incident " + (span.index + 1) + ", " + words });
     if (span.index === emphasis) link.setAttribute("class", "em");
     link.append(s("title", null, words));
     const hitWidth = Math.max(span.w, 9);

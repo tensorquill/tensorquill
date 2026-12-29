@@ -1,6 +1,6 @@
 import { h, reporter } from "./dom.js";
 import { drawTroubleText, failureReport, retryDelay, troubleText } from "./logic.js";
-import { drawFreshness, forgetDrawn, retimeAgesIn, retimeLastKnownIn } from "./views/common.js";
+import { workspace, drawFreshness, forgetDrawn, retimeAgesIn, retimeLastKnownIn } from "./views/common.js";
 
 export const POLL_MS = 5000;
 
@@ -9,6 +9,17 @@ export function makeShell(options) {
   const visible = options.visible || (() => true);
   const clock = options.clock || ((ms) => new Date(ms).toLocaleTimeString());
   let shown = null;
+  const list = { query: "", more: 0 };
+  const places = new Map();
+  const selections = new Map();
+
+  function revisit(map, key) {
+    const value = map.get(key) || {};
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > 64) map.delete(map.keys().next().value);
+    return value;
+  }
   const report = reporter();
   const due = (token) => token.live || token.failures || token.drawFailures || token.idle;
 
@@ -23,10 +34,22 @@ export function makeShell(options) {
 
   function context(token) {
     const ctx = {
-      crumbs: setCrumbs,
+      list,
+      place: token.place,
+      workspace: (data) => token.header?.update(data),
+      redraw: (draw) => {
+        if (!ctx.current()) return;
+        const mark = focusMark();
+        try {
+          draw();
+        } finally {
+          if (ctx.current()) focusBack(mark);
+        }
+      },
+      crumbs: (items) => { if (!token.drawn) setCrumbs(items); },
       current: () => shown === token && token.alive,
       // `idle` is how long a view that is not live waits before it is read again; a view that gives none is then not read again.
-      read: (live, idle) => {
+      read: (live, idle, at = Date.now()) => {
         if (!ctx.current()) return;
         token.answered = true;
         token.live = live;
@@ -34,7 +57,7 @@ export function makeShell(options) {
         token.drawn = true;
         token.failures = 0;
         token.drawFailures = 0;
-        token.lastGood = Date.now();
+        token.lastGood = at;
         trouble(token, null);
         schedule(token, live ? POLL_MS : idle || POLL_MS);
       },
@@ -42,24 +65,26 @@ export function makeShell(options) {
         if (!ctx.current()) return;
         token.answered = true;
         token.failures += 1;
+        token.header?.stale({ lastGood: token.lastGood });
         const wait = retryDelay(token.failures, POLL_MS);
         schedule(token, wait);
         forgetDrawn();
         try {
           trouble(token, error, wait);
         } finally {
-          if (token.drawn && typeof token.view.stale === "function") token.view.stale(token.target, { lastGood: token.lastGood });
+          if (token.drawn && typeof token.view.stale === "function") ctx.redraw(() => token.view.stale(token.target, { lastGood: token.lastGood }));
         }
       },
       failedDraw: (error) => {
         if (!ctx.current()) return;
         token.drawFailures += 1;
+        token.header?.stale({ lastGood: token.lastGood });
         const wait = retryDelay(token.drawFailures, POLL_MS);
         schedule(token, wait);
         forgetDrawn();
         let kept = token.drawn;
         try {
-          if (kept && typeof token.view.stale === "function") token.view.stale(token.target, { lastGood: token.lastGood, drawFailed: true });
+          if (kept && typeof token.view.stale === "function") ctx.redraw(() => token.view.stale(token.target, { lastGood: token.lastGood, drawFailed: true }));
         } catch (again) {
           report(failureReport("draw", again), again);
           kept = false;
@@ -78,17 +103,19 @@ export function makeShell(options) {
   function focusMark() {
     const had = document.activeElement;
     if (!had || had === main || !main.contains(had)) return null;
-    return { tag: String(had.tagName).toLowerCase(), href: had.getAttribute ? had.getAttribute("href") : null };
+    return { tag: String(had.tagName).toLowerCase(), href: had.getAttribute("href"), id: had.getAttribute("id"),
+      start: had.selectionStart, end: had.selectionEnd, fold: had.parentNode?.getAttribute("data-fold"), cls: had.getAttribute("class") };
   }
 
   function focusBack(mark) {
     if (!mark) return;
     const now = document.activeElement;
-    if (now && now !== main && main.contains(now)) return;
-    const again = mark.href === null ? null
-      : Array.from(main.querySelectorAll(mark.tag)).find((element) => element.getAttribute("href") === mark.href);
-    if (again) again.focus({ preventScroll: true });
-    else if (main.focus) main.focus({ preventScroll: true });
+    if (now && now !== main && (main.contains(now) || (document.body && now !== document.body && now.isConnected))) return;
+    const again = Array.from(main.querySelectorAll(mark.tag)).find((element) =>
+      mark.id ? element.getAttribute("id") === mark.id : mark.fold ? element.parentNode?.getAttribute("data-fold") === mark.fold :
+        mark.href && element.getAttribute("href") === mark.href && element.getAttribute("class") === mark.cls);
+    (again || main).focus?.({ preventScroll: true });
+    if (again && mark.start != null) again.setSelectionRange(mark.start, mark.end);
   }
 
   function redrawFreshness(token) {
@@ -124,7 +151,6 @@ export function makeShell(options) {
     }
     token.reading = true;
     token.pendingRefresh = false;
-    const mark = focusMark();
     token.answered = false;
     try {
       await token.view.render(token.target, token.route, token.ctx, token.drawn);
@@ -133,7 +159,6 @@ export function makeShell(options) {
       throw error;
     } finally {
       token.reading = false;
-      if (token.alive) focusBack(mark);
       if (token.alive && token.pendingRefresh) {
         token.pendingRefresh = false;
         if (visible() && due(token)) refresh(token);
@@ -154,17 +179,39 @@ export function makeShell(options) {
   }
 
   async function show(route) {
-    if (shown) leave(shown);
+    if (shown) {
+      if (shown.route.view === "runs" && route.view === "runs") list.more = 0;
+      shown.place.y = window.scrollY || 0;
+      shown.place.disclosed = new Set(Array.from(shown.target.querySelectorAll("details[data-fold]"))
+        .filter((item) => item.open).map((item) => item.getAttribute("data-fold")));
+      if (main.contains(document.activeElement) && document.activeElement !== main) shown.place.focus = focusMark();
+      leave(shown);
+    }
+    const address = JSON.stringify([route.view, route.run, route.key]);
+    const place = revisit(places, address);
+    if (shown?.route.view === "ranks" && route.view === "ranks" && shown.route.run === route.run) place.ranks = 0;
     const view = forRoute(route);
-    const token = { route, view, live: false, drawn: false, failures: 0, drawFailures: 0, lastGood: null, alive: true, reading: false, timer: null,
+    const token = { route, view, place, live: false, drawn: false, failures: 0, drawFailures: 0, lastGood: null, alive: true, reading: false, timer: null,
       teardowns: [] };
     token.ctx = context(token);
     token.trouble = h("p", { class: "read-trouble", role: "status", hidden: true });
     token.target = h("div", { class: "view" });
     shown = token;
-    main.replaceChildren(token.trouble, token.target);
+    if (route.run && route.view !== "unavailable") token.header = workspace(route, token.ctx, revisit(selections, route.run));
+    main.replaceChildren(...(token.header ? [token.header.element] : []), token.trouble, token.target);
+    const initial = document.activeElement;
+    window.scrollTo?.(0, 0);
     await refresh(token);
-    if (shown === token && main.focus && !main.contains(document.activeElement)) main.focus({ preventScroll: true });
+    if (shown === token && place.disclosed) {
+      for (const item of token.target.querySelectorAll("details[data-fold]")) {
+        if (place.disclosed.has(item.getAttribute("data-fold"))) item.open = true;
+      }
+    }
+    if (shown === token && initial === document.activeElement && (initial === main || !main.contains(initial))) {
+      if (place.focus) focusBack(place.focus);
+      else main.focus?.({ preventScroll: true });
+      if (place.y) window.scrollTo?.(0, place.y);
+    }
     return token;
   }
 
@@ -181,8 +228,8 @@ export function makeShell(options) {
     },
     tick: () => {
       if (!shown) return;
-      if ((shown.failures || shown.drawFailures) && typeof shown.lastGood === "number") retimeLastKnownIn(shown.target, shown.lastGood, Date.now());
-      retimeAgesIn(shown.target, Date.now());
+      retimeLastKnownIn(main, shown.lastGood, Date.now());
+      retimeAgesIn(main, Date.now());
       redrawFreshness(shown);
     },
     leave: () => shown && leave(shown),

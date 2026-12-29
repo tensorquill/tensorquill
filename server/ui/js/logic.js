@@ -3,10 +3,10 @@ export {
   CLASS_HEADINGS, CLASS_WORDS, CLASSES, classOf, classWords, countsByClass, entryLabel, fieldLabel, KIND_CLASS, KIND_WORDS,
   kindWords, PROVEN_LABELS, provenLabel, recordLabel, recordNumber,
 } from "./logic/kinds.js";
-export { parseRoute, routeHash } from "./logic/routes.js";
-export { storeLabel, themeButton } from "./logic/top-bar.js";
+export { AREAS, areaEvidence, parseRoute, publicIncident, routeHash, runLocator } from "./logic/routes.js";
+export { findingLead, storeLabel, themeButton, workspaceFacts } from "./logic/top-bar.js";
 export {
-  atLastStatus, heardAt, isLive, knownRanks, leftOut, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankCount, rankMark, rankNotes, ranksHeadline,
+  atLastStatus, captureOutcome, heardAt, hostAliases, isLive, knownRanks, leftOut, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankCount, rankMark, rankNotes, ranksHeadline,
   ranksSentence, rankStateText, readsAgain, STATE_WORDS, stateWords, unwatched, unwatchedLine,
   attemptText, attemptTitle, attemptWords,
 } from "./logic/ranks.js";
@@ -32,8 +32,8 @@ export {
   captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, LISTING_MS, moreFailedText, partRetryDelay,
   needsRunState, retimeLastKnown, retryDelay, stateNow, statusLook, troubleText,
 } from "./logic/freshness.js";
-export { comparisonChanged, listedStatus, listingChanged, movedAt, reportsAsked, roundingLines, rowChanged, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
-export { HEATMAP_CLIP, HEATMAP_SCALE, heatmapColour } from "./logic/heatmap-colour.js";
+export { admitRuns, comparisonChanged, listedEntry, trainingRange, listingModel, matchingRuns, runLabel, listedStatus, listingChanged, movedAt, reportsAsked, roundingLines, rowChanged, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
+export { HEATMAP_CLIP, heatmapColour } from "./logic/heatmap-colour.js";
 export {
   canvasPoint, HEATMAP_FEATURED, HEATMAP_ROW_PIXELS, heatmapCellAt, heatmapFeatured, heatmapGeometry, heatmapMarks,
   heatmapPaintColumns, heatmapPaintRows, heatmapRowAt, heatmapRowLabels, heatmapRows,

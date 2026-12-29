@@ -43,6 +43,12 @@ function walk(node, seen) {
 }
 
 export const tests = {
+  "missing measurements remain distinct from a recorded zero"() {
+    const stored = copy(STORED.identical[0]);
+    stored.observed.facts = [null, 0].map((value) => ({ label: "Reading", source_field: "ecc", value }));
+    const evidence = part(L.guidanceView(loss(stored)), "Observed");
+    equal(evidence.slice(1), ["Reading: unavailable [ecc]", "Reading: 0 [ecc]"]);
+  },
   "the stored guidance is laid out in its nine parts, in the guidance's order, each from its stored text"() {
     const stored = STORED.identical[0];
     const view = L.guidanceView(loss(stored));
