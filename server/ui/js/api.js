@@ -32,15 +32,25 @@ export async function read(path, options) {
   const missing = Boolean(options && options.missing);
   let answer;
   try {
+    const timeout = AbortSignal.timeout(20000);
     answer = await fetch(path, { method: "GET", headers: { Accept: "application/json" }, cache: "no-store", credentials: "same-origin",
-      signal: AbortSignal.timeout(20000) });
+      signal: options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout });
   } catch (error) {
     throw new ReadFailure(path, 0, "no_answer", "the server did not answer");
   }
   let body = null;
   try {
     const status = answer.ok && /^\.\/v1\/runs\/[^/]+\/status$/.test(path);
-    body = status ? await readRunStatus(answer) : await answer.json();
+    const catalog = answer.ok && /^\.\/v1\/runs\/[^/]+\/measurements(?:\?|$)/.test(path);
+    if (catalog) {
+      body = JSON.parse(await answer.text(), (key, value, context) => {
+        if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+          if (!context?.source) throw new Error("Unknown integer precision");
+          if (/^-?\d+$/.test(context.source)) return context.source;
+        }
+        return value;
+      });
+    } else body = status ? await readRunStatus(answer) : await answer.json();
   } catch (error) {
     if (answer.ok) throw new ReadFailure(path, answer.status, "unreadable", "the answer could not be read");
     body = null;
@@ -53,7 +63,10 @@ export async function read(path, options) {
     answer.status === 404 ? "This evidence is unavailable. Check the run and source." :
     answer.status === 503 && category === "store_unavailable" ? "The store is unavailable. Check the server log before retrying." :
     answer.status === 503 && category === "busy" ? "The server is busy. Try again shortly." : "This read failed. Check the source and retry.";
-  throw new ReadFailure(path, answer.status, category, message);
+  const failure = new ReadFailure(path, answer.status, category, message);
+  const seconds = answer.headers?.get("Retry-After");
+  if (seconds && /^\d+$/.test(seconds)) failure.retryAfter = Number(seconds) * 1000;
+  throw failure;
 }
 
 export async function limited(tasks, width) {

@@ -2246,6 +2246,24 @@
     "a fresh judge can conceal an earlier attempt among several new training parts",
     "a stored judgment without a current rank is superseded only by an up-to-date report",
     "current ranks cannot supersede a stale comparison",
-    "a changed part count preserves earlier attempts without attributing same-attempt replacements to them"
+    "a changed part count preserves earlier attempts without attributing same-attempt replacements to them",
+    "catalog retains distinct sources, units, entity, hidden labels and request scope",
+    "measurement reads preserve signed decimal limits, cancellation, busy advice and private errors",
+    "sample table separates repeats by sequence and ordinal at both integer boundaries",
+    "discovery advances empty windows, ignores superseded A-B-A results and recovers a late key",
+    "exact sample must match its descriptor, generation, scope and repeat across scan continuations",
+    "catalog filters preserve numeric scope and reject imprecise or unsafe queries",
+    "Curves discovers lazily and pins the chosen repeat across page and generation changes",
+    "entity and rank pickers retain exact history filters through a late insertion and an unloaded rank",
+    "busy catalog keeps dated previous evidence and retries the same search only while visible",
+    "a partial or crossed measurement reply cannot prove absence or select another scope",
+    "same key retains distinct populations, shapes, dimensions and source clocks",
+    "catalog markers and eligibility belong to the applied request and exact snapshot",
+    "a rejected inspection retains the exact prior table and a route to current evidence",
+    "dismissing a pin cancels its replacement and retry without cancelling a search",
+    "previous results cannot supersede a busy or invalid draft while refreshing",
+    "chooser, detail and pin qualify the same source beyond its visible name",
+    "bounded gap records remain inspectable and keep each omission scope separate",
+    "a signed 4300-digit exact integer has the same bounded disclosure in its row and pin"
   ]
 }

@@ -45,3 +45,5 @@ export {
 export { coverageNow, GUIDANCE_NONE, GUIDANCE_UNREAD, guidanceView, visibleText } from "./logic/guidance.js";
 export { SETUP_KEYS, SETUP_LINES_SHOWN, setupView } from "./logic/setup.js";
 export { displayStatus, readStatus, statusNotReadSentence } from "./logic/status-read.js";
+export { catalogAccess, catalogPage, measurementMatches, metricEntry, metricSearch, sampleKey, sampleQuery, sampleRows } from "./logic/catalog.js";
+export { metricDetails, catalogNotice, gapText, sampleNotice, sampleSelection, catalogFailure, catalogRetry } from "./logic/catalog.js";

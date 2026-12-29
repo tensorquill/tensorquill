@@ -7,7 +7,9 @@ import {
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
+import { metricCatalog } from "./catalog.js";
 
+const catalogs = new WeakMap();
 const FIRST_ROWS = 10;
 const opened = new Set();
 
@@ -25,6 +27,10 @@ export async function render(target, route, ctx, again) {
   }
   if (!ctx.current()) return;
   ctx.workspace?.(data);
+  if (route.view === "curves") {
+    if (!catalogs.has(target)) catalogs.set(target, metricCatalog(route.run, ctx));
+    catalogs.get(target).refresh();
+  }
   data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   if (again && unchanged(target, "run/" + route.run, signature(data))) {
     ctx.read(data.readsOn);
@@ -62,7 +68,7 @@ export function draw(target, data, route, stale, restored) {
   for (const fold of target.querySelectorAll("details.related")) {
     if (fold.open) expanded.add(fold.getAttribute("data-fold"));
   }
-  target.replaceChildren(...build(data, route, live, known, expanded));
+  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target)?.element));
   if (typeof data.readAt === "number") {
     for (const line of target.querySelectorAll(".freshness")) {
       line.setAttribute("data-read-ms", String(data.readAt));
@@ -91,7 +97,7 @@ export function signature(data) {
     data.readsOn, data.pending, data.stepsChanged, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old), data.notRead];
 }
 
-function build(data, route, live, known, expanded) {
+function build(data, route, live, known, expanded, catalog) {
   const parts = checkedParts(data.reports, data.incidents, data.status, data.pending);
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
   const verdict = verdictLines({ incidents: data.incidents, noSteps: data.noSteps, parts, first: data.first, last: data.last, ranks: judgedRanks(data.ranks, data.reports),
@@ -117,6 +123,7 @@ function build(data, route, live, known, expanded) {
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
   if (data.progress !== null) out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));
+  if (catalog) out.push(catalog);
   out.push(...areaParts(data, route, known, expanded, parts));
   return out;
 }
