@@ -313,14 +313,20 @@ def test_an_answer_that_cannot_be_shortened_is_one_short_error(tmp_path):
                 assert wire(reply, margin) <= 6_000
 
 
+def cached_evidence(source):
+    """Keep each file observation by identity and copy the evidence it describes."""
+    return {key: (stamp, copy.deepcopy(value)) for key, (stamp, value) in source._kept.items()}
+
+
 def test_a_cut_answer_leaves_the_evidence_it_was_read_from_unchanged(tmp_path):
     source = mcp_server.Source(all_ranks(tmp_path))
-    ask(source, "list_incidents", {})
-    held = copy.deepcopy(source._kept)
-    for tool in ("list_incidents", "get_all_ranks_status"):
-        _, answer = ask(source, tool, {}, margin=512)
-        assert "truncated" in answer
-    assert source._kept == held
+    source.open(None)
+    held = cached_evidence(source)
+    assert held
+    for tool, margin in (("list_incidents", 0), ("list_incidents", 512), ("get_all_ranks_status", 512)):
+        _, answer = ask(source, tool, {}, margin=margin)
+        assert answer is not None and answer["truncated"]
+        assert source._kept == held
 
 
 # --- The line -----------------------------------------------------------------------------------

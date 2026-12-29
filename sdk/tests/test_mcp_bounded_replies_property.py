@@ -17,7 +17,6 @@ explicit example.
 """
 from __future__ import annotations
 
-import copy
 import json
 import tempfile
 from pathlib import Path
@@ -25,6 +24,8 @@ from pathlib import Path
 from hypothesis import HealthCheck, example, given, settings, strategies as st
 
 from tensorquill import mcp_server
+
+from test_mcp_bounded_replies import cached_evidence
 
 CAP = 50_000
 SECRET = "0123456789abcdef0123456789abcdef"
@@ -125,7 +126,9 @@ def answered(document, call, request_id=1, margin=0):
             path.write_text(records(ATTEMPTS), encoding="utf-8")
         source = mcp_server.Source(path)
         reply = mcp_server.call_tool(source, request_id, {"name": name, "arguments": arguments}, margin)
-        held = copy.deepcopy(source._kept)
+        held = cached_evidence(source)
+        if name == "list_incidents" and not reply["result"]["isError"]:
+            assert held
         again = mcp_server.call_tool(source, request_id, {"name": name, "arguments": arguments}, margin)
         return reply, source._kept == held and again == reply
 
