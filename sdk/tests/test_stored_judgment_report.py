@@ -781,21 +781,20 @@ def test_a_rank_s_folder_reads_another_rank_s_folder_for_its_thresholds_alone(tm
     assert report["scope"]["ranks_stale_or_unjudged"] == [1] and "ranks_unknown" in codes(report)
 
 def test_a_stored_text_other_than_the_one_the_reader_read_is_not_used(tmp_path, monkeypatch, no_pyarrow):
-    # The report is rewritten in place after the reader's look, with its size and time kept, so that no stamp moves:
-    # only the reading's check of the text against what the reader read can tell.
     folder = make_case(tmp_path, "current")
     path = folder / "rank=0" / "incidents.json"
     text = path.read_text()
     other = text.replace(str(A2), str(A2 + 1))
     assert len(other) == len(text) and other != text
+    # Keep this report's stamp fixed so only the reader's text revision can detect the rewrite.
+    stamp = rep._stamp
+    original = stamp(path)
+    monkeypatch.setattr(rep, "_stamp", lambda source: original if source == path else stamp(source))
     looked = store_report._ev_all_ranks._look_at_ranks
 
     def look_then_rewrite(*args, **kwargs):
         found = looked(*args, **kwargs)
-        stamp = os.stat(path)
-        with open(path, "r+", encoding="utf-8") as handle:
-            handle.write(other)
-        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        path.write_text(other, encoding="utf-8")
         return found
 
     monkeypatch.setattr(store_report._ev_all_ranks, "_look_at_ranks", look_then_rewrite)
