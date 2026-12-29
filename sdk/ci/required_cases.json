@@ -9213,7 +9213,13 @@
     "tests/test_measurement_round_trip.py::test_only_a_new_training_part_invalidates_the_report_at_an_unchanged_tip[flight]",
     "tests/test_measurement_round_trip.py::test_only_a_new_training_part_invalidates_the_report_at_an_unchanged_tip[folder]",
     "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[flight]",
-    "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[folder]"
+    "tests/test_measurement_round_trip.py::test_rollback_and_cross_route_retry_preserve_the_original_occurrences[folder]",
+    "tests/test_producer_round_trip.py::test_observations_survive_restart_and_cross_route_replay[flight]",
+    "tests/test_producer_round_trip.py::test_observations_survive_restart_and_cross_route_replay[folder]",
+    "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[catalog-flight]",
+    "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[catalog-folder]",
+    "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[store-flight]",
+    "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[store-folder]"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",
