@@ -2,6 +2,7 @@
 var toggleTheme = (() => {
   const key = "tensorquill-theme";
   const root = document.documentElement;
+  /** @param {string | null} value */
   const valid = (value) => value === "light" || value === "dark";
   let choice = new URLSearchParams(location.search).get("theme");
   if (!valid(choice)) {

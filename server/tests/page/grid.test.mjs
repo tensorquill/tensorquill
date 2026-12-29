@@ -817,6 +817,10 @@ export const tests = {
       await enter(11);
       assert.deepEqual(pin().sample, { step: "11", attempt: "99" });
       assert.equal(pin().history, "historical");
+      assert.equal(pin().displaced, true);
+      await enter(9);
+      assert.equal(pin().sample.attempt, "99");
+      assert.equal(pin().displaced, false);
     } finally {
       handlers.forEach((fn) => fn());
       globalThis.fetch = saved;

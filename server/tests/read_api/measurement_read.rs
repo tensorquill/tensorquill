@@ -1594,3 +1594,164 @@ async fn one_untrusted_count_keeps_the_sum_unknown_and_other_rows_independent() 
     assert_eq!(first["omitted"], 3);
     assert_eq!(first["descriptor"].get("omitted"), Some(&Value::Null));
 }
+
+#[tokio::test]
+async fn investigation_activity_keeps_step_and_observation_clocks_separate() {
+    let store = store();
+    let base = batch(3, &[norm(3, 1.)], false);
+    let mut fields = base.schema().fields().to_vec();
+    let mut columns = base.columns().to_vec();
+    fields.push(Arc::new(Field::new("ts", DataType::Float64, false)));
+    columns.push(Arc::new(Float64Array::from(vec![1100.75])));
+    fields.push(Arc::new(Field::new("system_json", DataType::Utf8, false)));
+    columns.push(Arc::new(StringArray::from(vec![json!({"nvml":{"activity":{
+        "version":1,"source":"nvml","scope":"shared","device":"111111111111111111111abc","sample_id":1,
+        "observed_at":1100.0,"clock":"unix_seconds","window":null,"gpu_busy_pct":0,"memory_activity_pct":87
+    }}})
+    .to_string()])));
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    store.storage.write_part(RUN, 0, 3, &[batch], 3, 3).await.unwrap();
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "", 200).await;
+    for (field, value) in [("gpu_busy_pct", 0), ("memory_activity_pct", 87)] {
+        for mode in ["point&step=3", "rows"] {
+            let q = format!("{}&mode={mode}", selector(&page, field));
+            let r = read(address, &q, 200).await;
+            let hit = &r["items"][0];
+            assert_eq!(hit["observed_at"], 1100.);
+            assert_eq!(hit["value"], value);
+            assert_eq!(hit["step_ts"], 1100.75);
+        }
+    }
+}
+
+#[tokio::test]
+async fn investigation_update_projects_only_skip_evidence_and_preserves_unreadable() {
+    let store = store();
+    let raw = [
+        r#"{"step_skipped_by":"scaler","step_skipped_part":{"skipped":1,"of":2,"label":"secret"}}"#,
+        r#"{"step_skipped_by":"optimizer","step_skipped_from":"optimizer","step_skipped_not_read":"secret","scaler_applied":"secret"}"#,
+        r#"{"step_skipped_by":"secret"}"#,
+        r#"{"step_skipped_part":{"skipped":true,"of":2}}"#,
+        "bad",
+        "{}",
+    ];
+    let rows = (0..6).map(|step| norm(step, 1.)).collect::<Vec<_>>();
+    let base = batch(1, &rows, false);
+    let mut fields = base.schema().fields().to_vec();
+    let mut columns = base.columns().to_vec();
+    fields.push(Arc::new(Field::new("step_skipped", DataType::Boolean, false)));
+    columns.push(Arc::new(arrow::array::BooleanArray::from(vec![true; 6])));
+    fields.push(Arc::new(Field::new("extra_json", DataType::Utf8, false)));
+    columns.push(Arc::new(StringArray::from(raw.to_vec())));
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    store.storage.write_part(RUN, 0, 1, &[batch], 0, 5).await.unwrap();
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "", 200).await;
+    let q = selector(&page, "step_skipped");
+    let r = read(address, &format!("{q}&mode=rows"), 200).await;
+    let items = &r["items"];
+    let partial = json!({"step_skipped_by":"scaler","step_skipped_part":{"skipped":1,"of":2}});
+    assert_eq!(items[0]["update"], partial);
+    assert_eq!(
+        items[1]["update"],
+        json!({"step_skipped_by":"optimizer","step_skipped_from":"optimizer","step_skipped_not_read":true,"scaler_applied":true})
+    );
+    for i in 2..=4 {
+        assert_eq!(items[i]["value"], true);
+        assert_eq!(items[i]["update"], json!({"unreadable":true}));
+    }
+    assert_eq!(items[5]["update"], json!({}));
+    assert!(!r.to_string().contains("secret"));
+    let hit = read(address, &format!("{q}&mode=point&step=0"), 200).await;
+    assert_eq!(hit["items"][0]["update"], partial);
+}
+
+#[tokio::test]
+async fn investigation_no_call_requires_a_complete_empty_envelope() {
+    let store = store();
+    for (step, record) in [
+        (0, json!({"clipping":{"version":1,"calls":[],"omitted":0}})),
+        (1, json!({"clipping":{"version":1,"calls":[],"omitted":1}})),
+        (
+            2,
+            json!({"clipping":{"version":1,"calls":[],"omitted":0,"incomplete":"buffer"}}),
+        ),
+        (
+            3,
+            json!({"clip_grad_norm":1.0,"clipping":{"version":1,"calls":[],"omitted":0}}),
+        ),
+        (4, json!({"clip_grad_norm":1.0})),
+    ] {
+        extra(&store, 7, step, record).await;
+    }
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "", 200).await;
+    let q = selector(&page, "no_call");
+    let rows = read(address, &format!("{q}&mode=rows"), 200).await;
+    assert_eq!(rows["items"][0]["step"], "0");
+    assert_eq!(rows["items"][0]["value"], true);
+    assert_eq!(rows["items"][0]["ordinal"], Value::Null);
+    assert_eq!(rows["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn investigation_denied_activity_preserves_the_observation_and_step_times() {
+    let store = store();
+    extra(
+        &store,
+        7,
+        26,
+        json!({"ts":1106.5,"system":{"nvml":{"activity":{
+            "version":1,"source":"nvml","scope":"shared","device":"111111111111111111111abc","sample_id":12,
+            "observed_at":1103.25,"clock":"unix_seconds","window":null,"unavailable":{"gpu_busy_pct":"denied","memory_activity_pct":"denied"}
+        }}}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "", 200).await;
+    let q = selector(&page, "gpu_busy_pct");
+    let r = read(address, &format!("{q}&mode=point&step=26"), 200).await;
+    let item = &r["items"][0];
+    assert_eq!(item["reason"], "denied");
+    assert_eq!(item["observed_at"], 1103.25);
+    assert_eq!(item["step_ts"], 1106.5);
+    assert!(item.get("value").is_none());
+    assert!(item.get("sample_id").is_none());
+    assert!(item["sample_ref"].is_string());
+    assert_eq!(item.get("window"), Some(&Value::Null));
+    let memory = selector(&page, "memory_activity_pct");
+    let pair = read(address, &format!("{memory}&mode=rows&from_step=26&to_step=27"), 200).await;
+    assert_eq!(pair["items"][0]["sample_ref"], item["sample_ref"]);
+}
+
+#[tokio::test]
+async fn investigation_omitted_owner_is_distinct_from_invalid_factor_inputs() {
+    let store = store();
+    for (step, more) in [(0, json!({})), (1, json!({"coefficient":false}))] {
+        let mut call = json!({"ordinal":2,"source":"torch","scope":"rank","algorithm":"norm","source_version":"2.6.0",
+            "outcome":"completed","dtype":"float32","gradients":"present","norm":2.,"norm_type":2.,"limit":1.,
+            "optimizer":true,"group":-1,"parameters":["secret"]});
+        call.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        extra(
+            &store,
+            7,
+            step,
+            json!({"clipping":{"version":1,"calls":[call],"omitted":1}}),
+        )
+        .await;
+    }
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "", 200).await;
+    let item = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["family"] == "clipping" && d["status"] == "available")
+        .unwrap();
+    let q = descriptor_selector(&page, item);
+    let rows = read(address, &format!("{q}&mode=rows"), 200).await;
+    assert!(!rows.to_string().contains("secret"));
+    assert_eq!(rows["items"][0]["factor_inputs_invalid"], false);
+    assert_eq!(rows["items"][1]["factor_inputs_invalid"], true);
+}

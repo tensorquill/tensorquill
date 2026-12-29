@@ -1,5 +1,7 @@
 import { incidentHref, on, s, shape, SHAPE_WORDS } from "./dom.js";
-import { formatStep, incidentSentence, niceTicks, notchLabel, notchMarks, plural, ribbonLayout, stepText } from "./logic.js";
+import { formatStep, incidentSentence, niceTicks, notchLabel, notchMarks, ribbonLayout, stepText } from "./logic.js";
+
+/** @import { Ribbon, RibbonOptions } from "../../types/chart" */
 
 export const RIGHT = 8;
 const AXIS = 24;
@@ -9,6 +11,10 @@ export function gutter() {
   return Number.isFinite(value) ? value : 64;
 }
 
+/**
+ * @param {HTMLElement & { _ribbonObserver?: ResizeObserver }} holder
+ * @param {RibbonOptions} options
+ */
 export function drawRibbon(holder, options) {
   const draw = () => {
     const width = Math.max(240, holder.clientWidth);
@@ -26,18 +32,23 @@ export function drawRibbon(holder, options) {
   holder._ribbonObserver.observe(holder);
 }
 
+/**
+ * @param {number} width
+ * @param {RibbonOptions} options
+ */
 function ribbonSvg(width, options) {
   const { run, first, last, judged, incidents, keys, emphasis, caption, zoom } = options;
   const x0 = gutter();
   const x1 = width - RIGHT;
   const layout = ribbonLayout({ first, last, judged, incidents, x0, x1, rowHeight: 18, rowGap: 6, pad: 8, minWidth: 3 });
+  /** @type {(words: string) => string} */
   const say = typeof options.say === "function" ? options.say : (words) => words;
   const notches = notchMarks(options.notches || [], layout, first, last).map((notch) => Object.assign(notch, { words: say(notch.words) }));
   const height = layout.height + AXIS;
   const label = "The run's steps " + formatStep(first) + " to " + formatStep(last) + ", with " +
-    plural(incidents.length, "incident", "incidents") + (layout.open ? "; dashed outline over " + stepText(layout.open.first, layout.open.last) : "") +
+    layout.incidentLabel + (layout.open ? "; dashed outline over " + stepText(layout.open.first, layout.open.last) : "") +
     notchLabel(notches.length) + ". Open Incidents for the complete list.";
-  const svg = s("svg", { class: "ribbon" + (emphasis !== null && emphasis !== undefined ? " has-emphasis" : ""), width, height,
+  const svg = s("svg", { class: "ribbon" + (layout.spans.some((span) => span.index === emphasis) ? " has-emphasis" : ""), width, height,
     viewBox: "0 0 " + width + " " + height, role: "group", "aria-label": label });
   svg.append(s("rect", { class: "track", x: x0 + 0.5, y: 0.5, width: Math.max(0, x1 - x0 - 1), height: layout.height - 1 }));
   layout.rows.forEach((cls, row) => {
@@ -65,6 +76,10 @@ function ribbonSvg(width, options) {
     svg.append(s("rect", { class: "open", x: layout.open.x + 0.5, y: 2.5, width: Math.max(1, layout.open.w - 1), height: layout.height - 5 },
       s("title", null, stepText(layout.open.first, layout.open.last))));
   }
+  /**
+   * @param {SVGElement} element
+   * @param {string} words
+   */
   const tell = (element, words) => {
     if (!caption) return;
     const say = () => { caption.textContent = words; };
@@ -110,6 +125,7 @@ function ribbonSvg(width, options) {
   }
   const axisY = layout.height + 0.5;
   const ticks = niceTicks(first, last, Math.max(2, Math.floor((x1 - x0) / 110)));
+  /** @type {Set<number>} */
   const labeled = new Set();
   for (const step of ticks) {
     const x = x0 + (step - first + 0.5) * layout.scale;
@@ -125,6 +141,7 @@ function ribbonSvg(width, options) {
   return svg;
 }
 
+/** @param {Ribbon} options */
 export function miniRibbon(options) {
   const width = 160;
   const { first, last, judged, incidents } = options;

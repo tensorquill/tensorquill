@@ -1,0 +1,64 @@
+.spike-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+  color: var(--secondary);
+}
+
+.spike-steps button:disabled {
+  border-style: dashed;
+  background: transparent;
+  color: var(--soft);
+}
+
+.spike-steps button:not(:disabled)[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.investigation {
+  border-bottom: 1px solid var(--rule);
+  padding-block: 4px;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.investigation summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 8px 4px;
+  color: var(--ink);
+  min-height: 40px;
+}
+
+.investigation summary:hover { background: var(--hover); }
+.investigation[open] { padding-bottom: 12px; }
+.investigation button { margin-left: 8px; }
+.update-readings {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr);
+  gap: 24px;
+}
+
+.update-readings p { margin: 0 0 8px; }
+.update-readings section { min-width: 0; }
+.update-readings .small { display: block; }
+.call-list { overflow: auto; max-height: 16rem; }
+.call-list table { width: 100%; border-collapse: collapse; font-size: var(--s-small); }
+.call-list th, .call-list td { padding: 8px; text-align: left; vertical-align: top; border-top: 1px solid var(--rule); }
+.call-list th { font-weight: 500; color: var(--secondary); }
+.call-list th:first-child { min-width: 12rem; padding-left: 0; }
+.call-list :is(th,td):is(:nth-child(3),:nth-child(4),:nth-child(5)) { text-align: right; }
+.call-list td { font-weight: 600; overflow-wrap: normal; }
+.call-list td .small { font-weight: 400; }
+.call-list thead th { position: sticky; top: 0; background: var(--surface); white-space: nowrap; }
+.sample-context .small + p { margin-top: 8px; }
+.investigation [role="status"]:not(:empty) { display: inline-block; padding: 8px 0; color: var(--anomaly); }
+@media (max-width: 76rem) {
+  .update-readings { grid-template-columns: minmax(0, 1fr); }
+}

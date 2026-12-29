@@ -1,8 +1,17 @@
 import { formatStep, joinWords, plural, rankList, stepText } from "./words.js";
 import { CLASSES, classOf } from "./kinds.js";
 import { incidentSpan } from "./incidents.js";
-import { partsChanged, PARTS_CHANGED, earlierReports, hasCurrentReport, omittedWords, READS_PENDING, thresholdIssue, reportMatchesAttempt, unreportedRanks } from "./reports.js";
+import { partsChanged, PARTS_CHANGED, earlierReports, unownedReport, hasCurrentReport, omittedWords, READS_PENDING, thresholdIssue, reportMatchesAttempt, unreportedRanks } from "./reports.js";
 
+/** @import { RankAttempts } from "../../../types/app" */
+/** @import { ResumeNotch, RibbonCaption, RibbonLayoutOptions } from "../../../types/chart" */
+/** @import { IncidentClass, Reading } from "../../../types/evidence" */
+
+/**
+ * @param {number} first
+ * @param {number} last
+ * @param {number} count
+ */
 export function niceTicks(first, last, count) {
   if (!(last > first) || count < 1) return [first];
   const raw = Math.max(1, (last - first) / count);
@@ -10,11 +19,18 @@ export function niceTicks(first, last, count) {
   const step = [1, 2, 5, 10].map((m) => m * power).find((size) => size >= raw) || 10 * power;
   const start = Math.ceil(first / step) * step;
   // From 2^53 on a tick's own number can round to the one before it.
+  /** @type {Set<number>} */
   const ticks = new Set();
   for (let n = 0; start + n * step <= last; n += 1) ticks.add(start + n * step);
   return [...ticks];
 }
 
+/** @param {ReturnType<typeof incidentSpan>} span @param {number} first @param {number} last */
+export function intersects(span, first, last) {
+  return span !== null && span.first <= last && span.last >= first;
+}
+
+/** @param {RibbonLayoutOptions} options */
 export function ribbonLayout(options) {
   const { first, last, judged, incidents, x0, x1 } = options;
   const rowHeight = options.rowHeight || 12;
@@ -23,26 +39,33 @@ export function ribbonLayout(options) {
   const minWidth = options.minWidth || 2;
   const steps = Math.max(1, last - first + 1);
   const scale = (x1 - x0) / steps;
+  /** @param {number} step */
   const x = (step) => x0 + (Math.min(Math.max(step, first), last + 1) - first) * scale;
-  const classes = incidents.map((incident) => classOf(incident));
+  const dated = incidents.flatMap((incident, index) => {
+    const span = incidentSpan(incident);
+    return span ? [{ index, span, cls: classOf(incident) }] : [];
+  });
+  const visible = dated.filter(({ span }) => intersects(span, first, last));
+  const classes = visible.map(({ cls }) => cls);
   const present = CLASSES.filter((cls) => classes.includes(cls));
   if (classes.includes("unknown") && present.length < 3) present.push("unknown");
+  /** @type {(IncidentClass | null)[]} */
   const rows = present.length ? present : [null];
+  /** @param {IncidentClass} cls */
   const rowOf = (cls) => {
     const at = rows.indexOf(cls);
     return at >= 0 ? at : rows.length - 1;
   };
   const height = pad * 2 + rows.length * rowHeight + (rows.length - 1) * rowGap;
-  const spans = incidents.map((incident, index) => {
-    const span = incidentSpan(incident);
-    const row = rowOf(classes[index]);
+  const spans = visible.map(({ index, span, cls }) => {
+    const row = rowOf(cls);
     const left = x(span.first);
     const right = x(span.last + 1);
     const tick = span.last === span.first;
     const width = Math.max(minWidth, right - left);
     return {
       index,
-      cls: classes[index],
+      cls,
       row,
       tick,
       first: span.first,
@@ -58,14 +81,22 @@ export function ribbonLayout(options) {
     const from = Math.max(first, judged + 1);
     open = { first: from, last, x: x(from), w: x1 - x(from) };
   }
-  return { rows, spans, open, height, x0, x1, scale, rowHeight, rowGap, pad };
+  const undated = incidents.length - dated.length;
+  const outside = dated.length - spans.length;
+  const incidentLabel = plural(spans.length, "incident", "incidents") +
+    (outside || undated ? " shown" : "") +
+    (outside ? ". " + plural(outside, "incident", "incidents") + " outside this range" : "") +
+    (undated ? ". " + plural(undated, "incident has", "incidents have") + " no known step" : "");
+  return { rows, spans, incidentLabel, open, height, x0, x1, scale, rowHeight, rowGap, pad };
 }
 
+/** @param {{ first: number, last?: number, stepsChanged?: boolean, judged?: number | null }} options */
 export function ribbonJudged(options) {
   if (options.stepsChanged && options.judged === options.last) return options.first - 1;
   return options.judged === null || options.judged === undefined ? options.first - 1 : options.judged;
 }
 
+/** @param {RibbonCaption} options */
 export function ribbonCaptionText(options) {
   const { ranks, judged, last, incidents } = options;
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
@@ -77,6 +108,8 @@ export function ribbonCaptionText(options) {
   else if (issue) text = "No step is judged for every rank: " + issue + " (the dashed outline).";
   else if (!(ranks || []).some(hasCurrentReport)) text = (ranks || []).some(reportMatchesAttempt)
     ? "Capture stopped. No current report covers the dashed outline."
+    : (ranks || []).some(unownedReport)
+    ? "Coverage is unconfirmed without a matching rank status (the dashed outline)."
     : earlierReports(ranks).length
     ? "No step judged for the ranks' latest attempts (the dashed outline)." : "No step judged yet (the dashed outline).";
   else if (unreported.length) text = "No step is judged for every rank: " + rankList(unreported) + " " + (unreported.length === 1 ? "has" : "have") +
@@ -89,11 +122,14 @@ export function ribbonCaptionText(options) {
   const resumes = options.resumes ? resumeCaption(options.resumes.notches, options.resumes.reading) : "";
   if (resumes) text += " " + resumes;
   const notched = Boolean(options.resumes && options.resumes.notches && options.resumes.notches.length);
-  if (incidents && incidents.length) return text + (notched ? " Point at or tab to a span or a notch to read it." : " Point at or tab to a span to read it.");
+  const hasSpan = incidents?.some((incident) => intersects(incidentSpan(incident), options.first ?? 0, last));
+  if (hasSpan) return text + (notched ? " Point at or tab to a span or a notch to read it." : " Point at or tab to a span to read it.");
   return notched ? text + " Point at or tab to a notch to read it." : text;
 }
 
+/** @param {readonly RankAttempts[]} ranks */
 export function resumeNotches(ranks) {
+  /** @type {Map<string, ResumeNotch>} */
   const found = new Map();
   for (const entry of ranks || []) {
     if (!entry || !Array.isArray(entry.segments)) continue;
@@ -103,7 +139,7 @@ export function resumeNotches(ranks) {
       const replaced = segment.replaced && typeof segment.replaced.first === "number" ? { first: segment.replaced.first, last: segment.replaced.last } : null;
       const key = segment.first + "|" + (replaced ? replaced.first + "-" + replaced.last : "");
       if (!found.has(key)) found.set(key, { step: segment.first, replaced, ranks: [] });
-      found.get(key).ranks.push(entry.rank);
+      /** @type {ResumeNotch} */ (found.get(key)).ranks.push(entry.rank);
     });
   }
   return [...found.values()]
@@ -111,10 +147,12 @@ export function resumeNotches(ranks) {
     .sort((a, b) => a.step - b.step || (a.replaced ? a.replaced.last : -1) - (b.replaced ? b.replaced.last : -1));
 }
 
+/** @param {number} count */
 export function notchLabel(count) {
   return count ? "; " + plural(count, "resume is", "resumes are") + " marked with a notch" : "";
 }
 
+/** @param {ResumeNotch} notch */
 export function notchWords(notch) {
   const who = rankList(notch.ranks);
   let text = "Step " + formatStep(notch.step) + ": a later attempt begins here on " + who + " (a resume)";
@@ -126,11 +164,21 @@ export function notchWords(notch) {
   return text + ".";
 }
 
+/**
+ * @param {readonly ResumeNotch[]} notches
+ * @param {Pick<ReturnType<typeof ribbonLayout>, "x0" | "scale">} layout
+ * @param {number} first
+ * @param {number} last
+ */
 export function notchMarks(notches, layout, first, last) {
   return (notches || []).filter((notch) => notch.step >= first && notch.step <= last)
     .map((notch) => ({ step: notch.step, x: layout.x0 + (notch.step - first) * layout.scale, words: notchWords(notch) }));
 }
 
+/**
+ * @param {readonly ResumeNotch[]} notches
+ * @param {Reading} [reading]
+ */
 export function resumeCaption(notches, reading) {
   const parts = [];
   const steps = [...new Set((notches || []).map((notch) => notch.step))];
@@ -146,6 +194,6 @@ export function resumeCaption(notches, reading) {
       parts.push("The attempts of " + rankList(failed) + " could not be read, so a resume there is not shown.");
     }
   }
-  if (reading && reading.omitted > 0) parts.push("The run's summary leaves out " + plural(reading.omitted, "rank", "ranks") + ", whose attempts were not read.");
+  if (reading && typeof reading.omitted === "number" && reading.omitted > 0) parts.push("The run's summary leaves out " + plural(reading.omitted, "rank", "ranks") + ", whose attempts were not read.");
   return parts.join(" ");
 }

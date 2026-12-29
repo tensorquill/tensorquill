@@ -1,3 +1,6 @@
+/** @typedef {(rank: number) => boolean} Domain */
+/** @typedef {Map<number, Map<string, LocalSpan>>} Spans */
+/** @import { LocalReport, LocalRankState, LocalSpan, LocalWindow, LocalFinding, ReportCoverage, WatchdogRank } from "../../../types/local" */
 import { KIND_CLASS } from "./kinds.js";
 import { count, envelope, equal, keys, list, long, numeric, one, ranks, sameNumber, windows, requireValid as check } from "./local-json.js";
 
@@ -8,7 +11,9 @@ const offline = ["memory_imbalance", "traincheck_violation", "collective_hang", 
 const extras = ["traincheck", "flight_recorder", "cuda", "cuda_memory", "columns_not_read", "incidents_not_read", "other"];
 const everyAttempt = ["repeated_steps", "resume_lr_change", "resume_data_mismatch", "resume_incomplete", "resume_config_mismatch"];
 
+/** @param {LocalRankState[]} rows @param {string[]} allowed */
 function states(rows, allowed) {
+  /** @type {[number, string][]} */
   const values = list(rows).map((row) => {
     keys(row, "rank state");
     return [row.rank, one(row.state, allowed)];
@@ -17,10 +22,17 @@ function states(rows, allowed) {
   return new Map(values);
 }
 
+/** @param {unknown} kind */
 export function serverKind(kind) {
   return typeof kind === "string" && Object.hasOwn(KIND_CLASS, kind) && !runOnly.includes(kind) && !offline.includes(kind);
 }
 
+/**
+ * @param {ReportCoverage} c
+ * @param {Map<number, LocalWindow>} owners
+ * @param {string} source
+ * @returns {(rank: number) => boolean}
+ */
 function coverage(c, owners, source) {
   keys(c, "blocks world_size missing stopped external degraded unread_incidents records earlier_spans records_unreadable pending optional lines_left_out unjudged stale_or_unjudged_stored stored_states flight_recorder recomputed" +
     (c.offline_checks === undefined ? "" : " offline_checks origins file_results offline_waiting offline_disabled"),
@@ -36,10 +48,10 @@ function coverage(c, owners, source) {
   const domain = [...owners.keys(), ...absent.keys()].sort((a,b) => a - b);
   check([...absent.keys()].every((n) => !owners.has(n)) && missing.every((n) => absent.has(n)));
   check([...stopped, ...failed].every((n) => owners.has(n) || absent.has(n)));
-  if (c.world_size !== null) check(count(c.world_size, 100000) > domain.at(-1));
+  if (c.world_size !== null) check(count(c.world_size, 100000) > domain[domain.length - 1]);
   if (source.startsWith("server_store_")) {
     check(c.lines_left_out === null && equal([...stored.keys()], domain));
-    check(equal(staleRanks, domain.filter((n) => stale.includes(stored.get(n)))));
+    check(equal(staleRanks, domain.filter((n) => stale.includes(stored.get(n) ?? ""))));
     check([...absent].every(([n, state]) => stored.get(n) === state));
     check(equal(missing, domain.filter((n) => stored.get(n) === "nothing_stored")));
     check(failed.every((n) => !missing.includes(n) && !recomputed.includes(n)));
@@ -70,7 +82,7 @@ function coverage(c, owners, source) {
   check(list(c.degraded).every((kind) => typeof kind === "string" && (Object.hasOwn(KIND_CLASS, kind) || extras.includes(kind))));
   check(equal(list(c.unread_incidents), c.degraded.filter((k) => k === "incidents_not_read").map((_, i) => i + 1)));
   keys(c.external, "flight_recorder traincheck");
-  for (const name of ["flight_recorder", "traincheck"]) {
+  for (const name of /** @type {const} */ (["flight_recorder", "traincheck"])) {
     const block = c.blocks[name];
     const kinds = name === "traincheck" ? ["traincheck_violation"] : ["collective_hang", "collective_desync"];
     const refused = c.degraded.includes(name) || (block !== "carried" && kinds.some((kind) =>
@@ -85,8 +97,11 @@ function coverage(c, owners, source) {
   return (rank) => c.world_size === null ? domain.includes(rank) : rank < c.world_size;
 }
 
+/** @param {LocalReport} doc @param {Map<number, LocalWindow>} owners */
 function history(doc, owners) {
+  /** @type {Spans} */
   const spans = new Map();
+  /** @type {Map<number, string>} */
   const cuts = new Map();
   for (const [n, row] of owners) {
     spans.set(n, new Map([[row.attempt, row]]));
@@ -105,12 +120,15 @@ function history(doc, owners) {
   return spans;
 }
 
+/** @param {LocalSpan | undefined} span @param {bigint} step @param {string} kind */
 function contains(span, step, kind) {
   return span && long(span.first_step) <= step && step <= long(span.last_step) &&
     (everyAttempt.includes(kind) || span.superseded_from_step == null || step < long(span.superseded_from_step));
 }
 
-export function validateReport(doc) {
+/** @overload @param {unknown} doc @returns {asserts doc is LocalReport} */
+/** @param {LocalReport} doc @returns {asserts doc is LocalReport} */
+function validateReport(doc) {
   const owners = envelope(doc);
   const source = one(doc.source_kind, ["rank_file", "records_folder", "server_store_reports", "server_store_recomputed"]);
   check(source !== "rank_file" || owners.size === 1);
@@ -147,11 +165,11 @@ export function validateReport(doc) {
       if (item.step !== null) long(item.step);
     } else {
       check(serverKind(kind) && item.in_scope.length && members.includes(rank));
-      check(basis === (attempt === owners.get(rank).attempt ? "selected" : "earlier"));
+      check(basis === (attempt === owners.get(rank)?.attempt ? "selected" : "earlier"));
       const step = long(item.step);
-      check(contains(spans.get(rank).get(attempt), step, kind));
+      check(attempt !== null && contains(spans.get(rank)?.get(attempt), step, kind));
       for (const peer of members) {
-        if (peer !== rank) check([...spans.get(peer).values()].some((row) => contains(row, step, kind)));
+        if (peer !== rank) check([...(spans.get(peer)?.values() ?? [])].some((row) => contains(row, step, kind)));
       }
     }
   }
@@ -163,6 +181,7 @@ const operations = ["all_reduce", "all_gather", "_all_gather_base", "all_reduce_
   "all_to_all", "all_to_all_single", "reduce", "broadcast", "reduce_scatter", "_reduce_scatter_base", "scatter",
   "gather", "barrier", "send", "recv", "coalesced", "all_gather_into_tensor_coalesced", "reduce_scatter_tensor_coalesced"];
 
+/** @param {WatchdogRank[]} rows @param {Domain} domain */
 function watchdogRows(rows, domain) {
   const found = new Set();
   for (const row of list(rows)) {
@@ -176,6 +195,7 @@ function watchdogRows(rows, domain) {
   return found;
 }
 
+/** @param {LocalReport} doc @param {Domain} domain */
 function sourceCoverage(doc, domain) {
   const c = doc.coverage;
   const watch = c.watchdog_origin;
@@ -206,14 +226,14 @@ function sourceCoverage(doc, domain) {
     one(row.value, ["checked", "unavailable", "not_configured", null]);
     one(row.enough_history, [true, false, null]);
   }
-  for (const [items, limit] of [[c.offline_waiting, c.pending], [c.offline_disabled, c.optional]]) {
+  for (const [items, limit] of /** @type {const} */ ([[c.offline_waiting, c.pending], [c.offline_disabled, c.optional]])) {
     check(list(items).length <= limit && new Set(items).size === items.length && items.every((k) => offline.includes(k)));
   }
   keys(c.origins, "", "traincheck flight_recorder");
   for (const [name, origin] of Object.entries(c.origins)) {
     keys(origin, "identity version observed_ns latest_training_ns");
     const ranks = windows(origin.identity);
-    check(c.external[name] === "carried");
+    check((name === "flight_recorder" || name === "traincheck") && c.external[name] === "carried");
     check(typeof origin.version === "string" && /^\d{1,5}(?:\.\d{1,5}){0,2}$/.test(origin.version));
     check(list(origin.observed_ns).length === ranks.size);
     origin.observed_ns.forEach(long);
@@ -221,6 +241,7 @@ function sourceCoverage(doc, domain) {
   }
 }
 
+/** @param {LocalFinding} item @param {ReportCoverage} c @param {Domain} domain @param {Spans} spans */
 function details(item, c, domain, spans) {
   const kind = item.kind;
   if (c.offline_checks === undefined) return "";
@@ -247,6 +268,7 @@ function details(item, c, domain, spans) {
     if (d.collective_seq_id !== null) long(d.collective_seq_id);
     const expected = ranks(d.expected_ranks);
     const dump = c.flight_recorder;
+    check(dump);
     const absent = expected.some((n) => !dump.dumped_ranks.includes(n));
     check(!absent || dump.incomplete_dumps);
     check(ranks(d.missing_ranks).every((n) => expected.includes(n) && dump.dumped_ranks.includes(n)));
@@ -280,26 +302,29 @@ function details(item, c, domain, spans) {
     check(ranks(d.ranks).length && d.ranks.every((n) => compared.includes(n)));
     const median = numeric(d.median_peak_allocated);
     check(median >= 0 && median <= 2 ** 63 && d.ranks.every((n) => long(peaks[n]) > median));
-    if (item.step !== null) check(compared.some((n) => [...spans.get(n).values()].some((r) => contains(r, long(item.step), kind))));
+    if (item.step !== null) check(compared.some((n) => [...(spans.get(n)?.values() ?? [])].some((r) => contains(r, long(item.step), kind))));
     return " memory";
   }
   return "";
 }
 
+/** @param {LocalReport} doc @param {Spans} spans @param {boolean} narrowed */
 function checkResults(doc, spans, narrowed) {
   const c = doc.coverage;
   const findings = doc.payload.findings;
   if (c.offline_checks !== undefined) {
-    keys(c.file_results, Object.keys(c.external).filter((name) => c.external[name] === "carried").join(" "));
+    keys(c.file_results, Object.keys(c.external).filter((name) => (name === "flight_recorder" || name === "traincheck") && c.external[name] === "carried").join(" "));
     for (const [name, d] of Object.entries(c.file_results)) {
       const items = findings.filter((f) => f.basis === name);
       if (name === "traincheck") {
+        check("first_violation_step" in d);
         keys(d, "distinct_invariants_violated first_violation_step");
         const n = count(d.distinct_invariants_violated, maximum);
         if (d.first_violation_step !== null) check(n && long(d.first_violation_step) >= 0n);
         check(items.length === Number(n > 0 && !narrowed));
-        for (const item of items) check(item.step === d.first_violation_step && item.traincheck.distinct_invariants_violated === n);
+        for (const item of items) check(item.step === d.first_violation_step && item.traincheck?.distinct_invariants_violated === n);
       } else {
+        check("problem_count" in d);
         keys(d, "problem_count collectives ignored_before_buffer_start");
         check(count(d.collectives, maximum) > 0 && count(d.problem_count, maximum) + count(d.ignored_before_buffer_start, maximum) <= d.collectives);
         check(items.length === Number(d.problem_count > 0 && !narrowed));
@@ -312,13 +337,14 @@ function checkResults(doc, spans, narrowed) {
   const rows = list(c.memory_inputs);
   if (!rows.length && !c.offline_checks?.some((r) => r.check === "memory_imbalance")) return;
   check(equal(ranks(rows.map((r) => r.rank)), [...spans.keys()].filter((n) => !c.stopped.includes(n))));
+  /** @type {Map<number, bigint>} */
   const peaks = new Map();
   let last = null;
   for (const row of rows) {
     keys(row, "rank state reason attempt step peak_allocated");
     if (row.state !== "checked") {
       one(row.state, ["unavailable", "not_configured"]);
-      check(row.reason === row.state || row.state === "unavailable" && ["cuda", "cuda_memory", "columns_not_read"].includes(row.reason));
+      check(row.reason === row.state || row.state === "unavailable" && ["cuda", "cuda_memory", "columns_not_read"].includes(row.reason ?? ""));
       check(row.step === null && row.attempt === null && row.peak_allocated === null);
       continue;
     }
@@ -330,7 +356,7 @@ function checkResults(doc, spans, narrowed) {
       if (last === null || step > last) last = step;
       const attempt = row.attempt === null && doc.source_kind !== "server_store_reports" ? "0" : row.attempt;
       if (attempt !== null) long(attempt);
-      check([...spans.get(row.rank).values()].some((r) => (attempt === null || r.attempt === attempt) && contains(r, step, "memory_imbalance")));
+      check([...(spans.get(row.rank)?.values() ?? [])].some((r) => (attempt === null || r.attempt === attempt) && contains(r, step, "memory_imbalance")));
     }
   }
   if (narrowed) return;
@@ -343,8 +369,11 @@ function checkResults(doc, spans, narrowed) {
   check(Boolean(memory.length) === Boolean(high.length));
   if (memory.length) {
     const d = memory[0].memory;
+    check(d);
     check(memory[0].step === (last === null ? null : String(last)) && Object.keys(d.peak_allocated).length === peaks.size);
     for (const [rank, peak] of peaks) check(d.peak_allocated[rank] === String(peak));
     check(sameNumber(d.median_peak_allocated, median) && equal(d.ranks, high));
   }
 }
+
+export { validateReport };

@@ -1,3 +1,12 @@
+/** @import { CatalogState, WorkspaceContext } from "../../../types/app" */
+/** @import { CatalogPage, CatalogQuery, Measurement, MeasurementRequest, PointQuery, RecordDescriptor, RowsQuery, SamplePage } from "../../../types/measurements" */
+/** @typedef {HTMLDivElement & { focusAfter?: HTMLButtonElement }} Pager */
+/** @typedef {CatalogQuery | PointQuery | RowsQuery} Query */
+/** @typedef {CatalogPage & { at: number }} Results */
+/** @typedef {SamplePage & { pages: string[], attempt: string | null }} Detail */
+/** @typedef {{ query: Query, resume: () => Promise<void> | false }} Task */
+/** @typedef {Parameters<typeof catalogRetry>[0]} CatalogError */
+
 import { h, on } from "../dom.js";
 import { metricReader, rankOptions } from "../catalog-data.js";
 import {
@@ -5,11 +14,14 @@ import {
   sampleNotice, sampleQuery, sampleRows, sampleSelection,
 } from "../logic.js";
 
+/** @param {string} id @param {string} text @param {() => void} action */
 function button(id, text, action, disabled = false) {
   return on(h("button", { type: "button", id, disabled }, text), "click", action);
 }
 
+/** @param {string} prefix @param {number} back @param {string | null | undefined} next @param {(direction: -1 | 1) => void} move */
 function pager(prefix, back, next, move) {
+  /** @type {Pager} */
   const group = h("div", { class: "metric-pages" });
   const previous = button(prefix + "-prev", "Previous", () => move(-1), !back);
   const forward = button(prefix + "-next", "Next", () => move(1), !next);
@@ -20,31 +32,44 @@ function pager(prefix, back, next, move) {
   return group;
 }
 
+/** @param {string | null | undefined} value */
 function disclosure(value) {
   return value ? h("details", { class: "sample-expansion" }, h("summary", null, "Full value"),
     h("bdi", { tabindex: "0" }, value)) : null;
 }
 
+/** @param {string | null | undefined} step @param {string} label @param {string | null | undefined} index */
 function probePosition(step, label, index) {
+  /** @param {string | null | undefined} value */
   const number = (value) => value == null ? "Unknown" : h("data", { value }, value);
   return h("td", null, "Step ", number(step), h("small", null, label, " ", number(index)));
 }
 
+/** @param {string} id @param {string} title @param {string | undefined} value @param {string} placeholder @param {string} cls */
 function field(id, title, value, placeholder, cls) {
   const input = h("input", { type: "search", dir: "auto", id, placeholder, autocomplete: "off" });
   input.value = value || "";
   return { input, element: h("label", { class: cls }, title, input) };
 }
 
+/** @param {string[]} tokens @param {-1 | 1} direction @param {string | null | undefined} next */
 function advance(tokens, direction, next) {
   if (direction < 0) return tokens.slice(0, -1);
-  return [...tokens, next];
+  return [...tokens, /** @type {string} */ (next)];
 }
 
+/**
+ * @param {string} run
+ * @param {WorkspaceContext} ctx
+ * @param {(page: Results, query: CatalogQuery, unchanged?: boolean) => void} [onPage]
+ * @param {MeasurementRequest} [request]
+ */
 export function metricCatalog(run, ctx, onPage, request) {
+  /** @param {HTMLElement} container */
   function restorePager(container) {
-    container.querySelector(".metric-pages")?.focusAfter?.focus({ preventScroll: true });
+    /** @type {Pager | null} */ (container.querySelector(".metric-pages"))?.focusAfter?.focus({ preventScroll: true });
   }
+  /** @type {CatalogState} */
   const state = ctx.place.catalog ??= { query: { limit: 100 }, pages: [] };
   const reader = metricReader(run, request);
   const search = field("metric-search", "Metric, entity or source", state.query.q, "All measurements", "entity-filter");
@@ -57,7 +82,9 @@ export function metricCatalog(run, ctx, onPage, request) {
   search.input.setAttribute("list", "metric-entities");
   rank.input.setAttribute("list", "metric-ranks");
   const rankPages = h("div", { class: "rank-pages small" });
+  /** @type {AbortController | undefined} */
   let rankRead;
+  /** @param {string[]} pages */
   async function suggest(pages) {
     rankRead?.abort();
     rankRead = new AbortController();
@@ -89,7 +116,14 @@ export function metricCatalog(run, ctx, onPage, request) {
   const element = h("section", { class: "part catalog", "aria-labelledby": "metrics-heading" },
     h("h2", { id: "metrics-heading" }, "Measurements"), controls, entities, ranks, rankPages, applied, status, picked,
     h("div", { class: "metric-columns" }, results, h("div", { class: "metric-samples" }, previous, samples)));
-  let page, detail, retry, pending;
+  /** @type {Results} */
+  let page;
+  /** @type {Detail} */
+  let detail;
+  /** @type {number | undefined} */
+  let retry;
+  /** @type {Task | null | undefined} */
+  let pending;
   function cancelRead() {
     reader.cancel();
     clearTimeout(retry);
@@ -98,13 +132,16 @@ export function metricCatalog(run, ctx, onPage, request) {
     cancelRead();
     rankRead?.abort();
   }
+  let suspended = false;
   function visibility() {
-    if (document.visibilityState === "hidden") pause();
-    else if (pending) pending.resume();
-    else refresh();
+    if (document.visibilityState === "hidden") {
+      suspended = true;
+      pause();
+    } else if (!ctx.refreshing) refresh();
   }
   document.addEventListener("visibilitychange", visibility);
   const returning = ctx.place.focus;
+  /** @param {HTMLElement} container */
   function restore(container) {
     const active = document.activeElement;
     if (!returning?.id || (active && active !== document.body && active.tagName !== "MAIN")) return;
@@ -116,7 +153,7 @@ export function metricCatalog(run, ctx, onPage, request) {
     }
   }
   on(controls, "keydown", (event) => {
-    if (event.key === "Enter" && event.target.tagName === "INPUT" && !event.isComposing) {
+    if (event.key === "Enter" && /** @type {Element} */ (event.target).tagName === "INPUT" && !event.isComposing) {
       event.preventDefault();
       submit();
     }
@@ -131,7 +168,7 @@ export function metricCatalog(run, ctx, onPage, request) {
     const { applied: scope, locked, previous: past } = access();
     results.disabled = locked;
     samples.disabled = locked || past;
-    const current = previous.querySelector(".sample-current");
+    const current = /** @type {HTMLButtonElement | null} */ (previous.querySelector(".sample-current"));
     if (current) current.disabled = locked;
     applied.setAttribute("data-filtered", String(Boolean(state.query.q || state.query.rank || state.query.attempt)));
     applied.replaceChildren();
@@ -160,12 +197,21 @@ export function metricCatalog(run, ctx, onPage, request) {
       status.textContent = query.error;
       return;
     }
-    return discover(query, []);
+    return discover(/** @type {CatalogState["query"]} */ (query), []);
   }
 
+  /**
+   * @template {Query} Q
+   * @param {Q} query
+   * @param {string} loading
+   * @param {(page: Q extends CatalogQuery ? CatalogPage : SamplePage) => void} done
+   * @param {number} [failures]
+   * @returns {Promise<void>}
+   */
   async function load(query, loading, done, failures = 0) {
     if (!ctx.current() || document.visibilityState === "hidden") return;
     clearTimeout(retry);
+    /** @type {Task} */
     const task = { query, resume: () => load(query, loading, done, failures) };
     pending = task;
     reflectScope();
@@ -173,9 +219,10 @@ export function metricCatalog(run, ctx, onPage, request) {
     let answer;
     try {
       answer = await reader.load(query, (progress) => {
-        if (!query.mode) status.textContent = catalogNotice(progress, 1);
+        if (!query.mode) status.textContent = catalogNotice(/** @type {CatalogPage} */ (progress), 1);
       });
-    } catch (error) {
+    } catch (failure) {
+      const error = /** @type {CatalogError} */ (failure);
       if (!ctx.current() || task !== pending) return;
       if (error.status === 409 && query.mode) {
         state.conflict = catalogFailure(error);
@@ -193,9 +240,11 @@ export function metricCatalog(run, ctx, onPage, request) {
     pending = null;
     if (status.contains(document.activeElement)) apply.focus({ preventScroll: true });
     status.textContent = "";
-    ctx.redraw(() => done(answer));
+    if (query.mode && answer.generation === page?.generation) onPage?.(page, state.query, true);
+    ctx.redraw(() => done(/** @type {Q extends CatalogQuery ? CatalogPage : SamplePage} */ (answer)));
   }
 
+  /** @param {CatalogState["query"]} query @param {string[]} pages */
   function discover(query, pages) {
     const request = { ...query };
     if (pages.length) request.page_token = pages.at(-1);
@@ -205,20 +254,21 @@ export function metricCatalog(run, ctx, onPage, request) {
       const samePage = refresh && !answer.restarted;
       if (samePage && page.generation === answer.generation) {
         page.at = Date.now();
+        onPage?.(page, query, true);
         return;
       }
       state.query = query;
       state.pages = answer.restarted ? [] : pages;
       page = { ...answer, at: Date.now() };
       onPage?.(page, query);
-      if (access().previous) state.selected.pages = [];
+      if (access().previous && state.selected) state.selected.pages = [];
       drawList(samePage);
       drawPin();
       if (first) {
-        const list = results.querySelector(".metric-list");
+        const list = /** @type {HTMLDivElement} */ (results.querySelector(".metric-list"));
         list.scrollTop = state.listTop || 0;
         restore(results);
-        if (access().selected) readRows(state.selected, state.selected.pages, state.selected.history, true);
+        if (access().selected && state.selected) readRows(state.selected, state.selected.pages, state.selected.history, true);
       }
     });
   }
@@ -243,7 +293,7 @@ export function metricCatalog(run, ctx, onPage, request) {
           h("small", null, h("bdi", null, entry.source), entry.entity && [" · ", h("bdi", null, entry.entity)], " · ", entry.scope),
           entry.variant && h("small", null, entry.variant), entry.support && h("small", null, entry.support)),
           h("span", null, h("bdi", null, entry.units || "—"), h("small", null, entry.status))];
-        if (entry.readable) {
+        if (entry.readable && item.reader === "record") {
           block.append(on(h("button", { ...props, type: "button" }, content), "click", () => readRows(item, [])));
         } else block.append(h("div", { ...props, class: "metric-key metric-refusal" }, content));
       }
@@ -258,6 +308,7 @@ export function metricCatalog(run, ctx, onPage, request) {
     if (old && keepScroll) list.scrollTop = old.scrollTop;
   }
 
+  /** @param {Pick<RecordDescriptor, "id" | "rank">} item @param {string[]} pages @param {string | null} [history] */
   function readRows(item, pages, history = state.query.attempt, restoring = false) {
     if (access().locked) return;
     const request = sampleQuery(item, page.generation, history);
@@ -265,19 +316,20 @@ export function metricCatalog(run, ctx, onPage, request) {
     return load(request, "Reading samples…", (answer) => {
       delete state.conflict;
       state.selected = { id: item.id, rank: item.rank, history: history ?? null, generation: answer.generation,
-        description: metricEntry(answer.descriptor).description, at: Date.now(), pages };
+        description: metricEntry(answer.descriptor).description, at: answer.readAt ?? Date.now(), pages };
       detail = { ...answer, pages, attempt: history ?? null };
       drawList();
       drawSamples();
       if (restoring) {
-        samples.querySelector(".sample-scroll").scrollTop = state.tableTop || 0;
+        /** @type {HTMLDivElement} */ (samples.querySelector(".sample-scroll")).scrollTop = state.tableTop || 0;
         restore(samples);
       }
     });
   }
 
+  /** @param {Measurement} sample */
   function inspect(sample) {
-    if (access().locked || access().previous) return;
+    if (ctx.inspect.ready === false || access().locked || access().previous) return;
     const query = sampleQuery(detail.descriptor, detail.generation, detail.attempt, sample);
     const signal = ctx.inspect.begin(() => pending?.query === query);
     signal.addEventListener("abort", () => {
@@ -288,7 +340,7 @@ export function metricCatalog(run, ctx, onPage, request) {
     }, { once: true });
     return load(query, "Checking this sample…", (answer) => {
       if (signal.aborted) return;
-      const selected = sampleSelection(answer, sample, Date.now());
+      const selected = sampleSelection(answer, sample, answer.readAt ?? Date.now());
       if (!selected) return;
       ctx.inspect.choose("pin", { ...selected, run });
       const marked = samples.querySelector(".sample-pin[aria-current]");
@@ -303,17 +355,17 @@ export function metricCatalog(run, ctx, onPage, request) {
     if (display.conflict) previous.append(h("p", { class: "sample-conflict metric-warning" }, display.conflict));
     if (display.previous) {
       previous.append(h("p", { class: "sample-previous metric-warning" }, display.prior));
-      const current = button("metric-current", "Read this series again", () => readRows(state.selected, [], state.selected.history));
+      const current = button("metric-current", "Read this series again", () => state.selected && readRows(state.selected, [], state.selected.history));
       current.classList.add("sample-current");
       previous.append(current, button("metric-locate", "Find current evidence", () => search.input.focus()));
     }
     reflectScope();
-    const pins = Array.from(samples.querySelectorAll(".sample-pin"));
+    const pins = Array.from(/** @type {NodeListOf<HTMLButtonElement>} */ (samples.querySelectorAll(".sample-pin")));
     if (recoverFocus && !display.locked) {
-      if (display.previous) previous.querySelector(".sample-current").focus();
+      if (display.previous) /** @type {HTMLButtonElement} */ (previous.querySelector(".sample-current")).focus();
       else if (!samples.contains(document.activeElement)) {
         const first = pins.find((pin) => !pin.hasAttribute("disabled"));
-        (first || samples.querySelector("h3")).focus();
+        /** @type {HTMLElement} */ (first || samples.querySelector("h3")).focus();
       }
     }
     for (const button of pins) {
@@ -369,9 +421,12 @@ export function metricCatalog(run, ctx, onPage, request) {
         disabled: !canPin }, "Pin"),
       "click", () => detail === source && canPin && inspect(sample));
       const row = h("tr");
+      /** @param {boolean} pointer */
       const preview = (pointer) => {
-        if (detail !== source || access().locked || access().previous || !canPin) return;
-        const point = { ...sampleSelection(detail, sample, state.selected.at), run };
+        if (detail !== source || access().locked || access().previous || !canPin || !state.selected) return;
+        const selection = sampleSelection(detail, sample, state.selected.at);
+        if (!selection) return;
+        const point = { ...selection, run };
         if (pointer) ctx.inspect.hover(point);
         else ctx.inspect.choose("preview", point);
       };
@@ -390,8 +445,9 @@ export function metricCatalog(run, ctx, onPage, request) {
       ctx.inspect.peer = comparing() ? null : comparison;
       showComparison();
     });
-    const comparing = () => ctx.inspect.peer?.id === comparison.id && ctx.inspect.peer.generation === comparison.generation;
+    const comparing = () => comparison && ctx.inspect.peer?.id === comparison.id && ctx.inspect.peer.generation === comparison.generation;
     function showComparison() {
+      if (!compare) return;
       compare.setAttribute("aria-pressed", String(comparing()));
       compare.textContent = comparing() ? "Remove from incident" : "Compare on incident";
     }
@@ -420,6 +476,10 @@ export function metricCatalog(run, ctx, onPage, request) {
       .filter((fold) => !fold.open).map((fold) => fold.getAttribute("data-fold")));
   });
   function refresh() {
+    if (suspended && document.visibilityState !== "hidden") {
+      suspended = false;
+      return pending ? pending.resume() : discover(state.query, state.pages);
+    }
     if (!pending && !access().locked) return discover(state.query, state.pages);
   }
   return { element, refresh };

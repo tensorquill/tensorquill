@@ -179,6 +179,7 @@ pub(super) fn scan(
         "replica_spread",
         "probe_json",
         "system_json",
+        "ts",
         "data_json",
         "checkpoint_json",
         "record_version",
@@ -289,6 +290,7 @@ pub(super) fn scan(
             }
             let mut row = Map::new();
             let mut extra = Map::new();
+            let mut unreadable = false;
             let mut wide = BTreeSet::new();
             for (i, (field, column)) in schema.fields().iter().zip(batch.columns()).enumerate() {
                 if !present(i) || matches!(field.name().as_str(), "run_id" | "rank" | "attempt" | "step" | "seq") {
@@ -301,7 +303,8 @@ pub(super) fn scan(
                     serde_json::to_writer(&mut work, &Cell(column.as_ref(), at)).map_err(|_| "limit")?;
                 }
                 if name == "extra_json" {
-                    if !text(column.as_ref(), at).is_some_and(|s| extras(s, &mut extra, &mut wide))
+                    unreadable = !text(column.as_ref(), at).is_some_and(|s| extras(s, &mut extra, &mut wide));
+                    if unreadable
                         && !visit(
                             Key::new(scope, "column", name).refused("unreadable"),
                             pos,
@@ -351,7 +354,7 @@ pub(super) fn scan(
             }
             let row = Value::Object(row);
             let mut more = Ok(true);
-            from_record(&row, &wide, scope, pos, &mut |key, position, source| {
+            from_record(&row, &wide, unreadable, scope, pos, &mut |key, position, source| {
                 if more == Ok(true) {
                     more = visit(key, position, source, index);
                 }
@@ -413,6 +416,7 @@ fn spread(mut key: Key, value: &Value, row: &Value, rank: i32) -> Key {
 fn from_record(
     row: &Value,
     wide: &BTreeSet<String>,
+    unreadable: bool,
     scope: Scope,
     pos: Position,
     emit: &mut impl FnMut(Key, Position, Facts),
@@ -453,7 +457,6 @@ fn from_record(
         "clip_calls",
         "step_time",
         "data_wait",
-        "step_skipped",
     ] {
         let Some(value) = row.get(field) else { continue };
         let mut k = key("training", field);
@@ -463,14 +466,7 @@ fn from_record(
         if matches!(field, "step_time" | "data_wait") {
             k.semantics = json!({"units":"s"}).to_string();
         }
-        add(
-            if (field == "step_skipped" && value.is_boolean()) || (field != "step_skipped" && number(value)) {
-                k
-            } else {
-                k.refused("unreadable")
-            },
-            value,
-        );
+        add(if number(value) { k } else { k.refused("unreadable") }, value);
     }
     if let Some(values) = row["lr"].as_array() {
         for (group, lr) in values.iter().enumerate() {
@@ -620,6 +616,20 @@ fn from_record(
                 add(if number(value) { k } else { k.refused("invalid") }, value);
             }
         }
+    }
+    if let Some(value) = row.get("step_skipped") {
+        let k = key("training", "step_skipped");
+        let mut facts = Facts::new(if unreadable { &Value::Null } else { row });
+        facts.skipped = value.as_bool();
+        emit(
+            if facts.skipped.is_some() {
+                k
+            } else {
+                k.refused("unreadable")
+            },
+            pos,
+            facts,
+        );
     }
     let mut add = |k| emit(k, pos, Facts::new(row));
     for column in [
@@ -897,6 +907,12 @@ fn clips(data: &Value, row: &Value, scope: Scope, pos: Position, emit: &mut impl
             },
         )
     };
+    if calls.is_empty() && omitted == Some(0) && incomplete.is_none() {
+        key.name = "no_call".into();
+        key.kind = "scalar";
+        add(key, pos, &Value::Bool(true));
+        return;
+    }
     for call in calls {
         let mut k = key.clone();
         k.reason = incomplete.or_else(|| omitted.filter(|m| *m > 0).map(|_| "omitted"));
@@ -964,7 +980,9 @@ fn wanted(key: &Key, name: &str) -> bool {
         "layer" => name == "layers",
         "parameter" => name == key.name,
         "training" => name == key.name || name.strip_suffix("_json") == Some(&key.name),
-        "system" => name == "system_json",
+        "system" => {
+            name == "system_json" || name == "ts" && matches!(key.name.as_str(), "gpu_busy_pct" | "memory_activity_pct")
+        }
         "probe" => matches!(name, "probe_json" | "probe_maps" | "probe_histograms"),
         "router" => matches!(name, "moe_counts" | "moe_top_k" | "moe_stats"),
         "clipping" => matches!(name, "clip_grad_norm" | "step_skipped"),

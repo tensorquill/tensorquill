@@ -1,34 +1,38 @@
-import { read } from "./api.js";
+/** @import { MeasurementReadOptions } from "../../types/measurements" */
+/** @typedef {{ mount(): () => void }} VisiblePanel */
 
-// One server discovery lock serves both the catalog and projected reads.
-// Yield between scan pages so an inspection can run before the next panel.
-export function chartQueue(request = read) {
-  const pending = [];
-  let running = false;
-  async function drain() {
-    running = true;
-    while (pending.length) {
-      const { path, options, resolve, reject } = pending.shift();
-      try {
-        resolve(options?.signal?.aborted ? undefined : await request(path, options));
-      } catch (error) {
-        reject(error);
-      }
+import { decodedCache, readProjection } from "./api.js";
+
+// Admission is page-wide. Only the lifetime of validated projections belongs to this grid.
+/** @param {Parameters<typeof readProjection>[3]} [request] */
+export function chartQueue(request) {
+  /** @type {Parameters<typeof readProjection>[2]} */
+  const pages = decodedCache();
+  /** @param {Parameters<typeof readProjection>[0]} path @param {MeasurementReadOptions} [options] */
+  const enqueue = async (path, options = {}) => {
+    const inspection = options.inspection || /[?&]mode=point(&|$)/.test(path);
+    try {
+      return await readProjection(path, { ...options, inspection }, pages, request);
+    } catch (error) {
+      if (!options.signal?.aborted) throw error;
     }
-    running = false;
-  }
-  return (path, options) => new Promise((resolve, reject) => {
-    const job = { path, options, resolve, reject };
-    if (/[?&]mode=point(&|$)/.test(path)) pending.unshift(job);
-    else pending.push(job);
-    if (!running) drain();
-  });
+  };
+  enqueue.generation = new AbortController();
+  enqueue.clear = () => {
+    enqueue.generation.abort();
+    enqueue.generation = new AbortController();
+    pages.clear();
+  };
+  return enqueue;
 }
 
 export function visiblePanels() {
+  /** @type {Set<VisiblePanel>} */
   const candidates = new Set();
+  /** @type {Map<VisiblePanel, () => void>} */
   const mounted = new Map();
   let closed = false;
+  /** @param {VisiblePanel} panel @param {boolean} visible */
   function set(panel, visible) {
     if (closed) return;
     if (visible) candidates.add(panel);

@@ -539,7 +539,9 @@ export const tests = {
     await shell.show({ view: "incident", run, key: incidentKey(incident) });
     await page.until(() => main.querySelector(".comparison .step-value"), () => "no comparison");
     await main.querySelector(".pin-step").listeners.click[0]();
-    assert(requests.some((s) => s.includes("mode=point&step=4") && s.includes(generation)));
+    // The inspection and comparison share the discovery reader.
+    await page.until(() => requests.some((s) => s.includes("mode=point&step=4") && s.includes(generation)),
+      () => "the comparison did not request its own generation's exact point");
     assert.equal(shell.shown().ctx.inspect.current().pin.reading, 3);
   }),
 

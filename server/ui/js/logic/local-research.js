@@ -1,5 +1,6 @@
+/** @import { LocalResearch, ResearchRow, ResearchData, ProbeData, LocalReport, LocalWindow, SavedCheckpoint, LocalScore, LocalNumber } from "../../../types/local" */
 import { KIND_CLASS } from "./kinds.js";
-import { count, digest, envelope, equal, keys, list, long, numeric, one, quotient, ranks, real, same, sameNumber, utc, windows, requireValid as check } from "./local-json.js";
+import { count, digest, envelope, equal, field, keys, list, long, numeric, one, quotient, ranks, real, same, sameNumber, utc, windows, requireValid as check } from "./local-json.js";
 import { validateReport } from "./local-report.js";
 
 const metrics = "source evaluator settings task dataset revision split scorer key reduction population";
@@ -11,6 +12,7 @@ const maximum = Number.MAX_SAFE_INTEGER;
 // An integer grid with one unit per smallest binary64 subnormal keeps the
 // reader's exact intermediate products bounded, even for cancelling factors.
 const unit = 1n << 1074n;
+/** @param {unknown} value */
 function units(value) {
   const n = numeric(value);
   if (typeof n === "bigint" || Number.isInteger(n)) return BigInt(n) * unit;
@@ -24,16 +26,19 @@ function units(value) {
   return n < 0 ? -magnitude : magnitude;
 }
 
+/** @param {bigint} numerator @param {bigint} denominator */
 function magnitude(numerator, denominator) {
   return real(quotient(numerator < 0n ? -numerator : numerator, denominator));
 }
 
+/** @param {unknown} a @param {unknown} b */
 function delta(a, b) {
-  const value = a instanceof Number || b instanceof Number ? real(a) - real(b) : BigInt(a) - BigInt(b);
+  const value = a instanceof Number || b instanceof Number ? real(a) - real(b) : BigInt(numeric(a)) - BigInt(numeric(b));
   real(value);
   return value;
 }
 
+/** @param {(bigint | number)[]} deltas */
 function checkDispersion(deltas) {
   const n = BigInt(deltas.length);
   let sum = 0n, squares = 0n;
@@ -47,10 +52,12 @@ function checkDispersion(deltas) {
   check(n * squares - sum * sum < n * (n - 1n) * limit * limit);
 }
 
+/** @param {Record<string, unknown>} data @param {string} names */
 function references(data, names) {
   for (const key of names.split(" ")) digest(data[key]);
 }
 
+/** @param {SavedCheckpoint} row */
 function save(row) {
   keys(row, "checkpoint attempt ordinal");
   digest(row.checkpoint);
@@ -58,11 +65,12 @@ function save(row) {
   long(row.ordinal);
 }
 
+/** @param {LocalScore} d */
 function score(d, metric = false) {
   const fields = metrics + " unit direction count status";
   if (metric) keys(d, fields);
   else keys(d, "", fields + " value");
-  for (const name of metrics.split(" ")) if (d[name] != null) digest(d[name]);
+  for (const name of metrics.split(" ")) if (field(d, name) != null) digest(field(d, name));
   one(d.unit ?? null, [null, "points", "fraction", "percent", "nats", "seconds", "count"]);
   one(d.direction ?? null, [null, "higher", "lower"]);
   one(d.status ?? null, [null, "complete", "partial", "failed", "unscored"]);
@@ -70,19 +78,22 @@ function score(d, metric = false) {
   if (metric) check(d.status === "complete" && d.count && Object.values(d).every((v) => v !== null));
   else if (d.value != null) {
     real(d.value);
-    check(d.count !== 0 && !["failed", "unscored"].includes(d.status));
+    check(d.count !== 0 && !["failed", "unscored"].includes(d.status ?? ""));
   }
 }
 
+/** @param {LocalScore} score */
 function comparable(score, metric = score) {
   return score.value != null && score.count && score.status === "complete" &&
-    identity.every((key) => score[key] != null && score[key] === metric[key]);
+    identity.every((key) => field(score, key) != null && field(score, key) === field(metric, key));
 }
 
+/** @param {Pick<ResearchRow, "step" | "rank">} row @param {SavedCheckpoint} data */
 function savedKey(row, data) {
   return [row.rank, row.step, data.attempt, data.ordinal, data.checkpoint].join("/");
 }
 
+/** @param {ResearchRow<"score">} row @param {Set<string>} saves @returns {ResearchRow["outcome"]} */
 function evaluationState(row, saves) {
   const { checkpoint, verified, score, baseline } = row.data;
   if (score.status !== "complete") return score.status ?? "unavailable";
@@ -95,6 +106,7 @@ function evaluationState(row, saves) {
   return "complete";
 }
 
+/** @param {ResearchData["score"]} d */
 function evaluations(d) {
   keys(d, "checkpoint verified arrived_at_utc score baseline target interval");
   utc(d.arrived_at_utc);
@@ -112,6 +124,13 @@ function evaluations(d) {
   }
 }
 
+/**
+ * @param {string} family
+ * @param {ProbeData} d
+ * @param {LocalWindow} window
+ * @param {bigint} step
+ * @param {boolean} complete
+ */
 function probe(family, d, window, step, complete) {
   const p = d.probe;
   const fields = "input mask layer axes heads reader version sampling positions device stage";
@@ -138,7 +157,7 @@ function probe(family, d, window, step, complete) {
     keys(d, "probe q_stage k_stage alpha dimension q_rms k_rms");
     for (const stage of [d.q_stage, d.k_stage]) if (stage !== null) digest(stage);
     real(d.alpha);
-    check(count(d.dimension, maximum) && real(d.q_rms) >= 0 && real(d.k_rms) >= 0);
+    check(d.dimension !== undefined && count(d.dimension, maximum) && real(d.q_rms) >= 0 && real(d.k_rms) >= 0);
     if (!d.q_stage || !d.k_stage) return false;
     magnitude(units(d.alpha) * units(d.q_rms) * units(d.k_rms) * units(Math.sqrt(d.dimension)), unit ** 4n);
     return true;
@@ -157,12 +176,13 @@ function probe(family, d, window, step, complete) {
   } else {
     keys(d, "probe centered_energy nonzero mean_cosine mean_l2");
     const n = count(d.nonzero, p.valid);
-    check([p.features, Math.min(p.valid, p.features)].includes(list(d.centered_energy).length));
+    check(d.centered_energy && [p.features, Math.min(p.valid, p.features)].includes(list(d.centered_energy).length));
     check(d.centered_energy.every((e) => real(e) >= 0) && real(d.mean_l2) >= 0 && (real(d.mean_l2) > 0) === (n > 0));
     if (n < 2) check(d.mean_cosine === null);
     const tolerance = Math.max(p.valid, p.features) * 2 ** -23;
     const energy = d.centered_energy.map(real).sort((a,b) => b - a);
     const scale = energy[0] || 1;
+    /** @param {number[]} values */
     const sum = (values) => values.reduce((a,v) => a + v / scale, 0);
     const total = sum(energy);
     check(sum(energy.slice(Math.min(p.valid - 1, n))) <= total * tolerance ** 2);
@@ -176,6 +196,7 @@ function probe(family, d, window, step, complete) {
   }
 }
 
+/** @param {string} family @param {ResearchData["update"]} d @param {LocalWindow} window @param {string} step */
 function optimizer(family, d, window, step) {
   const fields = "optimizer group aliases shard positions sampling boundary";
   for (const side of [d.left, d.right]) {
@@ -187,7 +208,7 @@ function optimizer(family, d, window, step) {
     check(count(side.sampled, 4096) > 0 && side.sampled <= count(side.elements, maximum));
   }
   const matched = d.left.step === step && d.left.attempt === window.attempt &&
-    Object.keys(d.left).every((k) => d.left[k] === d.right[k]);
+    Object.keys(d.left).every((k) => field(d.left, k) === field(d.right, k));
   if (family === "update") {
     keys(d, "left right pre_l2 update_rms basis applied");
     check(real(d.pre_l2) >= 0 && real(d.update_rms) >= 0);
@@ -203,7 +224,7 @@ function optimizer(family, d, window, step) {
     one(d.reduction, dtypes);
     check([d.common_scale, d.pre_clip, d.decomposed].every((v) => typeof v === "boolean"));
     check(count(d.microbatch_a, maximum) !== count(d.microbatch_b, maximum));
-    if (d.common_scale && d.pre_clip && d.decomposed && ["float32", "float64"].includes(d.reduction) &&
+    if (d.common_scale && d.pre_clip && d.decomposed && ["float32", "float64"].includes(d.reduction ?? "") &&
         real(d.norm_a) && real(d.norm_b) && matched) {
       const epsilon = d.reduction === "float32" ? 2 ** -23 : Number.EPSILON;
       const cosine = magnitude(units(d.dot) * unit, units(d.norm_a) * units(d.norm_b));
@@ -213,6 +234,7 @@ function optimizer(family, d, window, step) {
   }
 }
 
+/** @param {string} family @param {ResearchData["leakage"]} d */
 function audit(family, d) {
   const fields = "dataset split revision source window method expected_revision";
   keys(d, fields + " audited_at_utc checked excluded hits " + (family === "leakage" ? "layout validated observed" : "benchmark benchmark_revision threshold"));
@@ -230,6 +252,7 @@ function audit(family, d) {
   }
 }
 
+/** @param {string} family @param {ResearchData["work"]} d */
 function resource(family, d) {
   const fields = "model target phase window";
   keys(d, fields + " start_ns end_ns precision " + (family === "allocation" ? "device hourly_price currency peak_flops" :
@@ -252,10 +275,12 @@ function resource(family, d) {
   }
 }
 
+/** @param {LocalReport} report @param {number | null | undefined} selected */
 function membership(report, selected) {
   return selected == null ? [...report.identity.ranks, ...report.coverage.unjudged].map((r) => r.rank).sort((a,b) => a-b) : [selected];
 }
 
+/** @param {ResearchData["comparison"]} d @param {LocalResearch} doc @param {number} rank @param {bigint} step */
 function comparison(d, doc, rank, step) {
   keys(d, "primary peer reference same differs not_said_by config_changes state common series unit first points", "ranks_read");
   const a = windows(d.primary).get(rank);
@@ -295,7 +320,7 @@ function comparison(d, doc, rank, step) {
     check(!common && !points.length && d.first === null);
     return;
   }
-  check(d.peer.scope.includes(rank));
+  check(a && b && d.peer?.scope.includes(rank));
   const start = long(a.first_step) > long(b.first_step) ? long(a.first_step) : long(b.first_step);
   const end = step < long(b.last_step) ? step : long(b.last_step);
   check(!common || common <= end - start + 1n);
@@ -308,7 +333,7 @@ function comparison(d, doc, rank, step) {
     const x = long(p.step);
     check(x > last && x >= start && x <= end);
     last = x;
-    for (const v of [p.a, p.b]) if (![null, "nan", "inf", "-inf"].includes(v)) real(v);
+    for (const v of [p.a, p.b]) if (v !== null && v !== "nan" && v !== "inf" && v !== "-inf") real(v);
     if (p.step === d.first && p.a !== null && p.b !== null) {
       found = typeof p.a === "string" || typeof p.b === "string" ? p.a !== p.b : !sameNumber(p.a, p.b);
     }
@@ -316,12 +341,15 @@ function comparison(d, doc, rank, step) {
   check(d.state === "diverged" ? found : d.first === null);
 }
 
+/** @param {unknown} value @returns {number} */
 function entries(value) {
   if (!value || typeof value !== "object") return 0;
   return Object.values(value).reduce((sum, item) => sum + 1 + entries(item), 0);
 }
 
-export function validateResearch(doc) {
+/** @overload @param {unknown} doc @returns {asserts doc is LocalResearch} */
+/** @param {LocalResearch} doc */
+function validateResearch(doc) {
   const owners = envelope(doc, "basis");
   validateReport(doc.basis);
   check(same(doc.identity, doc.basis.identity) && equal(doc.scope, doc.basis.scope));
@@ -332,19 +360,19 @@ export function validateResearch(doc) {
   for (const row of list(doc.payload)) {
     keys(row, "id family rank step status data");
     digest(row.id);
-    const { rank, family, data: d } = row;
+    const { rank, family, data: d, status } = row;
     check(!ids.has(row.id) && counts.has(rank));
     ids.add(row.id);
-    counts.set(rank, counts.get(rank) + 1);
+    counts.set(rank, (counts.get(rank) ?? 0) + 1);
     const window = owners.get(rank);
     const step = long(row.step);
-    check(long(window.first_step) <= step && step <= long(window.last_step));
+    check(window && long(window.first_step) <= step && step <= long(window.last_step));
     one(family, [...probes, "save", "score", "comparison", "allocation", "work", "contamination", "leakage", "alignment", "update", "seeds"]);
     row.outcome = row.status;
-    if (row.status !== "complete") {
+    if (status !== "complete") {
       one(row.status, ["refused", "skipped", "unavailable", "incompatible", "requested"]);
       if (d !== null) probe(one(family, probes), d, window, step, false);
-    } else if (probes.includes(family)) {
+    } else if (family === "representation" || family === "attention" || family === "inactivity" || family === "recurrent") {
       if (!probe(family, d, window, step, true)) row.outcome = "unavailable";
       projected += family === "representation" ? 5 : 3;
     } else if (family === "save") {
@@ -375,6 +403,7 @@ export function validateResearch(doc) {
       check(d.left !== d.right && typeof d.independent === "boolean");
       score(d.metric, true);
       projected += 5;
+      /** @type {Map<string, Map<string, LocalNumber | null | undefined>>} */
       const seeds = new Map();
       for (const run of list(d.runs)) {
         keys(run, "variant seed score");
@@ -382,6 +411,7 @@ export function validateResearch(doc) {
         digest(run.seed);
         score(run.score);
         projected += scoreSize - Object.keys(run.score).length;
+        /** @type {Map<string, LocalNumber | null | undefined>} */
         const values = seeds.get(run.seed) ?? new Map();
         values.set(run.variant, !values.has(run.variant) && comparable(run.score, d.metric) ? run.score.value : null);
         seeds.set(run.seed, values);
@@ -409,3 +439,5 @@ export function validateResearch(doc) {
     if (counts.has(row.rank)) check(counts.get(row.rank) === row.records);
   }
 }
+
+export { validateResearch };

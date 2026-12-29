@@ -40,7 +40,7 @@ export function onOpenPage(body) {
       async open(route, options) {
         const main = element("main");
         const polls = !options || options.polls !== false;
-        const shell = makeShell({ main, crumbs: element("ol"), forRoute: views.forRoute, visible: (options && options.shows) || (() => polls) });
+        const shell = makeShell({ main, crumbs: element("ol"), forRoute: views.forRoute, random: options?.random || (() => 0), visible: (options && options.shows) || (() => polls) });
         opened.push(shell);
         await shell.show(route);
         return { main, shell, text: (selector) => Array.from(main.querySelectorAll(selector), (node) => node.textContent).join(" | ") };

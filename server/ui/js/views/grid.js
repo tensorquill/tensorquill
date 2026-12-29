@@ -1,5 +1,17 @@
-import { apiPath, read } from "../api.js";
+/** @import { RowsPage } from "../../../types/api" */
+/** @import { GridState, RunData, WorkspaceContext } from "../../../types/app" */
+/** @import { ExpertPage, TraceGuide } from "../../../types/chart" */
+/** @import { CatalogPage, CatalogQuery, ChartSlot, GridTraining, Measurement, PanelItem, PanelPage, PanelReading, ReadableEntry } from "../../../types/measurements" */
+/** @import { InspectionPoint, LoadPoint, Selection, StepRange } from "../../../types/selection" */
+
+/** @typedef {ReturnType<typeof createPanel> & {
+ *   parent: HTMLElement, mount(): () => void, visible?: boolean, focus?: string | null,
+ *   refresh?: (() => void) | null, range?: StepRange | null
+ * }} Panel */
+
+import { apiPath, queryPath, read, ReadFailure } from "../api.js";
 import { h, on } from "../dom.js";
+import { rankStart } from "../run-data.js";
 import { metricReader } from "../catalog-data.js";
 import { drawTrace, pointerStep, rankPlot, drawLocal, drawExperts } from "../grid.js";
 import { adjacentTraining } from "../selection.js";
@@ -15,11 +27,14 @@ import {
   expertScale, refusalSources, refusalCoverage, refusalResult,
 } from "../logic/grid.js";
 
+/** @param {string} id @param {string} cls @param {string} label @param {() => void} apply */
 function button(id, cls, label, apply) {
   return on(h("button", { type: "button", class: cls, id }, label), "click", apply);
 }
 
+/** @param {string} run @param {WorkspaceContext} ctx */
 export function chartGrid(run, ctx) {
+  /** @type {GridState} */
   const state = ctx.place.grid ??= { open: new Set(["Training"]), wide: new Set(), choices: new Map(), tables: new Map() };
   const content = h("div");
   const note = h("p", { class: "small soft" });
@@ -35,17 +50,50 @@ export function chartGrid(run, ctx) {
   const element = h("section", { class: "chart-grid", "aria-label": "Charts" },
     h("div", { class: "grid-bar" }, h("h2", null, "Charts"), catalog, expand, collapse), controls.element, note, content);
   const request = chartQueue();
+  /** @type {((open: boolean) => void)[]} */
   const groups = [];
+  /** @type {Map<Element, Panel>} */
   const panels = new Map();
-  let data, observer, active;
+  let /** @type {RunData} */ data,
+      /** @type {IntersectionObserver | undefined} */ observer,
+      /** @type {ReturnType<typeof visiblePanels>} */ active,
+      /** @type {{group: HTMLElement, reader: ReturnType<typeof metricReader>} | null} */ adjacent;
+  let suspended = false;
+  function stopPrefetch() {
+    adjacent?.reader.cancel();
+    adjacent = null;
+  }
+  /** @param {CatalogPage} page @param {CatalogQuery} query */
+  async function prefetch(page, query) {
+    const open = [...panels.values()].filter((item) => !item.parent.hidden);
+    const last = open.findLast((item) => item.visible);
+    const group = last && open.slice(open.indexOf(last) + 1).find((item) => item.parent !== last.parent)?.parent;
+    if (group === adjacent?.group) return;
+    stopPrefetch();
+    if (!group || document.hidden || suspended) return;
+    const reader = metricReader(run, request, chartMatches);
+    adjacent = { group, reader };
+    for (const { slot, parent } of open) {
+      if (parent !== group) continue;
+      const choice = slot.choices.find(({ item }) => item.id === state.choices.get(slot.key)) || slot.choices[0];
+      const result = await reader.load(chartQuery(slot, choice.item, page.generation, query.attempt)).catch(() => null);
+      if (!result || adjacent?.reader !== reader) return;
+    }
+  }
   function release() {
+    stopPrefetch();
     observer?.disconnect();
     active?.close();
+    request.clear();
     panels.clear();
     groups.length = 0;
   }
   function visibility() {
-    for (const panel of panels.values()) active.set(panel, panel.visible && !document.hidden);
+    if (!document.hidden) return;
+    suspended = true;
+    stopPrefetch();
+    active?.close();
+    request.clear();
   }
   document.addEventListener("visibilitychange", visibility);
   ctx.onTeardown(() => {
@@ -53,8 +101,19 @@ export function chartGrid(run, ctx) {
     release();
   });
 
-  function accept(page, query) {
-    const focused = element.contains(document.activeElement) ? document.activeElement.getAttribute("id") : ctx.place.focus?.id;
+  /** @param {CatalogPage} page @param {CatalogQuery} query */
+  function accept(page, query, unchanged = false) {
+    if (unchanged) {
+      if (suspended && !document.hidden) {
+        suspended = false;
+        active = visiblePanels();
+        for (const panel of panels.values()) active.set(panel, !!panel.visible);
+        prefetch(page, query);
+      }
+      return;
+    }
+    suspended = false;
+    const focused = element.contains(document.activeElement) ? document.activeElement?.getAttribute("id") : ctx.place.focus?.id;
     release();
     controls.update(data, query);
     active = visiblePanels();
@@ -66,6 +125,7 @@ export function chartGrid(run, ctx) {
           panel.visible = isIntersecting && !panel.parent.hidden;
           active.set(panel, !document.hidden && (panel.visible || !panel.parent.hidden && target.contains(document.activeElement)));
         }
+        prefetch(page, query);
       });
     }
     note.textContent = [query.q || query.rank || query.attempt || query.page_token ? "Filtered measurements" : "",
@@ -74,13 +134,15 @@ export function chartGrid(run, ctx) {
     for (const { title, slots } of chartGroups(page.items)) {
       const id = "grid-" + title;
       const list = h("div", { class: "grid-list", id });
-      const control = button(id + "-button", "grid-toggle", title, () => toggle(list.hidden));
+      const control = button(id + "-button", "grid-toggle", title, () => toggle(!!list.hidden));
       control.setAttribute("aria-controls", id);
+      /** @param {boolean} open */
       function toggle(open) {
         if (open) state.open.add(title);
         else state.open.delete(title);
         control.setAttribute("aria-expanded", String(open));
         list.hidden = !open;
+        if (!open && adjacent?.group === list) stopPrefetch();
         for (const [target, panel] of panels) {
           if (panel.parent !== list) continue;
           if (open) observer?.observe(target);
@@ -106,13 +168,15 @@ export function chartGrid(run, ctx) {
           missing.push(h("li", null, h("strong", null, slot.name), " · ", slot.reason));
           continue;
         }
-        const panel = createPanel(slot, state);
-        panel.parent = list;
+        /** @type {Panel} */
+        const panel = {
+          ...createPanel(slot, state), parent: list,
+          mount: () => mount(panel, { run, ctx, request, latest: () => data, page, query }),
+        };
         if (focused?.startsWith(panel.id + "-")) panel.focus = focused;
-        panel.mount = () => mount(panel, { run, ctx, request, latest: () => data, page, query });
         panels.set(panel.element, panel);
         on(panel.element, "focusout", (event) => {
-          if (!panel.visible && !panel.element.contains(event.relatedTarget)) active.set(panel, false);
+          if (!panel.visible && !panel.element.contains(/** @type {Node | null} */ (event.relatedTarget))) active.set(panel, false);
         });
         list.append(panel.element);
       }
@@ -122,6 +186,7 @@ export function chartGrid(run, ctx) {
     }
     expand.disabled = collapse.disabled = false;
   }
+  /** @param {RunData} next */
   function update(next) {
     data = next;
     controls.update(data);
@@ -130,6 +195,7 @@ export function chartGrid(run, ctx) {
   return { element, request, accept, update };
 }
 
+/** @param {string} run @param {WorkspaceContext} ctx */
 function trainingControls(run, ctx) {
   const { inspect } = ctx;
   const ranks = h("select", { id: "grid-rank", "aria-label": "Training rank" });
@@ -138,7 +204,12 @@ function trainingControls(run, ctx) {
   const live = button("grid-live", "grid-live", "Live", () => resume("live"));
   const message = h("span", { class: "small", role: "status" });
   const element = h("div", { class: "step-controls" }, ranks, h("label", null, "Step ", input), pin, live, message);
-  let scope, data, query, choices, resolving;
+  let /** @type {GridTraining | null} */ scope,
+      /** @type {RunData} */ data,
+      /** @type {CatalogQuery | undefined} */ query,
+      /** @type {string} */ choices,
+      /** @type {GridTraining | null} */ resolving;
+  /** @param {Selection} state */
   function reflect({ pin, preview, following }) {
     live.setAttribute("aria-pressed", String(!!following));
     const selected = preview || pin;
@@ -148,22 +219,31 @@ function trainingControls(run, ctx) {
   }
   const watch = inspect.watch?.(reflect);
   if (watch) ctx.onTeardown(watch);
+  /** @param {InspectionPoint} point @param {AbortSignal} signal */
   async function lookup(point, signal) {
     const step = Number(point.sample.step);
     const historical = point.history === "historical";
-    const path = apiPath("runs", run, "ranks", point.rank) + "/rows?page_size=" + (historical ? 256 : 1) +
-      "&from_step=" + step + "&to_step=" + (step + 1) + (historical ? "&attempts=all" : "");
+    const prefix = apiPath("runs", run, "ranks", point.rank, "rows");
+    const range = "&from_step=" + step + "&to_step=" + (step + 1);
+    const resolved = "page_size=1" + range;
+    const query = historical ? "page_size=256" + range + "&attempts=all" : resolved;
     let token;
     while (!signal.aborted) {
-      const page = await read(path + (token ? "&page_token=" + encodeURIComponent(token) : ""), { signal });
+      /** @type {RowsPage} */
+      const page = await read(queryPath(prefix, query + (token ? "&page_token=" + encodeURIComponent(token) : "")), { signal, inspection: true });
       const result = gridTrainingRow(page, point, Date.now());
+      if (historical && result?.status === "available") {
+        /** @type {RowsPage} */
+        const winner = await read(queryPath(prefix, resolved), { signal, inspection: true });
+        return gridTrainingRow(page, point, Date.now(), winner);
+      }
       if (result?.status !== "more") return result;
       if (token === result.token) return null;
       token = result.token;
     }
   }
   async function commit() {
-    if (!scope) return;
+    if (!scope || inspect.ready === false) return;
     const value = input.value;
     if (resolving) inspect.cancel();
     const { preview, following } = inspect.current();
@@ -193,25 +273,50 @@ function trainingControls(run, ctx) {
         (following ? " Choose Live to resume." : "");
     }
   }
+  /** @param {"live" | "follow"} action */
   function resume(action) {
     if (scope?.latest == null) return;
     message.textContent = "";
-    inspect.choose(action, { ...scope.target(String(scope.latest)), latest: true }, lookup);
+    // A latest read cannot return a history continuation or a missing-coordinate result.
+    inspect.choose(action, { ...scope.target(String(scope.latest)), latest: true }, /** @type {LoadPoint} */ (lookup));
   }
+  /** @type {AbortController | undefined} */
+  let probe;
   function select() {
-    scope = gridTraining(run, data, query, Number(ranks.value));
+    if (probe) {
+      probe.abort();
+      probe = undefined;
+      message.textContent = "";
+    }
+    const rank = Number(ranks.value);
+    scope = gridTraining(run, data, query, rank);
+    if (!scope && query && data.statusMissing && inspect.ready && data.ranks.some((row) => row.rank === rank) &&
+        !data.starts.some((row) => row?.rank === rank)) {
+      probe = new AbortController();
+      const signal = AbortSignal.any([probe.signal, ctx.signal]);
+      message.textContent = "Checking stored steps…";
+      rankStart(run, rank, signal).catch(() => null).then((start) => {
+        if (signal.aborted || !ctx.current()) return;
+        if (start) {
+          data.starts.push(start);
+          select();
+        }
+        message.textContent = scope ? "" : "Stored steps unavailable for rank " + rank + ".";
+      });
+    }
     if (resolving) {
       if (scope && (scope.rank !== resolving.rank || scope.attempt !== resolving.attempt)) inspect.cancel();
       else if (!scope || displacedBasis(resolving.basis, scope.basis)) inspect.choose("invalidate");
     }
     input.disabled = pin.disabled = !scope;
-    live.disabled = scope?.latest == null;
+    live.disabled = scope?.latest == null || inspect.canFollow === false;
   }
   on(ranks, "change", select);
   on(input, "keydown", (event) => {
     if (event.key === "Enter") commit();
     if (event.key === "Escape") inspect.choose("escape");
   });
+  /** @param {RunData} next @param {CatalogQuery} [filter] */
   function update(next, filter = query) {
     data = next;
     query = filter;
@@ -232,6 +337,7 @@ function trainingControls(run, ctx) {
   return { element, update };
 }
 
+/** @param {ChartSlot} slot @param {GridState} state */
 function createPanel(slot, state) {
   const id = "series-" + slot.key;
   const enlarge = button(id + "-size", "grid-enlarge", "", () => resize(!state.wide.has(slot.key)));
@@ -244,6 +350,7 @@ function createPanel(slot, state) {
   const exact = h("div", { class: "grid-controls" });
   const element = h("section", { class: "grid-panel", "aria-labelledby": id, "data-series": slot.key },
     h("div", { class: "grid-bar" }, heading, output, enlarge), scope, plot, status, exact);
+  /** @param {boolean} wide */
   function resize(wide) {
     if (wide) state.wide.add(slot.key);
     else state.wide.delete(slot.key);
@@ -255,6 +362,11 @@ function createPanel(slot, state) {
   return { id, slot, state, scope, plot, status, output, exact, element };
 }
 
+/**
+ * @param {Panel} panel
+ * @param {{run: string, ctx: WorkspaceContext, request: ReturnType<typeof chartQueue>,
+ *   latest(): RunData, page: CatalogPage, query: CatalogQuery}} options
+ */
 function mount(panel, { run, ctx, request, latest, page, query }) {
   const { slot, id, state, plot, scope, exact, output, status } = panel;
   const reader = metricReader(run, request, chartMatches);
@@ -262,9 +374,18 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
   const inspect = ctx.inspect;
   const { generation } = page;
   let closed = false;
-  let current, entry, range, extent, guide, mark, repaint;
-  const local = slot.key === "matrix" || slot.key === "distribution";
-  let localMove, localItem, pending, timer;
+  let /** @type {PanelPage | null} */ current,
+      /** @type {ReadableEntry} */ entry,
+      /** @type {StepRange | null} */ range,
+      /** @type {StepRange | null} */ extent,
+      /** @type {TraceGuide | null | undefined} */ guide,
+      /** @type {((item?: PanelItem) => void) | null} */ mark,
+      /** @type {(() => TraceGuide | null) | null} */ repaint;
+  const local = slot.key === "matrix" || slot.key === "distribution" ? slot.key : null;
+  let /** @type {ReturnType<typeof drawLocal>} */ localMove,
+      /** @type {PanelItem | null | undefined} */ localItem,
+      /** @type {AbortController | null} */ pending,
+      /** @type {number | undefined} */ timer;
   const choices = slot.choices;
   const titles = choices.map((e) => gridSource(e, slot));
   const picker = h("select", { id: id + "-source", "aria-label": slot.name + " source" },
@@ -289,22 +410,29 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
   function restoreFocus() {
     if (!panel.focus) return;
     const current = document.activeElement;
-    const next = Array.from(panel.element.querySelectorAll("[id]")).find((node) => node.getAttribute("id") === panel.focus);
+    /** @type {HTMLElement[]} */
+    const nodes = Array.from(panel.element.querySelectorAll("[id]"));
+    const next = nodes.find((node) => node.getAttribute("id") === panel.focus);
     if (!next) return;
     panel.focus = null;
     if (!current || current === document.body || current.tagName === "MAIN") next.focus();
   }
+  /** @param {string} step @param {Measurement | false} [sample] */
   function target(step, sample) {
+    if (!current) throw new Error();
     return gridTarget(run, current, step, sample);
   }
+  /** @param {InspectionPoint} point @param {AbortSignal} signal */
   async function lookup(point, signal) {
+    if (point.id == null) return;
     const selected = metricReader(run, request);
     signal.addEventListener("abort", selected.cancel, { once: true });
     const answer = await selected.load(sampleQuery({ rank: point.rank, id: point.id }, generation, query.attempt, point.sample));
     if (!answer || !ctx.current() || answer.descriptor.attempt !== point.sample.attempt ||
         answer.descriptor.entity !== point.entity) return;
-    return { ...point, ...sampleSelection(answer, point.sample, Date.now()) };
+    return { ...point, ...sampleSelection(answer, point.sample, answer.readAt ?? Date.now()) };
   }
+  /** @param {"pin" | "preview"} action @param {string | null} step @param {Measurement | false} [sample] */
   function choose(action, step, sample) {
     if (!active() || !current || step == null) return;
     const point = target(step, sample);
@@ -316,36 +444,41 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
     pending?.abort();
     pending = null;
   }
+  /** @param {Selection} state */
   function update({ pin, preview }) {
     cancelDetail();
     if (!current || !active()) return;
+    const viewed = current;
     const point = preview || pin;
-    function display(selected, result = selected && panelReading(current, selected)) {
-      const step = result && result.status !== "unavailable" ? selected.sample.step : null;
+    /** @param {InspectionPoint | null | undefined} selected @param {PanelReading | null} [result] */
+    function display(selected, result = selected && panelReading(viewed, selected)) {
+      const step = selected && result && result.status !== "unavailable" ? selected.sample.step : null;
       guide?.(step, !preview && pin, selectedAmount(slot.key, entry.item, result?.item));
-      const sample = selected ? result.item : current.items.at(-1);
+      const sample = selected ? result?.item : viewed.mode === "overview" ? undefined : viewed.items.at(-1);
       if (local && localItem !== sample) {
-        localMove = drawLocal(plot, slot.key, entry.item, sample);
+        localMove = drawLocal(plot, local, entry.item, sample);
         localItem = sample;
       }
-      output.textContent = selected ? gridLabel(slot, selected, result) :
+      output.textContent = selected && result ? gridLabel(slot, selected, result) :
         local && sample ? "Step " + sample.step : "";
       mark?.(result?.item);
       return result;
     }
     const result = display(point);
-    const peer = point && point.id !== current.id && !result.sources && ["bucket", "unknown"].includes(result.status);
-    if (!peer && (!result?.sources || point.pending)) return;
+    if (!point || !result) return;
+    const peer = point.id !== current.id && !result.sources && ["bucket", "unknown"].includes(result.status);
+    if (!peer && (!result.sources || point.pending)) return;
     pending = new AbortController();
     const { signal } = pending;
     timer = setTimeout(async () => {
+      /** @type {InspectionPoint | null | undefined} */
       let selected = point;
       let sources = result.sources;
       if (peer) {
         const targetPoint = target(point.sample.step);
         selected = await lookup(targetPoint, signal).catch(() => null);
         if (signal.aborted || !active()) return;
-        sources = display(selected || { ...targetPoint, status: "unavailable" }).sources;
+        sources = display(selected || { ...targetPoint, status: "unavailable" })?.sources;
       }
       if (!sources) return;
       const reader = metricReader(run, request);
@@ -365,27 +498,32 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
     guide = repaint?.();
     update(inspect.current());
   }
+  /** @param {number} direction */
   function zoom(direction) {
+    if (!range || !extent) return;
     const { pin, preview } = inspect.current();
     range = direction ? zoomRange(range, (preview || pin)?.sample.step, direction, extent) : extent;
     panel.range = direction ? range : null;
     draw();
   }
+  /** @type {PanelPage} */
   let firstPage;
+  /** @param {PanelPage} answer */
   function show(answer) {
     current = slot.page = answer;
-    slot.at = Date.now();
+    slot.at = answer.readAt ?? Date.now();
     table.hidden = false;
-    const heat = slot.key === "experts";
-    const marks = heat ? expertColumns(current) : local ? [] : traceMarks(slot.key, current);
+    const heat = slot.key === "experts" && answer.mode !== "overview" ? answer : null;
+    const columns = heat ? expertColumns(heat) : null;
+    const marks = heat || local ? [] : traceMarks(slot.key, answer);
     let spans = gridSpans(latest(), entry.item, query);
     function annotate() {
-      stamp.textContent = panelNote(slot, current);
-      if (current.mode === "tile" && !heat) stamp.textContent += " · Select a step for the full ratio";
+      stamp.textContent = panelNote(slot, answer);
+      if (answer.mode === "tile" && !heat) stamp.textContent += " · Select a step for the full ratio";
       else if (!local && !heat && marks.some((m) => m.flag)) stamp.textContent += " · Triangles mark missing, nonfinite or out-of-scale values";
       if (!local && !heat && spans.length) stamp.textContent += " · Shaded findings";
-      if (heat) stamp.textContent += " · 0–" + compactNumber(expertScale(marks)) + " assignments · Dots missing · Gray idle";
-      if (current.mode === "tile") stamp.textContent += heat
+      if (columns) stamp.textContent += " · 0–" + compactNumber(expertScale(columns)) + " assignments · Dots missing · Gray idle";
+      if (answer.mode === "tile") stamp.textContent += heat
         ? " · Plot and table show this band only" : " · Table shows this band only";
     }
     annotate();
@@ -400,11 +538,14 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
     guide = repaint = null;
     if (local) {
       localItem = null;
-    } else if (range && marks.length) {
-      const population = current.mode === "tile" && slot.key === "imbalance" ? current.total_experts : null;
-      repaint = () => heat ? drawExperts(plot, current, marks, range, plot.clientWidth)
-        : drawTrace(plot, { key: slot.key, marks, spans, range, population }, plot.clientWidth);
-      actions.append(...[[1, "Zoom in"], [-1, "Zoom out"], [0, "Reset"]].map(([direction, label]) =>
+    } else if (range && (columns || marks).length) {
+      if (heat && heat.mode !== "tile" && !Array.isArray(heat.descriptor.shape)) throw new Error();
+      const population = answer.mode === "tile" && slot.key === "imbalance" ? answer.total_experts : null;
+      repaint = () => range && (heat && columns ? drawExperts(plot, /** @type {ExpertPage} */ (heat), columns, range, plot.clientWidth)
+        : drawTrace(plot, { key: slot.key, marks, spans, range, population }, plot.clientWidth));
+      /** @type {[number, string][]} */
+      const zooms = [[1, "Zoom in"], [-1, "Zoom out"], [0, "Reset"]];
+      actions.append(...zooms.map(([direction, label]) =>
         button(id + "-zoom-" + direction, "quiet-button", label, () => zoom(direction))));
     } else {
       plot.textContent = range ? "No observations in this range." : "Use the exact table for these steps.";
@@ -450,14 +591,16 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
       }
     } catch (error) {
       if (active()) {
-        plot.textContent = catalogFailure(error);
+        plot.textContent = catalogFailure(error instanceof ReadFailure ? error : {});
         actions.append(button(id + "-retry", "quiet-button", "Retry", select));
       }
     }
   }
+  /** @param {string[]} [pages] */
   async function drawTable(pages = [], restore = false) {
     tokens = pages;
     if (!current || !table.open) return;
+    /** @type {PanelPage | undefined} */
     let answer = firstPage;
     if (answer.mode === "overview" || tokens.length) {
       const params = chartQuery(slot, entry.item, generation, query.attempt, true);
@@ -466,7 +609,7 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
       try {
         answer = await rows.load(params);
       } catch (error) {
-        if (active()) body.textContent = catalogFailure(error);
+        if (active()) body.textContent = catalogFailure(error instanceof ReadFailure ? error : {});
         return;
       }
       if (!active() || !answer) return;
@@ -475,6 +618,7 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
       if (tokens.length) answer = { ...answer, page_token: tokens.at(-1), refusals: firstPage.refusals, unreadRefusals: firstPage.unreadRefusals };
       show(answer);
     }
+    if (answer.mode === "overview") return;
     const samples = sampleRows(answer.items);
     const rendered = samples.map(({ sample, key, canPin, expansion, context }) => {
       const pick = button(id + "-pick-" + answer.id + "-" + answer.history + "-" + key, "grid-pick", sample.step, () => choose("pin", sample.step, sample));
@@ -488,21 +632,27 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
       const sample = samples[i].sample;
       row.classList.toggle("grid-chosen", !!item && matchesSample({ ...sample, occurrence: true }, item));
     });
+    const next = answer.next_page_token;
     const detail = answer === current ? entry.description : entry.description + " · " + panelNote(slot, answer);
     body.replaceChildren(h("p", { class: "grid-identity small soft" }, detail), h("div", { class: "grid-scroll", tabindex: "0", id: id + "-scroll" }, h("table", { class: "plain" },
       h("thead", null, h("tr", null, ["Step", "Seq", "Ordinal", "Value"].map((label) => h("th", null, label)))),
       h("tbody", null, rendered))),
       h("div", { class: "grid-pages" }, tokens.length > 0 && button(id + "-previous", "quiet-button", "Previous", () => drawTable(tokens.slice(0, -1), true)),
-      answer.next_page_token && button(id + "-next", "quiet-button", "Next", () => drawTable([...tokens, answer.next_page_token], true))));
+      next && button(id + "-next", "quiet-button", "Next", () => drawTable([...tokens, next], true))));
+    /** @type {HTMLDivElement | null} */
     const scroll = body.querySelector(".grid-scroll");
-    if (saved && saved.generation === generation && saved.tokens === tokens) scroll.scrollTop = saved.y;
+    if (scroll && saved && saved.generation === generation && saved.tokens === tokens) scroll.scrollTop = saved.y;
     restoreFocus();
-    if (restore && document.activeElement === document.body) scroll.focus();
+    if (restore && document.activeElement === document.body) scroll?.focus();
     update(inspect.current());
   }
+  /** @param {MouseEvent} event */
   const point = (event) => local ? null : range && pointerStep(plot, event, range);
+  /** @param {MouseEvent} event */
   const hover = (event) => choose("preview", point(event));
+  /** @param {MouseEvent} event */
   const pin = (event) => choose("pin", point(event));
+  /** @param {KeyboardEvent} event */
   function key(event) {
     if (!current || !range) return;
     if (local) {
@@ -520,8 +670,9 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
     if (event.key === "Escape") inspect.choose("escape");
     else if (event.key === "Enter" && origin) choose("pin", step, origin.id === current.id && origin.item);
     else if (["ArrowLeft", "ArrowRight"].includes(event.key)) {
+      const bounds = range;
       inspect.seek(async (signal) => {
-        const next = await adjacentTraining(target(step), direction, range, signal);
+        const next = await adjacentTraining(target(step), direction, bounds, signal);
         return next == null ? null : target(next);
       }, lookup);
     } else return;

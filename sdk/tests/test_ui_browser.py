@@ -171,7 +171,7 @@ def test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page(
 
         # The run's next read fails, with the series read still out.
         page.route(summary, lambda route: route.fulfill(status=503, body="busy"))
-        page.clock.pause_at(page.evaluate("Date.now()") + 1000)
+        page.clock.pause_at(page.evaluate("new Date(Date.now() + 1000).toISOString()"))
         page.clock.run_for(5000)
         trouble = page.locator(".read-trouble")
         expect(trouble).to_be_visible()

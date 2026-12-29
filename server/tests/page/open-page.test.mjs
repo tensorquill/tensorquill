@@ -876,7 +876,7 @@ export const tests = {
     equal(said(), "hidden-new,hidden-quiet |  | 1 listing, details of ", "opened anew while hidden");
   }),
 
-  "a view that is not read again by itself is not read when the tab shows again, and one that is read again is read at once": onOpenPage(async (page) => {
+  "return revalidates both settled and active runs but only the active run keeps polling": onOpenPage(async (page) => {
     const timers = page.hold();
     for (const [state, reads] of [["finished", false], ["active", true]]) {
       const run = "shown-again-" + state;
@@ -889,7 +889,7 @@ export const tests = {
       asked.length = 0;
       shows = true;
       await shell.seen();
-      equal(asked.length > 0, reads, state + ": asked when the tab showed again: " + asked.join(" "));
+      equal(asked.length > 0, true, state + ": asked when the tab showed again: " + asked.join(" "));
       equal(timers.waits() !== "", reads, state + ": a timer after the tab showed again");
       shell.leave();
     }
@@ -1040,7 +1040,7 @@ export const tests = {
       () => "the row is read again once its first row answers; the open page still says " + JSON.stringify(text(".headline"))));
   }),
 
-  "a run whose reads go on failing is read again after 5 s, then after 10, 20 and 30 s, and at once when the runs page is opened anew": onOpenPage(async (page) => {
+  "a run whose reads keep failing backs off to one minute and retries when the list reopens": onOpenPage(async (page) => {
     let busy = true;
     const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "busy-long", state: "finished", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }
       : busy ? BUSY : runAnswers("busy-long", { state: "finished" })(path));
@@ -1053,11 +1053,11 @@ export const tests = {
     };
     const open = async () => { opened = await page.open({ view: "runs" }, { polls: false }); };
     await at(0, open);
-    for (let seconds = 5; seconds <= 100; seconds += 5) {
+    for (let seconds = 5; seconds <= 135; seconds += 5) {
       await at(seconds, () => opened.shell.refresh());
       check(opened.shell.shown().live, "the list is not read again after " + seconds + " s, with a run that could not be read");
     }
-    equal(read.join(), "0,5,15,35,65,95", "the seconds at which the run was read");
+    equal(read.join(), "0,5,15,35,75,135", "the seconds at which the run was read");
     read.length = 0;
     await at(101, open);
     for (const seconds of [106, 111]) await at(seconds, () => opened.shell.refresh());
@@ -1125,7 +1125,7 @@ export const tests = {
         wrong.push(route.view + " page: the button says " + JSON.stringify(said) + ", disabled " + main.querySelector(".more").disabled);
         continue;
       }
-      equal(said, "Reading more " + key + " failed (./v1/" + (key === "runs" ? "runs?limit=100" : "runs/asked/ranks?limit=1000") + "&page_token=second answered 503). Try again");
+      equal(said, "Reading more " + key + " failed (./v1/" + (key === "runs" ? "runs?limit=100" : "runs/asked/ranks?limit=100") + "&page_token=second answered 503). Try again");
       equal(text(".more"), label, "once the read was answered");
       await press();
       equal(rows() + text(".more"), String(size + 2), "the last rows, and no more to ask for");
@@ -1399,7 +1399,7 @@ export const tests = {
       let release;
       const held = new Promise((resolve) => { release = resolve; });
       globalThis.fetch = async (path, options) => {
-        if (opening && !path.startsWith("./v1/runs?")) await held;
+        if (opening && path.endsWith("-0/status")) await held;
         return fetch(path, options);
       };
       const filling = shell.show({ view: "runs" });
@@ -1527,7 +1527,7 @@ export const tests = {
     const answer = globalThis.fetch;
     let held = null;
     globalThis.fetch = async (path, options) => {
-      if (held && !path.startsWith("./v1/runs?")) await new Promise((resolve) => held.push(resolve));
+      if (held && !held.length && !path.startsWith("./v1/runs?")) await new Promise((resolve) => held.push(resolve));
       return answer(path, options);
     };
     const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
@@ -1563,7 +1563,7 @@ export const tests = {
     const answer = globalThis.fetch;
     let held = null;
     globalThis.fetch = async (path, options) => {
-      if (held && !path.startsWith("./v1/runs?")) await new Promise((resolve) => held.push(resolve));
+      if (held && !held.length && !path.startsWith("./v1/runs?")) await new Promise((resolve) => held.push(resolve));
       return answer(path, options);
     };
     const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
@@ -2015,14 +2015,16 @@ export const tests = {
     await again("parts-next", 4);
     equal(reads("parts-left", "/series"), before, "reads for a view that was left");
     document.visibilityState = "hidden";
+    let background;
     try {
       const hidden = reads("parts-next", "/series");
-      await page.open({ view: "incident", run: "parts-hidden", key: L.incidentKey(incident) });
+      background = await page.open({ view: "incident", run: "parts-hidden", key: L.incidentKey(incident) });
       await new Promise((resolve) => setTimeout(resolve, 60000));
-      check(reads("parts-next", "/series") <= hidden + 1 && reads("parts-hidden", "/series") === 1, "read while hidden");
+      check(reads("parts-next", "/series") <= hidden + 1 && reads("parts-hidden", "/series") === 0, "read while hidden");
     } finally {
       document.visibilityState = "visible";
     }
+    await background.shell.seen();
     await again("parts-hidden", 2);
   }),
 

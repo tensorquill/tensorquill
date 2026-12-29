@@ -357,7 +357,7 @@ export const tests = {
         throw new TypeError("a drawing that fails");
       },
     };
-    const shell = makeShell({ main, crumbs: element("ol"), forRoute: () => view, visible: () => true, clock: () => "8:00:00 PM" });
+    const shell = makeShell({ main, crumbs: element("ol"), forRoute: () => view, visible: () => true, random: () => 0, clock: () => "8:00:00 PM" });
     const token = await shell.show({ view: "runs" });
     // The good read left a timer of its own: what counts is a timer set during the failed read, for the retry's wait.
     const before = token.timer;
@@ -421,7 +421,7 @@ export const tests = {
         else throw new TypeError("Cannot read properties of null (reading 'runs')");
       },
     };
-    const shell = makeShell({ main, crumbs: element("ol"), forRoute: () => view, visible: () => true, clock: () => "8:00:00 PM" });
+    const shell = makeShell({ main, crumbs: element("ol"), forRoute: () => view, visible: () => true, random: () => 0, clock: () => "8:00:00 PM" });
     const token = await shell.show({ view: "runs" });
     let thrown = null;
     try {
@@ -663,7 +663,7 @@ export const tests = {
         staleWith = info;
       },
     };
-    const shell = makeShell({ main, crumbs, forRoute: () => view, visible: () => false, clock: () => "8:00:00 PM" });
+    const shell = makeShell({ main, crumbs, forRoute: () => view, visible: () => false, random: () => 0, clock: () => "8:00:00 PM" });
     const token = await shell.show({ view: "run", run: "r" });
     check(token.target.querySelectorAll(".freshness .live-dot").length === 1, "live after a good read");
     await shell.refresh();
@@ -703,6 +703,12 @@ export const tests = {
     check(asked[0] === "./v1/runs/r/ranks/0/router?" + L.routerQuery("g", { from: 0, to: 10, points: 1000 - 64 - 8 }), asked[0]);
     const lines = Array.from(part.querySelectorAll(".heatmap-summary li")).map((li) => li.textContent);
     const want = L.heatmapSummary(answers[0], spec);
+    const unavailable = () => {
+      check(heat.canvas.hidden && part.querySelector(".heatmap-hover").hidden && part.querySelector(".heatmap-legend").hidden,
+        "no blank canvas, hint or swatches without a usable context");
+      check(!heat.geometry() && !heat.hit({ clientX: 70, clientY: 20 }), "an unpainted cell cannot be selected");
+    };
+    unavailable();
     check(lines.length === want.length && lines.every((line, at) => line === want[at]), "the summary is logic's: " + lines.join(" | "));
     check(lines.some((line) => line.startsWith("Expert 1 (starved): no token on a step")), "the named expert, from 1");
     const legend = Array.from(part.querySelectorAll(".heatmap-legend li")).map((li) => li.textContent);
@@ -714,8 +720,12 @@ export const tests = {
     check(asked[1].includes("from_step=2&to_step=7"), asked[1]);
     check(part.querySelector(".heatmap-summary").textContent === L.heatmapSummary(answers[1], spec).join(""), "no counts said");
     check(part.querySelector("canvas.heatmap-canvas").hidden === true, "no empty heatmap drawn");
+    part.querySelector("canvas.heatmap-canvas").getContext = () => null;
     await heat.draw(null);
     check(part.querySelectorAll(".heatmap-summary li").length === want.length, "drawn again");
+    unavailable();
+    heat.repaint();
+    check(part.querySelector(".heatmap-summary").textContent === want.join(""), "the summary survives an unavailable 2D context");
     await heat.draw(null);
     check(part.querySelector(".error") !== null, "the failed read is said");
     check(part.querySelectorAll(".heatmap-summary li").length === 0 && part.querySelectorAll(".heatmap-legend li").length === 0,
@@ -801,6 +811,29 @@ export const tests = {
         check(read.startsWith((band ? "Experts " : "Expert ") + (place.row.first + 1) + (band ? " to " : ",")), shift + " from the edge at " + halves[at].top + " reads " + read);
       }
     }
+    const pointer = { clientX: 510.5, clientY: 30 + halves[0].top + 0.25 };
+    const summary = part.querySelector(".heatmap-summary").textContent;
+    const hover = part.querySelector(".heatmap-hover");
+    const lost = () => {
+      check(canvas.hidden && hover.hidden && !heat.geometry() && !heat.hit(pointer), "a lost surface has no live hit target");
+      check(part.querySelector(".heatmap-summary").textContent === summary, "context loss preserves the summary");
+    };
+    const restored = () => {
+      check(!canvas.hidden && !hover.hidden && heat.geometry() && heat.hit(pointer), "the restored surface accepts a fresh hit");
+      canvas.listeners.pointermove[0](pointer);
+      check(hover.textContent !== L.HEATMAP_HINT, "pointing reads a cell again");
+    };
+    restored();
+    canvas.getContext = () => null;
+    heat.repaint();
+    lost();
+    canvas.getContext = () => recorder;
+    heat.repaint();
+    restored();
+    canvas.oncontextlost();
+    lost();
+    canvas.oncontextrestored();
+    restored();
     window.devicePixelRatio = ratioBefore;
     heat.release();
     globalThis.fetch = before;

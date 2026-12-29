@@ -1,9 +1,12 @@
 import { parseRoute, publicIncident, routeHash, runLocator } from "./logic.js";
 
 // Event keys may contain labels. Only this document can resolve their local references.
+/** @type {Map<string, string>} */
 const pointers = new Map();
+/** @type {Map<string, { run: string, key: string }>} */
 const events = new Map();
 
+/** @param {string} run @param {string | null | undefined} key */
 export function incidentHref(run, key) {
   if (!key) return routeHash({ view: "local", run, pointer: "unavailable" });
   if (publicIncident(key)) return routeHash({ view: "incident", run, key });
@@ -11,12 +14,19 @@ export function incidentHref(run, key) {
   let pointer = pointers.get(id);
   if (!pointer) {
     pointer = crypto.randomUUID();
-    pointers.set(id, pointer);
     events.set(pointer, { run, key });
+  }
+  pointers.delete(id);
+  pointers.set(id, pointer);
+  if (pointers.size > 4096) {
+    const oldest = /** @type {string} */ (pointers.keys().next().value);
+    events.delete(/** @type {string} */ (pointers.get(oldest)));
+    pointers.delete(oldest);
   }
   return routeHash({ view: "local", run, pointer });
 }
 
+/** @param {string} hash @returns {import("../../types/app").Route} */
 export function openRoute(hash) {
   if (String(hash).includes("//")) return { view: "missing" };
   const route = parseRoute(hash);
@@ -34,6 +44,14 @@ export function openRoute(hash) {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+/**
+ * @typedef {false | null | undefined} Omitted
+ * @typedef {string | number | true | Omitted} Attribute
+ * @typedef {Record<string, Attribute> & { style?: Omitted, [key: `on${string}`]: Omitted }} Attributes
+ * @typedef {Node | Attribute | readonly Child[]} Child
+ */
+
+/** @param {Element} element @param {Attributes | null | undefined} props */
 function apply(element, props) {
   for (const [key, value] of Object.entries(props || {})) {
     if (value === null || value === undefined || value === false) continue;
@@ -43,6 +61,7 @@ function apply(element, props) {
   }
 }
 
+/** @param {Element} element @param {readonly unknown[]} children */
 function append(element, children) {
   for (const child of children.flat(Infinity)) {
     if (child === null || child === undefined || child === false) continue;
@@ -50,6 +69,13 @@ function append(element, children) {
   }
 }
 
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {Attributes | null} [props]
+ * @param {...Child} children
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 export function h(tag, props, ...children) {
   const element = document.createElement(tag);
   apply(element, props);
@@ -57,6 +83,13 @@ export function h(tag, props, ...children) {
   return element;
 }
 
+/**
+ * @template {keyof SVGElementTagNameMap} K
+ * @param {K} tag
+ * @param {Attributes | null} [props]
+ * @param {...Child} children
+ * @returns {SVGElementTagNameMap[K]}
+ */
 export function s(tag, props, ...children) {
   const element = document.createElementNS(SVG_NS, tag);
   apply(element, props);
@@ -64,22 +97,34 @@ export function s(tag, props, ...children) {
   return element;
 }
 
+/** @param {number} [most] @returns {(report: { key: string, text: string }, error: unknown) => void} */
 export function reporter(most) {
+  /** @type {Set<string>} */
   const seen = new Set();
   return (report, error) => {
     if (seen.has(report.key)) return;
-    if (seen.size >= (most || 64)) seen.delete(seen.values().next().value);
+    if (seen.size >= (most || 64)) seen.delete(/** @type {string} */ (seen.values().next().value));
     seen.add(report.key);
     console.error(report.text, error);
   };
 }
 
+/**
+ * @template {GlobalEventHandlers} E
+ * @template {keyof GlobalEventHandlersEventMap} K
+ * @param {E} element
+ * @param {K} type
+ * @param {(event: GlobalEventHandlersEventMap[K]) => void} handler
+ * @returns {E}
+ */
 export function on(element, type, handler) {
   element.addEventListener(type, handler);
   return element;
 }
 
+/** @param {string} kind @param {string | null} [label] */
 export function shape(kind, label) {
+  /** @type {Attributes} */
   const props = { class: "shape", viewBox: "0 0 12 12", width: 12, height: 12, "aria-hidden": label ? null : "true" };
   if (label) {
     props.role = "img";
@@ -104,6 +149,7 @@ export const SHAPE_WORDS = {
   unknown: "No class",
 };
 
+/** @param {string} caption @param {string} text */
 export function command(caption, text) {
   const button = h("button", { type: "button", class: "copy" }, "Copy");
   on(button, "click", () => {

@@ -1,4 +1,4 @@
-import { apiPath, read } from "../api.js";
+import { apiPath, queryPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
   atLastStatus, attemptText, attemptTitle, formatStep, heardAt, hostAliases, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
@@ -7,26 +7,38 @@ import {
 import { oldByClock, statusOld } from "../run-data.js";
 import { drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
 
-const PAGE = 1000;
+/** @import { AreaRoute, Context, RanksData, Stale } from "../../../types/app" */
+/** @import { Rank, RanksPage, RunStatus, StatusRank } from "../../../types/api" */
+/** @typedef {ReturnType<typeof lastKnown>} Known */
+
+const PAGE = 100;
 
 // The listing's first page, and with it the pages that hold the ranks already added to it: a rank's step moves in every page.
+/** @param {string} run @param {Context} ctx */
 async function readRanks(run, ctx) {
+  /** @type {Pick<RanksData, 'ranks' | 'token'>} */
   const listed = { ranks: [], token: null };
   do {
-    const page = await read(ranksPath(run, listed.token));
+    /** @type {RanksPage} */
+    const page = await read(ranksPath(run, listed.token), { signal: ctx.signal });
     listed.ranks = listed.ranks.concat(Array.isArray(page.ranks) ? page.ranks : []);
     listed.token = page.next_page_token || null;
-  } while (listed.token && ctx.current() && listed.ranks.length < ctx.place?.ranks);
+  } while (listed.token && ctx.current() && listed.ranks.length < (ctx.place?.ranks ?? 0));
   return listed;
 }
 
+/** @param {string} run @param {string | null} token */
 function ranksPath(run, token) {
-  return apiPath("runs", run, "ranks") + "?limit=" + PAGE + (token ? "&page_token=" + encodeURIComponent(token) : "");
+  return queryPath(apiPath("runs", run, "ranks"), "limit=" + PAGE + (token ? "&page_token=" + encodeURIComponent(token) : ""));
 }
 
+/** @param {HTMLElement} target @param {AreaRoute} route @param {Context} ctx @param {boolean} again */
 export async function render(target, route, ctx, again) {
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, href: routeHash({ view: "run", run: route.run }), title: route.run },
     { text: "Ranks" }]);
+  if (!again && !target.childElementCount) ctx.onTeardown?.(() => {
+    if (lastDrawn?.target === target) lastDrawn = null;
+  });
   if (!again && !target.childElementCount) loading(target, "Reading the ranks of run " + route.run + " ...");
   let listed;
   let status;
@@ -36,20 +48,21 @@ export async function render(target, route, ctx, again) {
     let answered;
     [listed, answered] = await Promise.all([
       readRanks(route.run, ctx),
-      read(apiPath("runs", route.run, "status"), { missing: true }),
+      read(apiPath("runs", route.run, "status"), { missing: true, signal: ctx.signal }),
     ]);
     ({ status, notRead } = readStatus(answered));
-    if (ctx.current() && needsRunState(status)) state = (await read(apiPath("runs", route.run))).state;
+    if (ctx.current() && needsRunState(status)) state = (await read(apiPath("runs", route.run), { signal: ctx.signal })).state;
   } catch (error) {
     if (ctx.current() && !again) failed(target, "The ranks of run " + route.run + " could not be read.", error);
     ctx.failedRead(error);
     return;
   }
   if (!ctx.current()) return;
+  /** @type {RanksData} */
   const model = { ...listed, status, notRead, old: statusOld(route.run, status, state), byClock: oldByClock(route.run) };
   ctx.workspace?.(model);
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
-  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, status?.world_size, neverConnected(status), goesOn(model), unwatchedLine(status, model.old), notRead]) && again) {
+  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, status?.world_size, neverConnected(status), goesOn(model), unwatchedLine(status, model.old), notRead]) && again && lastDrawn) {
     lastDrawn.model.status = status;
     redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
     ctx.read(goesOn(model));
@@ -59,16 +72,20 @@ export async function render(target, route, ctx, again) {
   ctx.read(goesOn(model));
 }
 
+/** @param {RanksData} model */
 function anyLive(model) {
   return knownRanks(model.ranks, model.status).some((rank) => isLive(rank.state));
 }
 
+/** @param {RanksData} model */
 function goesOn(model) {
   return anyLive(model) || readsAgain(model.status && model.status.summary, model.status, model.byClock);
 }
 
+/** @type {{target: HTMLElement, model: RanksData, route: AreaRoute} | null} */
 let lastDrawn = null;
 
+/** @param {HTMLElement} target @param {RanksData} model @param {AreaRoute} route @param {Stale | null} stale @param {Context} [ctx] */
 export function draw(target, model, route, stale, ctx) {
   lastDrawn = { target, model, route };
   const known = lastKnown(stale, Date.now());
@@ -93,6 +110,7 @@ export function draw(target, model, route, stale, ctx) {
       ...ranks.map((rank) => row(rank, statusRanks.get(rank.rank), furthest, status, hosts, known, past)));
   };
   drawList();
+  /** @type {(HTMLElement | null)[]} */
   const view = [
     freshness(null, live, "", stale, goesOn(model)),
     headline,
@@ -108,7 +126,8 @@ export function draw(target, model, route, stale, ctx) {
       more.disabled = true;
       more.textContent = "Reading more ranks ...";
       try {
-        const next = await read(ranksPath(route.run, model.token));
+        /** @type {RanksPage} */
+        const next = await read(ranksPath(route.run, model.token), { signal: ctx?.signal });
         if (!target.contains(more) || (ctx && !ctx.current())) return;
         model.ranks = model.ranks.concat(Array.isArray(next.ranks) ? next.ranks : []);
         model.token = next.next_page_token || null;
@@ -118,26 +137,29 @@ export function draw(target, model, route, stale, ctx) {
         if (!model.token) more.remove();
         more.textContent = "Show more ranks";
       } catch (error) {
-        more.textContent = moreFailedText("ranks", error);
+        more.textContent = moreFailedText("ranks", /** @type {Parameters<typeof moreFailedText>[1]} */ (error));
       }
       more.disabled = false;
     });
     view.push(more);
   }
-  target.replaceChildren(...view.filter(Boolean));
+  target.replaceChildren(...view.filter((item) => item !== null));
   if (known.stale) markLastKnown(target);
 }
 
+/** @param {HTMLElement} target @param {Stale} info */
 export function stale(target, info) {
   if (lastDrawn?.target === target) draw(target, lastDrawn.model, lastDrawn.route, info);
 }
 
+/** @param {Rank['state']} state @param {Known} known @param {boolean} past */
 function mark(state, known, past) {
   const kind = rankMark(state, past);
   if (kind === "live") return liveDot(known, true) || markShape(known, "live", null);
   return markShape(known, kind, null);
 }
 
+/** @param {Rank} rank @param {StatusRank | undefined} watched @param {number} furthest @param {RunStatus | null} status @param {ReadonlyMap<string | null, string> | null} hosts @param {Known} known @param {boolean} past */
 function row(rank, watched, furthest, status, hosts, known, past) {
   const state = (watched && watched.state) || rank.state;
   const last = typeof rank.last_step === "number" ? rank.last_step : null;

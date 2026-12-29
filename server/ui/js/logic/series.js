@@ -1,6 +1,12 @@
-import { finite, formatNumber, formatStep, trimZeros } from "./words.js";
+import { finite, formatNumber, formatStep, stepText, trimZeros } from "./words.js";
 import { kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
+import { intersects } from "./ribbon.js";
 import { locate } from "./incidents.js";
+
+/** @import { SeriesQuery, TrainingRow } from "../../../types/api" */
+/** @import { ChartData, ChartPoint, ChartQuery, SeriesSource, SeriesSpec, SystemSeries } from "../../../types/chart" */
+/** @import { Entity, Incident } from "../../../types/evidence" */
+/** @import { StepRange } from "../../../types/selection" */
 
 const NOT_A_SERIES = {
   attention: "The report names no attention module, so no module's series can be read.",
@@ -11,38 +17,56 @@ const NOT_A_SERIES = {
   token_entropy: "The report names no router, so no router's token entropy can be read.",
 };
 
+/** @param {Incident} incident */
 function param(incident) {
   const where = locate({ parameters: incident.parameters });
   return where ? where.name : null;
 }
 
+/**
+ * @param {Incident} incident
+ * @param {string} fallbackStat
+ */
 function moduleStat(incident, fallbackStat) {
   const first = Array.isArray(incident.modules) ? incident.modules[0] : null;
-  if (!first || typeof first.module !== "string") return null;
+  if (!first || typeof first !== "object" || typeof first.module !== "string") return null;
   const stat = typeof first.stat === "string" ? first.stat : fallbackStat;
   return { module: first.module, stat, baseline: first.baseline };
 }
 
+/**
+ * @param {Incident} incident
+ * @param {TrainingRow | null} [stepRow]
+ * @returns {SeriesSpec}
+ */
 function totalGradientSeries(incident, stepRow) {
-  const rule = finite(incident.baseline) ? { value: incident.baseline, label: "baseline" } : null;
+  const rule = incident.baseline != null && finite(incident.baseline) ? { value: incident.baseline, label: "baseline" } : null;
+  /** @type {SeriesSpec} */
   const before = { kind: "clip_grad_norm", label: "Total gradient norm before clipping", rule };
+  /** @type {SeriesSpec} */
   const after = { kind: "grad_norm", label: "Total gradient norm", rule };
   const pre = stepRow && finite(stepRow.clip_grad_norm) ? stepRow.clip_grad_norm : null;
   if (pre === null) return after;
-  const post = finite(stepRow.grad_norm) ? stepRow.grad_norm : null;
+  const post = stepRow && finite(stepRow.grad_norm) ? stepRow.grad_norm : null;
   if (post === null || pre === post) return before;
   const reported = finite(incident.grad_norm) ? incident.grad_norm : null;
   if (reported !== null && reported === post) return after;
   return before;
 }
 
+/**
+ * @param {Incident} incident
+ * @param {TrainingRow | null} [stepRow]
+ * @returns {SeriesSpec}
+ */
 export function seriesFor(incident, stepRow) {
   const kind = incident.kind;
   if (kind === "grad_spike") {
-    const first = Array.isArray(incident.parameters) ? incident.parameters.find((p) => p && typeof p.name === "string") : null;
-    if (first && (!finite(incident.ratio) || !finite(first.ratio) || first.ratio > incident.ratio)) {
+    const first = Array.isArray(incident.parameters) ? incident.parameters.find(
+      /** @returns {p is Entity & {name: string}} */ (p) => !!p && typeof p === "object" && typeof p.name === "string") : null;
+    if (first && (incident.ratio == null || first.ratio == null || !finite(incident.ratio) || !finite(first.ratio) || first.ratio > incident.ratio)) {
       return { kind: "param_grad", name: first.name, label: "Gradient norm of " + first.name,
-        rule: finite(first.baseline) ? { value: first.baseline, label: "baseline" } : null };
+        rule: first.baseline != null && finite(first.baseline) ? { value: first.baseline, label: "baseline" } : null };
     }
     return totalGradientSeries(incident, stepRow);
   }
@@ -50,7 +74,7 @@ export function seriesFor(incident, stepRow) {
     const name = param(incident);
     if (name) {
       return { kind: "param_update", name, label: "Update size (RMS) of " + name,
-        rule: finite(incident.threshold) ? { value: incident.threshold, label: "threshold" } : null };
+        rule: incident.threshold != null && finite(incident.threshold) ? { value: incident.threshold, label: "threshold" } : null };
     }
     return { kind: "grad_norm", label: "Total gradient norm", rule: null };
   }
@@ -64,14 +88,14 @@ export function seriesFor(incident, stepRow) {
     const router = typeof incident.router === "string" ? incident.router : where && where.name;
     if (router) {
       return { kind: "moe", name: router + ".diversity", label: "Expert diversity of " + router,
-        rule: kind === "moe_imbalance" && finite(incident.diversity) ? { value: incident.diversity, label: "diversity at the incident" } : null };
+        rule: kind === "moe_imbalance" && incident.diversity != null && finite(incident.diversity) ? { value: incident.diversity, label: "diversity at the incident" } : null };
     }
   }
   if (kind === "activation_spike" || kind === "activation_drift") {
     const found = moduleStat(incident, "abs_max");
     if (found) {
       return { kind: "layer", name: found.module + "." + found.stat, label: kindWords(found.stat) + " of " + found.module,
-        rule: finite(found.baseline) ? { value: found.baseline, label: "baseline" } : null };
+        rule: found.baseline != null && finite(found.baseline) ? { value: found.baseline, label: "baseline" } : null };
     }
   }
   if (kind === "dead_activations") {
@@ -110,9 +134,11 @@ export function seriesFor(incident, stepRow) {
 
 // Eight characters of a label take the 50 pixels that a narrow page's gutter leaves beside the chart; a longer one is cut off at its
 // first digits.
+/** @param {string} label */
 const fits = (label) => label.length <= 8;
 
 // Each line's own number, told from the next line's. uPlot steps an axis by 1, 2, 2.5 or 5 times a power of ten.
+/** @param {readonly number[]} splits */
 export function tickLabels(splits) {
   if (splits.length < 2) return splits.map((value) => formatNumber(value));
   const spacing = Math.abs(splits[1] - splits[0]).toExponential(1);
@@ -126,8 +152,13 @@ export function tickLabels(splits) {
 }
 
 // `values` to their `decimals`-th decimal: all in one plain form where that fits, else each in its shorter form, 4.001e10 or 0.0012.
+/**
+ * @param {readonly number[]} values
+ * @param {number} decimals
+ */
 function lineNumbers(values, decimals) {
   if (decimals > 100) return values.map(String);
+  /** @param {number} value */
   const fixed = (value) => value.toFixed(Math.max(0, decimals));
   const plain = values.map((value) => (decimals <= 0 && Math.abs(value) >= 1000 ? formatStep(value) : fixed(value)));
   if (plain.every(fits) && values.some((value) => Math.abs(value) >= 1e-3)) return plain;
@@ -140,21 +171,50 @@ function lineNumbers(values, decimals) {
   });
 }
 
+/**
+ * @param {SeriesSource} spec
+ * @param {ChartQuery | null} [range]
+ */
 export function seriesQuery(spec, range) {
   const pairs = [["kind", spec.kind]];
   if (spec.name) pairs.push(["name", spec.name]);
-  if (range && finite(range.from)) pairs.push(["from_step", String(Math.floor(range.from))]);
-  if (range && finite(range.to)) pairs.push(["to_step", String(Math.ceil(range.to))]);
-  pairs.push(["points", String(range && range.points ? range.points : 1000)]);
-  return pairs.map(([key, value]) => encodeURIComponent(key) + "=" + encodeURIComponent(value)).join("&");
+  if (range && range.from != null && finite(range.from)) pairs.push(["from_step", String(Math.floor(range.from))]);
+  if (range && range.to != null && finite(range.to)) pairs.push(["to_step", String(Math.ceil(range.to))]);
+  pairs.push(["points", String(range && range.points ? Math.min(range.points, 1024) : 1000)]);
+  return /** @type {SeriesQuery} */ (pairs.map(([key, value]) => encodeURIComponent(key) + "=" + encodeURIComponent(value)).join("&"));
 }
 
-export function bandDrawn(span, extent) {
+/**
+ * @param {StepRange} span
+ * @param {StepRange} extent
+ * @param {StepRange} [range]
+ */
+export function bandDrawn(span, extent, range = extent) {
   const run = extent.last - extent.first + 1;
-  if (!(run > 0)) return false;
+  if (!(run > 0) || !intersects(span, range.first, range.last)) return false;
   return (span.last - span.first + 1) / run <= 0.9;
 }
 
+/** @param {StepRange} span @param {StepRange} extent @param {StepRange} range */
+export function incidentMarks(span, extent, range) {
+  const steps = stepText(span.first, span.last);
+  const lead = formatStep(span.first);
+  let band;
+  if (bandDrawn(span, extent, range)) {
+    band = span.first < range.first || span.last > range.last
+      ? "The shaded band shows part of the incident (" + steps + ")."
+      : "The shaded band is the incident's " + steps + ".";
+  } else if (intersects(span, range.first, range.last)) {
+    band = "The incident covers most of the run (" + steps + "), so no band is drawn.";
+  } else {
+    band = "The incident covers " + steps + ".";
+  }
+  return band + (span.first >= range.first && span.first <= range.last
+    ? " The mark at the top is step " + lead + "."
+    : " The lead at step " + lead + " is outside this view.");
+}
+
+/** @type {Partial<Record<string, SystemSeries & {label: string}>>} */
 const SYSTEM_SERIES = {
   memory_growth: { kind: "memory", name: "allocated", label: "Allocated CUDA memory (bytes)" },
   memory_imbalance: { kind: "memory", name: "allocated", label: "Allocated CUDA memory (bytes)" },
@@ -164,54 +224,67 @@ const SYSTEM_SERIES = {
   hardware_errors: { kind: "gpu", name: "ecc_uncorrected", label: "Uncorrected ECC errors" },
 };
 
+/**
+ * @param {Incident} incident
+ * @returns {SeriesSpec | null}
+ */
 function readingSeries(incident) {
   const kind = incident.kind;
   if (kind === "routing_entropy_collapse") {
     if (typeof incident.router !== "string" || !incident.router) return null;
     const experts = incident.n_experts;
-    const rule = finite(incident.baseline) && finite(experts) && experts >= 2
+    const rule = incident.baseline != null && finite(incident.baseline) && experts != null && finite(experts) && experts >= 2
       ? { value: incident.baseline * Math.log(experts), label: "baseline" } : null;
     return { kind: "token_entropy", name: incident.router, label: "Mean token entropy of " + incident.router + " (nats)", rule };
   }
   if (kind.startsWith("attention_")) {
-    const first = Array.isArray(incident.modules) ? incident.modules.find((m) => m && typeof m.module === "string") : null;
+    const first = Array.isArray(incident.modules) ? incident.modules.find(
+      /** @returns {m is Entity & {module: string}} */ (m) => !!m && typeof m === "object" && typeof m.module === "string") : null;
     if (!first) return null;
     const stat = kind === "attention_logit_growth" ? "max_logit" : "entropy_share";
     const label = (stat === "max_logit" ? "Largest attention logit of " : "Attention entropy share (mean over heads) of ") + first.module;
     return { kind: "attention", name: first.module + "." + stat, label,
-      rule: finite(first.baseline) ? { value: first.baseline, label: "baseline" } : null };
+      rule: first.baseline != null && finite(first.baseline) ? { value: first.baseline, label: "baseline" } : null };
   }
-  if (kind === "hardware_errors" && !(finite(incident.ecc_uncorrected) && finite(incident.ecc_uncorrected_at_start) &&
+  if (kind === "hardware_errors" && !(incident.ecc_uncorrected != null && finite(incident.ecc_uncorrected) && incident.ecc_uncorrected_at_start != null && finite(incident.ecc_uncorrected_at_start) &&
     incident.ecc_uncorrected > incident.ecc_uncorrected_at_start)) {
     return { none: "It fired on Xid events, a list at each reading and not a series; the record below lists them." };
   }
-  if (kind === "allocator_retries" && !(incident.alloc_retries > 0) && incident.ooms > 0) {
+  if (kind === "allocator_retries" && !(incident.alloc_retries != null && incident.alloc_retries > 0) && incident.ooms != null && incident.ooms > 0) {
     return { kind: "memory", name: "ooms", label: "Out-of-memory errors since the start", rule: null };
   }
   const found = SYSTEM_SERIES[kind];
   if (!found) return null;
-  const rule = kind === "memory_pressure" && finite(incident.total) ? { value: incident.total, label: "device memory" } : null;
-  return { kind: found.kind, name: found.name, label: found.label, rule };
+  const rule = kind === "memory_pressure" && incident.total != null && finite(incident.total) ? { value: incident.total, label: "device memory" } : null;
+  return /** @type {typeof found & {rule: typeof rule}} */ ({ kind: found.kind, name: found.name, label: found.label, rule });
 }
 
 // The points the chart marks, by position in `chartData`'s values: every one under 60 points; past that, each finite value
 // with no finite value beside it, which no stroke shows.
+/** @param {readonly (number | null)[]} ys */
 export function markedPoints(ys) {
+  /** @param {number} at */
   const lone = (at) => (at === 0 || ys[at - 1] === null) && (at === ys.length - 1 || ys[at + 1] === null);
   return ys.flatMap((value, at) => (value !== null && (ys.length < 60 || lone(at)) ? [at] : []));
 }
 
+/**
+ * @param {readonly ChartPoint<unknown>[]} points
+ * @returns {ChartData}
+ */
 export function chartData(points) {
+  /** @type {number[]} */
   const xs = [];
+  /** @type {(number | null)[]} */
   const ys = [];
   for (const [step, value] of points) {
     // A thinned response can establish extrema, never the intervening trajectory.
-    if (xs.length && step + 0.5 - xs.at(-1) > 1) {
-      xs.push(xs.at(-1) + 1);
+    if (xs.length && step + 0.5 - xs[xs.length - 1] > 1) {
+      xs.push(xs[xs.length - 1] + 1);
       ys.push(null);
     }
     xs.push(step + 0.5);
-    ys.push(Number.isFinite(value) ? value : null);
+    ys.push(typeof value === "number" && Number.isFinite(value) ? value : null);
   }
   return [xs, ys];
 }

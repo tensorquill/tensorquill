@@ -1,4 +1,4 @@
-import { apiPath, read } from "./api.js";
+import { apiPath, queryPath, read, ReadFailure } from "./api.js";
 import { h, on } from "./dom.js";
 import {
   stepAtPixel, canvasPoint, formatStep, HEATMAP_EMPTY, HEATMAP_HINT, heatmapCell, heatmapCellAt, heatmapCellText, heatmapColour, heatmapGeometry, heatmapLabel, heatmapLegend,
@@ -6,11 +6,18 @@ import {
 } from "./logic.js";
 import { gutter, RIGHT } from "./ribbon.js";
 
+/** @import { HeatLegend, RouterData, RouterSpec } from "../../types/chart" */
+/** @import { StepRange } from "../../types/selection" */
+/** @import { Context } from "../../types/app" */
+/** @import { IncidentClass } from "../../types/evidence" */
+/** @import { LastKnown } from "./logic/freshness.js" */
+
 const TALLEST = 360;
 const TOP = 16;
 const BELOW = 6;
 const AXIS = 22;
 
+/** @param {string} name */
 function token(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
@@ -19,6 +26,7 @@ function heatScale() {
   return { fewer: token("--heat-low"), even: token("--heat-mid"), more: token("--heat-high") };
 }
 
+/** @param {HeatLegend} item */
 function swatch(item) {
   const canvas = h("canvas", { class: "heatmap-swatch", width: 14, height: 14, "aria-hidden": "true" });
   const ctx = canvas.getContext ? canvas.getContext("2d") : null;
@@ -42,11 +50,26 @@ function swatch(item) {
   return canvas;
 }
 
+/**
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {string} pattern
+ * @param {number} x
+ * @param {number} y
+ * @param {number} width
+ * @param {number} height
+ */
 function empty(ctx, pattern, x, y, width, height) {
   if (pattern === "hatch") hatch(ctx, x, y, width, height);
   else if (pattern === "dots") dots(ctx, x, y, width, height);
 }
 
+/**
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {number} x
+ * @param {number} y
+ * @param {number} width
+ * @param {number} height
+ */
 function dots(ctx, x, y, width, height) {
   ctx.save();
   ctx.beginPath();
@@ -59,6 +82,13 @@ function dots(ctx, x, y, width, height) {
   ctx.restore();
 }
 
+/**
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {number} x
+ * @param {number} y
+ * @param {number} width
+ * @param {number} height
+ */
 function hatch(ctx, x, y, width, height) {
   ctx.save();
   ctx.beginPath();
@@ -75,6 +105,10 @@ function hatch(ctx, x, y, width, height) {
   ctx.restore();
 }
 
+/**
+ * @param {HTMLElement} part
+ * @param {{run: string, rank: number, spec: RouterSpec, extent: StepRange, span: StepRange, cls: IncidentClass, step: number | null, ctx: Context}} options
+ */
 export function routerHeatmap(part, options) {
   const { run, rank, spec, extent, span, cls, step, ctx } = options;
   const holder = h("div", { class: "heatmap" });
@@ -86,29 +120,45 @@ export function routerHeatmap(part, options) {
   part.replaceChildren(h("div", { class: "chart-head" }, h("h2", { class: "label" }, heatmapTitle(spec.router)),
     h("span", { class: "soft small" }, " rank " + rank)), holder, hover, legend, summary);
   let seq = 0;
+  /** @type {RouterData | null} */
   let matrix = null;
   let range = { first: extent.first, last: extent.last };
+  /** @type {ReturnType<typeof heatmapGeometry> | null} */
   let geometry = null;
   let lastWidth = 0;
+  /** @type {{width: number, height: number, ratio: number} | null} */
   let drawn = null;
+  /** @type {LastKnown | null} */
   let known = null;
+  function hideSurface() {
+    drawn = null;
+    canvas.hidden = hover.hidden = legend.hidden = true;
+    hover.textContent = HEATMAP_HINT;
+  }
+  hideSurface();
+  canvas.oncontextlost = hideSurface;
+  canvas.oncontextrestored = repaint;
+
   function paint() {
-    if (!matrix || !Number.isFinite(matrix.experts)) return;
+    if (!matrix || matrix.experts == null || !Number.isFinite(matrix.experts)) {
+      geometry = null;
+      return hideSurface();
+    }
     const width = Math.max(260, holder.clientWidth || 800);
     lastWidth = width;
     const x0 = gutter();
     const x1 = width - RIGHT;
     const ratio = window.devicePixelRatio || 1;
     geometry = heatmapGeometry(matrix, range, x0, x1, TALLEST, spec, ratio, TOP);
-    if (!canvas.getContext) return;
+    const g = canvas.getContext?.("2d");
+    if (!g || g.isContextLost?.()) return hideSurface();
     const height = TOP + geometry.height + BELOW + AXIS;
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
-    drawn = { width: canvas.width / ratio, height: canvas.height / ratio, ratio };
-    const g = canvas.getContext("2d");
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     g.clearRect(0, 0, width, height);
     const scale = heatScale();
+    /** @param {number} value */
     const snap = (value) => Math.round(value * ratio) / ratio;
     for (const place of geometry.paintedColumns) {
       const column = matrix.columns[place.at];
@@ -183,6 +233,8 @@ export function routerHeatmap(part, options) {
       g.fillRect(Math.round(x), TOP + geometry.height + BELOW, 1, 4);
       g.fillText(formatStep(tick), x, TOP + geometry.height + BELOW + 6);
     }
+    drawn = { width: canvas.width / ratio, height: canvas.height / ratio, ratio };
+    canvas.hidden = hover.hidden = legend.hidden = false;
   }
 
   function words() {
@@ -196,16 +248,18 @@ export function routerHeatmap(part, options) {
     canvas.setAttribute("aria-label", known ? known.lead(label) : label);
   }
 
+  /** @param {MouseEvent} event */
   function hit(event) {
-    if (!geometry || !drawn || !matrix || !Number.isFinite(matrix.experts)) return;
+    if (!geometry || !drawn || !matrix || matrix.experts == null || !Number.isFinite(matrix.experts)) return;
     const place = canvasPoint(event.clientX, event.clientY, canvas.getBoundingClientRect(), drawn);
     const cell = heatmapCellAt(geometry, place.x, place.y);
     if (!cell) return;
     return { cell, step: stepAtPixel(place.x, geometry.x(range.first), geometry.x(range.last + 1), range) };
   }
+  /** @param {PointerEvent} event */
   function point(event) {
     const cell = hit(event)?.cell;
-    if (!cell) return;
+    if (!cell || !matrix || matrix.experts == null) return;
     hover.textContent = heatmapCellText(matrix, cell.at, cell.row.first, cell.row.last, cell.row.holds);
   }
   on(canvas, "pointermove", point);
@@ -214,59 +268,68 @@ export function routerHeatmap(part, options) {
     if (event.pointerType !== "touch") hover.textContent = HEATMAP_HINT;
   });
 
+  function repaint() {
+    if (!matrix) return;
+    paint();
+    words();
+  }
+
   const observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
-    if (matrix && Math.max(260, holder.clientWidth || 800) !== lastWidth) paint();
+    if (matrix && Math.max(260, holder.clientWidth || 800) !== lastWidth) repaint();
   }) : null;
   if (observer) observer.observe(holder);
 
+  /** @type {AbortController | undefined} */
+  let request;
+  /** @param {{from: number, to: number} | null} [zoom] */
   async function draw(zoom) {
+    request?.abort();
+    request = new AbortController();
+    const signal = ctx.signal ? AbortSignal.any([request.signal, ctx.signal]) : request.signal;
     const mine = ++seq;
     const requested = zoom ? { first: zoom.from, last: zoom.to } : { first: extent.first, last: extent.last };
     const points = Math.round((holder.clientWidth || 800) - gutter() - RIGHT);
+    /** @type {RouterData} */
     let answer;
     try {
-      answer = await read(apiPath("runs", run, "ranks", rank, "router") + "?" + routerQuery(spec.router, { from: requested.first, to: requested.last + 1, points }));
+      answer = await read(queryPath(apiPath("runs", run, "ranks", rank, "router"),
+        routerQuery(spec.router, { from: requested.first, to: requested.last + 1, points })), { signal });
     } catch (error) {
-      if (mine !== seq || !ctx.current()) return null;
+      if (signal.aborted || mine !== seq || !ctx.current()) return null;
+      const failure = error instanceof ReadFailure ? error : null;
       matrix = null;
       geometry = null;
       legend.replaceChildren();
       summary.replaceChildren();
-      hover.hidden = true;
-      holder.replaceChildren(h("div", { class: "error" }, h("p", null, h("span", { class: "code" }, error.path || "the router's counts"),
-        " " + (error.status ? "answered " + error.status + (error.code ? " (" + error.code + ")" : "") : "did not answer") + "."),
-        error.message ? h("p", { class: "soft" }, error.message) : null));
+      hideSurface();
+      holder.replaceChildren(h("div", { class: "error" }, h("p", null, h("span", { class: "code" }, failure?.path || "the router's counts"),
+        " " + (failure?.status ? "answered " + failure.status + (failure.code ? " (" + failure.code + ")" : "") : "did not answer") + "."),
+        error instanceof Error && error.message ? h("p", { class: "soft" }, error.message) : null));
       return error;
     }
-    if (mine !== seq || !ctx.current()) return null;
+    if (signal.aborted || mine !== seq || !ctx.current()) return null;
     range = requested;
     matrix = answer;
     if (!holder.contains(canvas)) holder.replaceChildren(canvas);
-    canvas.hidden = !Number.isFinite(matrix && matrix.experts);
-    if (canvas.hidden) geometry = null;
-    hover.hidden = canvas.hidden;
-    legend.hidden = canvas.hidden;
     hover.textContent = HEATMAP_HINT;
-    paint();
-    words();
+    repaint();
     return null;
   }
 
   return {
     draw,
     canvas, holder, hit, top: TOP,
-    geometry: () => geometry,
-    repaint() {
-      if (!matrix) return;
-      paint();
-      words();
-    },
+    geometry: () => drawn && geometry,
+    repaint,
+    /** @param {LastKnown} lastKnownOf */
     stale(lastKnownOf) {
       known = lastKnownOf;
       if (matrix) words();
     },
     release() {
+      request?.abort();
       seq += 1;
+      canvas.oncontextlost = canvas.oncontextrestored = null;
       if (observer) observer.disconnect();
     },
   };

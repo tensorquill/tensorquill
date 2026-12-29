@@ -2,14 +2,28 @@ import { finite, formatStep, joinWords, plural, stepText, trimZeros } from "./wo
 import { HEATMAP_CLIP, heatmapColour } from "./heatmap-colour.js";
 import { heatmapFeatured, rankedOf } from "./heatmap-layout.js";
 
+/** @import { ChartQuery, HeatCell, HeatLayout, HeatLegend, HeatMatrix, HeatScale, RankedExpert, RouterData, RouterSpec } from "../../../types/chart" */
+/** @import { Entity, Incident } from "../../../types/evidence" */
+/** @import { StepRange } from "../../../types/selection" */
+/** @typedef {{share: number, at: number}} Extreme */
+
+/**
+ * @param {unknown} list
+ * @returns {number[]}
+ */
 function expertNumbers(list) {
   return Array.isArray(list) ? list.filter((n) => Number.isInteger(n) && n >= 1) : [];
 }
 
+/** @param {readonly number[]} numbers */
 function sortedUnique(numbers) {
   return [...new Set(numbers)].sort((a, b) => a - b);
 }
 
+/**
+ * @param {Incident} incident
+ * @returns {RouterSpec | {none: string} | null}
+ */
 export function routerFor(incident) {
   const kind = incident && incident.kind;
   if (kind === "moe_imbalance") {
@@ -17,17 +31,22 @@ export function routerFor(incident) {
     const overloaded = expertNumbers(incident.overloaded);
     const dead = sortedUnique(expertNumbers(incident.dead)).filter((e) => !overloaded.includes(e));
     return { router: incident.router, named: sortedUnique([...overloaded, ...dead]), note: null,
-      ranked: [...overloaded.map((expert) => ({ expert, why: "overloaded" })), ...dead.map((expert) => ({ expert, why: "dead" }))] };
+      ranked: [
+        ...overloaded.map(/** @returns {RankedExpert} */ (expert) => ({ expert, why: "overloaded" })),
+        ...dead.map(/** @returns {RankedExpert} */ (expert) => ({ expert, why: "dead" })),
+      ] };
   }
   if (kind === "starved_experts") {
     const entries = Array.isArray(incident.experts) ? incident.experts.filter((e) => e && typeof e === "object") : [];
-    const first = entries.find((e) => typeof e.router === "string" && e.router);
+    const first = entries.find(/** @returns {e is Entity & {router: string}} */ (e) => typeof e.router === "string" && !!e.router);
     if (!first) return { none: "The report names no router for its starved experts, so no router's counts can be read." };
     const here = entries.filter((e) => e.router === first.router);
     const elsewhere = entries.length - here.length;
-    const byShare = here.filter((e) => Number.isInteger(e.expert) && e.expert >= 1)
-      .sort((a, b) => (finite(a.window_share) ? a.window_share : 1) - (finite(b.window_share) ? b.window_share : 1) || a.expert - b.expert);
+    const byShare = here.filter(/** @returns {e is Entity & {expert: number}} */ (e) => e.expert != null && Number.isInteger(e.expert) && e.expert >= 1)
+      .sort((a, b) => (a.window_share != null && finite(a.window_share) ? a.window_share : 1) - (b.window_share != null && finite(b.window_share) ? b.window_share : 1) || a.expert - b.expert);
+    /** @type {Set<number>} */
     const seen = new Set();
+    /** @type {RankedExpert[]} */
     const ranked = byShare.filter((e) => !seen.has(e.expert) && seen.add(e.expert)).map((e) => ({ expert: e.expert, why: "starved" }));
     return { router: first.router, named: sortedUnique(expertNumbers(here.map((e) => e.expert))), ranked,
       note: elsewhere ? plural(elsewhere, "starved expert", "starved experts") + " of other routers or of no named router are not drawn here; the record below lists them." : null };
@@ -40,10 +59,16 @@ export function routerFor(incident) {
   return null;
 }
 
+/** @param {string} router */
 export function heatmapTitle(router) {
   return "Tokens per expert of " + router;
 }
 
+/**
+ * @param {string} router
+ * @param {StepRange} range
+ * @param {HeatLayout | null} [layout]
+ */
 export function heatmapLabel(router, range, layout) {
   let rows = "";
   if (layout && layout.banded && layout.band > 1) {
@@ -58,20 +83,32 @@ export function heatmapLabel(router, range, layout) {
     "; the text below it says what it shows.";
 }
 
+/** @param {number} band */
 export function heatmapBandWords(band) {
   return "a row is a band of up to " + plural(band, "expert", "experts");
 }
 
 export const HEATMAP_HINT = "Point at a cell to read its shares.";
 
+/**
+ * @param {string} router
+ * @param {ChartQuery | null} [range]
+ */
 export function routerQuery(router, range) {
   const pairs = [["name", router]];
-  if (range && finite(range.from)) pairs.push(["from_step", String(Math.floor(range.from))]);
-  if (range && finite(range.to)) pairs.push(["to_step", String(Math.ceil(range.to))]);
-  pairs.push(["points", String(Math.max(5, Math.min(2000, Math.round(range && range.points ? range.points : 500))))]);
+  if (range && range.from != null && finite(range.from)) pairs.push(["from_step", String(Math.floor(range.from))]);
+  if (range && range.to != null && finite(range.to)) pairs.push(["to_step", String(Math.ceil(range.to))]);
+  pairs.push(["points", String(Math.max(5, Math.min(1024, Math.round(range && range.points ? range.points : 500))))]);
   return pairs.map(([key, value]) => encodeURIComponent(key) + "=" + encodeURIComponent(value)).join("&");
 }
 
+/**
+ * @param {HeatMatrix["columns"][number]} column
+ * @param {number} expert
+ * @param {number} experts
+ * @param {number} [last]
+ * @returns {HeatCell}
+ */
 export function heatmapCell(column, expert, experts, last) {
   if (!column) return { state: "absent" };
   if (!Array.isArray(column.low) || !Array.isArray(column.high)) return { state: "idle" };
@@ -84,11 +121,12 @@ export function heatmapCell(column, expert, experts, last) {
     low = low === null ? a : Math.min(low, a);
     high = high === null ? b : Math.max(high, b);
   }
-  if (low === null || !(experts > 0)) return { state: "absent" };
+  if (low === null || high === null || !(experts > 0)) return { state: "absent" };
   const even = 1 / experts;
   const down = low > 0 ? Math.log2(low / even) : -Infinity;
   const up = high > 0 ? Math.log2(high / even) : -Infinity;
   const far = Math.abs(down) >= Math.abs(up) ? down : up;
+  /** @param {number} distance */
   const scale = (distance) => Math.max(-1, Math.min(1, distance / HEATMAP_CLIP));
   const split = down <= -1 && up >= 1 ? { fewer: scale(down), more: scale(up) } : null;
   return { state: "read", value: scale(far), zero: far === -Infinity, low, high, split };
@@ -96,8 +134,16 @@ export function heatmapCell(column, expert, experts, last) {
 
 export const HEATMAP_EMPTY = { idle: "hatch", absent: "dots" };
 
+/**
+ * @param {HeatScale} scale
+ * @param {number} band
+ * @param {boolean} [marked]
+ * @returns {HeatLegend[]}
+ */
 export function heatmapLegend(scale, band, marked) {
+  /** @param {number} value */
   const at = (value) => heatmapColour(value, scale);
+  /** @type {HeatLegend[]} */
   const rows = band > 1 ? [{ band, label: heatmapBandWords(band) + ", its cell the band's lowest and highest share; " +
     "an expert shown on its own row is labelled" }] : [];
   if (marked) rows.push({ tick: true, label: "a mark at the left: the row holds an expert the report names that has no row of its own" });
@@ -116,21 +162,36 @@ export function heatmapLegend(scale, band, marked) {
   ];
 }
 
+/** @param {number} share */
 export function shareText(share) {
-  if (!finite(share)) return "unknown";
-  if (share === 0) return "0%";
-  const percent = share * 100;
-  if (percent < 0.1) return "under 0.1%";
+  return finite(share) ? percentText(share * 100) : "unknown";
+}
+
+/** @param {number} percent */
+function percentText(percent, under = percent < 0.1) {
+  if (percent === 0) return "0%";
+  if (under) return "under 0.1%";
   return trimZeros(percent.toPrecision(percent >= 10 ? 3 : 2)) + "%";
 }
 
+/**
+ * @param {HeatMatrix} matrix
+ * @param {number} at
+ */
 function columnSteps(matrix, at) {
   const first = matrix.from_step + at * matrix.width;
   return { first, last: Math.min(first + matrix.width, matrix.to_step) - 1 };
 }
 
+/**
+ * @param {HeatMatrix} matrix
+ * @param {number} expert
+ * @returns {{low: Extreme | null, high: Extreme | null}}
+ */
 function expertExtremes(matrix, expert) {
+  /** @type {Extreme | null} */
   let low = null;
+  /** @type {Extreme | null} */
   let high = null;
   const columns = Array.isArray(matrix.columns) ? matrix.columns : [];
   columns.forEach((column, at) => {
@@ -143,9 +204,14 @@ function expertExtremes(matrix, expert) {
   return { low, high };
 }
 
+/**
+ * @param {RouterData | null} matrix
+ * @param {RouterSpec} spec
+ * @param {number | HeatLayout} [layout]
+ */
 export function heatmapSummary(matrix, spec, layout) {
   const router = spec.router;
-  if (!matrix || !finite(matrix.experts) || !Array.isArray(matrix.columns)) {
+  if (!matrix || matrix.experts == null || !finite(matrix.experts) || !Array.isArray(matrix.columns)) {
     if (matrix && matrix.left_out > 0) {
       return ["The store holds counts of router " + router + " in these steps on this rank, and none of them could be drawn: " +
         plural(matrix.left_out, "step's counts", "steps' counts") + " are null or empty, or hold a count that is null or negative, the first at step " +
@@ -156,7 +222,8 @@ export function heatmapSummary(matrix, spec, layout) {
       (byLayer ? "; the report names it by its layer's place, which is not a name the capture stores." : ".")];
   }
   const experts = matrix.experts;
-  const shape = layout && typeof layout === "object" ? layout : { band: finite(layout) ? layout : 1, banded: finite(layout) && layout > 1 };
+  /** @type {HeatLayout} */
+  const shape = layout && typeof layout === "object" ? layout : { band: layout != null && finite(layout) ? layout : 1, banded: layout != null && finite(layout) && layout > 1 };
   const featured = Array.isArray(shape.featured) ? shape.featured : heatmapFeatured(spec, experts);
   const lines = [];
   const columns = matrix.columns.length;
@@ -169,6 +236,10 @@ export function heatmapSummary(matrix, spec, layout) {
     lines.push("There are more experts than rows: " + heatmapBandWords(shape.band) +
       ", whose cell keeps the band's lowest and highest share; each expert shown on its own row is labelled.");
   }
+  /**
+   * @param {number} expert
+   * @param {string | null | undefined} why
+   */
   const say = (expert, why) => {
     const { low, high } = expertExtremes(matrix, expert - 1);
     if (!low || !high) return "Expert " + expert + (why ? " (" + why + ")" : "") + " has no share in these steps.";
@@ -178,6 +249,7 @@ export function heatmapSummary(matrix, spec, layout) {
       ", first in " + stepText(lowAt.first, lowAt.last) + "; highest " + shareText(high.share) + ", first in " + stepText(highAt.first, highAt.last) + ".";
   };
   const ranked = rankedOf(spec).filter((e) => e.expert >= 1 && e.expert <= experts);
+  /** @type {RankedExpert["why"][]} */
   const roles = [];
   for (const entry of ranked) if (!roles.includes(entry.why)) roles.push(entry.why);
   const ROLE = { overloaded: ["overloaded expert", "overloaded experts"], dead: ["dead expert", "dead experts"],
@@ -233,23 +305,52 @@ export function heatmapSummary(matrix, spec, layout) {
   return lines;
 }
 
+/**
+ * @param {unknown} tokens
+ * @param {number} expert
+ * @param {number} experts
+ */
+function columnShareText(tokens, expert, experts) {
+  if (!Array.isArray(tokens) || tokens.length !== experts) return null;
+  let total = 0n;
+  let selected = null;
+  for (const [at, token] of tokens.entries()) {
+    if (typeof token === "number" ? !Number.isSafeInteger(token) || token < 0
+      : typeof token !== "string" || !/^(0|[1-9]\d{0,18})$/.test(token)) return null;
+    const count = BigInt(token);
+    // Multi-step token sums saturate at the signed 64-bit maximum.
+    if (count >= 9223372036854775807n) return null;
+    total += count;
+    if (at === expert) selected = count;
+  }
+  if (!total || selected === null) return null;
+  return percentText(Number(selected) / Number(total) * 100, selected * 1000n < total);
+}
+
+/**
+ * @param {HeatMatrix} matrix
+ * @param {number} at
+ * @param {number} expert
+ * @param {number} [last]
+ * @param {number} [holds]
+ */
 export function heatmapCellText(matrix, at, expert, last, holds) {
   const through = last === undefined ? expert : last;
-  const held = holds > 0 ? " It holds " + plural(holds, "expert", "experts") + " the report names." : "";
+  const held = holds != null && holds > 0 ? " It holds " + plural(holds, "expert", "experts") + " the report names." : "";
   const column = matrix.columns[at];
   const steps = columnSteps(matrix, at);
   const who = through > expert ? "Experts " + (expert + 1) + " to " + (through + 1) : "Expert " + (expert + 1);
   const head = who + ", " + stepText(steps.first, steps.last) + ": ";
   const cell = heatmapCell(column, expert, matrix.experts, through);
-  if (cell.state === "absent") return head + "no counts stored.";
+  if (!column || cell.state === "absent") return head + "no counts stored.";
   if (cell.state === "idle") return head + "no token routed.";
   const both = cell.split ? "; half an even share or less on one step and twice or more on another" : "";
   if (through > expert) {
     return head + "the lowest share of one of them " + shareText(cell.low) + " and the highest " + shareText(cell.high) + " of a step's tokens" + both +
       " (an even share is " + shareText(1 / matrix.experts) + ")." + held;
   }
-  const total = column.tokens.reduce((sum, value) => sum + value, 0);
-  const over = total > 0 ? "; " + shareText(column.tokens[expert] / total) + " over the column" : "";
+  const share = column.steps > 1 ? columnShareText(column.tokens, expert, matrix.experts) : null;
+  const over = share === null ? "; column share unavailable" : "; " + share + " over the column";
   return head + (column.steps > 1 ? "lowest " + shareText(cell.low) + " and highest " + shareText(cell.high) + " of a step's tokens" + over + both
     : shareText(cell.low) + " of the step's tokens") + " (an even share is " + shareText(1 / matrix.experts) + ")." + held;
 }

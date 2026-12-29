@@ -3,12 +3,20 @@ import { cursorCenter, cursorStep } from "./logic.js";
 import { bandDrawn, chartData, formatNumber, formatStep, markedPoints, niceTicks, tickLabels } from "./logic.js";
 import { gutter, RIGHT } from "./ribbon.js";
 
+/** @import { ChartOptions, ObservedPlot, PlotBinding, PlotOptions } from "../../types/chart" */
+/** @import { StepRange } from "../../types/selection" */
+
+/** @param {string} name */
 function token(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
 const HEIGHT = 280;
 
+/**
+ * @param {HTMLElement} holder
+ * @param {ChartOptions} options
+ */
 export function drawChart(holder, options) {
   if (typeof window.uPlot !== "function") {
     holder.textContent = "The chart's library did not load; the points are in the table below.";
@@ -28,6 +36,7 @@ export function drawChart(holder, options) {
   const high = values.length ? Math.max(...values) : 1;
   const pad = (high - low) * 0.08 || Math.abs(high) * 0.1 || 1;
   const width = Math.max(260, holder.clientWidth);
+  /** @type {PlotOptions} */
   const opts = {
     width,
     height: HEIGHT,
@@ -56,7 +65,7 @@ export function drawChart(holder, options) {
     series: [{}, { stroke: ink, width: options.scatter ? 0 : 1.5, points: { show: !!options.scatter, filter: options.scatter ? undefined : () => marked, size: options.scatter ? 7 : 4, fill: ink, stroke: ink } }],
     hooks: {
       drawClear: [(u) => {
-        if (!span || !bandDrawn(span, extent)) return;
+        if (!span || !bandDrawn(span, extent, range)) return;
         const ctx = u.ctx;
         const a = u.valToPos(span.first, "x", true);
         const b = u.valToPos(span.last + 1, "x", true);
@@ -85,7 +94,7 @@ export function drawChart(holder, options) {
           ctx.textBaseline = "bottom";
           ctx.fillText(rule.label + " " + formatNumber(rule.value), u.bbox.left + u.bbox.width - 4 * ratio, y - 3 * ratio);
         }
-        if (Number.isFinite(step) && step >= range.first && step <= range.last) {
+        if (typeof step === "number" && Number.isFinite(step) && step >= range.first && step <= range.last) {
           const x = Math.round(u.valToPos(step + 0.5, "x", true)) + 0.5;
           ctx.strokeStyle = classColour();
           ctx.lineWidth = 1.5 * ratio;
@@ -120,17 +129,25 @@ export function drawChart(holder, options) {
   });
   observer.observe(holder);
   plot.stopObserving = () => observer.disconnect();
-  return plot;
+  return /** @type {ObservedPlot} */ (plot);
 }
 
 // uPlot uses CSS pixels relative to the plot, and steps occupy [n, n + 1).
+/**
+ * @param {ObservedPlot | null} plot
+ * @param {StepRange} range
+ * @param {PlotBinding} binding
+ */
 export function linkPlot(plot, range, binding) {
   if (!plot?.over) return () => {};
   const surface = plot.over;
   const guide = h("div", { class: "step-guide", "aria-hidden": "true", hidden: true });
   surface.append(guide);
   surface.classList.add("linked");
-  let down, center;
+  /** @type {number | null | undefined} */
+  let down;
+  /** @type {number | null | undefined} */
+  let center;
   const position = () => {
     if (center != null) guide.style.left = plot.valToPos(center, "x") + "px";
   };
@@ -142,18 +159,25 @@ export function linkPlot(plot, range, binding) {
   });
   const observer = new ResizeObserver(position);
   observer.observe(surface);
+  /**
+   * @param {MouseEvent} event
+   * @param {"preview" | "pin"} action
+   */
   function choose(event, action) {
     const box = surface.getBoundingClientRect();
     const x = (event.clientX - box.left) * surface.clientWidth / box.width;
-    const step = cursorStep(plot.posToVal(x, "x"), range);
+    const step = cursorStep(/** @type {ObservedPlot} */ (plot).posToVal(x, "x"), range);
     if (step !== null) binding.choose(action, step);
   }
+  /** @param {PointerEvent} event */
   function move(event) {
     if (!event.buttons) choose(event, "preview");
   }
+  /** @param {PointerEvent} event */
   function start(event) {
     down = event.clientX;
   }
+  /** @param {MouseEvent} event */
   function click(event) {
     if (down == null || Math.abs(down - event.clientX) < 4) choose(event, "pin");
     down = null;

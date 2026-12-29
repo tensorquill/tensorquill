@@ -276,7 +276,7 @@ export const tests = {
     equal([entropy.router, entropy.named], ["g", []]);
     if (!/token's routing entropy/.test(entropy.note)) throw new Error(entropy.note);
     equal(L.routerFor({ kind: "grad_spike" }), null);
-    equal(L.routerQuery("a b&c", { from: 10.5, to: 99.2, points: 9000 }), "name=a%20b%26c&from_step=10&to_step=100&points=2000");
+    equal(L.routerQuery("a b&c", { from: 10.5, to: 99.2, points: 9000 }), "name=a%20b%26c&from_step=10&to_step=100&points=1024");
     equal(L.routerQuery("r", { points: 1 }), "name=r&points=5");
   },
 
@@ -727,8 +727,8 @@ export const tests = {
     equal(L.groupNotChecked([]), []);
   },
 
-  "a failed read is tried again sooner first, then every 30 s at most"() {
-    equal([1, 2, 3, 4, 5, 9].map((n) => L.retryDelay(n, 5000)), [5000, 10000, 20000, 30000, 30000, 30000]);
+  "a failed read backs off to one minute"() {
+    equal([1, 2, 3, 4, 5, 9].map((n) => L.retryDelay(n, 5000)), [5000, 10000, 20000, 40000, 60000, 60000]);
   },
 
   "an incident's key stays its own when an earlier incident comes"() {
@@ -1074,8 +1074,12 @@ export const tests = {
     equal(L.ribbonJudged({ judged: null, first: 3 }), 2);
     equal(L.ribbonJudged({ judged: 7, first: 3 }), 7);
     equal(L.judgedFact({ ranks: [{ rank: 0, last_step: 9, report: { last_step: 9 } }], judged: 9, last: 9 }), "step 9, up to date");
-    equal(L.ribbonCaptionText({ ranks: [{ rank: 0, last_step: 9, report: { last_step: 9 } }], judged: 9, last: 9, incidents: [{}] }),
+    const judged = { ranks: [{ rank: 0, last_step: 9, report: { last_step: 9 } }], judged: 9, last: 9 };
+    equal(L.ribbonCaptionText({ ...judged, incidents: [{ kind: "grad_spike", step: 0 }] }),
       "Every stored step judged. Point at or tab to a span to read it.");
+    equal(L.ribbonCaptionText({ ...judged, incidents: [{ kind: "grad_spike", step: null }] }), "Every stored step judged.");
+    const mixed = [{ kind: "grad_spike", step: null }, { kind: "non_finite", step: 0 }];
+    equal(L.ribbonLayout({ ...judged, first: 0, incidents: mixed, x0: 0, x1: 100 }).incidentLabel, "1 incident shown. 1 incident has no known step");
     equal(L.firstStepRank([{ rank: 3 }, { rank: 1 }, { rank: 2 }]), 1);
     equal(L.firstStepRank([]), null);
   },

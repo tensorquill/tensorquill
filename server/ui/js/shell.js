@@ -1,30 +1,49 @@
+/** @import { Context, FocusMark, ListState, Place, ReadProblem, Route, ShellOptions, View, WorkspaceState } from "../../types/app" */
 import { localEvidence } from "./views/local.js";
 import { h, reporter } from "./dom.js";
 import { drawTroubleText, failureReport, retryDelay, troubleText } from "./logic.js";
-import { workspace, drawFreshness, forgetDrawn, retimeAgesIn, retimeLastKnownIn } from "./views/common.js";
+import { workspace, drawFreshness, forgetDrawn, retainClocks, retimeAgesIn, retimeLastKnownIn } from "./views/common.js";
 
 export const POLL_MS = 5000;
 
+/**
+ * @typedef {{ route: Route, view: View, place: Place, controller: AbortController, ctx?: Context,
+ *   trouble: HTMLParagraphElement, target: HTMLDivElement, header?: ReturnType<typeof workspace>,
+ *   live: boolean, drawn: boolean, failures: number, drawFailures: number, lastGood: number | null,
+ *   alive: boolean, reading: boolean, timer: number | null, revalidating: boolean, reportChanged?: boolean, teardowns: (() => void)[],
+ *   idle?: number | null, answered?: boolean, overdue?: boolean, suspended?: boolean, pendingRefresh?: boolean }} Page
+ * @typedef {(HTMLElement | SVGElement) & Partial<Pick<HTMLInputElement, "selectionStart" | "selectionEnd" | "setSelectionRange">>} Focusable
+ */
+
+/** @param {ShellOptions} options */
 export function makeShell(options) {
   const { main, crumbs, forRoute } = options;
   const visible = options.visible || (() => true);
   const clock = options.clock || ((ms) => new Date(ms).toLocaleTimeString());
+  /** @type {Page | null} */
   let shown = null;
+  /** @type {ReturnType<typeof localEvidence> | null | undefined} */
   let local;
+  /** @type {ListState} */
   const list = { query: "", more: 0 };
+  /** @type {Map<string, Place>} */
   const places = new Map();
+  /** @type {Map<string, WorkspaceState>} */
   const selections = new Map();
 
+  /** @template T @param {Map<string, Partial<T>>} map @param {string} key @returns {Partial<T>} */
   function revisit(map, key) {
     const value = map.get(key) || {};
     map.delete(key);
     map.set(key, value);
-    if (map.size > 64) map.delete(map.keys().next().value);
+    if (map.size > 64) map.delete(/** @type {string} */ (map.keys().next().value));
     return value;
   }
   const report = reporter();
+  /** @type {(token: Page) => boolean | number | null | undefined} */
   const due = (token) => token.live || token.failures || token.drawFailures || token.idle;
 
+  /** @param {Parameters<Context["crumbs"]>[0]} items */
   function setCrumbs(items) {
     crumbs.replaceChildren(...items.map((item, at) => {
       const last = at === items.length - 1;
@@ -34,10 +53,16 @@ export function makeShell(options) {
     }));
   }
 
+  /** @param {Page} token */
   function context(token) {
+    /** @type {Context} */
     const ctx = {
       list,
+      random: options.random || Math.random,
       place: token.place,
+      get signal() { return token.controller.signal; },
+      get refreshing() { return token.reading; },
+      get revalidating() { return token.revalidating; },
       workspace: (data) => token.header?.update(data),
       redraw: (draw) => {
         if (!ctx.current()) return;
@@ -49,7 +74,7 @@ export function makeShell(options) {
         }
       },
       crumbs: (items) => { if (!token.drawn) setCrumbs(items); },
-      current: () => shown === token && token.alive,
+      current: () => shown === token && token.alive && !ctx.signal.aborted,
       // `idle` is how long a view that is not live waits before it is read again; a view that gives none is then not read again.
       read: (live, idle, at = Date.now()) => {
         if (!ctx.current()) return;
@@ -57,36 +82,63 @@ export function makeShell(options) {
         token.live = live;
         token.idle = idle;
         token.drawn = true;
+        token.revalidating = false;
+        token.reportChanged = false;
         token.failures = 0;
+        token.overdue = false;
         token.drawFailures = 0;
         token.lastGood = at;
         trouble(token, null);
         schedule(token, live ? POLL_MS : idle || POLL_MS);
       },
+      reportChanged: () => {
+        if (!ctx.current()) return;
+        token.answered = true;
+        token.revalidating = true;
+        token.reportChanged = true;
+        token.live = false;
+        token.pendingRefresh = false;
+        token.failures++;
+        const stale = { lastGood: token.lastGood, reportChanged: token.reportChanged };
+        token.header?.stale(stale);
+        forgetDrawn();
+        const wait = retryDelay(token.failures, POLL_MS, ctx.random());
+        schedule(token, wait);
+        token.trouble.hidden = false;
+        token.trouble.textContent = "Report changed. Checking the run again in " + Math.ceil(wait / 1000) + " s.";
+        try {
+          if (token.drawn) ctx.redraw(() => token.view.stale?.(token.target, stale));
+          redrawFreshness(token);
+        } finally {
+          token.controller.abort();
+        }
+      },
       failedRead: (error) => {
         if (!ctx.current()) return;
         token.answered = true;
         token.failures += 1;
-        token.header?.stale({ lastGood: token.lastGood });
-        const wait = retryDelay(token.failures, POLL_MS);
+        token.header?.stale({ lastGood: token.lastGood, reportChanged: token.reportChanged });
+        /** @type {ReadProblem} */
+        const problem = error && typeof error === "object" ? error : {};
+        const wait = retryDelay(token.failures, POLL_MS, ctx.random(), problem.retryAfter);
         schedule(token, wait);
         forgetDrawn();
         try {
-          trouble(token, error, wait);
+          trouble(token, problem, wait);
         } finally {
-          if (token.drawn && typeof token.view.stale === "function") ctx.redraw(() => token.view.stale(token.target, { lastGood: token.lastGood }));
+          if (token.drawn && typeof token.view.stale === "function") ctx.redraw(() => token.view.stale?.(token.target, { lastGood: token.lastGood, reportChanged: token.reportChanged }));
         }
       },
       failedDraw: (error) => {
         if (!ctx.current()) return;
         token.drawFailures += 1;
-        token.header?.stale({ lastGood: token.lastGood });
+        token.header?.stale({ lastGood: token.lastGood, reportChanged: token.reportChanged });
         const wait = retryDelay(token.drawFailures, POLL_MS);
         schedule(token, wait);
         forgetDrawn();
         let kept = token.drawn;
         try {
-          if (kept && typeof token.view.stale === "function") ctx.redraw(() => token.view.stale(token.target, { lastGood: token.lastGood, drawFailed: true }));
+          if (kept && typeof token.view.stale === "function") ctx.redraw(() => token.view.stale?.(token.target, { lastGood: token.lastGood, drawFailed: true, reportChanged: token.reportChanged }));
         } catch (again) {
           report(failureReport("draw", again), again);
           kept = false;
@@ -102,33 +154,37 @@ export function makeShell(options) {
     return ctx;
   }
 
+  /** @returns {FocusMark | null} */
   function focusMark() {
-    const had = document.activeElement;
+    const had = /** @type {Focusable | null} */ (document.activeElement);
     if (!had || had === main || !main.contains(had)) return null;
     return { tag: String(had.tagName).toLowerCase(), href: had.getAttribute("href"), id: had.getAttribute("id"),
-      start: had.selectionStart, end: had.selectionEnd, fold: had.parentNode?.getAttribute("data-fold"), cls: had.getAttribute("class") };
+      start: had.selectionStart, end: had.selectionEnd, fold: /** @type {Element | null} */ (had.parentNode)?.getAttribute("data-fold"), cls: had.getAttribute("class") };
   }
 
+  /** @param {FocusMark | null} mark */
   function focusBack(mark) {
     if (!mark) return;
     const now = document.activeElement;
     if (now && now !== main && (main.contains(now) || (document.body && now !== document.body && now.isConnected))) return;
-    const again = Array.from(main.querySelectorAll(mark.tag)).find((element) =>
-      mark.id ? element.getAttribute("id") === mark.id : mark.fold ? element.parentNode?.getAttribute("data-fold") === mark.fold :
+    const again = Array.from(/** @type {NodeListOf<Focusable>} */ (main.querySelectorAll(mark.tag))).find((element) =>
+      mark.id ? element.getAttribute("id") === mark.id : mark.fold ? /** @type {Element | null} */ (element.parentNode)?.getAttribute("data-fold") === mark.fold :
         mark.href && element.getAttribute("href") === mark.href && element.getAttribute("class") === mark.cls);
     (again || main).focus?.({ preventScroll: true });
-    if (again && mark.start != null) again.setSelectionRange(mark.start, mark.end);
+    if (again && mark.start != null) again.setSelectionRange?.(mark.start, mark.end ?? null);
   }
 
+  /** @param {Page} token */
   function redrawFreshness(token) {
-    const state = token.failures ? { failing: true, lastGood: token.lastGood }
+    const state = token.failures || token.overdue ? { failing: true, overdue: token.overdue && !token.failures, reportChanged: token.reportChanged, lastGood: token.lastGood }
       : token.drawFailures ? { failing: true, drawFailed: true, lastGood: token.lastGood } : null;
     for (const line of token.target.querySelectorAll(".freshness")) drawFreshness(line, state);
   }
 
+  /** @param {Page} token @param {ReadProblem | null} error @param {number} [wait] */
   function trouble(token, error, wait) {
     redrawFreshness(token);
-    if (!error) {
+    if (!error || wait === undefined) {
       token.trouble.hidden = true;
       token.trouble.textContent = "";
       return;
@@ -137,20 +193,23 @@ export function makeShell(options) {
     token.trouble.hidden = false;
   }
 
+  /** @param {Page} token @param {number} wait */
   function schedule(token, wait) {
-    clearTimeout(token.timer);
+    clearTimeout(token.timer ?? undefined);
     token.timer = null;
-    if (!token.alive || !visible()) return;
+    if (!token.alive || !visible() || token.controller.signal.aborted) return;
     if (!due(token)) return;
     token.timer = setTimeout(() => refresh(token), wait);
   }
 
+  /** @param {Page} token */
   async function refresh(token) {
-    if (!token.alive) return;
+    if (!token.alive || token.suspended || !token.ctx) return;
     if (token.reading) {
       token.pendingRefresh = true;
       return;
     }
+    if (token.controller.signal.aborted) token.controller = new AbortController();
     token.reading = true;
     token.pendingRefresh = false;
     token.answered = false;
@@ -163,14 +222,17 @@ export function makeShell(options) {
       token.reading = false;
       if (token.alive && token.pendingRefresh) {
         token.pendingRefresh = false;
-        if (visible() && due(token)) refresh(token);
+        if (visible() && (due(token) || token.controller.signal.aborted)) refresh(token);
       }
     }
   }
 
+  /** @param {Page} token */
   function leave(token) {
     token.alive = false;
-    clearTimeout(token.timer);
+    token.controller.abort();
+    forgetDrawn();
+    clearTimeout(token.timer ?? undefined);
     for (const release of token.teardowns.splice(0)) {
       try {
         release();
@@ -180,24 +242,27 @@ export function makeShell(options) {
     }
   }
 
+  /** @param {Route} route */
   async function show(route) {
+    if (route.view !== "runs") list.details?.clear();
     if (shown) {
       if (shown.route.view === "runs" && route.view === "runs") list.more = 0;
       shown.place.y = window.scrollY || 0;
-      shown.place.disclosed = new Set(Array.from(shown.target.querySelectorAll("details[data-fold]"))
-        .filter((item) => item.open).map((item) => item.getAttribute("data-fold")));
+      shown.place.disclosed = new Set(Array.from(/** @type {NodeListOf<HTMLDetailsElement>} */ (shown.target.querySelectorAll("details[data-fold]")))
+        .filter((item) => item.open).map((item) => /** @type {string} */ (item.getAttribute("data-fold"))));
       if (main.contains(document.activeElement) && document.activeElement !== main) shown.place.focus = focusMark();
       leave(shown);
     }
+    if (selections.size === 64) retainClocks(selections);
     const address = JSON.stringify([route.view, route.run, route.key]);
     const place = revisit(places, address);
     if (shown?.route.view === "ranks" && route.view === "ranks" && shown.route.run === route.run) place.ranks = 0;
     const view = forRoute(route);
+    /** @type {Page} */
     const token = { route, view, place, live: false, drawn: false, failures: 0, drawFailures: 0, lastGood: null, alive: true, reading: false, timer: null,
-      teardowns: [] };
+      controller: new AbortController(), revalidating: false, teardowns: [],
+      trouble: h("p", { class: "read-trouble", role: "status", hidden: true }), target: h("div", { class: "view" }) };
     token.ctx = context(token);
-    token.trouble = h("p", { class: "read-trouble", role: "status", hidden: true });
-    token.target = h("div", { class: "view" });
     shown = token;
     if (route.run && route.view !== "unavailable") token.header = workspace(route, token.ctx, revisit(selections, route.run));
     if (local && (!token.header || route.run !== local.run)) {
@@ -206,19 +271,20 @@ export function makeShell(options) {
     }
     const focusedLocal = local?.focused();
     let restoreLocal;
-    if (token.header) {
+    if (token.header && route.run && route.view !== "unavailable") {
       local ??= localEvidence(route.run);
       restoreLocal = local.mount(token.header.element, route);
     }
     main.replaceChildren(...(token.header ? [token.header.element] : []), token.trouble, token.target);
     restoreLocal?.();
-    if (focusedLocal && main.contains(focusedLocal)) focusedLocal.focus({ preventScroll: true });
+    if (focusedLocal && main.contains(focusedLocal) && "focus" in focusedLocal && typeof focusedLocal.focus === "function") focusedLocal.focus({ preventScroll: true });
     else window.scrollTo?.(0, 0);
     const initial = document.activeElement;
-    await refresh(token);
+    if (document.visibilityState === "hidden") token.suspended = true;
+    else await refresh(token);
     if (shown === token && place.disclosed) {
-      for (const item of token.target.querySelectorAll("details[data-fold]")) {
-        if (place.disclosed.has(item.getAttribute("data-fold"))) item.open = true;
+      for (const item of /** @type {NodeListOf<HTMLDetailsElement>} */ (token.target.querySelectorAll("details[data-fold]"))) {
+        if (place.disclosed.has(/** @type {string} */ (item.getAttribute("data-fold")))) item.open = true;
       }
     }
     if (shown === token && initial === document.activeElement && (initial === main || !main.contains(initial))) {
@@ -233,15 +299,34 @@ export function makeShell(options) {
     show,
     shown: () => shown,
     refresh: () => shown && refresh(shown),
-    pause: () => shown && clearTimeout(shown.timer),
-    // The tab was shown or hidden: a view that is read again is read at once when the tab shows, and none is read while it is hidden.
+    pause: () => shown && clearTimeout(shown.timer ?? undefined),
+    // Each return owns one fresh snapshot, even when no timer was due.
     seen: () => {
       if (!shown) return;
-      if (visible() && due(shown)) return refresh(shown);
-      clearTimeout(shown.timer);
+      if (!visible()) {
+        clearTimeout(shown.timer ?? undefined);
+        shown.revalidating = true;
+        forgetDrawn();
+        shown.suspended = true;
+        shown.pendingRefresh = false;
+        shown.controller.abort();
+        return;
+      }
+      if (!shown.suspended) return;
+      shown.suspended = false;
+      return refresh(shown);
     },
     tick: () => {
-      if (!shown) return;
+      if (!shown?.ctx) return;
+      if (shown.live && shown.reading && !shown.suspended && !shown.overdue && shown.lastGood != null &&
+          Date.now() - shown.lastGood >= 2 * POLL_MS) {
+        shown.overdue = true;
+        const stale = { lastGood: shown.lastGood };
+        shown.header?.stale(stale);
+        forgetDrawn();
+        const page = shown;
+        shown.ctx.redraw(() => page.view.stale?.(page.target, stale));
+      }
       retimeLastKnownIn(main, shown.lastGood, Date.now());
       retimeAgesIn(main, Date.now());
       redrawFreshness(shown);

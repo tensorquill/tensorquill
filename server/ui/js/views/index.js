@@ -1,3 +1,4 @@
+/** @import { Route, View } from "../../../types/app" */
 import * as runs from "./runs.js";
 import * as run from "./run.js";
 import * as incident from "./incident.js";
@@ -5,6 +6,7 @@ import * as ranks from "./ranks.js";
 import { routeHash } from "../logic.js";
 import { h } from "../dom.js";
 
+/** @type {View} */
 const missing = {
   async render(target, route, ctx) {
     ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: "Not found" }]);
@@ -16,6 +18,7 @@ const missing = {
   },
 };
 
+/** @type {View<Extract<Route, { view: "unavailable" }>>} */
 const unavailable = {
   async render(target, route, ctx) {
     ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true }]);
@@ -26,6 +29,9 @@ const unavailable = {
   },
 };
 
+/** @param {Route} route @returns {View} */
 export function forRoute(route) {
-  return { runs, run, curves: run, incidents: run, model: run, data: run, incident, ranks, unavailable }[route.view] || missing;
+  /** @type {Record<Exclude<Route["view"], "missing">, View> & { missing?: never }} */
+  const views = { runs, run, curves: run, incidents: run, model: run, data: run, incident, ranks, unavailable };
+  return views[route.view] || missing;
 }

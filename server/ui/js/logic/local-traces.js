@@ -1,17 +1,23 @@
-import { count, envelope, equal, keys, list, long, one, quotient, ranks, real, requireValid as check } from "./local-json.js";
+/** @typedef {[bigint, bigint, string]} Interval */
+/** @typedef {[bigint, bigint, bigint]} Band */
+/** @import { LocalTraces, Trace, TraceRow, TraceContext, ComparedRow, TimedEvent } from "../../../types/local" */
+import { count, envelope, equal, field, keys, list, long, one, quotient, ranks, real, requireValid as check } from "./local-json.js";
 
 const max = Number.MAX_SAFE_INTEGER;
 const types = ["float16", "bfloat16", "float32", "float64"];
 
+/** @param {unknown} value */
 function version(value) {
   check(typeof value === "string" && /^\d{1,5}(?:\.\d{1,5}){1,3}(?:\+(?:cpu|cu\d{2,3}|rocm\d{1,2}(?:\.\d{1,2}){1,2}|xpu))?$/.test(value));
 }
 
+/** @param {number[]} dims */
 function shape(dims) {
   check(list(dims).length <= 16);
   return count(dims.reduce((n, d) => n * count(d, max), 1), max);
 }
 
+/** @param {TraceContext} c */
 function context(c) {
   keys(c, "inputs rng weights mode modes version positions mask shape sampled dtype stage layer");
   for (const n of [c.inputs, c.rng, c.weights, c.modes, c.positions, c.mask, c.layer]) count(n, max);
@@ -23,13 +29,16 @@ function context(c) {
 }
 
 // The trace reader compares canonical JSON, distinguishing 1 from 1.0.
+/** @param {unknown} value @param {number} expected */
 function recordedRatio(value, expected) {
   check(value instanceof Number && Object.is(value.valueOf(), expected));
 }
 
+/** @param {Trace<"host" | "device" | "compiler">} w @param {TimedEvent[]} events @param {Set<string>} gaps */
 function timings(w, events, gaps) {
   const activities = { host: ["host", "wait"], device: ["communication", "compute", "unknown"], compiler: ["compile"] };
   check(list(events).length <= 256);
+  /** @type {Interval[]} */
   const intervals = [];
   for (const e of events) {
     keys(e, "stream clock activity start end shape");
@@ -48,9 +57,11 @@ function timings(w, events, gaps) {
     }
   }
   const inside = intervals.length;
-  const r = w.result;
+  const { result: r, kind } = w;
   const ticks = { s: 1, ms: 1000, us: 1000000, ns: 1000000000 }[w.unit];
+  /** @param {Interval[]} events */
   const work = (events) => events.reduce((sum, [a,b]) => sum + b - a, 0n);
+  /** @param {Interval[]} events */
   function duration(events) {
     let stop = 0n, sum = 0n;
     for (const [a,b] of events) {
@@ -63,11 +74,12 @@ function timings(w, events, gaps) {
   }
   intervals.sort(([a], [b]) => Number(a - b));
   const elapsed = duration(intervals);
+  /** @param {unknown} value @param {bigint} expected */
   function consistent(value, expected, missing = !expected && gaps.size) {
     if (missing) check(value === null);
     else recordedRatio(value, quotient(expected * 1000n, BigInt(ticks)));
   }
-  if (w.kind === "compiler") {
+  if (kind === "compiler") {
     consistent(r.compile_ms, elapsed);
     consistent(r.compile_work_ms, work(intervals));
     return;
@@ -79,7 +91,7 @@ function timings(w, events, gaps) {
   for (const [name, value] of Object.entries(r)) {
     if (name !== "gaps" && value !== null) check(real(value) >= 0);
   }
-  if (w.kind === "host") consistent(r.wait_ms, duration(intervals.filter((e) => e[2] === "wait")));
+  if (kind === "host") consistent(r.wait_ms, duration(intervals.filter((e) => e[2] === "wait")));
   else {
     const events = intervals.filter((e) => e[2] === "communication");
     const communication = duration(events);
@@ -94,12 +106,14 @@ function timings(w, events, gaps) {
   }
 }
 
+/** @param {Trace<"compiler">} w @param {Set<string>} gaps */
 function compile(w, gaps) {
   const reasons = { recompile: ["guard", "shape", "dtype", "mode", "other"], graph_break: ["unsupported", "control_flow", "explicit", "other"], fallback: ["backend_decision"] };
   keys(w.data, "spans recompile graph_break fallback");
   keys(w.result, "recompile graph_break fallback compile_ms compile_work_ms gaps");
   let size = 0;
   for (const [name, allowed] of Object.entries(reasons)) {
+    check(name === "recompile" || name === "graph_break" || name === "fallback");
     const events = w.data[name];
     if (events === null) check(w.result[name] === null);
     else {
@@ -124,11 +138,13 @@ function compile(w, gaps) {
 
 const exponents = { float16: [-24, -14, 15], bfloat16: [-133, -126, 127], float32: [-149, -126, 127], float64: [-1074, -1022, 1023] };
 
+/** @param {unknown} value */
 function magnitude(value) {
   check(typeof value !== "bigint" && real(value) >= 0);
   return real(value);
 }
 
+/** @param {Trace<"cast">["data"]} d @param {Trace<"cast">["result"]} r */
 function cast(d, r) {
   keys(d, "context reference edges counts");
   keys(r, "zero nan positive_inf negative_inf subnormal bins under over zeroed overflow clipped paired gaps");
@@ -155,7 +171,7 @@ function cast(d, r) {
       // Rounding can advance an exponent only from a finer source grid.
       const finer = Math.max(min, last - (norm - min)) < Math.max(low, last - (normal - low));
       const ceiling = last + Number(finer);
-      if (Number.isInteger(after)) check(after <= ceiling && (row.clipped || first <= after));
+      if (typeof after === "number" && Number.isInteger(after)) check(after <= ceiling && (row.clipped || first <= after));
       else if (after === "zero") {
         check(!row.clipped && first < low);
         zeroed += n;
@@ -163,24 +179,27 @@ function cast(d, r) {
         check(!row.clipped && (after === "+inf" || after === "-inf") && ceiling > high);
         overflow += n;
       }
-    } else check(Object.hasOwn(categories, before) && after === before && !row.clipped);
+    } else check(before !== null && Object.hasOwn(categories, before) && after === before && !row.clipped);
     if (row.clipped) clipped += n;
-    if (Number.isInteger(after)) {
+    if (typeof after === "number" && Number.isInteger(after)) {
       check(after >= low && after <= high);
       if (after < normal) subnormal += n;
       if (after < d.edges[0]) under += n;
-      else if (after > d.edges.at(-1)) over += n;
+      else if (after > d.edges[d.edges.length - 1]) over += n;
       else bins[d.edges.findLastIndex((edge, i) => i < bins.length && edge <= after)] += n;
     } else {
+      check(typeof after === "string");
       one(after, Object.keys(categories));
       categories[after] += n;
     }
   }
   check(size === d.context.sampled && equal(bins, r.bins) && r.under === under && r.over === over && r.subnormal === subnormal);
   check(r.zero === categories.zero && r.nan === categories.nan && r.positive_inf === categories["+inf"] && r.negative_inf === categories["-inf"]);
-  for (const [key, n] of Object.entries({ paired: size, zeroed, clipped, overflow })) check(r[key] === (d.reference ? n : null));
+  const totals = { paired: size, zeroed, clipped, overflow };
+  for (const key of /** @type {const} */ (["paired", "zeroed", "clipped", "overflow"])) check(r[key] === (d.reference ? totals[key] : null));
 }
 
+/** @param {Trace<"rounding">["data"]} d @param {Trace<"rounding">["result"]} r @param {Set<string>} gaps */
 function rounding(d, r, gaps) {
   keys(d, "context reference counts master_policy rounding applied zero_lr reason direct_nonzero spacing previous start");
   keys(r, "rounded_away_percent gaps start_changed previous_changed");
@@ -211,8 +230,10 @@ function rounding(d, r, gaps) {
       if (!d.zero_lr) allowed.push("fp32_absorbed");
       if (!measured) allowed.push("invalid_mask", "missing_delta", "invalid_delta");
     }
-    if (c.unavailable) gaps.add(one(d.reason, allowed));
-    else check(d.reason === null);
+    if (c.unavailable) {
+      check(d.reason !== null);
+      gaps.add(one(d.reason, allowed));
+    } else check(d.reason === null);
   }
   const x = d.direct_nonzero;
   keys(x, "denominator below_spacing below_half ties rounded_away");
@@ -222,17 +243,17 @@ function rounding(d, r, gaps) {
     x.below_half + x.ties <= count(x.below_spacing, total));
   if (total) {
     const [low, normal, high] = exponents[d.context.dtype];
-    check(list(d.spacing).length === 2);
+    check(d.spacing && list(d.spacing).length === 2);
     const [a, b] = d.spacing.map(magnitude);
     check(2 ** low <= a && a <= b && b <= 2 ** (high - (normal - low)) && (total > 1 || a === b));
     check([a, b].every((v) => 2 ** Math.round(Math.log2(v)) === v));
     recordedRatio(r.rounded_away_percent, 100 * x.rounded_away / total);
   } else check(d.spacing === null && r.rounded_away_percent === null);
-  for (const name of ["previous", "start"]) {
+  for (const name of /** @type {const} */ (["previous", "start"])) {
     const h = d[name];
     keys(h, "unchanged denominator");
     count(h.unchanged, count(h.denominator, n));
-    check(r[name + "_changed"] === (h.denominator ? h.denominator - h.unchanged : null));
+    check(r[name === "previous" ? "previous_changed" : "start_changed"] === (h.denominator ? h.denominator - h.unchanged : null));
     if (name === "previous") {
       const same = h.unchanged - (measured - c.changed);
       const different = h.denominator - h.unchanged - c.changed;
@@ -247,6 +268,7 @@ function rounding(d, r, gaps) {
   }
 }
 
+/** @template {{order: number}} T @param {T[]} items @param {number} omitted */
 function ordered(items, omitted) {
   check(list(items).length <= 256);
   const seen = new Set();
@@ -257,11 +279,15 @@ function ordered(items, omitted) {
   return items.slice().sort((a,b) => a.order - b.order);
 }
 
+/** @param {bigint} a @param {bigint} b */
 const min = (a, b) => a < b ? a : b;
+/** @param {bigint} a @param {bigint} b */
 const maxOf = (a, b) => a > b ? a : b;
+/** @param {bigint} n */
 const bits = (n) => n.toString(2).length;
 
 // Integer distances on the source grid that round to the reported FP64 error.
+/** @param {number} scaled @returns {[bigint, bigint]} */
 function cell(scaled) {
   check(Number.isInteger(scaled));
   const n = BigInt(scaled);
@@ -273,6 +299,7 @@ function cell(scaled) {
   return [n - lower, n + half - odd];
 }
 
+/** @param {bigint} lo @param {bigint} hi @param {number} precision @returns {Generator<Band>} */
 function* bands(lo, hi, precision) {
   if (lo < 0n) {
     for (const [a, b, step] of bands(maxOf(0n, -hi), -lo, precision)) yield [-b, -a, step];
@@ -290,6 +317,7 @@ function* bands(lo, hi, precision) {
 
 // The two grids are powers of two. Align the interval to the finer grid,
 // then test whether any point of the coarser grid can reach it.
+/** @param {Band} x @param {Band} y @param {bigint} lo @param {bigint} hi @returns {boolean} */
 function intersects(x, y, lo, hi) {
   if (x[2] < y[2]) return intersects(y, x, -hi, -lo);
   const [a, b, coarse] = x, [u, v, fine] = y;
@@ -298,6 +326,14 @@ function intersects(x, y, lo, hi) {
   return left <= right && first <= min(b, v + right);
 }
 
+/**
+ * @param {bigint} lo
+ * @param {bigint} hi
+ * @param {bigint} lower
+ * @param {bigint} upper
+ * @param {[bigint, bigint]} distance
+ * @param {number} precision
+ */
 function canDiffer(lo, hi, lower, upper, [a, b], precision) {
   for (const x of bands(lo, hi, precision)) {
     for (const [left, right] of [[a, b], [-b, -a]]) {
@@ -309,6 +345,7 @@ function canDiffer(lo, hi, lower, upper, [a, b], precision) {
   return false;
 }
 
+/** @param {bigint} stop @param {(candidate: bigint) => boolean} before */
 function boundary(stop, before) {
   let lo = 0n, hi = stop;
   while (lo < hi) {
@@ -319,14 +356,24 @@ function boundary(stop, before) {
   return lo;
 }
 
+/**
+ * @param {number} error
+ * @param {number} relative
+ * @param {boolean} outside
+ * @param {number} atol
+ * @param {number} rtol
+ */
 function floatPair(error, relative, outside, atol, rtol) {
   const view = new DataView(new ArrayBuffer(4));
+  /** @param {bigint} bits */
   function value(bits) {
     view.setUint32(0, Number(bits));
     return view.getFloat32(0);
   }
   const end = 0x7f800000n;
+  /** @param {bigint} i */
   const ratio = (i) => error / Math.max(value(i), 1e-12);
+  /** @param {bigint} i */
   const exceeds = (i) => error > atol + rtol * value(i);
   const lo = boundary(end, (i) => ratio(i) > relative || (!outside && exceeds(i)));
   const hi = boundary(end, (i) => ratio(i) >= relative && (!outside || exceeds(i))) - 1n;
@@ -336,9 +383,11 @@ function floatPair(error, relative, outside, atol, rtol) {
   check(canDiffer(BigInt(value(lo) * unit), BigInt(value(hi) * unit), -BigInt(bound), BigInt(bound), cell(error * unit), 24));
 }
 
+/** @param {number} error @param {number} relative */
 function integerPair(error, relative) {
   const limit = 1n << 64n, bound = limit / 2n;
   check(Number.isInteger(error) && error <= Number(limit));
+  /** @param {bigint} i */
   const ratio = (i) => error / Math.max(Number(i), 1e-12);
   const lo = boundary(limit, (i) => ratio(i) > relative);
   const hi = boundary(limit, (i) => ratio(i) >= relative) - 1n;
@@ -353,9 +402,11 @@ function integerPair(error, relative) {
 
 // Check whether the supplied error pairs can describe the claimed classes.
 // The original operands and the numerical analysis remain with the reader.
+/** @param {ComparedRow} row @param {Trace<"comparison">["data"]} d */
 function peaks(row, d) {
   let signed = true, unsigned = true;
   let absolute = 0, relative = 0;
+  /** @param {unknown} a @param {unknown} b @param {boolean} outside */
   function pair(a, b, outside) {
     const error = magnitude(a), ratio = magnitude(b);
     check((error === 0) === (ratio === 0));
@@ -372,7 +423,7 @@ function peaks(row, d) {
   }
   if (row.elements === 1) return pair(row.max_abs, row.max_rel, row.outside > 0);
   keys(row.peaks, "inside outside");
-  for (const [group, size] of [[row.peaks.inside, row.elements - row.outside], [row.peaks.outside, row.outside]]) {
+  for (const [group, size] of /** @type {const} */ ([[row.peaks.inside, row.elements - row.outside], [row.peaks.outside, row.outside]])) {
     keys(group, "count pairs");
     check(group.count === size && Boolean(list(group.pairs).length) === Boolean(size) && group.pairs.length <= Math.min(2, size));
     for (const values of group.pairs) {
@@ -387,6 +438,7 @@ function peaks(row, d) {
   check(absolute === magnitude(row.max_abs) && relative === magnitude(row.max_rel));
 }
 
+/** @param {Trace<"comparison">} w @param {Set<string>} gaps */
 function differences(w, gaps) {
   const { data: d, result: r } = w;
   keys(d, "context reference atol rtol comparisons");
@@ -417,6 +469,7 @@ function differences(w, gaps) {
   check(r.first_difference === block && r.first_different_row === first && r.compared === rows);
 }
 
+/** @param {Trace<"operations">} w @param {Set<string>} gaps */
 function operations(w, gaps) {
   keys(w.data, "context operations");
   keys(w.result, "first_nonfinite transition gaps");
@@ -435,7 +488,7 @@ function operations(w, gaps) {
     if (row.input === "unknown" || row.output === "unknown") gaps.add("unknown_operand");
     if (row.output === "nonfinite") first ??= row;
   }
-  for (const name of ["first_nonfinite", "transition"]) {
+  for (const name of /** @type {const} */ (["first_nonfinite", "transition"])) {
     const value = w.result[name];
     if (!first || name === "transition" && (first.input !== "finite" || gaps.size)) check(value === null);
     else {
@@ -445,21 +498,22 @@ function operations(w, gaps) {
   }
 }
 
+/** @param {TraceRow} w */
 function result(w) {
-  const { data: d, result: r, kind } = w;
   const gaps = new Set(w.omitted ? ["omitted"] : []);
   if (w.state === "unavailable") {
-    keys(r, "gaps");
-    check(!list(d).length && equal(list(r.gaps), ["unavailable"]));
+    keys(w.result, "gaps");
+    check(!list(w.data).length && equal(list(w.result.gaps), ["unavailable"]));
     return;
   }
+  const { data: d, result: r, kind } = w;
   if (kind === "compiler") compile(w, gaps);
   else if (kind === "host" || kind === "device") timings(w, d, gaps);
   else if (kind === "collective") {
     keys(d, "input output");
     keys(r, "logical_input_bytes logical_output_bytes gaps");
     for (const [name, item] of Object.entries(d)) {
-      const value = r["logical_" + name + "_bytes"];
+      const value = r[name === "input" ? "logical_input_bytes" : "logical_output_bytes"];
       if (item === null) check(value === null);
       else {
         keys(item, "elements width");
@@ -475,7 +529,7 @@ function result(w) {
         context(d.reference);
         for (const key of Object.keys(d.context)) {
           if (key === "dtype" && kind === "cast") continue;
-          check(key === "shape" ? equal(d.context.shape, d.reference.shape) : d.context[key] === d.reference[key]);
+          check(key === "shape" ? equal(d.context.shape, d.reference.shape) : field(d.context, key) === field(d.reference, key));
         }
       }
     }
@@ -487,13 +541,15 @@ function result(w) {
   check(equal(list(r.gaps), [...gaps].sort()));
 }
 
-export function validateTraces(doc) {
+/** @overload @param {unknown} doc @returns {asserts doc is LocalTraces} */
+/** @param {LocalTraces} doc */
+function validateTraces(doc) {
   const owners = envelope(doc);
   const seen = new Set();
   for (const w of list(doc.payload)) {
     keys(w, "kind rank attempt step cycle backend version device device_index unit clock start end state omitted data result");
     const owner = owners.get(w.rank);
-    check(doc.scope.includes(w.rank) && owner.attempt === w.attempt &&
+    check(owner && doc.scope.includes(w.rank) && owner.attempt === w.attempt &&
       long(owner.first_step) <= long(w.step) && long(w.step) <= long(owner.last_step));
     for (const v of [w.cycle, w.clock, w.device_index, w.omitted]) count(v, max);
     one(w.kind, ["host", "device", "collective", "compiler", "cast", "rounding", "operations", "comparison"]);
@@ -512,7 +568,7 @@ export function validateTraces(doc) {
     one(w.unit, ["ns", "us", "ms", "s"]);
     check(long(w.start) < long(w.end));
     result(w);
-    const ctx = w.data.context;
+    const ctx = "context" in w.data ? w.data.context : undefined;
     const key = [w.rank, w.kind, w.step, w.cycle, w.backend, w.version, w.device, w.device_index, ctx?.layer, ctx?.stage].join("/");
     check(!seen.has(key));
     seen.add(key);
@@ -529,3 +585,5 @@ export function validateTraces(doc) {
   keys(doc.omissions, "windows");
   check(count(doc.omissions.windows) === omitted);
 }
+
+export { validateTraces };

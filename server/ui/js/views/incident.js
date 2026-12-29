@@ -1,9 +1,23 @@
-import { apiPath, read } from "../api.js";
+/** @import { Context, IncidentRoute, ReadProblem, RunData, Stale } from "../../../types/app" */
+/** @import { RowsPage, SeriesPage } from "../../../types/api" */
+/** @import { ChartPoint, SeriesSpec } from "../../../types/chart" */
+/** @import { Incident, IncidentClass, JoinedRank } from "../../../types/evidence" */
+/** @import { IncidentChart, IncidentMount, PartRequest, VerifySpike, Zoom } from "../../../types/investigation" */
+/** @import { StepRange } from "../../../types/selection" */
+/** @import { LastKnown } from "../logic/freshness.js" */
+/** @typedef {Omit<IncidentChart, "ctx" | "spec"> & {
+ *   ctx: Context, spec: SeriesSpec, table: HTMLDetailsElement | null,
+ *   cls: IncidentClass, span: StepRange, ribbon: (zoom: Zoom) => void
+ * }} ChartState */
+import { apiPath, queryPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  incidentRow, ownAttempt, bandDrawn, batchDisplay, coverageNow, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, workspaceFacts, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, liveCoverage, locate,
+  incidentRow, incidentKey, ownAttempt, batchDisplay, coverageNow, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, workspaceFacts, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, liveCoverage, locate,
   locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText, unopenedAddress,
 } from "../logic.js";
+import { spikeOccurrences, occurrenceReading, canInspectSpike, spikeReport, incidentExtent, preciseExtent, retainedZoom } from "../logic/investigation.js";
+import { incidentMarks } from "../logic/series.js";
+import { storedTip } from "../logic/selection.js";
 import { inspectSeries } from "./inspection.js";
 import { drawChart } from "../chart.js";
 import { routerHeatmap } from "../heatmap.js";
@@ -14,11 +28,14 @@ import { breakable, capital, drawFreshness, failed, freshness, loading, markLast
 import { ribbonCaption, signature } from "./run.js";
 
 const LIST_CAP = 20;
+/** @type {IncidentMount | null} */
 let mount = null;
 
+/** @param {string} key @param {Context} ctx */
 function mountFor(key, ctx) {
   if (mount && mount.key === key && mount.ctx === ctx) return mount;
   release(mount);
+  /** @type {IncidentMount} */
   const own = { key, ctx, zoom: ctx.place?.zoom || null, open: new Set(ctx.place?.disclosed), plot: null, requests: new Map(), stale: null };
   const onTheme = () => {
     own.plot?.redraw();
@@ -38,8 +55,10 @@ function mountFor(key, ctx) {
   return own;
 }
 
+/** @param {IncidentMount|null} own */
 function release(own) {
   if (!own) return;
+  own.stopOccurrences?.();
   cancelParts(own);
   dropPlot(own);
   if (own.heat) {
@@ -48,6 +67,7 @@ function release(own) {
   }
 }
 
+/** @param {IncidentMount|null} own */
 function dropPlot(own) {
   own?.unlink?.();
   if (own) own.unlink = null;
@@ -58,22 +78,42 @@ function dropPlot(own) {
   }
 }
 
-function cancelParts(own) {
-  for (const request of own.requests.values()) clearTimeout(request.timer);
+/** @param {IncidentMount} own */
+function cancelParts(own, abort = true) {
+  for (const request of own.requests.values()) {
+    clearTimeout(request.timer);
+    if (abort) request.controller.abort();
+  }
   own.requests.clear();
 }
 
 // A part owns its retries and callbacks only until another request replaces it.
+/**
+ * @param {IncidentMount} own
+ * @param {string} part
+ * @param {(current:()=>boolean, signal:AbortSignal) => Promise<unknown>} draw
+ */
 function drawPart(own, part, draw) {
-  clearTimeout(own.requests.get(part)?.timer);
-  const request = {};
+  const previous = own.requests.get(part);
+  clearTimeout(previous?.timer);
+  previous?.controller.abort();
+  /** @type {PartRequest} */
+  const request = { controller: new AbortController() };
+  const signal = own.ctx.signal ? AbortSignal.any([request.controller.signal, own.ctx.signal]) : request.controller.signal;
   own.requests.set(part, request);
-  const current = () => own.ctx.current() && own.requests.get(part) === request;
+  const current = () => !signal.aborted && own.ctx.current() && own.requests.get(part) === request;
+  /** @param {number} failures */
   const attempt = async (failures) => {
     if (!current()) return;
-    const error = await draw(current);
+    let error;
+    try {
+      error = await draw(current, signal);
+    } catch (caught) {
+      if (current()) own.ctx.failedDraw(caught);
+      return;
+    }
     if (!error || !current()) return;
-    const wait = partRetryDelay(error, failures, POLL_MS);
+    const wait = partRetryDelay(error, failures, POLL_MS, Math.random());
     if (wait === null) return;
     const later = () => { request.timer = setTimeout(again, wait); };
     const again = () => document.visibilityState === "hidden" ? later() : attempt(failures + 1);
@@ -82,6 +122,61 @@ function drawPart(own, part, draw) {
   return attempt(1);
 }
 
+/**
+ * @param {Incident} incident
+ * @param {IncidentRoute} route
+ * @param {IncidentMount} kept
+ * @param {boolean} eligible
+ * @param {VerifySpike} verifySpike
+ */
+function occurrenceLinks(incident, route, kept, eligible, verifySpike) {
+  const { ctx } = kept;
+  const steps = spikeOccurrences(incident);
+  const attempt = ownAttempt(incident);
+  const { inspect } = ctx;
+  if (!steps.length || !inspect || !Number.isSafeInteger(attempt) || typeof incident.rank !== "number") return null;
+  const rankNumber = incident.rank;
+  const prefix = apiPath("runs", route.run, "ranks", incident.rank, "rows");
+  const unavailable = !eligible || inspect.ready === false;
+  const message = h("span", { class: "small", role: "status" });
+  if (unavailable) message.textContent = "Waiting for a current report.";
+  const buttons = steps.map((step, i) => {
+    const button = h("button", { type: "button", id: "spike-" + step }, (i ? "Step " : "Lead · Step ") + step);
+    button.disabled = unavailable;
+    return on(button, "click", async () => {
+      if (button.disabled || kept.stale || !ctx.current() || inspect.ready === false) return;
+      const point = { run: route.run, rank: rankNumber, launch: incident.launch, occurrence: route.key,
+        group: Array.isArray(incident.group) ? JSON.stringify(incident.group) : undefined,
+        sample: { attempt: i ? null : String(attempt), step } };
+      const signal = AbortSignal.any([inspect.begin(() => true), ctx.signal]);
+      signal.addEventListener("abort", () => { message.textContent = ""; }, { once: true });
+      message.textContent = "Checking step " + step + "…";
+      try {
+        /** @type {RowsPage} */
+        const page = await read(queryPath(prefix, "page_size=1&from_step=" + step + "&to_step=" + (Number(step) + 1)), { signal, inspection: true });
+        const selected = await verifySpike(point, page, signal);
+        if (signal.aborted || !ctx.current() || kept.stale || !button.isConnected) return;
+        if (selected) {
+          message.textContent = "";
+          inspect.choose("pin", selected);
+          return;
+        }
+      } catch {
+        if (signal.aborted || !ctx.current()) return;
+      }
+      inspect.cancel();
+      message.textContent = "Step " + step + " unavailable for this finding.";
+    });
+  });
+  kept.stopOccurrences = inspect.watch(({ pin }) => {
+    const selected = pin?.rank === rankNumber && !pin.stale && pin.history !== "historical" &&
+      (pin.occurrence === route.key || pin.sample.attempt === String(attempt)) && pin.sample.step;
+    buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(selected === steps[i])));
+  });
+  return h("div", { class: "spike-steps", role: "group", "aria-label": "Spike occurrences" }, "Inspect spike", buttons, message);
+}
+
+/** @param {HTMLElement} target @param {IncidentRoute} route @param {Context} ctx @param {boolean} again */
 export async function render(target, route, ctx, again) {
   const kept = mountFor(route.key, ctx);
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, href: routeHash({ view: "run", run: route.run }), title: route.run },
@@ -89,12 +184,24 @@ export async function render(target, route, ctx, again) {
   if (!again && !target.childElementCount) loading(target, "Reading the incident of run " + route.run + " ...");
   let data;
   let refused;
+  const signal = ctx.signal;
   try {
-    data = await loadRun(route.run, { reports: false, incident: ctx.place?.selection?.key ?? route.key, current: ctx.current });
-    if (!ctx.current()) return;
+    data = await loadRun(route.run, { reports: false, incident: ctx.place?.selection?.key ?? route.key, signal, current: ctx.current });
+    if (signal?.aborted || !ctx.current() || !data) return;
     refused = data.starts.find((row) => row?.failed)?.failed;
     if (again && refused) throw refused;
+    if (ctx.place?.disputed) {
+      const { rank, key } = ctx.place.disputed;
+      const report = await read(apiPath("runs", route.run, "ranks", rank, "report"), { signal });
+      if (signal.aborted || !ctx.current()) return;
+      const incident = data.incidents.find((i) => incidentKey(i) === key);
+      const owner = data.ranks.find((row) => row.rank === rank);
+      const proof = { rank: owner, stored: storedTip(data, rank), report };
+      if (spikeReport(route.run, key, incident, proof) !== "valid") return ctx.reportChanged();
+      ctx.place.disputed = undefined;
+    }
   } catch (error) {
+    if (signal?.aborted) return;
     if (ctx.current() && !again) failed(target, "Run " + route.run + " could not be read.", error);
     ctx.failedRead(error);
     return;
@@ -104,13 +211,16 @@ export async function render(target, route, ctx, again) {
   kept.stale = null;
   const live = liveCoverage(data);
   data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
-  const seen = unchanged(target, "incident/" + route.run + "/" + route.key, signature(data));
-  if (again && seen) {
-    ctx.read(data.readsOn);
+  const incident = index >= 0 ? data.incidents[index] : null;
+  const rank = incident ? (typeof incident.rank === "number" ? incident.rank : firstRank(incident, data)) : 0;
+  const stored = incident ? storedTip(data, rank) : null;
+  const extent = incidentExtent(data, stored);
+  const seen = unchanged(target, "incident/" + route.run + "/" + route.key, [signature(data), stored, extent]);
+  if (again && seen && !ctx.revalidating) {
+    ctx.read(data.readsOn, undefined, data.readAt);
     return;
   }
   const key = selected?.key || route.key;
-  const incident = index >= 0 ? data.incidents[index] : null;
   if (kept.points && ctx.place) ctx.place.points = kept.points.scrollTop;
   release(kept);
   if (!incident) {
@@ -119,55 +229,73 @@ export async function render(target, route, ctx, again) {
       h("p", { class: "prose soft" }, "It was ", h("span", { class: "code" }, route.local || route.legacy ? "a prior selection" : breakable(route.key)),
         ". " + unopenedAddress(data.incidents, key, data.ranks).sentence),
       h("p", { class: "prose" }, h("a", { class: "recovery-link", href: routeHash({ view: "run", run: route.run }) }, "The run's incidents (" + plural(data.incidents.length, "incident", "incidents") + ")"))));
-    ctx.read(data.readsOn);
+    ctx.read(data.readsOn, undefined, data.readAt);
     return;
   }
   const cls = classOf(incident);
   const span = incidentSpan(incident);
   const where = locate(incident);
-  const rank = typeof incident.rank === "number" ? incident.rank : firstRank(incident, data);
+  const owner = data.ranks.find((row) => row.rank === rank);
+  /** @type {VerifySpike} */
+  const verifySpike = async (point, page, signal) => {
+    const report = await read(apiPath("runs", route.run, "ranks", rank, "report"), { signal, inspection: true });
+    if (signal.aborted || !ctx.current() || kept.stale) return null;
+    const result = occurrenceReading(point, page, Date.now(), { rank: owner, incident, report, stored });
+    if (result.state === "obsolete") {
+      ctx.place.disputed = { rank, key };
+      ctx.reportChanged();
+    }
+    return result.state === "valid" ? result.point : null;
+  };
+  const plotted = span && extent && preciseExtent(extent) ? { ...data, ...extent } : null;
+  kept.zoom = retainedZoom(plotted, kept.zoom);
   let spec = seriesFor(incident);
+  /** @type {(HTMLElement | false | null)[]} */
   const view = [
     freshness(data.summary.state, live, "", null, data.readsOn),
     route.local ? h("p", { class: "small soft" }, "This selection is available only in this page.") : null,
     kicker(incident, cls, lastKnown(null, 0)),
     h("h1", { class: "headline" }, breakable(incidentSentence(incident))),
     h("p", { class: "incident-meta" },
-      h("span", null, capital(stepText(span.first, span.last))),
+      h("span", null, capital(stepText(span?.first, span?.last))),
       rankText(incident) ? h("span", null, capital(rankText(incident))) : null,
       where ? h("span", { class: "code" }, breakable(locationText(where))) : null),
-    h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }), h("p", { class: "ribbon-caption", "aria-live": "polite" })),
+    span && occurrenceLinks(incident, route, kept, canInspectSpike(owner, stored), verifySpike),
+    plotted && h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }), h("p", { class: "ribbon-caption", "aria-live": "polite" })),
   ];
-  const router = routerFor(incident);
+  const router = plotted && routerFor(incident);
   const heatPart = router ? h("section", { class: "chart-part heatmap-part", "aria-label": "The router's experts" }) : null;
-  if (router && router.none) heatPart.append(h("p", { class: "no-series" }, router.none));
+  if (heatPart && router && router.none !== undefined) heatPart.append(h("p", { class: "no-series" }, router.none));
   if (heatPart) view.push(heatPart);
   const chartPart = h("div");
-  const table = spec.none ? null : h("details", { class: "points", "data-fold": "points" },
+  const table = "none" in spec && spec.none || !plotted ? null : h("details", { class: "points", "data-fold": "points" },
     h("summary", null, "Show the points as a table"), h("div", { class: "point-values" }));
-  view.push(h("section", { class: "chart-part", "aria-label": "The series" }, chartPart, table));
+  if (span) view.push(h("section", { class: "chart-part", "aria-label": "The series" }, chartPart, table));
   const coverage = coveragePart(h("section", { class: "part coverage-now", "aria-labelledby": "coverage-now-head" }), incident, data, null);
   view.push(h("div", { class: "inspection" }, guidancePart(incident),
-    h("div", { class: "observation-facts" }, atStep(incident), coverage, fieldsPart(incident, data.ranks))));
-  let caption;
-  lastDrawn = { data, incident };
-  const ribbon = (zoom) => drawRibbon(target.querySelector(".ribbon-holder"), {
-    run: route.run, first: data.first, last: data.last, judged: ribbonJudged(data),
-    incidents: data.incidents, keys: incidentKeys(data.incidents), emphasis: index, caption, zoom });
+    h("div", { class: "observation-facts" }, span && atStep(incident), coverage, fieldsPart(incident, data.ranks))));
+  lastDrawn = { data: plotted ?? data, incident };
+  /** @param {Zoom} zoom */
+  const ribbon = (zoom) => { if (plotted) incidentRibbon(target, plotted, index, zoom); };
   ctx.redraw(() => {
-    target.replaceChildren(...view.filter(Boolean));
-    caption = ribbonCaption(target, data, lastKnown(null, 0));
+    target.replaceChildren(...view.filter((item) => !!item));
     ribbon(kept.zoom);
   });
-  for (const fold of target.querySelectorAll("details[data-fold]")) {
+  for (const fold of /** @type {NodeListOf<HTMLDetailsElement>} */ (target.querySelectorAll("details[data-fold]"))) {
     if (kept.open.has(fold.getAttribute("data-fold"))) fold.open = true;
     on(fold, "toggle", () => (fold.open ? kept.open.add(fold.getAttribute("data-fold")) : kept.open.delete(fold.getAttribute("data-fold"))));
   }
+  if (!span) {
+    ctx.read(data.readsOn, undefined, data.readAt);
+    if (refused) ctx.failedRead(refused);
+    return;
+  }
   const needsGradientRow = incident.kind === "grad_spike" && spec.kind === "grad_norm";
   let charted = false;
-  const drawSeries = () => chart(chartPart, { route, table, data, incident, cls, span, spec, rank, ribbon, ctx, kept });
-  const stepRead = drawPart(kept, "scalars", async (current) => {
-    const { row, failure } = await fillScalars(target, route.run, rank, incident, needsGradientRow, current);
+  const drawSeries = () => plotted && chart(chartPart, { route, table, data: plotted,
+    incident: /** @type {IncidentChart["incident"]} */ (incident), cls, span, spec, rank, ribbon, ctx, kept, verifySpike });
+  const stepRead = drawPart(kept, "scalars", async (current, signal) => {
+    const { row, failure } = await fillScalars(target, route.run, rank, incident, span.first, needsGradientRow, current, signal);
     if (needsGradientRow && row) {
       const drawn = spec.kind;
       spec = seriesFor(incident, row);
@@ -175,55 +303,79 @@ export async function render(target, route, ctx, again) {
     }
     return failure;
   });
-  if (needsGradientRow) {
-    await stepRead;
-    if (!ctx.current() || !target.contains(chartPart)) return;
+  ctx.read(data.readsOn, undefined, data.readAt);
+  if (refused) {
+    ctx.failedRead(refused);
+    return;
   }
-  if (router && !router.none) {
-    kept.heat = routerHeatmap(heatPart, { run: route.run, rank, spec: router, extent: { first: data.first, last: data.last }, span, cls,
-      step: incident.step, ctx });
+  if (!plotted) {
+    if (extent) unavailableChart(chartPart);
+    else chartPart.replaceChildren(h("p", { class: "no-series" }, "Chart unavailable. No verified step range for this rank."));
+    return;
   }
-  charted = true;
-  await drawSeries();
-  ctx.read(data.readsOn);
-  // Drawn from the first rows that were read. The shell says which was not, and reads the run again until it is.
-  if (refused) ctx.failedRead(refused);
+  if (heatPart && router && router.none === undefined) {
+    kept.heat = routerHeatmap(heatPart, { run: route.run, rank, spec: router, extent: { first: plotted.first, last: plotted.last }, span, cls,
+      step: span.first, ctx });
+  }
+  // Let immediate answers paint together without holding the next run poll behind a slow series.
+  const firstDraw = async () => {
+    if (needsGradientRow) await stepRead;
+    if (!ctx.current() || kept.stale || !target.contains(chartPart)) return;
+    charted = true;
+    try {
+      await drawSeries();
+    } catch (error) {
+      if (ctx.current() && !kept.stale && target.contains(chartPart)) ctx.failedDraw(error);
+    }
+  };
+  await Promise.race([firstDraw(), new Promise((resolve) => setTimeout(resolve, 0))]);
 }
 
+/** @param {Incident} incident @param {IncidentClass} cls @param {LastKnown} known */
 export function kicker(incident, cls, known) {
   const proven = provenLabel(incident);
   return h("p", { class: "kicker" }, markShape(known, cls, null), h("span", null, CLASS_HEADINGS[cls] + ", "), h("span", { class: "code" }, incident.kind),
     proven ? h("span", { class: "proven-label" }, proven) : null);
 }
 
+/** @param {Incident} incident @param {RunData} data */
 function firstRank(incident, data) {
-  for (const key of ["group", "ranks"]) {
+  for (const key of /** @type {const} */ (["group", "ranks"])) {
     if (Array.isArray(incident[key]) && typeof incident[key][0] === "number") return incident[key][0];
   }
   return data.ranks.length ? data.ranks[0].rank : 0;
 }
 
+/** @param {IncidentMount} kept @param {Zoom} zoom */
 function drawHeat(kept, zoom) {
   const { heat } = kept;
-  return drawPart(kept, "router", () => heat.draw(zoom));
+  if (heat) return drawPart(kept, "router", () => heat.draw(zoom));
 }
 
+/** @param {Element} part */
+function unavailableChart(part) {
+  part.replaceChildren(h("p", { class: "no-series" }, "Chart unavailable. This step range cannot be plotted precisely."));
+}
+
+/** @param {HTMLElement} part @param {ChartState} state */
 async function chart(part, state) {
   const { route, table, data, incident, cls, span, spec, rank, ribbon, ctx, kept } = state;
-  if (spec.none) {
+  if (spec.none !== undefined) {
     part.replaceChildren(h("p", { class: "no-series" }, "No series is stored for this kind. ", spec.none));
     if (kept.heat) {
       await drawHeat(kept, kept.zoom);
     }
     return;
   }
+  if (!table) return;
   const head = h("div", { class: "chart-head" }, h("h2", { class: "label" }, breakable(spec.label), h("span", { class: "soft small" }, " rank " + rank)));
   const reset = h("button", { type: "button", class: "quiet-button" }, "Reset");
   const holder = h("div", { class: "chart" });
   const note = h("p", { class: "chart-note" });
   const summary = table.querySelector("summary");
-  const values = table.querySelector(".point-values");
+  const values = /** @type {Element} */ (table.querySelector(".point-values"));
   part.replaceChildren(head, holder, note);
+  /** @param {Zoom} zoom */
   const drawWith = async (zoom) => {
     const heatDrawn = kept.heat ? drawHeat(kept, zoom) : null;
     reset.hidden = !zoom;
@@ -237,19 +389,24 @@ async function chart(part, state) {
     holder.removeAttribute("aria-label");
     holder.setAttribute("role", "status");
     loading(holder, "Reading " + stepText(range.first, range.last) + " …");
-    await drawPart(kept, "series", (current) => drawPoints(range, zoom, current));
+    await drawPart(kept, "series", (current, signal) => drawPoints(range, zoom, current, signal));
     await heatDrawn;
   };
+  /** @type {() => boolean} */
   let active;
-  const drawPoints = async (range, zoom, current) => {
+  /** @param {StepRange} range @param {Zoom} zoom @param {()=>boolean} current @param {AbortSignal} signal */
+  const drawPoints = async (range, zoom, current, signal) => {
     active = current;
     const width = holder.clientWidth || 800;
     const query = seriesQuery(spec, { from: range.first, to: range.last + 1, points: Math.max(50, Math.min(2000, Math.round(width))) });
+    /** @type {SeriesPage} */
     let series;
     try {
-      series = await read(apiPath("runs", route.run, "ranks", rank, "series") + "?" + query);
-    } catch (error) {
+      series = await read(queryPath(apiPath("runs", route.run, "ranks", rank, "series"), query), { signal });
+    } catch (caught) {
       if (!current()) return;
+      /** @type {ReadProblem} */
+      const error = caught && typeof caught === "object" ? caught : {};
       holder.replaceChildren(h("div", { class: "error" }, h("p", null, h("span", { class: "code" }, error.path || "the series"),
         " " + (error.status ? "answered " + error.status + (error.code ? " (" + error.code + ")" : "") : "did not answer") + "."),
         error.message ? h("p", { class: "soft" }, error.message) : null));
@@ -257,6 +414,7 @@ async function chart(part, state) {
     }
     if (!current()) return;
     const points = Array.isArray(series.points) ? series.points : [];
+    if (!preciseExtent(range, points)) return unavailableChart(holder);
     if (!points.length) {
       holder.replaceChildren(h("p", { class: "no-series" }, "The store holds no value of this series in " + stepText(range.first, range.last) + " on rank " + rank +
         ": the capture did not record it for this run."));
@@ -272,9 +430,9 @@ async function chart(part, state) {
         ribbon(kept.zoom);
         drawWith(kept.zoom);
       } });
-    note.replaceChildren(noteWords(series, spec, span, incident, data, zoom).join(""));
+    note.replaceChildren(noteWords(series, spec, span, range, data, zoom).join(""));
     kept.points = pointsTable(values, points);
-    if (ctx.inspect) kept.unlink = inspectSeries(state, range, series, holder, head, kept.points, async (next) => {
+    if (ctx.inspect) kept.unlink = inspectSeries({ ...state, spec, ctx: /** @type {IncidentChart["ctx"]} */ (ctx) }, range, series, holder, head, kept.points, async (next) => {
       if (!current()) return;
       kept.zoom = next;
       ribbon(next);
@@ -292,10 +450,16 @@ async function chart(part, state) {
   await drawWith(kept.zoom);
 }
 
-function noteWords(series, spec, span, incident, data, zoom) {
-  const words = [];
-  words.push(bandDrawn(span, { first: data.first, last: data.last }) ? "The shaded band is the incident's " + stepText(span.first, span.last) + "; " : "The incident covers most of the run, so no band is drawn; ");
-  words.push("the mark at the top is step " + formatStep(incident.step) + ".");
+/**
+ * @param {SeriesPage} series
+ * @param {IncidentChart["spec"]} spec
+ * @param {StepRange} span
+ * @param {StepRange} range
+ * @param {StepRange} data
+ * @param {Zoom} zoom
+ */
+function noteWords(series, spec, span, range, data, zoom) {
+  const words = [incidentMarks(span, data, range)];
   if (spec.rule) words.push(" The dashed rule is the " + spec.rule.label + " the report gives, " + formatNumber(spec.rule.value) + ".");
   if (series.downsampled) {
     words.push(" " + plural(series.points.length, "point", "points") + " of " + formatStep(series.of) +
@@ -305,6 +469,7 @@ function noteWords(series, spec, span, incident, data, zoom) {
   return [words.join("")];
 }
 
+/** @param {Element} values @param {ChartPoint[]} points */
 function pointsTable(values, points) {
   const body = h("tbody", null, points.map((point) =>
     h("tr", null, h("td", { class: "num-cell" }, h("button", { type: "button", class: "point-action", id: "step-" + point[0],
@@ -315,46 +480,61 @@ function pointsTable(values, points) {
   return table;
 }
 
+/** @param {Incident} incident */
 function atStep(incident) {
   return h("section", { class: "part", "aria-labelledby": "at-step-head" },
     h("h2", { id: "at-step-head" }, "At step " + formatStep(incident.step)),
     h("div", { class: "at-step" }, h("p", { class: "soft" }, "Reading the scalars logged at this step ...")));
 }
 
-async function fillScalars(target, run, rank, incident, needsGradientRow, current) {
+/**
+ * @param {HTMLElement} target
+ * @param {string} run
+ * @param {number} rank
+ * @param {Incident} incident
+ * @param {number} step
+ * @param {boolean} needsGradientRow
+ * @param {()=>boolean} current
+ * @param {AbortSignal} signal
+ */
+async function fillScalars(target, run, rank, incident, step, needsGradientRow, current, signal) {
   const place = target.querySelector(".at-step");
   const reported = incident.scalars && typeof incident.scalars === "object" ? incident.scalars : {};
   let logged = {};
+  /** @type {ReadProblem | null} */
   let failure = null;
   let row = null;
   try {
     const columns = needsGradientRow ? "scalars,clip_grad_norm" : "scalars";
-    const page = await read(apiPath("runs", run, "ranks", rank, "rows") + "?columns=" + columns + "&page_size=1&from_step=" + incident.step + "&to_step=" + (incident.step + 1), { missing: true });
-    row = incidentRow(page, run, rank, ownAttempt(incident), incident.step);
+    /** @type {RowsPage | null} */
+    const page = await read(queryPath(apiPath("runs", run, "ranks", rank, "rows"),
+      "columns=" + columns + "&page_size=1&from_step=" + step + "&to_step=" + (step + 1)), { missing: true, signal });
+    row = incidentRow(page, run, rank, ownAttempt(incident), step);
     if (row && row.scalars && typeof row.scalars === "object") logged = row.scalars;
   } catch (error) {
-    failure = error;
+    failure = error && typeof error === "object" ? error : {};
   }
   const scalars = scalarRows(logged, reported);
-  if (!current() || !place.isConnected) return {};
+  if (!current() || !place?.isConnected) return {};
   if (!scalars.length) {
     if (failure) {
-      place.replaceChildren(h("p", { class: "soft prose" }, "The scalars at step " + formatStep(incident.step) + " on rank " + rank + " could not be read (" +
+      place.replaceChildren(h("p", { class: "soft prose" }, "The scalars at step " + formatStep(step) + " on rank " + rank + " could not be read (" +
         (failure.path || "the read") + (failure.status ? " answered " + failure.status : " had no answer") + ")."));
       return { failure };
     }
-    place.replaceChildren(h("p", { class: "soft prose" }, noScalarSentence(incident.step, rank, row)));
+    place.replaceChildren(h("p", { class: "soft prose" }, noScalarSentence(step, rank, row)));
     return { row };
   }
   const medians = scalars.some((scalar) => scalar.before !== "");
   place.replaceChildren(h("table", { class: "plain" },
-    h("thead", null, h("tr", null, h("th", { scope: "col" }, "Scalar"), h("th", { scope: "col", class: "num-cell" }, "At step " + formatStep(incident.step)),
+    h("thead", null, h("tr", null, h("th", { scope: "col" }, "Scalar"), h("th", { scope: "col", class: "num-cell" }, "At step " + formatStep(step)),
       medians ? h("th", { scope: "col", class: "num-cell" }, "Median before") : null)),
     h("tbody", null, scalars.map((scalar) => h("tr", null, h("td", { class: "code" }, scalar.name), h("td", { class: "num-cell" }, scalar.value),
       medians ? h("td", { class: "num-cell" }, scalar.before) : null)))));
   return { row, failure };
 }
 
+/** @param {Incident} incident */
 export function guidancePart(incident) {
   const { sentence, parts } = guidanceView(incident);
   return h("section", { class: "part guidance", "aria-labelledby": "guidance-head" }, h("h2", { id: "guidance-head" }, "Guidance"),
@@ -364,6 +544,7 @@ export function guidancePart(incident) {
         h("ul", { class: "guidance-lines" }, more.lines.map((line) => h("li", null, line)))) : null]));
 }
 
+/** @param {Element} section @param {Incident} incident @param {RunData} data @param {Stale|null} stale */
 export function coveragePart(section, incident, data, stale) {
   const { heading, lines } = coverageNow({ incident, ranks: data.ranks, status: data.status, omitted: data.summary.ranks_omitted, old: data.old, stale, now: Date.now() });
   section.replaceChildren(h("h2", { id: "coverage-now-head" }, heading), h("ul", { class: "guidance-lines" }, lines.map((line) => h("li", null, line))));
@@ -372,6 +553,7 @@ export function coveragePart(section, incident, data, stale) {
 
 const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars", "guidance"]);
 
+/** @param {Incident} incident @param {JoinedRank[]} ranks */
 export function fieldsPart(incident, ranks) {
   const { text, references, record } = batchDisplay(incident, ranks);
   const list = h("dl", { class: "fields" });
@@ -387,6 +569,7 @@ export function fieldsPart(incident, ranks) {
   return h("section", { class: "part", "aria-labelledby": "record-head" }, h("h2", { id: "record-head" }, "The record"), list, raw);
 }
 
+/** @param {unknown} value @param {number} depth @param {string} field @returns {import("../dom.js").Child} */
 function valueOf(value, depth, field) {
   if (value === null || value === undefined) return h("span", { class: "soft" }, "none");
   if (typeof value === "number") return h("span", { class: "num" }, recordNumber(field, value));
@@ -413,13 +596,16 @@ function valueOf(value, depth, field) {
   return h("span", { class: "code" }, JSON.stringify(value));
 }
 
+/** @param {string|null} text */
 function leftOut(text) {
   return text ? h("p", { class: "list-more small" }, text) : null;
 }
 
+/** @param {Record<string,unknown>[]} rows */
 function objectTable(rows) {
   const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
   const columns = fields.slice(0, LIST_CAP);
+  /** @param {unknown} value @param {string} column */
   const cell = (value, column) => {
     if (typeof value === "number") return h("td", { class: "num-cell" }, recordNumber(column, value));
     if (value === null || value === undefined) return h("td", null, "");
@@ -434,24 +620,46 @@ function objectTable(rows) {
 }
 
 
+/** @param {HTMLElement} target @param {RunData & StepRange} data @param {number} index @param {Zoom} zoom */
+function incidentRibbon(target, data, index, zoom) {
+  const holder = /** @type {HTMLElement | null} */ (target.querySelector(".ribbon-holder"));
+  if (holder) drawRibbon(holder, {
+    run: data.runId, first: data.first, last: data.last, judged: ribbonJudged(data),
+    incidents: data.incidents, keys: incidentKeys(data.incidents), emphasis: index, caption: ribbonCaption(target, data), zoom });
+}
+
+/** @type {{data:RunData, incident:Incident} | null} */
 let lastDrawn = null;
 
+/** @param {HTMLElement} target @param {Stale} info */
 export function stale(target, info) {
   if (!lastDrawn) return;
   const known = lastKnown(info, Date.now());
+  const disputed = !!mount?.ctx.place?.disputed;
   if (mount) {
     mount.stale = info;
     // A part read still out, or made again, would draw what it reads as fresh: it is let go, and the shell's next good read draws the view whole.
-    cancelParts(mount);
+    cancelParts(mount, disputed);
+    if (disputed) {
+      mount.unlink?.();
+      mount.unlink = null;
+      for (const button of /** @type {NodeListOf<HTMLButtonElement>} */ (target.querySelectorAll(".chart-part button"))) button.disabled = true;
+    }
+    for (const button of /** @type {NodeListOf<HTMLButtonElement>} */ (target.querySelectorAll(".spike-steps button"))) button.disabled = true;
+    const status = target.querySelector(".spike-steps .small");
+    if (status) status.textContent = "Waiting for a current report.";
   }
   const now = target.querySelector(".coverage-now");
   if (now && lastDrawn.incident) coveragePart(now, lastDrawn.incident, lastDrawn.data, info);
-  ribbonCaption(target, lastDrawn.data, known);
+  if (mount && disputed && preciseExtent(lastDrawn.data)) {
+    const pending = { ...lastDrawn.data, judged: null };
+    incidentRibbon(target, pending, pending.incidents.indexOf(lastDrawn.incident), mount.zoom);
+  } else if (target.querySelector(".ribbon-caption")) ribbonCaption(target, lastDrawn.data, known);
   if (mount && mount.heat) mount.heat.stale(known);
   for (const note of target.querySelectorAll(".chart-note")) {
     if (!note.hasAttribute("data-fresh")) note.setAttribute("data-fresh", note.textContent);
-    note.replaceChildren(known.lead(note.getAttribute("data-fresh")));
+    note.replaceChildren(known.lead(note.getAttribute("data-fresh") ?? ""));
   }
   markLastKnown(target);
-  for (const line of target.querySelectorAll(".freshness")) drawFreshness(line, Object.assign({ failing: true }, info));
+  for (const line of target.querySelectorAll(".freshness")) drawFreshness(line, Object.assign({ failing: true, reportChanged: disputed }, info));
 }

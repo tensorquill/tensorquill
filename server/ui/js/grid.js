@@ -2,19 +2,37 @@ import { h, on, s } from "./dom.js";
 import { cursorCenter, formatNumber, histogram, plotAxes, stepAtPixel } from "./logic.js";
 import { compactNumber, countRatio, visibleTrace, matrixDisplay, expertScale, rankPositions, histogramHeights } from "./logic/grid.js";
 
+/** @import { ExpertColumn, ExpertPage, RankDot, Trace, TraceGuide } from "../../types/chart" */
+/** @import { PanelItem, RecordDescriptor } from "../../types/measurements" */
+/** @import { StepRange } from "../../types/selection" */
+
 const LEFT = 64;
 const RIGHT = 16;
 const TOP = 16;
 const HEIGHT = 144;
 const BOTTOM = TOP + HEIGHT;
 
+/**
+ * @param {HTMLElement} place
+ * @param {Trace} trace
+ * @param {number} width
+ * @returns {TraceGuide}
+ */
 export function drawTrace(place, { key, marks, range, spans, experts, population }, width) {
   marks = visibleTrace(marks, range);
   const plot = width - LEFT - RIGHT;
   const axis = plotAxes(key, marks, range, plot, population);
+  /** @param {number | string} step */
   const x = (step) => LEFT + plot * axis.x(Number(step));
+  /** @param {number} amount */
   const y = (amount) => TOP + HEIGHT * axis.y(amount);
   const svg = s("svg", { class: "grid-axis", width, height: BOTTOM + 32, "aria-hidden": "true" });
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {"end" | "middle"} anchor
+   * @param {string | number} value
+   */
   const text = (x, y, anchor, value) => s("text", { x, y, "text-anchor": anchor }, value);
   for (const { first, last } of spans) {
     const a = Math.max(LEFT, x(first - 0.5));
@@ -42,7 +60,7 @@ export function drawTrace(place, { key, marks, range, spans, experts, population
       svg.append(s("rect", { class: "grid-envelope", x: a, width: Math.max(1, b - a), y: y(m.high), height: Math.max(2, y(m.low) - y(m.high)) }));
     }
     if (m.y != null) {
-      if (m.join && previous) {
+      if (m.join && previous?.y != null) {
         const from = x(previous.step);
         const path = "M" + from + " " + y(previous.y) + (key === "scale" ? "H" + a + "V" : "L" + a + " ") + y(m.y);
         svg.append(s("path", { class: "grid-line", d: path }));
@@ -57,22 +75,28 @@ export function drawTrace(place, { key, marks, range, spans, experts, population
   place.replaceChildren(svg);
   return (step, pin, amount) => {
     overlay.replaceChildren();
-    if (cursorCenter(step, range) == null) return;
+    if (step == null || cursorCenter(step, range) == null) return;
     const at = x(step);
     overlay.append(s("line", { class: "grid-guide", x1: at, x2: at, y1: TOP - 4, y2: BOTTOM + 4 }));
-    if (Number.isFinite(amount) && amount >= axis.low && amount <= axis.high) {
+    if (typeof amount === "number" && Number.isFinite(amount) && amount >= axis.low && amount <= axis.high) {
       overlay.append(s("circle", { class: "grid-selected", cx: at, cy: y(amount), r: 4 }));
     }
     if (pin) overlay.append(s("rect", { class: "grid-pin", x: at - 4, y: TOP - 8, width: 8, height: 8 }));
   };
 }
 
+/**
+ * @param {HTMLElement} holder
+ * @param {MouseEvent} event
+ * @param {StepRange} range
+ */
 export function pointerStep(holder, event, range) {
   const { left, width } = holder.getBoundingClientRect();
   const x = (event.clientX - left) * holder.clientWidth / width;
   return stepAtPixel(x, LEFT, holder.clientWidth - RIGHT, range);
 }
 
+/** @param {readonly RankDot[]} dots */
 export function rankPlot(dots) {
   return h("div", { class: "grid-progress" }, rankPositions(dots).map(({ rank, step, x }) =>
     h("div", { class: "grid-bar" }, h("span", null, "Rank " + rank),
@@ -82,10 +106,18 @@ export function rankPlot(dots) {
       h("b", null, step))));
 }
 
+/**
+ * @param {HTMLElement} place
+ * @param {"distribution" | "matrix"} key
+ * @param {RecordDescriptor} item
+ * @param {PanelItem | undefined} sample
+ */
 export function drawLocal(place, key, item, sample) {
   const chart = s("svg", { width: "100%", height: 128, "aria-hidden": "true" });
   const detail = h("div", { class: "grid-local", "aria-live": "polite" });
+  /** @type {string[]} */
   const labels = [];
+  /** @type {SVGElement[]} */
   const marks = [];
   let footer;
   if (key === "distribution") {
@@ -122,6 +154,7 @@ export function drawLocal(place, key, item, sample) {
     return null;
   }
   let index = 0;
+  /** @param {number} delta */
   function move(delta) {
     marks[index].classList.remove("grid-local-focus");
     index = Math.min(marks.length - 1, Math.max(0, index + delta));
@@ -135,6 +168,13 @@ export function drawLocal(place, key, item, sample) {
   return move;
 }
 
+/**
+ * @param {HTMLElement} place
+ * @param {ExpertPage} page
+ * @param {readonly ExpertColumn[]} columns
+ * @param {StepRange} range
+ * @param {number} width
+ */
 export function drawExperts(place, page, columns, range, width) {
   const first = page.expert_from ?? 0;
   const end = page.expert_to ?? page.descriptor.shape[0];
@@ -146,6 +186,7 @@ export function drawExperts(place, page, columns, range, width) {
     place.textContent = "Inspect the expert counts in the table.";
     return null;
   }
+  /** @param {string} name */
   const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const surface = token("--surface");
   const accent = token("--compare");

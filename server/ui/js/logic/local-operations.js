@@ -1,3 +1,4 @@
+/** @import { LocalOperations, DeliveryMatch, LocalReport, LocalWindow, HistoryState, RetryHistory, LocalFinding } from "../../../types/local" */
 import { KIND_CLASS } from "./kinds.js";
 import { count, digest, equal, keys, list, long, one, ranks, real, reference, requireValid as check } from "./local-json.js";
 import { serverKind, validateReport } from "./local-report.js";
@@ -11,12 +12,14 @@ const fields = {
 };
 const maximum = Number.MAX_SAFE_INTEGER;
 
+/** @param {unknown} value */
 function positive(value) {
   const n = real(value);
   check(n >= 0 && n <= maximum);
   return n;
 }
 
+/** @param {LocalOperations} doc */
 function risk(doc) {
   const { summary, scope, risk: r } = doc;
   const omitted = list(doc.omitted);
@@ -26,6 +29,7 @@ function risk(doc) {
     check(!omitted.length && r.state === (narrowed ? "narrowed" : "unavailable"));
     return;
   }
+  /** @type {(LocalOperations["omitted"][number] & { basis?: string })[]} */
   const all = summary.payload.findings.slice();
   check(omitted.length === summary.omissions.unsupported);
   for (const row of omitted) {
@@ -35,11 +39,12 @@ function risk(doc) {
     if (row.step !== null) long(row.step);
     all.push(row);
   }
+  /** @type {Map<number, Pick<LocalFinding, "step" | "kind">>} */
   const first = new Map();
   const single = summary.source_kind === "rank_file";
   for (const row of all.sort((a,b) => a.index - b.index)) {
     if (KIND_CLASS[row.kind] === "observation" && !["job_stalled", "rank_silent"].includes(row.kind)) continue;
-    const step = single && row.step === null && ["traincheck", "flight_recorder"].includes(row.basis) ?
+    const step = single && row.step === null && ["traincheck", "flight_recorder"].includes(row.basis ?? "") ?
       summary.identity.ranks[0].last_step : row.step;
     for (const rank of single ? scope : row.members) {
       const prev = first.get(rank);
@@ -47,7 +52,7 @@ function risk(doc) {
     }
   }
   for (const [rank, { step }] of first) {
-    if ((single ? r.reason : r.unavailable[rank]) === "missing_step") continue;
+    if ((single ? "reason" in r && r.reason : "unavailable" in r && r.unavailable[rank]) === "missing_step") continue;
     const spans = [...summary.identity.ranks, ...summary.coverage.earlier_spans];
     check(spans.some((span) => span.rank === rank && long(span.first_step) <= long(step) && long(step) <= long(span.last_step) &&
       (span.superseded_from_step == null || long(step) < long(span.superseded_from_step))));
@@ -58,7 +63,7 @@ function risk(doc) {
   } else if (single) {
     keys(r, "state incident hours elapsed_seconds since_step until_step reason");
     const item = first.get(scope[0]);
-    check(r.state === "rank" && r.incident === item.kind && r.since_step === item.step);
+    check(item && r.state === "rank" && r.incident === item.kind && r.since_step === item.step);
     if (r.until_step !== null) check(r.until_step === summary.identity.ranks[0].last_step && long(r.since_step) <= long(r.until_step));
     if (r.hours === null) check(clocks.includes(r.reason) && r.elapsed_seconds === null && (r.reason === "missing_step") === (r.until_step === null));
     else check(positive(r.hours) === positive(r.elapsed_seconds) / 3600 && r.reason === null && r.until_step !== null);
@@ -75,15 +80,16 @@ function risk(doc) {
       check(Object.hasOwn(r.ranks, n) !== Object.hasOwn(r.unavailable, n));
       if (Object.hasOwn(r.ranks, n)) total += positive(r.ranks[n]);
       else one(r.unavailable[n], clocks);
-      const step = first.get(n).step;
-      if (step !== null && (earliest === null || long(step) < long(first.get(earliest).step))) earliest = n;
+      const step = first.get(n)?.step;
+      if (step != null && (earliest === null || long(step) < long(first.get(earliest)?.step))) earliest = n;
     }
-    check(r.since_rank === earliest && r.since_step === (first.get(earliest)?.step ?? null));
+    check(r.since_rank === earliest && r.since_step === (earliest === null ? null : first.get(earliest)?.step ?? null));
     if (Object.keys(r.unavailable).length) check(r.rank_hours === null);
     else check(Math.abs(positive(r.rank_hours) - total) <= total * 1e-12);
   }
 }
 
+/** @param {LocalOperations} doc */
 function observations(doc) {
   for (const row of list(doc.observations)) {
     check(typeof row.source === "string" && Object.hasOwn(fields, row.source) && doc.scope.includes(row.rank));
@@ -92,6 +98,7 @@ function observations(doc) {
     check(Object.keys(row).length > 3);
     for (const [key, v] of Object.entries(row)) {
       if (key === "ledger") {
+        check(v && typeof v === "object");
         keys(v, "", "stored replayed conflict gap late unproven dropped");
         for (const n of Object.values(v)) count(n, maximum);
       } else if (key === "training_step") long(v);
@@ -115,6 +122,7 @@ function observations(doc) {
   }
 }
 
+/** @param {DeliveryMatch} event @param {LocalReport} summary */
 function comparisonField(event, summary) {
   if (event.kind === "replica_activation_mismatch") return "activation";
   if (event.kind !== "replica_drift") return null;
@@ -123,6 +131,7 @@ function comparisonField(event, summary) {
   return !event.comparison && gathered ? null : "fingerprint";
 }
 
+/** @param {DeliveryMatch} event @param {LocalOperations} doc @param {LocalWindow[]} owners */
 function participants(event, doc, owners) {
   const { kind, step } = event;
   check(typeof kind === "string" && (kind === "other" || Object.hasOwn(KIND_CLASS, kind)));
@@ -149,7 +158,7 @@ function participants(event, doc, owners) {
   }
   if (event.sample_steps && doc.summary.coverage.memory_inputs) {
     const finding = doc.summary.payload.findings.find((f) => f.kind === kind);
-    check(finding && finding.step === step && equal(finding.memory.ranks, peers));
+    check(finding?.memory && finding.step === step && equal(finding.memory.ranks, peers));
     for (const n of peers) {
       const observed = doc.summary.coverage.memory_inputs.find((r) => r.rank === n);
       check(observed && observed.step === event.sample_steps[n] && observed.attempt === event.attempts_by_rank[n]);
@@ -176,6 +185,7 @@ function participants(event, doc, owners) {
   return kind !== "memory_imbalance" || event.sample_steps !== undefined;
 }
 
+/** @param {LocalOperations} doc @returns {Promise<HistoryState>} */
 async function journal(doc) {
   const { history: h, summary } = doc;
   if (h === null) {
@@ -189,7 +199,12 @@ async function journal(doc) {
   check(h.scope.run === summary.identity.run && owners.some((r) => r.attempt === h.scope.attempt) && doc.scope.length === summary.identity.ranks.length);
   count(h.cutoff_ms, maximum);
   check(list(h.events).length <= 256);
-  const configured = new Map(), matched = new Map(), retries = new Map(), witnesses = new Map();
+  /** @type {Map<string, number>} */
+  const configured = new Map();
+  /** @type {Map<string, string>} */
+  const matched = new Map(), witnesses = new Map();
+  /** @type {Map<string, RetryHistory>} */
+  const retries = new Map();
   let partial = h.incomplete || h.overflow;
   for (const event of h.events) {
     const { target, stage, delivery, retry, at_ms: time } = event;
@@ -223,6 +238,7 @@ async function journal(doc) {
     const success = target === "webhook" ? "acknowledged" : "completed";
     one(stage, ["reserved", "invoked", "failed", success, "confirmed"]);
     const group = target + "/" + delivery;
+    /** @type {RetryHistory} */
     const attempts = retries.get(group) ?? new Map();
     retries.set(group, attempts);
     const prev = [...attempts.keys()].at(-1) ?? 0;
@@ -231,20 +247,20 @@ async function journal(doc) {
       attempts.set(retry, { route });
     }
     const item = attempts.get(retry);
-    check(item.route === route && (item[stage] === undefined || item[stage] === time));
+    check(item && item.route === route && (item[stage] === undefined || item[stage] === time));
     if (stage === "invoked" && item.invoked === undefined) check(item.failed === undefined);
     if (stage === success || stage === "confirmed") check(item.invoked !== undefined);
     if (stage === success) check(item.failed === undefined && retry === prev);
     if (stage === "failed") check(item[success] === undefined);
     item[stage] = time;
   }
-  for (const [field, kind] of [["activation", "replica_activation_mismatch"], ["fingerprint", "replica_drift"]]) {
+  for (const [field, kind] of /** @type {const} */ ([["activation", "replica_activation_mismatch"], ["fingerprint", "replica_drift"]])) {
     if (!Object.hasOwn(doc, field)) continue;
     const record = doc[field];
     keys(record, "index ranks", "origin excluded");
     const finding = summary.payload.findings.find((f) => f.kind === kind && f.basis === "run");
     check(finding && finding.index === record.index);
-    check(h.events.some((e) => e.kind === kind && (field === "activation" || e.comparison)));
+    check(h.events.some((e) => e.stage === "matched" && e.kind === kind && (field === "activation" || e.comparison)));
     if (field === "fingerprint" || record.origin !== undefined) digest(record.origin);
     if (record.ranks !== null) check(ranks(record.ranks).length >= 2 && record.ranks.length <= 2048 && record.ranks.every((n) => doc.scope.includes(n)));
     if (record.excluded !== undefined) {
@@ -252,7 +268,7 @@ async function journal(doc) {
       const seen = new Set();
       for (const row of record.excluded) {
         keys(row, "rank attempt");
-        check(record.ranks.includes(row.rank));
+        check(record.ranks?.includes(row.rank));
         seen.add(row.rank + "/" + long(row.attempt));
       }
       check(seen.size === record.excluded.length);
@@ -275,11 +291,16 @@ async function journal(doc) {
   return partial ? "partial" : "supplied";
 }
 
-export async function validateOperations(doc) {
+/** @overload @param {unknown} doc @returns {Promise<LocalOperations>} */
+/** @param {LocalOperations} doc @returns {Promise<LocalOperations>} */
+async function validateOperations(doc) {
   keys(doc, "schema_version scope summary risk omitted observations stops benchmarks history", "activation fingerprint");
   validateReport(doc.summary);
   check(doc.schema_version === 1 && equal(ranks(doc.scope), doc.summary.scope));
   risk(doc);
   observations(doc);
   doc.historyState = await journal(doc);
+  return doc;
 }
+
+export { validateOperations };

@@ -1,0 +1,11 @@
+{
+  "name": "tensorquill-dashboard",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --project tsconfig.dashboard.json"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2"
+  }
+}

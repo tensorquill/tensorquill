@@ -1,11 +1,15 @@
+/** @import { RunRoute } from "../../../types/app" */
+/** @import { LocalState, LocalTable } from "../../../types/local" */
 import { h, on } from "../dom.js";
 import { localFiles } from "../local.js";
 import { localPanel, shareView } from "../logic/local.js";
 
+/** @param {string} label @param {() => void} act @param {Record<string, string>} [props] @returns {HTMLButtonElement} */
 function button(label, act, props) {
   return on(h("button", { type: "button", ...props }, label), "click", act);
 }
 
+/** @param {LocalTable} data @param {boolean} open */
 function table({ title, columns, rows }, open) {
   const body = h("tbody");
   let page = 0;
@@ -15,6 +19,7 @@ function table({ title, columns, rows }, open) {
   const range = h("span", { role: "status" });
   const scroll = h("div", { class: "local-scroll", tabindex: 0, role: "region", "aria-label": title },
     h("table", { "aria-label": title }, h("thead", null, h("tr", null, columns.map((col) => h("th", { scope: "col" }, col)))), body));
+  /** @param {number} index */
   function show(index) {
     const active = document.activeElement;
     scroll.scrollTop = 0;
@@ -33,15 +38,26 @@ function table({ title, columns, rows }, open) {
     rows.length > pageSize ? h("div", { class: "local-actions" }, prev, range, next) : null);
 }
 
+/** @param {string} run */
 export function localEvidence(run) {
-  let route, state = {}, generation = 0, selected, fragment;
+  /** @type {RunRoute} */
+  let route;
+  /** @type {LocalState} */
+  let state = { match: "separate" };
+  /** @type {LocalState["subject"]} */
+  let selected;
+  /** @type {string | null | undefined} */
+  let fragment;
+  let generation = 0;
   const files = localFiles(run, (next) => { state = next; draw(); });
+  /** @type {HTMLDivElement} */
   const controls = h("div", { class: "local-actions" });
   const status = h("p", { role: "status", class: "local-status" });
   const relation = h("div");
   const evidence = h("div", { class: "local-results" });
   const share = h("div", { class: "local-share" });
   const feedback = h("span", { role: "status" });
+  /** @type {HTMLElement} */
   const panel = h("section", { class: "local-panel", id: "local-panel", "aria-labelledby": "local-head" },
     h("h2", { id: "local-head" }, "Local evidence"),
     h("p", null, "User-supplied observations stay in this tab. They cannot confirm the live judgment."),
@@ -50,9 +66,9 @@ export function localEvidence(run) {
   const toggle = button("Local evidence", () => {
     panel.hidden = !panel.hidden;
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
-    if (!panel.hidden) controls.querySelector("button").focus();
+    if (!panel.hidden) controls.querySelector("button")?.focus();
   }, { class: "local-toggle", "aria-expanded": "false", "aria-controls": "local-panel" });
-  on(panel, "keydown", (e) => {
+  on(panel, "keydown", (/** @type {KeyboardEvent} */ e) => {
     if (e.key === "Escape") {
       e.stopPropagation();
       panel.hidden = true;
@@ -61,11 +77,18 @@ export function localEvidence(run) {
     }
   });
 
+  /**
+   * @param {string} label
+   * @param {() => string | null | undefined} read
+   * @param {string} cls
+   * @param {() => boolean} valid
+   */
   function copy(label, read, cls, valid) {
     return button(label, async () => {
       if (!valid()) return;
       const current = generation;
       const text = read();
+      if (text == null) return;
       try {
         await navigator.clipboard.writeText(text);
         if (generation === current && text === read()) feedback.textContent = "Copied.";
@@ -78,8 +101,9 @@ export function localEvidence(run) {
   function draw() {
     const current = ++generation;
     const model = localPanel(state, route);
-    const focus = controls.contains(document.activeElement) && document.activeElement.getAttribute("data-choice");
+    const focus = controls.contains(document.activeElement) && document.activeElement?.getAttribute("data-choice");
     const pickers = model.roles.map(({ role, label, remove, info }) => {
+      /** @type {HTMLInputElement} */
       const file = h("input", { type: "file", hidden: true, accept: ".json,application/json", class: "local-" + role, "aria-label": label });
       on(file, "change", () => {
         const chosen = file.files?.[0];
@@ -90,12 +114,13 @@ export function localEvidence(run) {
         button(label, () => file.click(), { "data-choice": role }), info ? h("span", null, info) : null,
         remove && button(remove, () => files.remove(role), { "data-choice": role, "aria-label": remove + " " + role }));
     });
+    /** @type {HTMLDetailsElement | null} */
     const compare = controls.querySelector(".local-references");
     const open = compare?.open || Boolean(state.busy === "reference" || focus && focus !== "subject");
     controls.replaceChildren(pickers[0], h("details", { class: "local-references", open },
       h("summary", null, "Compare offline"), h("p", null, "Select an independent reference report. Add an earlier report only when you know it precedes the reference."),
       h("div", { class: "local-actions" }, pickers.slice(1))));
-    if (focus) controls.querySelector(".local-" + focus)?.parentNode.querySelector("button")?.focus({ preventScroll: true });
+    if (focus) controls.querySelector(".local-" + focus)?.parentNode?.querySelector("button")?.focus({ preventScroll: true });
     toggle.textContent = state.subject ? "Local evidence · 1" : "Local evidence";
     status.textContent = model.status;
     status.classList.toggle("local-caution", model.caution);
@@ -132,13 +157,15 @@ export function localEvidence(run) {
       const active = document.activeElement;
       return panel.contains(active) || toggle === active ? active : null;
     },
+    /** @param {HTMLElement} header @param {RunRoute} next */
     mount(header, next) {
       const first = !route;
       // Moving the panel into another header resets overflow offsets in Chromium.
+      /** @type {[Element, number, number][]} */
       const positions = Array.from(panel.querySelectorAll(".local-scroll, pre, code"),
         (node) => [node, node.scrollTop, node.scrollLeft]);
       route = next;
-      header.querySelector(".context").append(toggle);
+      header.querySelector(".context")?.append(toggle);
       header.append(panel);
       if (first) draw();
       const value = shareView(route);

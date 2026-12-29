@@ -37,6 +37,21 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
             status = "omitted";
         }
     }
+    if key.family == "system" && key.version == Some(1) {
+        let activity =
+            matches!(key.name.as_str(), "gpu_busy_pct" | "memory_activity_pct") && matches!(q.mode, "point" | "rows");
+        if activity {
+            if let Some(ts) = row["ts"].as_f64().filter(|n| n.is_finite()) {
+                out["step_ts"] = json!(ts);
+            }
+        }
+        if status == "available" || activity && key.entity.is_some() {
+            let poll = &row["system"]["nvml"]["activity"]["sample_id"];
+            let identity = serde_json::to_vec(&(q.run, key.scope, &key.entity, poll)).unwrap();
+            out["sample_ref"] = json!(crate::proof::hex(&crate::proof::sha256(&identity)));
+            out["window"] = Value::Null;
+        }
+    }
     if status != "available" {
         out["status"] = json!(status);
         out["reason"] = json!(key.reason);
@@ -55,6 +70,12 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
             entry["value"].clone()
         }
         "scalar" | "layer" | "router" | "parameter" => row.clone(),
+        "training" if name == "step_skipped" => {
+            if matches!(q.mode, "point" | "rows") {
+                out["update"] = update(row).unwrap_or_else(|| json!({"unreadable": true}));
+            }
+            json!(facts.skipped)
+        }
         "training" if key.kind == "scalar" => row.clone(),
         "training" if name == "weights_unchanged" => {
             let mut v = row[name].clone();
@@ -116,16 +137,26 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
             row["probe_maps"][entity].clone()
         }
         "probe" if key.entity.is_some() => row["probe"]["attention"][entity][name].clone(),
+        "clipping" if name == "no_call" => row.clone(),
         "clipping" => {
             if let Some(skipped) = facts.skipped {
                 out["step_skipped"] = json!(skipped);
             }
             let mut withheld = false;
+            let mut invalid_factor = false;
             let call = fields(row, &mut out, |name, v| {
                 let allowed = super::super::clip_field(name, v, key.comparison);
                 withheld |= q.field == Some(name) && allowed == Some(false);
+                invalid_factor |= allowed == Some(false)
+                    && matches!(
+                        name,
+                        "norm" | "limit" | "norm_type" | "source_version" | "unscale" | "coefficient" | "dtype"
+                    );
                 allowed == Some(true)
             });
+            if out["projection_omitted"] == true && matches!(q.mode, "point" | "rows") && q.field.is_none() {
+                out["factor_inputs_invalid"] = json!(invalid_factor);
+            }
             if withheld {
                 out["status"] = json!("unsupported");
                 return out;
@@ -142,9 +173,6 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
         }
         "system" if key.version == Some(1) => {
             let activity = &row["system"]["nvml"]["activity"];
-            let identity = serde_json::to_vec(&(q.run, key.scope, &key.entity, &activity["sample_id"])).unwrap();
-            out["sample_ref"] = json!(crate::proof::hex(&crate::proof::sha256(&identity)));
-            out["window"] = Value::Null;
             let counters = &activity["counters"];
             if matches!(name.as_str(), "gpu_busy_pct" | "memory_activity_pct") {
                 activity[name].clone()
@@ -245,6 +273,37 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
     out["value"] = value;
     out["status"] = json!("available");
     out
+}
+
+fn update(row: &Value) -> Option<Value> {
+    let fields = row.as_object()?;
+    let mut out = json!({});
+    if let Some(by) = fields.get("step_skipped_by") {
+        if !matches!(by.as_str(), Some("caller" | "scaler" | "both" | "optimizer")) {
+            return None;
+        }
+        out["step_skipped_by"] = by.clone();
+    }
+    if let Some(source) = fields.get("step_skipped_from") {
+        if source != "optimizer" {
+            return None;
+        }
+        out["step_skipped_from"] = source.clone();
+    }
+    if let Some(part) = fields.get("step_skipped_part") {
+        let skipped = part["skipped"].as_i64()?;
+        let of = part["of"].as_i64()?;
+        if skipped <= 0 || skipped >= of {
+            return None;
+        }
+        out["step_skipped_part"] = json!({"skipped":skipped, "of":of});
+    }
+    for name in ["step_skipped_not_read", "scaler_applied"] {
+        if fields.contains_key(name) {
+            out[name] = json!(true);
+        }
+    }
+    Some(out)
 }
 
 fn fields(value: &Value, out: &mut Value, mut accept: impl FnMut(&str, &Value) -> bool) -> Value {

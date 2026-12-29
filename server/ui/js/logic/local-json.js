@@ -1,11 +1,14 @@
+/** @import { LocalEnvelope, LocalIdentity } from "../../../types/local" */
 export const MAX_BYTES = 8 * 1024 * 1024;
 
+/** @param {unknown} condition @returns {asserts condition} */
 export function requireValid(condition) {
   if (!condition) throw new Error("invalid");
 }
 
 // Decode each key before insertion. JSON.parse on an entire document would
 // lose repeated keys and the difference between an integer and a float.
+/** @param {Uint8Array} bytes @returns {unknown} */
 export function localJSON(bytes) {
   requireValid(bytes instanceof Uint8Array && bytes.length <= MAX_BYTES);
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -25,6 +28,7 @@ export function localJSON(bytes) {
     const raw = token.exec(text)?.[0];
     requireValid(raw);
     at = token.lastIndex;
+    /** @type {unknown} */
     const value = JSON.parse(raw);
     if (typeof value === "string") {
       requireValid(!/[\ud800-\udfff]/u.test(value) && encoder.encode(value).length <= 4096);
@@ -35,22 +39,24 @@ export function localJSON(bytes) {
     }
     return value;
   }
+  /** @param {number} depth @returns {unknown} */
   function read(depth) {
     const first = next();
     if (first !== "[" && first !== "{") return scalar();
     requireValid(depth <= 16);
     const array = first === "[";
     const close = array ? "]" : "}";
+    /** @type {unknown[] | Record<string, unknown>} */
     const result = array ? [] : Object.create(null);
     at++;
     if (next() !== close) {
       for (;;) {
         requireValid(++entries <= 10000);
-        if (array) result.push(read(depth + 1));
+        if (Array.isArray(result)) result.push(read(depth + 1));
         else {
           requireValid(next() === '"');
           const key = scalar();
-          requireValid(!Object.hasOwn(result, key) && next() === ":");
+          requireValid(typeof key === "string" && !Object.hasOwn(result, key) && next() === ":");
           at++;
           result[key] = read(depth + 1);
         }
@@ -66,6 +72,7 @@ export function localJSON(bytes) {
   return doc;
 }
 
+/** @param {unknown} object @param {string} required @returns {asserts object} */
 export function keys(object, required, optional = "") {
   requireValid(object && Object.getPrototypeOf(object) === null);
   const fields = required ? required.split(" ") : [];
@@ -74,48 +81,57 @@ export function keys(object, required, optional = "") {
     Object.keys(object).every((key) => fields.includes(key) || (key && extra.includes(key))));
 }
 
+/** @template T @param {T[]} values @returns {T[]} */
 export function list(values) {
   requireValid(Array.isArray(values));
   return values;
 }
 
+/** @template T @param {T} value @param {readonly unknown[]} allowed @returns {T} */
 export function one(value, allowed) {
   requireValid(allowed.includes(value));
   return value;
 }
 
+/** @param {unknown} value @returns {number} */
 export function count(value, max = 10000) {
-  requireValid(Number.isSafeInteger(value) && value >= 0 && value <= max);
+  requireValid(typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max);
   return value;
 }
 
+/** @param {unknown} value */
 export function long(value) {
   requireValid(typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n);
   return BigInt(value);
 }
 
+/** @param {unknown} value */
 export function numeric(value) {
   const n = value instanceof Number ? value.valueOf() : value;
-  requireValid(typeof n === "bigint" || Number.isFinite(n));
+  requireValid(typeof n === "bigint" || typeof n === "number" && Number.isFinite(n));
   return n;
 }
 
 // Relational comparison preserves the integer operand across the binary64 boundary.
+/** @param {unknown} a @param {unknown} b */
 export function sameNumber(a, b) {
   const left = numeric(a), right = numeric(b);
   return left <= right && left >= right;
 }
 
+/** @param {unknown} value */
 export function real(value) {
   const n = Number(numeric(value));
   requireValid(Number.isFinite(n));
   return n;
 }
 
+/** @param {unknown} value */
 export function digest(value) {
   requireValid(typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
 }
 
+/** @param {number[]} values */
 export function ranks(values) {
   let last = -1;
   for (const n of list(values)) {
@@ -125,10 +141,12 @@ export function ranks(values) {
   return values;
 }
 
+/** @param {readonly unknown[]} a @param {readonly unknown[]} b */
 export function equal(a, b) {
   return a.length === b.length && a.every((n, i) => n === b[i]);
 }
 
+/** @param {LocalIdentity} identity */
 export function windows(identity) {
   keys(identity, "run revision ranks");
   digest(identity.run);
@@ -145,6 +163,7 @@ export function windows(identity) {
   return new Map(rows.map((row) => [row.rank, row]));
 }
 
+/** @param {LocalEnvelope} doc */
 export function envelope(doc, fields = "omissions") {
   keys(doc, "schema_version source_version source_kind generated_at_utc identity provenance scope coverage payload " + fields);
   requireValid(doc.schema_version === 1 && doc.source_version === 1 && doc.provenance === "user_supplied");
@@ -154,22 +173,31 @@ export function envelope(doc, fields = "omissions") {
   return owners;
 }
 
+/** @param {unknown} date */
 export function utc(date) {
   requireValid(typeof date === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(date) &&
     !date.startsWith("0000") && new Date(date).toISOString() === date.slice(0, -1) + ".000Z");
 }
 
-export function same(a, b) {
-  return a.run === b.run && a.revision === b.revision && a.ranks.length === b.ranks.length &&
-    a.ranks.every((row, i) => Object.keys(row).every((key) => row[key] === b.ranks[i][key]));
+/** @param {Record<string, unknown> | undefined} object @param {string} key */
+export function field(object, key) {
+  return object?.[key];
 }
 
+/** @param {LocalIdentity} a @param {LocalIdentity} b */
+export function same(a, b) {
+  return a.run === b.run && a.revision === b.revision && a.ranks.length === b.ranks.length &&
+    a.ranks.every((row, i) => Object.keys(row).every((key) => field(row, key) === field(b.ranks[i], key)));
+}
+
+/** @param {string} value */
 export async function reference(value) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 // Round a nonnegative integer ratio once, even when either count exceeds 53 bits.
+/** @param {bigint} n @param {bigint} d */
 export function quotient(n, d) {
   if (!n) return 0;
   let shift = Math.min(1074, 52 + d.toString(2).length - n.toString(2).length);

@@ -1,17 +1,29 @@
 import { finite } from "./words.js";
 
+/** @import { HeatColumn, HeatMatrix, HeatRow, NamedExperts, RankedExpert } from "../../../types/chart" */
+/** @import { StepRange } from "../../../types/selection" */
+
 export const HEATMAP_ROW_PIXELS = 2;
 export const HEATMAP_FEATURED = 8;
 const FEATURED_ROW = 12;
 const LEGIBLE_ROW = 6;
 
+/**
+ * @param {NamedExperts | undefined} named
+ * @returns {RankedExpert[]}
+ */
 function rankedOf(named) {
   if (!named) return [];
   if (Array.isArray(named)) return named.filter((e) => Number.isInteger(e)).map((expert) => ({ expert, why: "named" }));
   return Array.isArray(named.ranked) ? named.ranked : rankedOf(named.named);
 }
 
+/**
+ * @param {NamedExperts | undefined} named
+ * @param {number} experts
+ */
 export function heatmapFeatured(named, experts) {
+  /** @type {number[]} */
   const out = [];
   for (const entry of rankedOf(named)) {
     if (entry.expert >= 1 && entry.expert <= experts && !out.includes(entry.expert)) out.push(entry.expert);
@@ -20,6 +32,12 @@ export function heatmapFeatured(named, experts) {
   return out;
 }
 
+/**
+ * @param {number} experts
+ * @param {NamedExperts | undefined} named
+ * @param {number} [tallest]
+ * @param {number} [ratio]
+ */
 export function heatmapRows(experts, named, tallest, ratio) {
   const n = Math.max(1, experts);
   const room = tallest || 360;
@@ -27,6 +45,10 @@ export function heatmapRows(experts, named, tallest, ratio) {
   const all = new Set(rankedOf(named).map((e) => e.expert).filter((e) => e >= 1 && e <= n));
   const featured = heatmapFeatured(named, n);
   const natural = Math.min(14, room / n);
+  /**
+   * @param {number} first
+   * @param {number} last
+   */
   const holdsOf = (first, last) => {
     let count = 0;
     for (let at = first; at <= last; at += 1) if (all.has(at + 1) && !featured.includes(at + 1)) count += 1;
@@ -44,6 +66,7 @@ export function heatmapRows(experts, named, tallest, ratio) {
   const own = Math.min(FEATURED_ROW, Math.floor((room * 0.3) / Math.max(1, featured.length)));
   const rest = room - own * featured.length;
   const marks = featured.slice().sort((a, b) => a - b);
+  /** @type {[number, number][]} */
   const runs = [];
   let start = 0;
   for (const expert of marks) {
@@ -52,18 +75,26 @@ export function heatmapRows(experts, named, tallest, ratio) {
   }
   if (start < n) runs.push([start, n - 1]);
   let band = 1;
+  /** @param {number} size */
   const count = (size) => runs.reduce((sum, [first, last]) => sum + Math.ceil((last - first + 1) / size), 0);
   while (count(band) * least > rest && band < n) band += 1;
   const bands = Math.max(1, count(band));
   const tall = Math.min(14, Math.floor((rest / bands) * 1e6) / 1e6);
+  /** @type {HeatRow[]} */
   const rows = [];
   let y = 0;
+  /**
+   * @param {number} first
+   * @param {number} last
+   * @param {boolean} isOwn
+   */
   const push = (first, last, isOwn) => {
     const height = isOwn ? own : tall;
     rows.push({ first, last, y, height, own: isOwn, holds: isOwn ? 0 : holdsOf(first, last) });
     y += height;
   };
   start = 0;
+  /** @param {number} end */
   const flush = (end) => {
     for (let at = start; at < end; at += band) push(at, Math.min(end, at + band) - 1, false);
   };
@@ -76,9 +107,21 @@ export function heatmapRows(experts, named, tallest, ratio) {
   return { rows, band, banded: true, featured, height: y };
 }
 
+/**
+ * @param {HeatMatrix} matrix
+ * @param {StepRange} range
+ * @param {number} x0
+ * @param {number} x1
+ * @param {number} tallest
+ * @param {NamedExperts} [named]
+ * @param {number} [ratio]
+ * @param {number} [top]
+ */
 export function heatmapGeometry(matrix, range, x0, x1, tallest, named, ratio, top) {
   const span = Math.max(1, range.last + 1 - range.first);
+  /** @param {number} step */
   const x = (step) => x0 + ((step - range.first) / span) * (x1 - x0);
+  /** @type {HeatColumn[]} */
   const columns = [];
   (matrix.columns || []).forEach((column, at) => {
     const first = Math.max(range.first, matrix.from_step + at * matrix.width);
@@ -90,8 +133,14 @@ export function heatmapGeometry(matrix, range, x0, x1, tallest, named, ratio, to
   return { columns, ...laid, painted: heatmapPaintRows(laid.rows, top || 0, ratio), paintedColumns: heatmapPaintColumns(columns, ratio), ratio: ratio || 1, x };
 }
 
+/**
+ * @param {readonly HeatRow[]} rows
+ * @param {number} top
+ * @param {number} [ratio]
+ */
 export function heatmapPaintRows(rows, top, ratio) {
   const pixels = ratio || 1;
+  /** @param {number} value */
   const snap = (value) => Math.round(value * pixels) / pixels;
   return (rows || []).map((row) => {
     const from = snap(top + row.y);
@@ -99,8 +148,13 @@ export function heatmapPaintRows(rows, top, ratio) {
   });
 }
 
+/**
+ * @param {readonly HeatColumn[]} columns
+ * @param {number} [ratio]
+ */
 export function heatmapPaintColumns(columns, ratio) {
   const pixels = ratio || 1;
+  /** @param {number} value */
   const snap = (value) => Math.round(value * pixels) / pixels;
   return (columns || []).map((place) => {
     const left = snap(place.x);
@@ -108,22 +162,45 @@ export function heatmapPaintColumns(columns, ratio) {
   });
 }
 
+/**
+ * @param {StepRange} span
+ * @param {number | null} step
+ * @param {StepRange} range
+ * @param {(step: number) => number} x
+ * @param {number} height
+ */
 export function heatmapMarks(span, step, range, x, height) {
   const first = Math.max(span.first, range.first);
   const end = Math.min(span.last + 1, range.last + 1);
   return {
     bracket: end > first ? { from: x(first), to: Math.max(x(first) + 1, x(end)), above: -4, below: height + 2 } : null,
-    tip: finite(step) && step >= range.first && step <= range.last ? x(step + 0.5) : null,
+    tip: step != null && finite(step) && step >= range.first && step <= range.last ? x(step + 0.5) : null,
   };
 }
 
+/**
+ * @param {ReturnType<typeof heatmapPaintRows>} painted
+ * @param {number} y
+ */
 export function heatmapRowAt(painted, y) {
   const found = (painted || []).find((place) => y >= place.top && y < place.bottom);
   return found ? found.row : null;
 }
 
+/**
+ * @param {number} clientX
+ * @param {number} clientY
+ * @param {Pick<DOMRect, "left" | "top" | "width" | "height">} box
+ * @param {{width: number, height: number, ratio: number}} drawn
+ */
 export function canvasPoint(clientX, clientY, box, drawn) {
   const pixels = (drawn && drawn.ratio) || 1;
+  /**
+   * @param {number} client
+   * @param {number} start
+   * @param {number} size
+   * @param {number} full
+   */
   const along = (client, start, size, full) => {
     const pixel = Math.floor(client * pixels + 1e-6) - Math.round(start * pixels);
     return ((pixel + 0.5) / pixels) * (size > 0 && full > 0 ? full / size : 1);
@@ -132,10 +209,21 @@ export function canvasPoint(clientX, clientY, box, drawn) {
     y: along(clientY, box ? box.top : 0, box && box.height, drawn && drawn.height) };
 }
 
+/**
+ * @param {ReturnType<typeof heatmapGeometry> | null} geometry
+ * @param {number} x
+ * @param {number} y
+ */
 export function heatmapCellAt(geometry, x, y) {
   if (!geometry) return null;
   const pixels = geometry.ratio || 1;
+  /** @param {number} value */
   const on = (value) => Math.floor(value * pixels + 1e-6);
+  /**
+   * @param {number} at
+   * @param {number} from
+   * @param {number} to
+   */
   const inside = (at, from, to) => at >= Math.round(from * pixels) && at < Math.round(to * pixels);
   const column = (geometry.paintedColumns || []).find((place) => inside(on(x), place.left, place.right));
   const row = (geometry.painted || []).find((place) => inside(on(y), place.top, place.bottom));
@@ -144,7 +232,13 @@ export function heatmapCellAt(geometry, x, y) {
 
 const LABEL_SLACK = 1e-6;
 
+/**
+ * @param {readonly HeatRow[]} rows
+ * @param {readonly number[]} featured
+ * @param {number} gap
+ */
 export function heatmapRowLabels(rows, featured, gap) {
+  /** @type {{ expert: number, y: number, named: boolean }[]} */
   const labels = [];
   const unlabelled = [];
   const all = rows || [];

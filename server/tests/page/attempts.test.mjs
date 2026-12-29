@@ -377,7 +377,7 @@ export const tests = {
         gate = new Promise((resolve) => { release = resolve; });
         const moved = await data.loadRun("r", { wait: 0 });
         equal([moved.reading.read, moved.reading.pending, moved.reading.failed, moved.reading.earlier],
-          [0, 2, [], [{ rank: 0, step: 9 }, { rank: 1, step: 9 }]], "a delayed replacement is refreshing");
+          [0, 2, [], [{ rank: 0, step: 9, at: now }, { rank: 1, step: 9, at: now }]], "a delayed replacement is refreshing");
         equal(moved.reports.map((report) => report.last_step), [9, 9], "the reports read before stay shown");
         equal(standing(moved).whole, false, "not clear while refreshing");
         check(standing(moved).heading.endsWith("shown from their reports through step 9"), standing(moved).heading);

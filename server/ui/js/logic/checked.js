@@ -1,3 +1,11 @@
+/** @import { RunStatus } from "../../../types/api.js" */
+/** @import { RunData, Stale, WorkspaceData } from "../../../types/app.js" */
+/** @import { BatchPlan, CheckParts, Fired, FirstThresholds, Incident, IncidentClass, JoinedRank, KindCheck, LossWeighting, NotChecked, Report, Thresholds } from "../../../types/evidence.js" */
+
+/** @typedef {{kind: string, values: Map<number, {value: unknown, reason: string}>}} KindValues */
+/** @typedef {string | {kind: string}} ByName */
+/** @typedef {{heading: string, reason: string, kinds: {kind: string, ranks: number[] | null}[]}} CheckGroup */
+
 import { capital, formatStep, plural, rankList, utcText } from "./words.js";
 import { visibleText } from "./guidance.js";
 import { lastKnown } from "./freshness.js";
@@ -8,10 +16,14 @@ import {
   upToDate, withEarlier,
 } from "./reports.js";
 
+/** @param {Fired[]} fired */
 export function checkedShapes(fired) {
   return { fired: CLASSES.find((cls) => fired.some((entry) => entry.cls === cls)) || "unknown", clear: "clear", off: "not_checked" };
 }
 
+/**
+ * @param {Pick<RunData, "first" | "last" | "ranks" | "reading" | "pending"> & {omitted?: number, count: number, stale?: boolean}} options
+ */
 export function clearStanding(options) {
   const ranks = options.ranks || [];
   const first = typeof options.first === "number" ? options.first : 0;
@@ -48,6 +60,7 @@ export function clearStanding(options) {
   };
 }
 
+/** @type {Record<string, string>} */
 const VALUE_WORDS = {
   partial: "not judged whole",
   not_configured: "not configured",
@@ -55,13 +68,15 @@ const VALUE_WORDS = {
   insufficient: "not enough records yet",
 };
 
+/** @param {NotChecked} entry */
 function reasonOf(entry) {
   if (!entry || typeof entry !== "object") return "";
-  for (const key of ["reason", "why", "detail"]) if (typeof entry[key] === "string" && entry[key]) return entry[key];
+  for (const key of /** @type {const} */ (["reason", "why", "detail"])) if (typeof entry[key] === "string" && entry[key]) return entry[key];
   if (typeof entry.needs === "string" && entry.needs) return "needs " + entry.needs;
   return "";
 }
 
+/** @type {[keyof Pick<KindCheck, "modules_not_judged" | "parameters_not_judged" | "routers_not_judged" | "reasons_not_judged">, string, string | null][]} */
 const PARTIAL_KEYS = [
   ["modules_not_judged", "layers", "modules"],
   ["parameters_not_judged", "gradients", "parameters"],
@@ -69,6 +84,7 @@ const PARTIAL_KEYS = [
   ["reasons_not_judged", "data_hash", null],
 ];
 
+/** @type {Record<string, Record<string, string>>} */
 const PARTIAL_SOURCE_OF_KIND = {
   moe_imbalance: { routers_not_judged: "imbalance_traffic" },
   attention_collapse: { modules_not_judged: "attention_not_read" },
@@ -78,12 +94,14 @@ const PARTIAL_SOURCE_OF_KIND = {
 
 const NOT_READ_AT_SOME_PROBE = { modules_not_judged: "not read at one probe or more" };
 
+/** @type {Record<string, Record<string, string>>} */
 const PARTIAL_WORDS_OF_KIND = {
   attention_collapse: NOT_READ_AT_SOME_PROBE,
   attention_uniform: NOT_READ_AT_SOME_PROBE,
   attention_logit_growth: NOT_READ_AT_SOME_PROBE,
 };
 
+/** @param {KindCheck} check @param {NotChecked[] | undefined} notChecked @param {string} kind */
 export function partialReason(check, notChecked, kind) {
   if (!check || typeof check !== "object") return "";
   for (const [key, shared, noun] of PARTIAL_KEYS) {
@@ -99,16 +117,19 @@ export function partialReason(check, notChecked, kind) {
   return "";
 }
 
+/** @type {Record<string, string>} */
 const PLAN_WAITS = {
   batch_pass_unknown: "a later microbatch, or the end of the pass, to say whether the short last group may be",
   batch_plan_incomplete_trace: "the rest of the planned attempted updates, or a verified clean end of the run",
   batch_ranks_missing: "every rank's records, since the plan is the whole job's",
 };
 
+/** @param {string} category */
 const planWords = (category) => String(category).replace(/_/g, " ");
 
 // What a rank's report leaves open of a batch plan, a line for each category: one still waiting, and one that could not be compared.
 // `job` is the comparison of every rank, which settles the units of a plan for the whole job.
+/** @param {Report} report @param {KindCheck} check @param {BatchPlan | null} job */
 function planGaps(report, check, job) {
   const lines = [];
   const states = check.categories && typeof check.categories === "object" ? check.categories : {};
@@ -126,23 +147,34 @@ function planGaps(report, check, job) {
   return lines;
 }
 
+/** @param {string} category @param {string | undefined} code */
 function planWaits(category, code) {
-  return planWords(category) + " not finished: waits for " + (PLAN_WAITS[code] || "later records");
+  return planWords(category) + " not finished: waits for " + (PLAN_WAITS[code ?? ""] || "later records");
 }
 
+/** @param {NotChecked} gap */
 function planGap(gap) {
   return (typeof gap.category === "string" ? planWords(gap.category) + " not compared: " : "") + (reasonOf(gap) || String(gap.check)) +
     (Number.isFinite(gap.step) ? " at step " + formatStep(gap.step) : "") +
     (Array.isArray(gap.ranks) && gap.ranks.length ? " (" + rankList(gap.ranks) + ")" : "");
 }
 
+/**
+ * @param {Report[]} reports
+ * @param {Incident[]} incidents
+ * @param {RunStatus | null} status
+ * @param {boolean} [pending]
+ * @returns {CheckParts}
+ */
 export function checkedParts(reports, incidents, status, pending) {
   const result = currentWeighting(status, reports);
   const weighting = result && (result.missing || reports.every(report =>
     report?.kind_checks?.loss_weighting_mismatch && Array.isArray(report.not_checked) &&
     report.not_checked.some(gap => gap?.check === "loss_weighting_participants" && gap.records === result.compared)
   )) ? result : null;
+  /** @type {string[]} */
   const details = [];
+  /** @param {LossWeighting | null | undefined} block @param {string} prefix */
   const describe = (block, prefix) => {
     if (!block?.last) return;
     const last = block.last;
@@ -155,26 +187,34 @@ export function checkedParts(reports, incidents, status, pending) {
   const jobOpen = plan ? [...plan.not_checked.map(planGap), ...Object.entries(plan.categories)
     .filter(([, found]) => found.state === "pending").map(([category, found]) => planWaits(category, found.waits_for))] : [];
   const planOpen = new Set(jobOpen);
+  /** @type {Set<string>} */
   const weightGaps = new Set();
+  /** @type {Map<string, Set<string>>} */
   const packedGaps = new Map();
   const mismatch = "loss_weighting_mismatch";
   for (const gap of weighting?.not_checked || []) {
     weightGaps.add(reasonOf(gap) + " at step " + gap.step + (Array.isArray(gap.ranks) && gap.ranks.length ? " (" + rankList(gap.ranks) + ")" : ""));
   }
   const activationKinds = ["activation_spike", "activation_drift", "dead_activations"];
+  /** @type {Map<string, IncidentClass>} */
   const firedKinds = new Map();
   for (const incident of incidents) if (!firedKinds.has(incident.kind)) firedKinds.set(incident.kind, classOf(incident));
+  /** @type {Map<string, KindValues>} */
   const kinds = new Map();
+  /** @type {Set<string>} */
   const covered = new Set();
+  /** @type {Set<string>} */
   const lossGaps = new Set();
+  /** @type {string[]} */
   const laterLosses = [];
   let outdated = false;
+  /** @param {string} kind @param {number} rank @param {unknown} value @param {string} reason */
   const note = (kind, rank, value, reason) => {
     if (!kinds.has(kind)) kinds.set(kind, { kind, values: new Map() });
-    const entry = kinds.get(kind);
+    const entry = /** @type {KindValues} */ (kinds.get(kind));
     if (PACKED_KINDS.includes(kind) && value !== "checked" && value !== "not_configured") {
       if (!packedGaps.has(kind)) packedGaps.set(kind, new Set());
-      packedGaps.get(kind).add(reason || "Packed evidence is incomplete.");
+      packedGaps.get(kind)?.add(reason || "Packed evidence is incomplete.");
     }
     if (!entry.values.has(rank) || value !== "checked") entry.values.set(rank, { value, reason });
   };
@@ -218,7 +258,7 @@ export function checkedParts(reports, incidents, status, pending) {
       if (weighting && entry?.check === "loss_weighting_participants") continue;
       if (entry?.check === "loss_weighting" || entry?.check === "loss_weighting_participants") weightGaps.add(reasonOf(entry));
       if (entry?.check === "training_loss") lossGaps.add(reasonOf(entry));
-      for (const kind of Array.isArray(entry && entry.kinds) ? entry.kinds : []) if (kind !== PLAN_KIND) note(kind, rank, "not_checked", reasonOf(entry));
+      for (const kind of Array.isArray(entry?.kinds) ? entry.kinds : []) if (kind !== PLAN_KIND) note(kind, rank, "not_checked", reasonOf(entry));
     }
     const layerGap = gaps.find(gap => gap?.check === "layers" && gap.coverage === "partial");
     if (layerGap) for (const kind of activationKinds) {
@@ -236,34 +276,40 @@ export function checkedParts(reports, incidents, status, pending) {
     });
   }
   // A report that lacks a kind which another rank's covers is of a judge from before the kind.
+  /** @type {Set<number>} */
   const older = new Set();
   for (const kind of covered) if (!PACKED_KINDS.includes(kind)) reports.forEach((report, at) => {
     const rank = report?.rank ?? at;
-    if (!report || kinds.get(kind).values.has(rank)) return;
+    if (!report || kinds.get(kind)?.values.has(rank)) return;
     note(kind, rank, "unknown", kind === mismatch ? "The report predates the loss weighting check." : "The report does not cover this kind.");
     older.add(rank);
   });
   for (const kind of firedKinds.keys()) if (!kinds.has(kind)) kinds.set(kind, { kind, values: new Map() });
+  /** @type {Fired[]} */
   const fired = [];
+  /** @type {string[]} */
   const clear = [];
+  /** @type {CheckParts["notChecked"]} */
   const notChecked = [];
   const ranksSeen = reports.filter(Boolean).length;
   for (const { kind, values } of kinds.values()) {
-    if (firedKinds.has(kind)) {
-      const entry = { kind, cls: firedKinds.get(kind) };
+    const cls = firedKinds.get(kind);
+    if (cls) {
+      /** @type {Fired} */
+      const entry = { kind, cls };
       if (kind === "non_finite" && lossGaps.size) entry.reason = [...lossGaps].join("; ");
       if (kind === "non_finite" && laterLosses.length) entry.detail = laterLosses.join("; ");
       if (kind === mismatch && weightGaps.size) entry.reason = [...weightGaps].join("; ");
-      if (packedGaps.has(kind)) entry.reason = [...packedGaps.get(kind)].join("; ");
+      if (packedGaps.has(kind)) entry.reason = [.../** @type {Set<string>} */ (packedGaps.get(kind))].join("; ");
       if (kind === PLAN_KIND && planOpen.size) entry.reason = [...planOpen].join("; ");
       if (activationKinds.includes(kind)) {
-        const gaps = [...values.values()].filter(v => ["partial", "unavailable", "not_checked"].includes(v.value));
-        if (gaps.length) entry.reason = [...new Set(gaps.map(v => v.reason || VALUE_WORDS[v.value] || "not checked"))].join("; ");
+        const gaps = [...values.values()].filter(v => typeof v.value === "string" && ["partial", "unavailable", "not_checked"].includes(v.value));
+        if (gaps.length) entry.reason = [...new Set(gaps.map(v => v.reason || VALUE_WORDS[String(v.value)] || "not checked"))].join("; ");
       }
       fired.push(entry);
       continue;
     }
-    if (kind === PLAN_KIND && jobOpen.length) {
+    if (kind === PLAN_KIND && plan && jobOpen.length) {
       notChecked.push({ kind, reason: [...planOpen].join("; "), value: plan.not_checked.length ? "unavailable" : "not_finished", ranks: null });
       continue;
     }
@@ -273,17 +319,18 @@ export function checkedParts(reports, incidents, status, pending) {
       else clear.push(kind);
       continue;
     }
-    const reasons = [...new Set(off.map(([, entry]) => entry.reason || VALUE_WORDS[entry.value] || (typeof entry.value === "string" ? entry.value.replace(/_/g, " ") : "not checked")))];
+    const reasons = [...new Set(off.map(([, entry]) => entry.reason || VALUE_WORDS[String(entry.value)] || (typeof entry.value === "string" ? entry.value.replace(/_/g, " ") : "not checked")))];
     if (kind === "non_finite") for (const reason of lossGaps) if (!reasons.includes(reason)) reasons.push(reason);
     if (kind === mismatch) for (const reason of weightGaps) if (!reasons.includes(reason)) reasons.push(reason);
     for (const reason of packedGaps.get(kind) || []) if (!reasons.includes(reason)) reasons.push(reason);
     const ranks = off.map(([rank]) => rank).sort((a, b) => a - b);
     // The most severe standing of the ranks' values, so that one rank's optional gap never hides another's failed check, and
     // of that standing a value the page does not know, so that it is said.
-    const value = off.map(([, entry]) => entry).sort((a, b) => standingOf(a.value) - standingOf(b.value) || KNOWN_VALUES.includes(a.value) - KNOWN_VALUES.includes(b.value))[0].value;
+    const value = off.map(([, entry]) => entry).sort((a, b) => standingOf(a.value) - standingOf(b.value) || Number(KNOWN_VALUES.includes(a.value)) - Number(KNOWN_VALUES.includes(b.value)))[0].value;
     notChecked.push({ kind, reason: reasons.join("; "), value, ranks: ranks.length < ranksSeen ? ranks : null });
   }
-  const byName = (a, b) => (a.kind || a).localeCompare(b.kind || b);
+  /** @param {ByName} a @param {ByName} b */
+  const byName = (a, b) => (typeof a === "string" ? a : a.kind).localeCompare(typeof b === "string" ? b : b.kind);
   const missing = [];
   if (outdated) missing.push("The report predates the training loss verdict.");
   if (packedGaps.size) missing.push("Packed checks have incomplete evidence.");
@@ -299,16 +346,21 @@ export function checkedParts(reports, incidents, status, pending) {
 // the page does not know is said under the first, never under a milder heading, with the value itself: one that is not a
 // string as its JSON, and none as no value.
 export const NOT_CHECKED_HEADINGS = ["Could not be checked", "Not checked yet", "Not set up"];
+/** @type {readonly unknown[]} */
 const NOT_YET = ["insufficient", "not_finished", "unknown"];
 // The values a check is known by: the judge's, and those the page gives a check itself ("not_checked" for a kind in a
 // report's not_checked list, "unknown" for one whose reads are still to come or that a report does not cover).
+/** @type {readonly unknown[]} */
 export const KNOWN_VALUES = ["unavailable", "partial", "not_checked", ...NOT_YET, "not_configured"];
 
+/** @param {unknown} value */
 function standingOf(value) {
   return value === "not_configured" ? 2 : NOT_YET.includes(value) ? 1 : 0;
 }
 
+/** @param {CheckParts["notChecked"]} notChecked */
 export function groupNotChecked(notChecked) {
+  /** @type {Map<string, CheckGroup>} */
   const groups = new Map();
   for (const entry of notChecked) {
     const odd = Object.hasOwn(entry, "value") && !KNOWN_VALUES.includes(entry.value);
@@ -317,8 +369,9 @@ export function groupNotChecked(notChecked) {
     const heading = NOT_CHECKED_HEADINGS[standingOf(entry.value)];
     const key = heading + "\n" + reason;
     if (!groups.has(key)) groups.set(key, { heading, reason, kinds: [] });
-    groups.get(key).kinds.push({ kind: entry.kind, ranks: entry.ranks || null });
+    groups.get(key)?.kinds.push({ kind: entry.kind, ranks: entry.ranks || null });
   }
+  /** @param {CheckGroup} group */
   const order = (group) => NOT_CHECKED_HEADINGS.indexOf(group.heading);
   return [...groups.values()]
     .map((group) => Object.assign(group, { kinds: group.kinds.sort((a, b) => a.kind.localeCompare(b.kind)) }))
@@ -326,6 +379,7 @@ export function groupNotChecked(notChecked) {
 }
 
 // The groups of `groupNotChecked` under their headings, in order, each heading that has a group once.
+/** @param {CheckGroup[]} groups */
 export function notCheckedSections(groups) {
   return NOT_CHECKED_HEADINGS.map((heading) => ({ heading, groups: groups.filter((group) => group.heading === heading) }))
     .filter((section) => section.groups.length);
@@ -333,47 +387,55 @@ export function notCheckedSections(groups) {
 
 const THRESHOLD_NAMES_SAID = 5;
 
+/** @param {Pick<Report, "thresholds">} report */
 function thresholdsOf(report) {
   const listed = report && report.thresholds;
   return listed && typeof listed === "object" && !Array.isArray(listed) && Object.keys(listed).length ? listed : null;
 }
 
+/** @param {Thresholds} a @param {Thresholds} b @param {string} name */
 function sameSetting(a, b, name) {
   if (typeof a[name] === "number" && typeof b[name] === "number") return a[name] === b[name];
   return valueText(a, name) === valueText(b, name);
 }
 
+/** @param {Thresholds[]} tables */
 function differentNames(tables) {
   return [...new Set(tables.flatMap(Object.keys))].sort()
     .filter((name) => tables.some((table) => !sameSetting(tables[0], table, name)));
 }
 
+/** @param {Thresholds} listed @param {string} name */
 function valueText(listed, name) {
   if (!Object.prototype.hasOwnProperty.call(listed, name)) return "not listed";
   const value = listed[name];
   return typeof value === "number" ? String(value) : JSON.stringify(value);
 }
 
+/** @param {string[]} names @param {(name: string) => string} say */
 function boundedNames(names, say) {
   const shown = names.slice(0, THRESHOLD_NAMES_SAID).map(say).join(", ");
   return names.length > THRESHOLD_NAMES_SAID ? shown + " and " + plural(names.length - THRESHOLD_NAMES_SAID, "more", "more") : shown;
 }
 
+/** @param {Report[]} [reports] */
 function rankedReports(reports) {
   return (Array.isArray(reports) ? reports : []).filter((report) => report && typeof report.rank === "number").sort((a, b) => a.rank - b.rank);
 }
 
 // The reports in groups judged under the same thresholds: those that list none, and those that list the same names with
 // the same values (`thresholdLines`).
+/** @param {Report[]} read */
 function thresholdGroups(read) {
+  /** @type {{listed: Thresholds | null, ranks: number[]}[]} */
   const groups = [];
   for (const report of read) {
     const listed = thresholdsOf(report);
-    const names = listed && Object.keys(listed);
-    const group = groups.find((other) => listed && other.listed
-      ? names.length === Object.keys(other.listed).length &&
-        names.every((name) => sameSetting(listed, other.listed, name))
-      : listed === other.listed);
+    const names = Object.keys(listed || {});
+    const group = groups.find(({ listed: other }) => listed && other
+      ? names.length === Object.keys(other).length &&
+        names.every((name) => sameSetting(listed, other, name))
+      : listed === other);
     if (group) group.ranks.push(report.rank);
     else groups.push({ listed, ranks: [report.rank] });
   }
@@ -382,10 +444,13 @@ function thresholdGroups(read) {
 
 // Use the SDK reader's threshold marker on each matching report. Only reports that cover
 // the rank's stored steps can establish disagreement among usable reports.
+/** @param {JoinedRank[]} ranks @param {Report[]} [reports] */
 export function judgedRanks(ranks, reports) {
   const eligible = new Map((ranks || []).filter(hasCurrentReport).map((rank) => [rank.rank, rank]));
+  /** @type {Set<number>} */
   const invalid = new Set();
   const compared = [];
+  /** @type {Set<number>} */
   const verified = new Set();
   for (const report of rankedReports(reports)) {
     const rank = eligible.get(report.rank);
@@ -401,23 +466,30 @@ export function judgedRanks(ranks, reports) {
   return summaryRanks(checked, false, verified);
 }
 
+/** @param {JoinedRank[]} ranks @param {RunStatus | null} [status] */
 export function coversStoredSteps(ranks, status) {
   return Boolean(ranks?.length) && !neverConnected(status, ranks).count &&
     ranks.every((rank) => Number.isFinite(rank.last_step) && upToDate(rank));
 }
 
 // Refresh schedules use the server's state independently of whether the latest evidence supports a live dot.
+/**
+ * @param {Pick<WorkspaceData, "pending" | "old" | "notRead" | "summary" | "reading" | "status">} data
+ * @param {JoinedRank[]} ranks
+ */
 export function completeCoverage(data, ranks) {
   return !data.pending && !data.old && !data.notRead?.length && !data.summary?.ranks_omitted && !data.reading?.omitted &&
     !data.reading?.pending && !data.reading?.failed?.length && coversStoredSteps(ranks, data.status);
 }
 
+/** @param {RunData} data */
 export function liveCoverage(data) {
   return isLive(data.summary.state) && completeCoverage(data, judgedRanks(data.ranks, data.reports));
 }
 
 // The run list samples reports only after their summary groups agree. A contradiction
 // can mean a same-step replacement between those reads.
+/** @param {JoinedRank[]} ranks @param {Report[]} reports */
 export function thresholdsChanged(ranks, reports) {
   return reports.length > 0 && !thresholdIssue(summaryRanks(ranks)) && Boolean(thresholdIssue(judgedRanks(ranks, reports)));
 }
@@ -429,6 +501,7 @@ export function thresholdsChanged(ranks, reports) {
 // rank to { thresholds, at }), with that read's time on the page's clock, said in UTC, and each name's value then and now.
 // Numbers are compared as numbers. A name or a value of a run is shown as text with its control and direction characters
 // made visible (`visibleText`). Each line led by the last-known words when the view's latest read failed (`stale`).
+/** @param {{reports: Report[], first?: FirstThresholds, stale?: Stale | null, now?: number}} options */
 export function thresholdLines(options) {
   const { reports, first, stale, now } = options;
   const known = lastKnown(stale, typeof now === "number" ? now : Date.now());
@@ -438,9 +511,9 @@ export function thresholdLines(options) {
   if (groups.length > 1) {
     // A group that lists no thresholds lists none of the names: every name another lists differs from it.
     const names = differentNames(groups.map((group) => group.listed || {}));
-    lines.push(capital(OTHER_THRESHOLDS) + ": " + groups.map((group) =>
-      rankList(group.ranks) + (group.listed ? (group.ranks.length === 1 ? " lists " : " list ") + boundedNames(names, (name) => name + " " + valueText(group.listed, name))
-        : (group.ranks.length === 1 ? " lists" : " list") + " no thresholds")).join("; ") + ".");
+    lines.push(capital(OTHER_THRESHOLDS) + ": " + groups.map(({ listed, ranks }) =>
+      rankList(ranks) + (listed ? (ranks.length === 1 ? " lists " : " list ") + boundedNames(names, (name) => name + " " + valueText(listed, name))
+        : (ranks.length === 1 ? " lists" : " list") + " no thresholds")).join("; ") + ".");
   }
   for (const report of read) {
     const was = first && first.get(report.rank);

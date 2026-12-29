@@ -1,11 +1,15 @@
+/** @import { Incident, IncidentClass, KnownKind } from "../../../types/evidence.js" */
+
 import { formatNumber, joinWords, plural, utcText } from "./words.js";
 
+/** @type {IncidentClass[]} */
 export const CLASSES = ["invariant", "anomaly", "observation"];
 
 export const PACKED_KINDS = ["packed_position_mismatch", "packed_first_token_supervised", "packed_padding_supervised"];
 
 export const PLAN_KIND = "batch_plan_mismatch";
 
+/** @satisfies {Record<string, Exclude<IncidentClass, "unknown">>} */
 export const KIND_CLASS = {
   moe_imbalance: "anomaly",
   starved_experts: "anomaly",
@@ -53,10 +57,11 @@ export const KIND_CLASS = {
   replica_activation_mismatch: "invariant",
 };
 
+/** @param {Pick<Incident, "kind" | "class">} incident @returns {IncidentClass} */
 export function classOf(incident) {
   const given = incident && incident.class;
-  if (CLASSES.includes(given)) return given;
-  return KIND_CLASS[incident && incident.kind] || "unknown";
+  if (/** @type {readonly (string | undefined)[]} */ (CLASSES).includes(given)) return /** @type {IncidentClass} */ (given);
+  return /** @type {Partial<Record<string, IncidentClass>>} */ (KIND_CLASS)[incident && incident.kind] || "unknown";
 }
 
 export const PROVEN_LABELS = {
@@ -65,11 +70,13 @@ export const PROVEN_LABELS = {
   untested: "rule not yet tried on a planted failure",
 };
 
+/** @param {Pick<Incident, "proven">} incident */
 export function provenLabel(incident) {
   const value = incident && incident.proven;
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(PROVEN_LABELS, value) ? PROVEN_LABELS[value] : null;
 }
 
+/** @type {Record<KnownKind, string> & Record<string, string | undefined>} */
 export const KIND_WORDS = {
   moe_imbalance: "MoE imbalance",
   starved_experts: "Starved experts",
@@ -117,20 +124,25 @@ export const KIND_WORDS = {
   replica_activation_mismatch: "Replica activation mismatch",
 };
 
+/** @type {Record<string, string>} */
 const ACRONYMS = { lr: "LR", gpu: "GPU", moe: "MoE", nan: "NaN", rms: "RMS", ecc: "ECC", ooms: "OOMs", oom: "OOM", id: "ID", sm: "SM", mhz: "MHz", cuda: "CUDA", nvml: "NVML" };
 
+/** @param {string} name */
 function words(name) {
   const parts = String(name || "").split("_").filter(Boolean).map((part) => ACRONYMS[part.toLowerCase()] || part);
   const text = parts.join(" ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** @param {string | null} kind */
 export function kindWords(kind) {
-  return KIND_WORDS[kind] || words(kind || "incident");
+  return KIND_WORDS[kind ?? ""] || words(kind || "incident");
 }
 
+/** @type {Record<string, string>} */
 const FIELD_WORDS = { grad_norm: "Gradient norm", grad_norms: "Gradient norms", n_experts: "Experts", update_rms: "Update RMS", written_at_ms: "Written at" };
 
+/** @param {string} key */
 export function fieldLabel(key) {
   return FIELD_WORDS[key] || words(key);
 }
@@ -138,17 +150,20 @@ export function fieldLabel(key) {
 // The objects of a record whose keys are names of the run (parameters, modules, number types), each shown as it is.
 const KEYED_BY_NAME = ["blocks", "classed_at", "evidence", "experts", "gradients", "layers", "modules", "numbers", "parameters", "routers", "weight_dtypes"];
 
+/** @param {string} field @param {string} key */
 export function entryLabel(field, key) {
   return KEYED_BY_NAME.includes(field) ? key : fieldLabel(key);
 }
 
 // A number of a record as its field reads. An attempt is an ID, the time in milliseconds at which it began, so it is never rounded.
+/** @param {string} field @param {number} value */
 export function recordNumber(field, value) {
   if (field === "written_at_ms") return utcText(value);
   if (!/(^|_)attempts?$/.test(field)) return formatNumber(value);
   return value + (value > 1e11 ? ", started " + utcText(value) : "");
 }
 
+/** @type {Record<string, Record<string, string> | undefined>} */
 const RECORD_LABELS = {
   grad_spike: {
     grad_norm: "Total gradient norm",
@@ -159,6 +174,7 @@ const RECORD_LABELS = {
   },
 };
 
+/** @param {string} kind @param {string} key */
 export function recordLabel(kind, key) {
   const own = RECORD_LABELS[kind];
   return (own && own[key]) || fieldLabel(key);
@@ -178,15 +194,17 @@ export const CLASS_HEADINGS = {
   unknown: "An incident",
 };
 
+/** @param {Pick<Incident, "kind" | "class">[]} incidents */
 export function countsByClass(incidents) {
   const counts = { invariant: 0, anomaly: 0, observation: 0, unknown: 0 };
   for (const incident of incidents) counts[classOf(incident)] += 1;
   return counts;
 }
 
+/** @param {Partial<Record<IncidentClass, number>>} counts */
 export function classWords(counts) {
   const words = [];
-  for (const cls of [...CLASSES, "unknown"]) {
+  for (const cls of [...CLASSES, /** @type {const} */ ("unknown")]) {
     const count = counts[cls] || 0;
     if (count > 0) words.push(plural(count, CLASS_WORDS[cls][0], CLASS_WORDS[cls][1]));
   }

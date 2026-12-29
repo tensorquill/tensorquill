@@ -5,7 +5,7 @@ import { makeShell } from "./shell.js";
 import * as views from "./views/index.js";
 
 function showTheme() {
-  const button = document.getElementById("theme");
+  const button = /** @type {HTMLElement} */ (document.getElementById("theme"));
   const words = themeButton(document.documentElement.getAttribute("data-theme"));
   button.textContent = words.text;
   button.setAttribute("aria-pressed", words.pressed);
@@ -13,27 +13,28 @@ function showTheme() {
 }
 
 showTheme();
-document.getElementById("theme").addEventListener("click", () => {
+/** @type {HTMLElement} */ (document.getElementById("theme")).addEventListener("click", () => {
   toggleTheme();
   showTheme();
   window.dispatchEvent(new Event("tensorquill-theme"));
 });
 
-read(apiPath("status")).then((status) => {
+read(apiPath("status")).then(/** @param {import("../../types/api").ServerStatus | null} status */ (status) => {
   const label = storeLabel(status ? status.store_id : null);
-  const store = document.getElementById("store");
+  const store = /** @type {HTMLElement} */ (document.getElementById("store"));
   store.textContent = label.text;
   if (label.title) store.setAttribute("title", label.title);
 }, () => {});
 
-const main = document.getElementById("main");
-const shell = makeShell({
+const main = /** @type {HTMLElement} */ (document.getElementById("main"));
+const shell = makeShell(/** @satisfies {import("../../types/app").ShellOptions} */ ({
   main,
-  crumbs: document.getElementById("crumbs"),
+  crumbs: /** @type {HTMLElement} */ (document.getElementById("crumbs")),
   forRoute: views.forRoute,
   visible: () => document.visibilityState === "visible",
-});
+}));
 
+/** @type {string | undefined} */
 let shownHash;
 async function show() {
   if (shownHash === location.hash) return;

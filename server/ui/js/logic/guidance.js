@@ -1,3 +1,7 @@
+/** @import { RunStatus } from "../../../types/api.js" */
+/** @import { Stale } from "../../../types/app.js" */
+/** @import { GuidanceFields, Incident, JoinedRank } from "../../../types/evidence.js" */
+
 // The guidance a judge's report stores with an incident, laid out for the incident page: its nine parts in the order
 // the guidance gives them, each a heading and lines of text, or one sentence that says why none is shown. Every line is
 // the stored text, or a stored value under the label the command's `--guidance` gives it; the page makes no guidance of
@@ -26,29 +30,35 @@ export const GUIDANCE_UNREAD = "The guidance stored with this incident is not in
 export const GUIDANCE_SHOWN = 40;
 const WHOLE = ["Coverage limits", "Cannot conclude", "Incomplete evidence"];
 
+/** @type {Record<string, string>} */
 const ESCAPES = { "\t": "\\t", "\n": "\\n", "\r": "\\r" };
 
+/** @param {unknown} value */
 export function visibleText(value) {
   return String(value).replace(/(?! )[\p{C}\p{Z}]/gu, (c) => {
     if (ESCAPES[c]) return ESCAPES[c];
-    const code = c.codePointAt(0);
+    const code = /** @type {number} */ (c.codePointAt(0));
     const hex = code.toString(16).padStart(code < 0x100 ? 2 : code < 0x10000 ? 4 : 8, "0");
     return (code < 0x100 ? "\\x" : code < 0x10000 ? "\\u" : "\\U") + hex;
   });
 }
 
+/** @param {unknown} value */
 function shown(value) {
   return visibleText(typeof value === "string" ? value : JSON.stringify(value) ?? "null");
 }
 
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+/** @template T @param {T[] | undefined} value @returns {T[]} */
 const list = (value) => (Array.isArray(value) ? value : []);
+/** @param {unknown} n @returns {n is number} */
 const known = (n) => Number.isSafeInteger(n);
 
 // The types the judge writes, for every element the page reads: "text", "step" (a whole number) and "list" (any list),
 // with "?" for one that may be null, a list of one type as [type], and an object as the types of its keys. A fact, a
 // hypothesis and an entry of next_check.inspect may be anything: one that is not as the judge writes it is shown as JSON.
-const SHAPE = {
+const SHAPE = /** @type {const} */ ({
   guidance_version: 1,
   observed: { summary: "text", facts: ["any"] },
   supporting_measurements: [{ name: "text", status: "text", step: "step?", note: "text?" }],
@@ -67,11 +77,16 @@ const SHAPE = {
   next_check: { action: "text", inspect: ["any"], what_it_separates: "text" },
   cannot_conclude: ["text"],
   incomplete_evidence_notes: ["text"],
-};
+});
 
-const CO_OCCURRING = { rank: "step", attempt: "step?", step: "step", batch_comparison: "text",
-  members: [{ kind: "text", category: "text?", class: "text", microbatch_status: "text" }] };
+const CO_OCCURRING = /** @type {const} */ ({ rank: "step", attempt: "step?", step: "step", batch_comparison: "text",
+  members: [{ kind: "text", category: "text?", class: "text", microbatch_status: "text" }] });
 
+/** @typedef {GuidanceFields<typeof SHAPE>} Fields */
+/** @typedef {Fields["supporting_measurements"][number] & {value?: unknown}} Measurement */
+/** @typedef {Omit<Fields, "supporting_measurements"> & {supporting_measurements: Measurement[]}} Guidance */
+
+/** @param {unknown} value @param {unknown} shape @returns {boolean} */
 function fits(value, shape) {
   if (Array.isArray(shape)) return Array.isArray(value) && value.every((item) => fits(item, shape[0]));
   if (isObject(shape)) return isObject(value) && Object.entries(shape).every(([key, inner]) => fits(value[key], inner));
@@ -82,15 +97,18 @@ function fits(value, shape) {
     (type === "flag" && typeof value === "boolean") || (type === "list" && Array.isArray(value)) || (type === "object" && isObject(value));
 }
 
+/** @param {unknown} g @returns {g is Guidance} */
 function readable(g) {
-  return fits(g, SHAPE) && g.supporting_measurements.every((entry) => entry.name !== "co_occurring_at_step" || fits(entry.value, CO_OCCURRING));
+  return fits(g, SHAPE) && /** @type {Guidance} */ (g).supporting_measurements.every((entry) => entry.name !== "co_occurring_at_step" || fits(entry.value, CO_OCCURRING));
 }
 
+/** @param {string} heading @param {string[]} lines */
 function folded(heading, lines) {
   const summary = moreText(lines.length, GUIDANCE_SHOWN, "more line", "more lines");
   return { heading, lines: lines.slice(0, GUIDANCE_SHOWN), more: summary ? { summary, lines: lines.slice(GUIDANCE_SHOWN) } : null };
 }
 
+/** @param {Guidance["location"]} place */
 function where(place) {
   const ranks = list(place.ranks).filter(known);
   const who = known(place.rank) ? "rank " + place.rank : ranks.length ? "ranks " + ranks.join(", ") : "no rank named";
@@ -99,12 +117,13 @@ function where(place) {
   return [who, attempt, step];
 }
 
+/** @param {Guidance["supporting_measurements"][number]} entry */
 function measurement(entry) {
   if (!isObject(entry)) return shown(entry);
   const at = known(entry.step) ? " at step " + formatStep(entry.step) : "";
   const value = entry.value;
   if (entry.name === "co_occurring_at_step" && isObject(value)) {
-    const members = list(value.members).map((m) => shown(m?.kind) + (m?.category ? " " + shown(m.category) : "") +
+    const members = list(/** @type {GuidanceFields<typeof CO_OCCURRING>} */ (value).members).map((m) => shown(m?.kind) + (m?.category ? " " + shown(m.category) : "") +
       " (" + shown(m?.class) + ", batch " + shown(m?.microbatch_status) + ")").join("; ");
     const attempt = known(value.attempt) ? "attempt " + value.attempt : "no attempt shared by every member";
     return shown(entry.name) + " (" + shown(entry.status) + ")" + at + ": rank " + shown(value.rank) + ", " + attempt +
@@ -114,6 +133,7 @@ function measurement(entry) {
     (entry.note ? ". " + shown(entry.note) : "");
 }
 
+/** @param {Guidance} g */
 function location(g) {
   const place = g.location;
   const batch = place.microbatch;
@@ -130,6 +150,7 @@ function location(g) {
   return lines;
 }
 
+/** @param {Guidance["timing"]} t */
 function timing(t) {
   const steps = [known(t.first_affected_step) ? "first affected step " + formatStep(t.first_affected_step) : "first affected step not known",
     known(t.detected_at_step) ? "detected at step " + formatStep(t.detected_at_step) : "detection step not known"];
@@ -138,6 +159,7 @@ function timing(t) {
   return [steps.join("; "), ...[t.lag_basis, t.interval_note].filter((w) => typeof w === "string" && w).map(shown)];
 }
 
+/** @param {Guidance["coverage_limits"]} c */
 function limits(c) {
   const lines = ["Proven tier " + shown(c.proven_tier) + "; kind check " + shown(c.kind_check_state) + "; report " + shown(c.report_freshness)];
   for (const words of [c.scope_limit, c.sampling_cadence_note]) if (typeof words === "string" && words) lines.push(shown(words));
@@ -154,6 +176,7 @@ function limits(c) {
 
 // What the incident page shows of an incident's stored guidance: `{ sentence }` where none is shown, else `{ parts }`,
 // each `{ heading, lines, more }` in the order of GUIDANCE_HEADINGS, `more` being `{ summary, lines }` or null.
+/** @param {Incident} incident */
 export function guidanceView(incident) {
   const g = incident?.guidance;
   if (g === undefined || g === null) return { sentence: GUIDANCE_NONE, parts: [] };
@@ -182,6 +205,9 @@ export function guidanceView(incident) {
 // the reads do not give is unavailable, never what an earlier read or the stored guidance said of it. With a status the page
 // calls stopped (`old`, or a server that stopped), every fact of it is said as of the server's last status, in the ranks
 // view's words (`rankStateText`, `atLastStatus`), and nothing is said of now; after a failed read nothing says "now" either.
+/**
+ * @param {{incident: Incident, ranks: JoinedRank[], status: RunStatus | null, omitted?: number, old: boolean, stale?: Stale | null, now?: number}} options
+ */
 export function coverageNow(options) {
   const { incident, ranks, status, omitted, old, stale, now } = options;
   const known = lastKnown(stale, typeof now === "number" ? now : Date.now());
@@ -207,24 +233,32 @@ export function coverageNow(options) {
   if (stopped.length) lines.push(atLastStatus(status, old, "Capture stopped on " + rankList(stopped) + "."));
   const never = neverConnected(status, listed);
   if (never.count) lines.push(atLastStatus(status, old, capital(never.words) + "."));
-  if (omitted > 0) lines.push(plural(omitted, "rank", "ranks") + " of the run " + (omitted === 1 ? "is" : "are") + " not read here.");
+  if (omitted !== undefined && omitted > 0) lines.push(plural(omitted, "rank", "ranks") + " of the run " + (omitted === 1 ? "is" : "are") + " not read here.");
   const heading = past ? "Coverage at the server's last status" : stale ? "Coverage as last read" : "Coverage now";
   return { heading, lines: lines.map((line) => known.lead(line)) };
 }
 
+/** @param {number} ms */
 function serverTime(ms) {
   const iso = new Date(ms).toISOString();
   return iso.slice(0, 10) + " " + iso.slice(11, 19) + " UTC";
 }
 
 // The ranks an incident names: its own rank, else those it lists, as numbers or as `{ rank }` (a stall or a silence of the status).
+/** @param {Incident} incident */
 function incidentRanks(incident) {
-  if (Number.isSafeInteger(incident?.rank)) return [incident.rank];
+  if (known(incident?.rank)) return [incident.rank];
   return [...new Set(list(incident?.ranks).map((item) => (isObject(item) ? item.rank : item)).filter(known))];
 }
 
 // A stall or a silence is the server's own word on a rank's liveness: said by the status's state of the rank, in the ranks
 // view's words for the same status (at the last status, when the page calls the status stopped).
+/**
+ * @param {number} number
+ * @param {JoinedRank | undefined} rank
+ * @param {RunStatus | null} status
+ * @param {boolean} past
+ */
 function livenessNow(number, rank, status, past) {
   if (!status) return "What rank " + number + " is doing is not known: no status of the run is written.";
   if (!rank || !rank.entry) {
@@ -235,6 +269,13 @@ function livenessNow(number, rank, status, past) {
   return "Rank " + number + ": " + rankStateText(rank.entry.state, [], past) + (heard === null ? "" : ", last heard at " + serverTime(heard)) + ".";
 }
 
+/**
+ * @param {number} number
+ * @param {JoinedRank | undefined} rank
+ * @param {RunStatus | null} status
+ * @param {boolean} past
+ * @param {string} now
+ */
 function rankNow(number, rank, status, past, now) {
   const who = "Rank " + number + "'s ";
   if (!rank) return who + "report is unavailable: the run's summary does not list the rank" + now + ".";
@@ -259,7 +300,7 @@ function rankNow(number, rank, status, past, now) {
     return who + "report cannot be called current: the run's summary gives no stored step for the rank. It is judged through step " +
       formatStep(report.last_step) + " of " + attemptWords(report.attempt) + ".";
   }
-  if (report.last_step < rank.last_step) {
+  if (Number(report.last_step) < Number(rank.last_step)) {
     return who + "report is behind what is stored: judged through step " + formatStep(report.last_step) + " of " + attemptWords(report.attempt) +
       ", stored through step " + formatStep(rank.last_step) + ".";
   }
