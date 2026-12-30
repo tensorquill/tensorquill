@@ -69,7 +69,9 @@ def test_a_server_stopped_after_every_rank_finished_gives_its_stall_kinds_checke
 
 def test_a_rank_whose_liveness_is_not_checked_keeps_that_reason_when_its_server_stopped():
     ranks = [{"rank": 0, "state": "active", "liveness": "not_checked", "liveness_reason": "no beat file"}]
-    for entry in _stall_checks({**ACTIVE, "ranks": ranks, "summary": "server_stopped"}).values():
+    checks = _stall_checks({**ACTIVE, "ranks": ranks, "summary": "server_stopped"})
+    assert set(checks) == {"job_stalled", "rank_silent"}
+    for entry in checks.values():
         assert (entry["value"], entry["check"], entry["reason"]) == ("unavailable", "liveness", "no beat file")
 
 

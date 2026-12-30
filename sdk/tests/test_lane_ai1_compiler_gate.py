@@ -142,12 +142,18 @@ def test_the_toy_driver_runs_each_arm_in_a_fresh_process_and_writes_every_result
     assert result["overhead_criterion"]["primary"].startswith("overhead_median: the median of the paired rounds")
     assert "never scored" in result["overhead_criterion"]["alongside"]
     assert result["arms"]["tensorquill"]["overhead_of_median_rounds"] is not None
+    try:
+        import wandb  # noqa: F401
+    except ImportError:
+        wandb_state = "not_run"
+    else:
+        wandb_state = "measured"
     pids, measured_runs = set(), 0
     for arm in arms.split(","):
         for rnd in range(2):
             arm_result = json.loads((out / f"arm-{arm}-r{rnd}.json").read_text())
             if arm == "wandb":
-                assert arm_result["state"] in ("measured", "not_run", "error")  # never run here: any state is written
+                assert arm_result["state"] == wandb_state
                 continue
             assert arm_result["state"] == "measured"
             measured_runs += 1
@@ -158,10 +164,7 @@ def test_the_toy_driver_runs_each_arm_in_a_fresh_process_and_writes_every_result
     tq = result["arms"]["tensorquill"]
     assert tq["states"] == ["measured"] and tq["checks_ok"] and tq["graph_breaks"] == 0
     assert tq["recompiles_after_warmup"] == 0 and tq["frames_ok"] >= 1
-    try:
-        import wandb  # noqa: F401
-    except ImportError:
-        assert result["arms"]["wandb"]["states"] == ["not_run"]
+    assert result["arms"]["wandb"]["states"] == [wandb_state]
     if NEURALDBG:
         nd = result["arms"]["neuraldbg"]
         assert nd["states"] == ["measured"] and nd["checks_ok"]

@@ -113,7 +113,9 @@ def test_a_hybrid_mesh_combines_each_replica_group_and_never_sums_over_replicas(
 def test_a_rank_missing_from_the_fsdp2_run_leaves_every_whole_value_not_checked(runs):
     records = _records("fsdp2", runs, 2)
     del records[1]
-    for entry in ev.whole_series(records)["steps"]:
+    steps = ev.whole_series(records)["steps"]
+    assert len(steps) == worker.STEPS
+    for entry in steps:
         assert entry["groups"][0]["params"] == {} and "grad_norm" not in entry["groups"][0]
         assert [(e["why"], e["ranks"]) for e in entry["not_checked"]] == [("no_records", [1])]
 

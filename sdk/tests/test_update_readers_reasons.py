@@ -275,6 +275,7 @@ def test_a_parameter_given_twice_keeps_its_first_value():
     model = _model()
     opt = Plain(model.parameters())
     records = _train(opt, model, 2, update_readers={opt: reader})
+    assert len(records) == 2
     assert all(list(r["update_rms"]) == NAMES and r["update_rms"]["0.weight"] < 1 for r in records)
 
 

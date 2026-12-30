@@ -287,6 +287,7 @@ def test_one_evaluation_dataset_then_training_counts_the_next_fetch(tmp_path):
     trainer.train()
     steps = _steps(sink)
     # Four rows a batch at 0.05 s each: every training step, the one after the evaluation too, waited 0.2 s.
+    assert len(steps) == 3
     assert all(r["data_wait"] >= 0.15 for r in steps), [r["data_wait"] for r in steps]
 
 

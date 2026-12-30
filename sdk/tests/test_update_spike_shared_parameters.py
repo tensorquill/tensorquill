@@ -55,7 +55,9 @@ def test_l13_a_parameter_that_goes_away_raises_none_either():
     records = [_row(at, {"big": 0.010 + 0.001 * (at % 2), "small": 0.002, "late": 0.300 + 0.001 * (at % 2)})
                for at in range(6)]
     records.append(_row(6, {"big": 0.010, "small": 0.002}, total=5.0))
-    for engine, found in _judged(records, update_window=4):
+    judgments = _judged(records, update_window=4)
+    assert judgments
+    for engine, found in judgments:
         assert found == [], engine
 
 
@@ -79,7 +81,9 @@ def test_l13_after_it_appears_the_new_parameter_is_compared_like_any_other():
     records = _appears(4) + [_row(at, {"big": 0.010, "small": 0.002, "late": 0.300 + 0.001 * (at % 2)})
                              for at in range(7, 11)]
     records.append(_row(11, {"big": 0.010, "small": 0.002, "late": 0.900}, total=5.0))
-    for engine, spikes in _judged(records, update_window=4):
+    judgments = _judged(records, update_window=4)
+    assert judgments
+    for engine, spikes in judgments:
         assert [(s["step"], s["update_rms"], s["previous"]) for s in spikes] == [(11, 0.9, 0.3)], engine
         assert spikes[0]["parameters"][0]["name"] == "late", engine
 
@@ -91,7 +95,9 @@ def test_l13_records_that_share_no_parameter_are_not_compared():
     records.append(_row(6, {"other": 5.0}, total=5.0))
     records.append(_row(7, {"other": 5.001}, total=1.0))  # a change of 0.001 joins the baseline
     records.append(_row(8, {"other": 5.3}, total=5.0))  # 0.299 past a baseline of 0.001: flagged
-    for engine, spikes in _judged(records, update_window=4):
+    judgments = _judged(records, update_window=4)
+    assert judgments
+    for engine, spikes in judgments:
         assert [(s["step"], s["previous"]) for s in spikes] == [(8, 5.001)], engine
 
 
@@ -137,6 +143,7 @@ def test_l13_a_spike_with_a_new_parameter_reports_the_shared_gradient_totals():
     records.append(_grads_row(6, {"big": 0.010, "small": 0.300, "late": 0.010},
                               {"big": 0.6, "small": 4.8, "late": 100.0}))
     found = _judged(records, update_window=4)
+    assert found
     for engine, spikes in found:
         (hit,) = spikes
         assert hit["grad_norm"] == pytest.approx(math.sqrt(0.36 + 23.04), rel=1e-12), engine

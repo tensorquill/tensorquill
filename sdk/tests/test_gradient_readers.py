@@ -389,6 +389,7 @@ def test_a_custom_zero_is_not_a_cleared_megatron_buffer():
             with torch.no_grad():
                 model.weight.add_(1.)
             session.step()
+    assert len(sink.records) == 3
     assert all(r["grad_norms"] == {"weight": 0.} and "grads_not_read" not in r for r in sink.records)
 
 
@@ -419,6 +420,7 @@ def test_custom_zero_after_a_change_of_reader_has_no_stale_advice():
             with torch.no_grad():
                 model.weight.add_(1.)
             session.step()
+    assert len(sink.records) == 4
     assert all("grads_not_read" not in r for r in sink.records)
 
 

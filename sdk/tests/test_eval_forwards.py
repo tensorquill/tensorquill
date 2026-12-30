@@ -461,7 +461,8 @@ def test_aug1_non_reentrant_and_no_checkpoint_count_once(tmp_path, mode):
 def test_aug1_capture_on_and_off_give_the_same_parameters(tmp_path, mode, capture):
     on = _ckpt_run(tmp_path, mode, capture=capture)
     off = _ckpt_run(tmp_path, mode, session_on=False)
-    assert all(torch.equal(a, b) for a, b in zip(on["params"], off["params"]))
+    assert len(on["params"]) == len(off["params"]) == 8
+    assert all(torch.equal(a, b) for a, b in zip(on["params"], off["params"], strict=True))
 
 
 def test_aug1_a_router_with_no_forward_counted_on_a_step_is_left_out_not_zero(tmp_path):

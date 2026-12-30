@@ -122,13 +122,15 @@ def _closure_grad_norms(foreach):
 
 def test_under_a_closure_the_for_loop_nesterov_step_leaves_the_gradient_norms_as_formed():
     recorded, formed = _closure_grad_norms(False)
-    for got, want in zip(recorded, formed):
+    assert len(recorded) == len(formed) == 3
+    for got, want in zip(recorded, formed, strict=True):
         assert got == pytest.approx(want, rel=1e-5)
 
 
 def test_under_a_closure_the_foreach_nesterov_step_leaves_the_gradient_norms_as_formed():
     recorded, formed = _closure_grad_norms(True)
-    for got, want in zip(recorded, formed):
+    assert len(recorded) == len(formed) == 3
+    for got, want in zip(recorded, formed, strict=True):
         assert got == pytest.approx(want, rel=1e-5)
 
 
@@ -148,7 +150,8 @@ def test_the_rate_is_the_groups_on_the_step_it_was_applied():
             opt.step()
             scheduler.step()
             applied.append(_applied(before, model))
-    for record, sizes in zip(sink.records, applied):
+    assert len(sink.records) == len(applied) == 4
+    for record, sizes in zip(sink.records, applied, strict=True):
         assert record["update_rms"] == pytest.approx(sizes, rel=2e-4)
 
 

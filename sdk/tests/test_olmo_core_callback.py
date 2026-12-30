@@ -742,7 +742,9 @@ def test_with_an_optimizer_that_does_not_skip_no_record_says_anything_of_skippin
     trainer = _build(_configs(tmp_path))
     trainer.add_callback("tensorquill", TensorQuillCallback(run_id=RUN))
     trainer.fit()
-    assert all("step_skipped" not in r for r in _records(out))
+    records = _records(out)
+    assert len(records) == STEPS
+    assert all("step_skipped" not in r for r in records)
 
 
 def test_with_skip_step_adamw_the_records_have_the_keys_of_the_plain_loop_with_its_skipping_optimizer(tmp_path, out):

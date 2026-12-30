@@ -989,6 +989,7 @@ def test_manual_record_updates_uses_the_same_reader_and_checks():
             opt.step()
             session.record_updates(opt)
             session.step()
+    assert len(sink.records) == 3
     assert all(list(r["update_rms"]) == NAMES for r in sink.records)
 
 

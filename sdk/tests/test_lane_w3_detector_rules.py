@@ -436,8 +436,10 @@ def test_contract1_a_rank_whose_new_owner_has_no_rows_yet_reads_no_step() -> Non
     from tensorquill.evidence import detect_watchdog_incidents
 
     status = _status("silent", "stalled", last_step=None, attempt_without_steps=True, severity="critical")
-    for incident in detect_watchdog_incidents(status):
-        assert all(r.get("last_step") is None for r in incident.get("ranks", ())), incident
+    incidents = detect_watchdog_incidents(status)
+    assert incidents
+    for incident in incidents:
+        assert [(r["rank"], r.get("last_step")) for r in incident["ranks"]] == [(0, None)]
 
 
 def test_contract3_a_capture_stopped_rank_raises_no_progress_incident() -> None:

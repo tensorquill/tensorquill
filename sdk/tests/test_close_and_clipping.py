@@ -110,6 +110,7 @@ def test_torch_clip_of_a_wholly_frozen_list_is_not_recorded():
         return torch.nn.utils.clip_grad_norm_(frozen_only, 1.0)
 
     records, _ = _torch_loop(model, clip)
+    assert len(records) == 3
     assert all("clip_grad_norm" not in r for r in records)
 
 

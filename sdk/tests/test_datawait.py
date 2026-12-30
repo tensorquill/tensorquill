@@ -137,7 +137,9 @@ def test_only_the_sessions_thread_and_the_train_phase_count():
     session.close()
     # Each step's wait is inside this loop's own next(); the eight slow fetches above, if they
     # counted, would add at least 8 * FETCH to the first step's.
-    assert all(w <= s for w, s in zip(_waits(sink.records), spent)), (_waits(sink.records), spent)
+    waits = _waits(sink.records)
+    assert len(waits) == len(spent) == 2
+    assert all(w <= s for w, s in zip(waits, spent, strict=True)), (waits, spent)
 
 
 def test_time_data_wraps_any_iterable_and_is_not_counted_twice():

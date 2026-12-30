@@ -270,5 +270,7 @@ def test_unreadable_sharding_metadata_cannot_confirm_aliases():
     model = Wrapped()
     model.module = _model()
     model.module.head.weight._fsdp_flattened = True
-    for finding in _ties(model, "module.embed.weight", "module.head.weight"):
+    findings = _ties(model, "module.embed.weight", "module.head.weight")
+    assert len(findings) == len(_MODES)
+    for finding in findings:
         assert finding["status"] == "not_checked" and "shard" in finding["why"]

@@ -343,6 +343,7 @@ def test_with_the_hooks_off_the_optimizer_is_read_when_it_is_handed_over():
             opt.step()
             session.record_updates(opt)
             session.step()
+    assert len(sink.records) == 3
     assert all(set(r["update_rms"]) == {"weight", "bias"} and "update_not_read" not in r for r in sink.records)
 
 

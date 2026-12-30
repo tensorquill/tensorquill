@@ -140,9 +140,10 @@ fn a_folder_that_cannot_be_listed_is_said_as_a_folder() {
     std::fs::create_dir_all(&run).unwrap();
     std::fs::write(run.join("watchdog.json#1"), b"x").unwrap();
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let can_list = std::fs::read_dir(&run).is_ok();
     let swept = remove_staging(dir.path());
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
-    if std::fs::read_dir(&run).is_ok() && swept.unlisted.is_empty() && swept.removed.len() == 1 {
+    if can_list {
         return;
     }
     assert!(swept.removed.is_empty() && swept.failed.is_empty(), "{swept:?}");
@@ -159,11 +160,13 @@ fn a_root_that_cannot_be_listed_is_said_as_a_dot() {
     let root = dir.path().join("store");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let can_list = std::fs::read_dir(&root).is_ok();
     let swept = remove_staging(&root);
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-    if swept.unlisted.is_empty() {
+    if can_list {
         return;
     }
+    assert_eq!(swept.unlisted.len(), 1, "{swept:?}");
     let line = swept.line().unwrap();
     assert!(line.contains("(.: ") && !line.contains("(: "), "{line}");
 }

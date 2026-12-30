@@ -218,6 +218,7 @@ def test_a_skipped_given_at_the_step_call_is_the_verdict_and_the_readers_flag_is
         optim.zero_grad()
         session.step(skipped=False)
     session.close()
+    assert len(sink.records) == len(SKIPS)
     assert all(r["step_skipped"] is False and "step_skipped_by" not in r and "step_skipped_from" not in r
                for r in sink.records)
 

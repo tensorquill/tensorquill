@@ -87,6 +87,7 @@ def test_a_disabled_init_takes_update_readers_and_ignores_them(how, monkeypatch,
 
 def test_a_type_reader_reads_a_subclass_that_leaves_the_step_alone():
     records = _run(Inherits, readers=lambda opt: {Plain: grad_rms})
+    assert len(records) == 2
     assert all(list(r["update_rms"]) == NAMES for r in records)
 
 
@@ -143,6 +144,7 @@ def test_two_unrelated_registered_types_are_refused_in_a_run():
 def test_a_reader_for_adam_replaces_adams_own_reading():
     records = _run(lambda p: torch.optim.AdamW(p, lr=1e-2), readers=lambda opt: {torch.optim.AdamW: lambda o: {
         p: torch.full((), 0.5) for group in o.param_groups for p in group["params"]}})
+    assert len(records) == 2
     assert all(r["update_rms"] == dict.fromkeys(NAMES, 0.5) for r in records)
 
 

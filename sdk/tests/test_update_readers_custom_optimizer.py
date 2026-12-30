@@ -63,7 +63,8 @@ def test_each_way_records_the_parameters_actual_change_and_leaves_training_alone
 
 def test_the_method_and_the_external_reader_give_the_same_sizes():
     method, reader = ex.run("method", "cpu", 6), ex.run("reader", "cpu", 6)
-    for one, other in zip(method["records"], reader["records"]):
+    assert len(method["records"]) == len(reader["records"]) == 6
+    for one, other in zip(method["records"], reader["records"], strict=True):
         assert one["update_rms"] == pytest.approx(other["update_rms"], rel=1e-6)
 
 

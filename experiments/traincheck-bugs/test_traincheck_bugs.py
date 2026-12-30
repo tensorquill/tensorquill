@@ -54,7 +54,7 @@ def test_the_harness_runs_a_script_and_builds_its_evidence() -> None:
     assert result["symptom"]["steps"] == 12
     assert result["symptom"]["bug_present"] is True
     rank0 = result["ranks"]["rank0"]
-    assert rank0["run_state"] in {"healthy", "unhealthy", "degraded", "unknown"}
+    assert rank0["run_state"] == "healthy"
     assert "activation_spike" in rank0["relevant_kinds"]
 
 

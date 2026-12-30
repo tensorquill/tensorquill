@@ -382,11 +382,17 @@ def test_a_manifest_that_raises_does_not_raise_out_of_checkpoint(monkeypatch, ev
     monkeypatch.setattr(capture, "checkpoint_manifest", raises)
     monkeypatch.setattr(capture, "load_manifest", raises)
     model = torch.nn.Linear(2, 2)
-    session = tensorquill.init(model, run_id="h1-r5", sink=MemorySink(), heartbeat_seconds=None)
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="h1-r5", sink=sink, every=1, auto_step=False, heartbeat_seconds=None)
     try:
         session.checkpoint({"model": model.state_dict()}, event=event)
+        model(torch.ones(1, 2)).sum().backward()
+        session.step()
     finally:
         session.close()
+    (row,) = sink.records
+    assert row["step"] == 0
+    assert "checkpoint" not in row
 
 
 @pytest.mark.parametrize("errors", [False, True], ids=["warned", "w-error"])

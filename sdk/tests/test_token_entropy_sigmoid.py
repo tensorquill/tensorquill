@@ -157,6 +157,7 @@ def test_a_router_given_scoring_sigmoid_records_the_entropy_of_its_normalised_si
 def test_a_softmax_routers_entry_holds_no_scoring_key_and_keeps_its_z_loss(tmp_path):
     records, _, _ = _run(tmp_path, {"gate": tensorquill.Router(E, 2)})
     entries = [r["token_entropy"]["gate"] for r in records]
+    assert len(entries) == 6
     assert all(set(e) == {"mean", "tokens", "max_abs_logit", "z_loss"} for e in entries), entries
 
 

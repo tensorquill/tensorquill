@@ -1500,6 +1500,7 @@ def test_eager_marker_around_compiled_torch_keeps_one_contribution():
             marker = session.before_clip([model.weight], algorithm="norm", limit=1.)
             marker.record(clip([model.weight]))
             session.step()
+    assert len(sink.records) == 3
     for row in sink.records:
         assert row["clip_grad_norm"] == 4. and "clip_calls" not in row
         assert row["clipping"]["incomplete"] == "compiled"

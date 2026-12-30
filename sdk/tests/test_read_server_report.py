@@ -204,7 +204,8 @@ def test_an_element_of_a_reports_incidents_that_is_not_an_object_is_passed_over(
     passed it over; now both do."""
     folder = _report_folder(tmp_path)
     report = json.loads((folder / "incidents.json").read_text(encoding="utf-8"))
-    report["incidents"] = [*report["incidents"], odd]
+    valid = {"kind": "grad_spike", "class": "observation", "step": 3, "grad_norm": 5.0, "parameters": []}
+    report["incidents"] = [odd, valid]
     (folder / "incidents.json").write_text(json.dumps(report), encoding="utf-8")
     written = json.loads(ev.watch(folder, tmp_path / "one.json", polls=1, interval=0.0).read_text())
-    assert all(isinstance(incident, dict) for incident in written["incidents"])
+    assert written["incidents"] == [valid]

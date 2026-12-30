@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -52,7 +53,10 @@ def test_c16_a_batch_of_int64_and_its_typed_twin_hash_apart():
 
 
 def test_c16_an_index_beyond_int64_still_hashes():
-    assert D.batch_hash([2**64, 1]) is not None
+    value = D.batch_hash([2**64, 1])
+    assert re.fullmatch(r"v2:[0-9a-f]{16}", value)
+    assert value == D.batch_hash([2**64, 1])
+    assert value != D.batch_hash([0, 1])
 
 
 def test_c16_text_with_a_lone_surrogate_hashes():

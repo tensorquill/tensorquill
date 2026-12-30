@@ -136,7 +136,9 @@ def test_the_mean_equals_a_float64_reference_under_inductor(tmp_path, monkeypatc
     finally:
         if precompile is not None:
             inductor_config.cpp_cache_precompile_headers = precompile
-    assert all(abs(got - want) <= 1e-6 for got, want in zip(_means(records), references))
+    means = _means(records)
+    assert len(means) == len(references) == 6
+    assert all(abs(got - want) <= 1e-6 for got, want in zip(means, references, strict=True))
 
 
 def test_a_masked_expert_adds_nothing_and_a_nan_logit_makes_the_mean_nan():
