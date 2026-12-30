@@ -230,10 +230,20 @@ def _scaler_after_update(error, patch, folder):
     return session
 
 
+def _failing_close(error):
+    close = tq.JsonlSink.close
+
+    def fail(sink):
+        close(sink)
+        raise error
+
+    return fail
+
+
 def _sink_close(error, patch, folder):
     model, optimizer, session = _start(folder)
     _train(model, optimizer, session, 3)
-    patch(tq.JsonlSink, "close", _raising(error))
+    patch(tq.JsonlSink, "close", _failing_close(error))
     return session
 
 
@@ -389,7 +399,10 @@ def test_a_sink_interrupted_while_reporting_a_failure_keeps_the_stop_and_the_pri
     def fail(*args):
         raise failure
 
-    monkeypatch.setattr(tq.JsonlSink, "close" if where == "sink-close" else "write", fail)
+    if where == "sink-close":
+        monkeypatch.setattr(tq.JsonlSink, "close", _failing_close(failure))
+    else:
+        monkeypatch.setattr(tq.JsonlSink, "write", fail)
     if where in ("step", "before-close"):
         session.flush()
         _wait_for(lambda: session._error is failure)
@@ -427,10 +440,7 @@ def test_an_interrupt_from_the_sink_itself_ends_the_beat_without_claiming_a_clea
     interrupt = KeyboardInterrupt()
     training = ValueError("training")
 
-    def interrupted(sink):
-        raise interrupt
-
-    monkeypatch.setattr(tq.JsonlSink, "close", interrupted)
+    monkeypatch.setattr(tq.JsonlSink, "close", _failing_close(interrupt))
     with pytest.raises(BaseException) as caught:
         with session:
             if primary:
