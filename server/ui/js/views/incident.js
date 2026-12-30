@@ -212,7 +212,7 @@ export async function render(target, route, ctx, again) {
   const { selection: selected, index } = ctx.workspace?.(data) ?? workspaceFacts(data, route);
   kept.stale = null;
   const live = liveCoverage(data);
-  data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
+  data.readsOn = data.capture.retry || readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   const incident = index >= 0 ? displayIncident(data.incidents[index]) : null;
   const rank = incident ? (typeof incident.rank === "number" ? incident.rank : firstRank(incident, data)) : 0;
   const stored = incident ? storedTip(data, rank) : null;

@@ -12,6 +12,306 @@ const summary = (...groups) => ({ ...run, ranks: groups.map((threshold_group, ra
 const current = (ranks) => ranks.filter(L.hasCurrentReport).map((rank) => rank.rank);
 
 export const tests = {
+  "either expired run read withholds a live row until the status advances": onOpenPage(async (page) => {
+    const start = Date.UTC(2026, 11, 26);
+    for (const [state, detail] of [["active", "unknown"], ["unknown", "active"], ["unknown", "unknown"]]) {
+      const id = "expiry-" + state + "-" + detail;
+      let written = start;
+      const reads = page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ ...run, run_id: id, state, ranks: 1, status_written_ms: written }] };
+        return runAnswers(id, { state: detail, summary: { status_written_ms: written },
+          status: { summary: "active", written_at_ms: written, refresh_seconds: 30 } })(path);
+      });
+      const { main, shell } = await atFixedClock(start + 1000, () => page.open({ view: "runs" }, { polls: false }));
+      const live = () => Boolean(main.querySelector("td .live-dot"));
+      assert.ok(!live() && shell.shown().live, id);
+      reads.length = 0;
+      await atFixedClock(start + 6000, () => shell.refresh());
+      assert.ok(!live() && !reads.some((path) => path.endsWith("/" + id)), id);
+      written += 5000;
+      await atFixedClock(start + 11000, () => shell.refresh());
+      assert.ok(live(), id);
+      await atFixedClock(start + 71001, () => shell.refresh());
+      assert.ok(!live(), id);
+    }
+  }),
+
+  "a clock correction is not proof that the active status advanced"() {
+    const clock = { summary: "active", server_running: true, refresh_seconds: 30, written_at_ms: 31000 };
+    const first = L.statusLook(null, clock, 35000, "active");
+    const earlier = { ...clock, written_at_ms: 1000 };
+    const reset = L.statusLook(first, earlier, 36000, "active");
+    assert.ok(L.statusLook(reset, earlier, 37000, "unknown").old);
+    assert.ok(!L.statusLook(reset, clock, 37000, "unknown").old);
+  },
+
+  "a new live rank outside the last world needs matching status before it can be shown live": onOpenPage(async (page) => {
+    for (const more of [true, false]) {
+      const id = "growing-world-" + more;
+      const first = { rank: 0, state: "finished", attempt: 1, last_step: 2 };
+      const running = { rank: 1, state: "active", attempt: 2, last_step: 3 };
+      const historical = { rank: 1, state: null, attempt: null, last_step: null };
+      let phase = "growing";
+      page.serve((path) => {
+        const second = phase === "contracted" ? historical : running;
+        const aligned = phase === "aligned";
+        const state = aligned ? "active" : "finished";
+        if (path.includes("page_token=")) return { ranks: [second] };
+        if (path.includes("/ranks?")) return more ? { ranks: [first], next_page_token: "next" } : { ranks: [first, second] };
+        if (path.endsWith("/status")) return { summary: state, ranks: aligned ? [running, first] : [first],
+          world_size: aligned ? 2 : 1, server_running: true, written_at_ms: Date.now(), refresh_seconds: 30 };
+        return { state };
+      });
+      const { main, shell } = await page.open({ view: "ranks", run: id }, { polls: false });
+      if (more) {
+        assert.ok(!shell.shown().live);
+        await main.querySelector(".more").listeners.click[0]();
+      }
+      const live = () => Boolean(main.querySelector(".live-dot"));
+      assert.ok(!live() && shell.shown().live, id);
+      const old = { summary: "finished", ranks: [first], world_size: 1 };
+      const mixed = L.rankReading({ status: old, ranks: [first, running] });
+      assert.ok(mixed.retry && !L.isLive(mixed.ranks[1].state));
+      assert.ok(!L.leftOut(1, false, mixed.status));
+      for (const other of [{ attempt: 2, state: "active" }, { rank: 1, attempt: 2 }, { rank: "1", state: "active" }]) {
+        const read = L.readStatus({ ...old, ranks: [first, other] });
+        const partial = L.rankReading({ ...read, ranks: [first, running] });
+        assert.ok(partial.retry && !L.isLive(partial.ranks[1].state));
+      }
+      phase = "aligned";
+      await shell.refresh();
+      assert.ok(live() && shell.shown().live);
+      phase = "contracted";
+      await shell.refresh();
+      assert.ok(!live() && !shell.shown().live);
+      const settled = L.rankReading({ status: old, ranks: [first, historical] });
+      assert.ok(!settled.retry && L.leftOut(1, false, settled.status));
+    }
+  }),
+
+  "a crossed terminal read keeps the mounted view polling until agreement without a judge wait": onOpenPage(async (page) => {
+    for (const view of ["run", "incident"]) for (const end of ["finished", "capture_stopped"]) {
+      const id = "cross-" + view + "-" + end;
+      const item = { kind: "grad_spike", step: 2, rank: 0, attempt: 1, class: "observation" };
+      const last = view === "incident" ? 2 : null;
+      const now = Date.now();
+      const serve = (state, summary, at, written) => {
+        const answer = runAnswers(id, { state, last, incidents: last === null ? [] : [item],
+          entry: { state: summary, ...(summary === "capture_stopped" && { capture_stopped: { reason: "sink_error" } }) },
+          summary: { status_written_ms: at }, status: { summary, written_at_ms: written } });
+        page.serve((path) => last === null && path.includes("/rows?") ? NONE : answer(path));
+      };
+      serve("active", end, now - 400, now);
+      const snapshot = await loadRun(id, { reports: view === "run" });
+      assert.ok(!snapshot.pending && !L.judgeOwes(snapshot.ranks, snapshot.status));
+      assert.deepEqual(snapshot.source, { state: "active", status_written_ms: now - 400 });
+      assert.deepEqual(snapshot.capture, { state: end, retry: true });
+      const { shell } = await page.open({ view, run: id, key: L.incidentKey(item) }, { polls: false });
+      assert.ok(shell.shown().live, id);
+      for (const [source, observed, retry] of [[end, "active", true], ["active", "active", true], [end, end, false]]) {
+        serve(source, observed, now + 100, now);
+        await shell.refresh();
+        assert.equal(shell.shown().live, retry, id);
+      }
+    }
+  }),
+
+  "rank observations need the same rank and attempt before borrowing a heartbeat": onOpenPage(async (page) => {
+    const id = "rank-scope";
+    const now = Date.now();
+    const stable = { rank: 5, attempt: 7, state: "finished", heartbeat_age_seconds: 2, last_step: 4 };
+    const active = { rank: 2, attempt: 2, state: "active", last_step: 2 };
+    const stopped = { ...active, attempt: 1, state: "capture_stopped", capture_stopped: { reason: "sink_error" } };
+    const serve = (listed, observed, extra) => page.serve((path) => {
+      if (path.includes("/ranks?")) return { ranks: [listed, stable] };
+      const state = observed.state;
+      if (path.endsWith("/status")) return { summary: state, written_at_ms: now, refresh_seconds: 30, server_running: true,
+        ranks: [stable, { ...observed, heartbeat_age_seconds: 1 }], ...extra };
+      return { state, status_written_ms: now };
+    });
+    const sample = (entry) => L.rankReading({ ranks: [active, stable], status: {
+      summary: "degraded", ranks: [stable, entry], written_at_ms: now, server_running: true, refresh_seconds: 30 } });
+    const mixed = sample(stopped);
+    assert.ok(mixed.retry);
+    assert.equal(mixed.ranks[0].state, null);
+    assert.equal(mixed.ranks[1].state, "finished");
+    assert.deepEqual(mixed.status.ranks, [stable]);
+    const ambiguous = sample({ ...stable, heartbeat_age_seconds: 8 });
+    assert.ok(ambiguous.retry && !ambiguous.status.ranks.some((rank) => rank.rank === stable.rank));
+    const aligned = sample(active);
+    assert.deepEqual(aligned.ranks, [active, stable]);
+    assert.ok(!aligned.retry);
+    const legacy = sample({ ...active, state: "lost", attempt: undefined, heartbeat_age_seconds: 7 });
+    assert.deepEqual(legacy.status.ranks.find((rank) => rank.rank === 2), { rank: 2, state: "lost" });
+    serve(active, stopped);
+    const { shell, main } = await page.open({ view: "ranks", run: id }, { polls: false });
+    const age = (i) => main.querySelectorAll("[data-age-of]")[i].getAttribute("data-age-ms");
+    const crossed = () => {
+      assert.equal(age(0), null);
+      assert.equal(age(1), String(now - 2000));
+      assert.ok(shell.shown().live && !main.querySelector(".live-dot"));
+    };
+    crossed();
+    serve(stopped, active);
+    await shell.refresh();
+    crossed();
+    serve(stopped, stopped);
+    await shell.refresh();
+    assert.equal(age(0), String(now - 1000));
+    assert.ok(!shell.shown().live && !main.querySelector(".live-dot"));
+    serve(active, active);
+    await shell.refresh();
+    assert.ok(main.querySelector(".live-dot"));
+  }),
+
+  "expanding an ended rank page reopens reads when the next rank has restarted": onOpenPage(async (page) => {
+    const id = "expand-restart", now = Date.now();
+    const closed = (rank) => ({ rank, state: "finished", attempt: 1, last_step: 4, heartbeat_age_seconds: 1 });
+    let attempt = 2;
+    page.serve((path) => {
+      if (path.endsWith("/status")) return { summary: "finished", ranks: [closed(1), closed(0)], written_at_ms: now };
+      if (path.includes("page_token=")) return { ranks: [{ ...closed(1), attempt, state: attempt === 2 ? "active" : "finished" }] };
+      return { ranks: [closed(0)], next_page_token: "r" };
+    });
+    const { main, shell } = await page.open({ view: "ranks", run: id }, { polls: false });
+    const age = () => main.querySelectorAll("[data-age-of]")[1].getAttribute("data-age-ms");
+    assert.ok(!shell.shown().live);
+    await main.querySelector(".more").listeners.click[0]();
+    assert.ok(shell.shown().live && !main.querySelector(".live-dot"));
+    assert.equal(age(), null);
+    attempt = 1;
+    await shell.refresh();
+    assert.ok(!shell.shown().live);
+    assert.equal(age(), String(now - 1000));
+  }),
+
+  "rejected rank status suppresses live until the next compatible read": onOpenPage(async (page) => {
+    for (const fault of [{ schema_version: 2 }, { ranks: [{ rank: "bad", state: "active" }] }]) {
+      const id = "status-fault-" + (fault.schema_version || "id");
+      page.serve(runAnswers(id, { status: fault }));
+      const { shell, main } = await page.open({ view: "ranks", run: id }, { polls: false });
+      assert.ok(shell.shown().live && !main.querySelector(".live-dot"));
+      page.serve(runAnswers(id));
+      await shell.refresh();
+      assert.ok(main.querySelector(".live-dot"));
+    }
+  }),
+
+  "a listing and its detail recover together on advancing writes and expire again when frozen"() {
+    let previous;
+    for (const [written, seen, live] of [[1000, 100000, false], [31000, 105000, true], [31000, 165001, false]]) {
+      const listed = { ...run, state: "unknown", status_written_ms: written, ranks: 1 };
+      const observed = { ...status, summary: "active", written_at_ms: written, server_running: true, refresh_seconds: 30 };
+      const kept = { last: run.last_step, written, summary: { ...summary(0), state: "unknown", status_written_ms: written }, status: observed };
+      previous = L.statusLook(previous, L.listedStatus(listed, observed), seen, listed.state);
+      const row = L.rowView({ run: listed, kept, old: previous.old, now: seen });
+      assert.equal(row.live, live);
+      assert.equal(L.isLive(row.state), live);
+    }
+  },
+
+  "a later shutdown remains visible while a conflicting live claim stays unconfirmed"() {
+    const stopped = { summary: "server_stopped", server_running: false, written_at_ms: 300, ranks: [] };
+    const seen = (state, at, source = stopped) => L.workspaceFacts({
+      status: source, ranks: [], summary: { state, status_written_ms: at }, old: false,
+    }, { view: "run", run: "closed" }).capture;
+    const shutdown = seen("server_stopped", 300);
+    const unknown = seen("unknown", 300);
+    assert.notEqual(shutdown, unknown);
+    assert.equal(seen("active", 200), shutdown);
+    assert.deepEqual(L.captureReading({ state: "active", status_written_ms: 200 }, stopped, true),
+      { state: "server_stopped", retry: true });
+    assert.equal(seen("active", 300), unknown);
+    assert.equal(seen("active", 400), unknown);
+    assert.equal(seen("server_stopped", 400, { ...stopped, server_running: true, summary: "active", refresh_seconds: 30 }), shutdown);
+  },
+
+  "the latest capture observation and its coverage stay distinct across intersecting reads": onOpenPage(async (page) => {
+    const id = "crossing-state";
+    const now = Date.now();
+    const active = "active";
+    const stop = "capture_stopped";
+    const source = (state, at) => ({ state, status_written_ms: at });
+    const clock = (state, at) => ({ summary: state, server_running: true, refresh_seconds: 30, written_at_ms: at,
+      ranks: [{ rank: 0, state, attempt: 1, last_step: 2, ...(state === stop && { capture_stopped: { reason: "sink_error" } }) }] });
+    const raw = (summary, status, old = false) => ({ summary, status, old, ranks: L.joinRanks(status.ranks, status), incidents: [] });
+    const facts = (data) => L.workspaceFacts(data, { view: "run", run: id });
+    const stable = (state) => facts(raw(source(state, now), clock(state, now))).capture;
+    assert.notEqual(stable(active), stable(stop));
+    assert.notEqual(stable("stalled"), stable("unknown"));
+    assert.notEqual(stable("degraded"), stable(stop));
+    assert.notEqual(stable("degraded"), stable("unknown"));
+    assert.notEqual(stable("unknown"), stable(stop));
+    for (const [summary, status, expected] of [
+      [source(active, now - 400), clock(stop, now), stop],
+      [source(stop, now), clock(active, now - 400), stop],
+      [source(stop, now - 400), clock(active, now), "unknown"],
+      [source(active, now), clock(stop, now - 400), "unknown"],
+      [source(active, now), clock(stop, now), "unknown"],
+      [source(active, now), clock(stop, NaN), "unknown"],
+      [source(active, now), clock("damaged", now + 1), "unknown"],
+      [source(active, now), clock(active, 1e16), "unknown"],
+      [source(active, now), { ...clock(active, now), server_running: false }, "unknown"],
+      [source(active, now), { ...clock(active, now), ranks: [{ rank: 0, state: stop }] }, "unknown"],
+      [source(active, now), { ...clock(stop, now), summary: active }, "unknown"],
+      [source(active, now), clock("unknown", now), "unknown"],
+      [source(active, now), clock(active, now), active],
+      [source("finished", now), clock("finished", now), "finished"],
+    ]) {
+      const pair = JSON.stringify({ summary, status });
+      assert.equal(facts(raw(summary, status)).capture, stable(expected), pair);
+      const answer = runAnswers(id, { state: summary.state, last: 2, summary, status, judged: null });
+      page.serve(answer);
+      const data = await loadRun(id, { reports: false });
+      const listed = { ...run, ...summary, run_id: id, last_step: 2, ranks: 1 };
+      const row = L.rowView({ run: listed, kept: { last: 2, summary: answer("./v1/runs/" + id), status, incidents: [] }, old: data.old });
+      assert.deepEqual([row.state, data.summary.state], [expected, expected], pair);
+      assert.equal(facts(data).capture, stable(expected), pair);
+      if (expected !== active) assert.ok(!row.live && !L.liveCoverage(data));
+    }
+    assert.equal(facts(raw(source(active, now), clock(active, now), true)).capture, stable("unknown"));
+    assert.ok(L.readsAgain(stop, clock(active, now - 400)));
+    const sample = { source: source(stop, now), status: clock(active, now - 400) };
+    assert.ok(L.rankReadConflict(sample));
+    assert.ok(!L.rankReadConflict({ ...sample, old: true }));
+    assert.ok(!L.rankReadConflict({ ...sample, status: clock(stop, now) }));
+    const mixed = clock("degraded", now);
+    mixed.ranks.push({ ...clock(stop, now).ranks[0], rank: 1 });
+    assert.notEqual(facts(raw(source(active, now - 400), mixed)).capture, stable(active));
+    assert.notEqual(facts(raw(source(active, now - 400), mixed)).capture, stable(stop));
+  }),
+
+  "a relist cannot bury a stop from the detail read or leave it cached after recovery"() {
+    const listed = { ...run, state: "active", ranks: 1 };
+    const kept = { last: run.last_step, written: run.status_written_ms, incidents: [],
+      summary: { ...summary(0), state: "capture_stopped", status_written_ms: 1400 },
+      status: { ...status, summary: "active", written_at_ms: 1000, server_running: true, refresh_seconds: 30 } };
+    const row = () => L.rowView({ run: listed, kept, old: false, now: 1500 });
+    assert.deepEqual([row().state, row().live], ["capture_stopped", false]);
+    assert.ok(L.rowChanged(listed, kept));
+    kept.summary.state = "active";
+    assert.deepEqual([row().state, row().live], ["active", true]);
+    assert.ok(!L.rowChanged(listed, kept));
+    kept.status.summary = "capture_stopped";
+    assert.ok(!row().live && L.rowChanged(listed, kept));
+  },
+
+  "the ranks view rechecks a live sample contradicted by the run and recovers on agreement": onOpenPage(async (page) => {
+    const run = "crossed-ranks";
+    const now = Date.now();
+    const serve = (state) => page.serve(runAnswers(run, { summary: { state, status_written_ms: now }, status: { written_at_ms: now - 400 } }));
+    serve("capture_stopped");
+    const { main, shell } = await page.open({ view: "ranks", run }, { polls: false });
+    assert.ok(!main.querySelector(".live-dot"));
+    assert.ok(shell.shown().live);
+    page.serve(runAnswers(run, { status: { summary: "unknown" } }));
+    await shell.refresh();
+    assert.ok(!main.querySelector(".live-dot"));
+    serve("active");
+    await shell.refresh();
+    assert.ok(main.querySelector(".live-dot"));
+  }),
+
   "the overview and its projections need stored steps for a timeline and a judge action": onOpenPage(async (page) => {
     for (const view of ["run", "curves", "incidents", "model", "data"]) {
       const id = "before-steps-" + view;

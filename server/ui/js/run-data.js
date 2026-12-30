@@ -20,7 +20,7 @@ import { apiPath, queryPath, decodedCache, limited, read, ReadFailure } from "./
 import { reporter } from "./dom.js";
 import {
   comparisonChanged, failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedRanks, judgedThrough, mergeIncidents, omittedRanks, displayStatus, reportMatches,
-  stateNow, statusLook, stepsChanged, summaryRanks, thresholdsChanged, trainingRange,
+  captureReading, statusLook, stepsChanged, summaryRanks, thresholdsChanged, trainingRange,
 } from "./logic.js";
 
 export const PAGE_RANKS = 16;
@@ -39,9 +39,9 @@ export function retainLooks(runs) {
 }
 
 // Whether the status of a run, just read, has stopped coming (`statusLook`). `state` is what the read API gives with it.
-/** @param {string} runId @param {StatusClock | null} status @param {string | null} [state] */
-export function statusOld(runId, status, state) {
-  looks.set(runId, statusLook(looks.get(runId), status, Date.now(), state));
+/** @param {string} runId @param {StatusClock | null} status @param {string | null} [state] @param {string | null} [detailState] */
+export function statusOld(runId, status, state, detailState) {
+  looks.set(runId, statusLook(looks.get(runId), status, Date.now(), state, detailState));
   return Boolean(looks.get(runId)?.old);
 }
 
@@ -98,11 +98,15 @@ export async function loadRun(runId, options) {
   const starts = await firstRows(runId, ranks, incidents, shown, signal, statusMissing ? options?.selectedRank : undefined);
   if (!current()) return null;
   const lowest = starts[0] || null;
+  const source = { state: summary.state, status_written_ms: summary.status_written_ms };
+  const capture = captureReading(source, status, old, notRead);
   /** @type {RunBase} */
   const base = {
     runId,
     statusMissing,
-    summary: { ...summary, state: stateNow(summary.state, status, old), ranks_omitted: omittedRanks(summary, status) },
+    source,
+    capture,
+    summary: { ...summary, state: capture.state, ranks_omitted: omittedRanks(summary, status) },
     status,
     notRead,
     old,

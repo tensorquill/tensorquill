@@ -155,7 +155,7 @@ export async function render(target, route, ctx, again) {
     if (!recovery.has(target)) recovery.set(target, recoveryPanel(route.run, ctx));
     recovery.get(target)?.refresh();
   }
-  data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
+  data.readsOn = data.capture.retry || readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   if (again && unchanged(target, "run/" + route.run, signature(data))) {
     if (lastDrawn?.target === target) lastDrawn.data = data;
     ctx.read(data.readsOn, undefined, data.readAt);

@@ -6,7 +6,7 @@ import { coversStoredSteps } from "./checked.js";
 import { coversParts, coversReport, hasCurrentReport, partsChanged, omittedRanks, staleComparison, summaryRanks } from "./reports.js";
 import { joinRanks, runStanding } from "./verdict.js";
 import { captureOutcome, isLive, raisedLines } from "./ranks.js";
-import { lastKnown, stateNow } from "./freshness.js";
+import { captureReading, lastKnown } from "./freshness.js";
 import { visibleText } from "./guidance.js";
 import { runLocator, withheld } from "./routes.js";
 import { incidentSpan, isIncidentStep } from "./incidents.js";
@@ -72,7 +72,8 @@ export function sortRuns(rows) {
 
 /** @param {RunListing} run @param {RunStatus} status */
 export function listedStatus(run, status) {
-  return { ...status, written_at_ms: Number.isFinite(status.written_at_ms) ? run.status_written_ms : null, summary: run.state === "unknown" ? status.summary : run.state };
+  if (run.state !== status.summary && run.state !== "unknown") return status;
+  return { ...status, written_at_ms: Number.isFinite(status.written_at_ms) ? run.status_written_ms : null };
 }
 
 /** @param {RunListing} run @param {RunStatus | null | undefined} status */
@@ -99,7 +100,8 @@ function sameListing(run, kept) {
 
 /** @param {RunListing} run @param {ListDetail} kept */
 export function rowChanged(run, kept) {
-  return kept.written !== run.status_written_ms || !sameListing(run, kept);
+  return kept.written !== run.status_written_ms || !sameListing(run, kept) ||
+    captureReading(run, kept.status, undefined, kept.notRead, kept.summary).retry;
 }
 
 // A listed step is the request position. Summary, rank reads and occurrences can
@@ -153,7 +155,7 @@ export function rowView(options) {
 /** @param {ListEntry} entry @param {boolean | null} [old] @param {boolean} [live] */
 function rowFacts(entry, old, live) {
   const { run, kept, noSteps, attention, conflict, failure } = entry;
-  const state = stateNow(run.state, kept?.status, old);
+  const { state } = captureReading(run, kept?.status, old, kept?.notRead, kept?.summary);
   const last = run.last_step ?? null;
   const read = !noSteps && kept?.summary;
   const incidents = read && kept.incidents ? kept.incidents : [];

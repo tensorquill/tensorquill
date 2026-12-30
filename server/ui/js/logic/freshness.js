@@ -1,8 +1,8 @@
 import { ago, capital } from "./words.js";
-import { isLive, stateWords, unknownFreshness, validTime } from "./ranks.js";
+import { isLive, leftOut, stateWords, unknownFreshness, unwatched, validTime } from "./ranks.js";
 
-/** @import { RunStatus, StatusClock } from "../../../types/api" */
-/** @import { Stale } from "../../../types/app" */
+/** @import { RunStatus, StatusClock, StatusRank } from "../../../types/api" */
+/** @import { RanksData, Stale } from "../../../types/app" */
 /**
  * @typedef {{ old: true, byClock: true, written?: never, seen?: never, since?: never, moved?: never }
  *   | { old: boolean, byClock: boolean, written?: number | null, since?: number, moved?: boolean, seen: number }} StatusLook
@@ -81,15 +81,18 @@ export function failureReport(where, error) {
  * @param {StatusClock | null} status
  * @param {number} now
  * @param {string | null} [state]
+ * @param {string | null} [detailState]
  * @returns {StatusLook | null} */
-export function statusLook(before, status, now, state) {
+export function statusLook(before, status, now, state, detailState) {
   if (unknownFreshness(status)) return { old: true, byClock: true };
   if (!status || status.server_running !== true || status.summary === "finished" || status.abandoned) return null;
   const { written_at_ms: written, refresh_seconds: refresh } = status;
   const wait = 2000 * Number(refresh);
+  const active = status.summary === "active";
+  const expired = state === "unknown" || (active && detailState === "unknown");
   const look = before && before.written === written ? before : { written, since: now, moved: before != null &&
-    (state !== "unknown" || Number(written) > Number(before.written)) && now - Number(before.seen) <= Math.max(wait, 10000) };
-  const late = state === "unknown" || (state !== "active" && now - Number(written) > wait);
+    ((!active && !expired) || Number(written) > Number(before.written)) && now - Number(before.seen) <= Math.max(wait, 10000) };
+  const late = expired || (state !== "active" && now - Number(written) > wait);
   const waited = now - Number(look.since) > wait;
   const byClock = !waited && late && !look.moved;
   return { ...look, seen: now, old: waited || byClock, byClock };
@@ -105,7 +108,92 @@ export function needsRunState(status) {
 /** @param {string | null | undefined} state @param {RunStatus | null | undefined} status @param {boolean | null} [old] */
 export function stateNow(state, status, old) {
   if (old) return isLive(state) ? "unknown" : state;
-  return state === "unknown" && status ? status.summary : state;
+  return state === "unknown" && status?.summary === "active" ? status.summary : state;
+}
+
+const summaries = new Set(["active", "degraded", "stalled", "finished", "capture_stopped", "server_stopped"]);
+const incomplete = new Set(["ranks[]", "ranks[].rank", "ranks[].attempt", "ranks[].state", "ranks[].capture_stopped"]);
+
+// A later write can settle which non-live state to display, but the sources
+// still need another read. Expiry is the read API's view of an active write.
+/** @typedef {{state?: string | null, status_written_ms?: number | null}} Observation */
+/**
+ * @param {Observation | undefined} source
+ * @param {RunStatus | null | undefined} status
+ * @param {boolean | null} [old]
+ * @param {string[]} [notRead]
+ * @param {Observation} [detail]
+ */
+export function captureReading(source, status, old, notRead = [], detail) {
+  const state = source ? source.state : status?.summary;
+  const pending = { state: "unknown", retry: true };
+  if (!status) return isLive(state) && status === null ? pending : { state, retry: false };
+  const observed = status.summary;
+  if (!observed || !summaries.has(observed) || notRead.some((key) => incomplete.has(key))) return pending;
+  const samples = [source, detail].filter(/** @returns {sample is Observation} */ (sample) => sample?.state != null);
+  const matches = samples.every((sample) => sample.state === observed || (sample.state === "unknown" && observed === "active"));
+  if (matches) {
+    if (isLive(observed) && (unknownFreshness(status) || !status.server_running || status.abandoned ||
+      status.ranks?.some((rank) => rank.capture_stopped != null || rank.state === "capture_stopped"))) return pending;
+    const expired = samples.some((sample) => sample.state === "unknown");
+    return { state: stateNow(expired ? "unknown" : observed, status, old ?? expired), retry: false };
+  }
+  samples.push({ state: observed, status_written_ms: status.written_at_ms });
+  if (samples.some((sample) => !validTime(sample.status_written_ms))) return pending;
+  const latest = samples.reduce((a, b) => Number(a.status_written_ms) > Number(b.status_written_ms) ? a : b);
+  if (!latest.state || !summaries.has(latest.state) || isLive(latest.state)) return pending;
+  if (samples.some((sample) => sample.status_written_ms === latest.status_written_ms && sample.state !== latest.state)) return pending;
+  return { state: latest.state, retry: true };
+}
+
+// A ranks page and status are independent reads. Keep unmatched status entries
+// for ranks outside this page, but never attach another attempt's facts to a row.
+/** @param {RanksData} model */
+export function rankReading(model) {
+  const { status, old, notRead } = model;
+  const capture = captureReading(model.source, status, old, notRead);
+  /** @type {Map<number, StatusRank>} */
+  const byRank = new Map();
+  /** @type {Set<number>} */
+  const duplicate = new Set();
+  for (const entry of status?.ranks || []) {
+    if (entry.rank == null) continue;
+    if (byRank.has(entry.rank)) duplicate.add(entry.rank);
+    byRank.set(entry.rank, entry);
+  }
+  for (const rank of duplicate) byRank.delete(rank);
+  let changed = duplicate.size > 0;
+  let world = status?.world_size;
+  const ranks = (model.ranks || []).map((row) => {
+    const entry = byRank.get(row.rank);
+    if (!entry && !isLive(row.state)) return row;
+    if (!entry || (isLive(row.state) && !entry.state) || (row.attempt ?? 0) !== (entry.attempt ?? 0)) {
+      changed = true;
+      // A newly active rank can belong to a restart with a larger world.
+      if (isLive(row.state) && leftOut(row.rank, false, status)) world = null;
+      // Older statuses can name a rank state without dating it to an
+      // attempt. Never transfer a heartbeat, stop or end from such a read.
+      if (entry?.state && entry.attempt == null && !entry.capture_stopped && entry.state !== "capture_stopped") {
+        byRank.set(row.rank, { rank: row.rank, state: entry.state });
+      } else byRank.delete(row.rank);
+      return { ...row, state: null };
+    }
+    if (row.state && entry.state && row.state !== entry.state) changed = true;
+    return row;
+  });
+  const retry = changed || capture.retry;
+  return {
+    ranks,
+    state: changed ? "unknown" : capture.state,
+    retry,
+    status: changed && status ? { ...status, world_size: world, ranks: [...byRank.values()] } : status,
+    conflict: retry && !unwatched(status, old) ? "Current rank states are unconfirmed. Waiting for matching status." : null,
+  };
+}
+
+/** @param {RanksData} model */
+export function rankReadConflict(model) {
+  return rankReading(model).conflict;
 }
 
 /** @param {Stale | null | undefined} stale @param {number} now @returns {LastKnown} */

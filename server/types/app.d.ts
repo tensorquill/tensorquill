@@ -36,6 +36,8 @@ interface StatusRead {
 }
 
 export interface RunBase extends StatusRead {
+  source: Pick<RunSummary, "state" | "status_written_ms">;
+  capture: ReturnType<typeof import("../ui/js/logic/freshness").captureReading>;
   runId: string;
   statusMissing: boolean;
   summary: Omit<RunSummary, "state"> & { state: RunSummary["state"] | undefined };
@@ -67,6 +69,8 @@ export interface RunData extends RunBase {
 }
 
 export interface RanksData extends StatusRead {
+  source?: Pick<RunSummary, "state" | "status_written_ms">;
+  capture?: never;
   byClock: boolean;
   token: string | null;
   summary?: never;

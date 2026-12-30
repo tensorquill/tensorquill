@@ -922,11 +922,16 @@ export const tests = {
 
   async "the runs list and the ranks view draw no live dot and no check while the latest read failed"() {
     await atFixedClock(NOW, async () => {
-      const listing = [{ run_id: "r", state: "active", last_step: 9, ranks: 1, incidents: {}, status_written_ms: 1 }];
+      const listing = [{ run_id: "r", state: "active", last_step: 9, ranks: 1, incidents: {}, status_written_ms: NOW - 1000 }];
       const reads = new Map([["r", { summary: { last_step: 9, ranks: [{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9, threshold_group: 0 } }] },
-        status: HEALTHY, incidents: [], first: 0, last: 9, at: NOW - 1000, failed: null, written: 1 }]]);
+        status: HEALTHY, incidents: [], first: 0, last: 9, at: NOW - 1000, failed: null, written: NOW - 1000 }]]);
       const ctx = { current: () => true };
       let target = element("div");
+      runs.draw(target, ctx, { entries: [L.listedEntry(listing[0], reads.get("r"))] }, null);
+      check(!target.querySelector("td .live-dot"), "no live dot from an undated status with a finished rank");
+      reads.get("r").status = { ...HEALTHY, summary: "active", server_running: true, written_at_ms: NOW - 1000, refresh_seconds: 30,
+        ranks: [{ ...HEALTHY.ranks[0], state: "active" }] };
+      target = element("div");
       runs.draw(target, ctx, { entries: [L.listedEntry(listing[0], reads.get("r"))] }, null);
       check(target.querySelectorAll(".stroke-clear").length === 1, "the check when judged whole");
       check(target.querySelectorAll("td .live-dot").length === 1, "the row's live dot");
@@ -941,6 +946,10 @@ export const tests = {
       check(target.querySelectorAll(".stroke-clear").length === 0, "no check for a row read before the listing moved");
 
       const model = { ranks: [{ rank: 0, state: "active", last_step: 9, attempt: 1 }], token: null, status: null };
+      target = element("div");
+      ranks.draw(target, model, { view: "ranks", run: "r" }, null);
+      check(!target.querySelector(".live-dot"), "no rank or line dot without the matching status");
+      model.status = { summary: "active", server_running: true, refresh_seconds: 30, written_at_ms: NOW, ranks: model.ranks };
       target = element("div");
       ranks.draw(target, model, { view: "ranks", run: "r" }, null);
       check(target.querySelectorAll(".live-dot").length === 2, "the line's dot and the rank's");

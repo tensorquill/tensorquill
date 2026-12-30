@@ -1,10 +1,10 @@
 /** @import { RunRoute, SavedFinding, WorkspaceData } from "../../../types/app" */
 /** @import { Incident, JoinedRank } from "../../../types/evidence" */
-import { attemptWords, captureOutcome, STATE_WORDS, neverConnected, unwatched } from "./ranks.js";
+import { attemptWords, captureOutcome, neverConnected, unwatched } from "./ranks.js";
 import { kindWords } from "./kinds.js";
 import { findIncident, incidentKey, isIncidentStep, ownAttempt, rankText } from "./incidents.js";
 import { completeCoverage, judgedRanks } from "./checked.js";
-import { stateNow } from "./freshness.js";
+import { captureReading, rankReading } from "./freshness.js";
 import { READS_PENDING, thresholdIssue } from "./reports.js";
 import { formatStep, plural } from "./words.js";
 
@@ -21,11 +21,11 @@ export function storeLabel(id) {
   return { text: "store " + id.slice(0, 8), title: "Store " + id };
 }
 
-/** @param {WorkspaceData} data @param {JoinedRank[]} ranks @param {boolean} complete @param {boolean} past */
-function coverageLabel(data, ranks, complete, past) {
+/** @param {WorkspaceData} data @param {JoinedRank[]} ranks @param {boolean} complete @param {boolean} past @param {boolean} stopped */
+function coverageLabel(data, ranks, complete, past, stopped) {
   if (!data.incidents) return "Rank status only";
   if (complete) return plural(ranks.length, "current rank report", "current rank reports");
-  if (ranks.some((r) => r.entry?.capture_stopped != null)) return "Capture stopped · partial coverage";
+  if (ranks.some((r) => r.entry?.capture_stopped != null)) return stopped ? "Partial coverage" : "Rank capture stopped · partial coverage";
   if (past) return "Last reported coverage";
   if (data.reading?.failed?.length || data.notRead?.length) return "Incomplete reads";
   if (data.summary?.ranks_omitted || data.reading?.omitted) return "Some ranks omitted";
@@ -36,16 +36,23 @@ function coverageLabel(data, ranks, complete, past) {
   return "Incomplete judgment";
 }
 
+const CAPTURE = new Map([
+  ["active", "Capture live"], ["capture_stopped", "Capture stopped"], ["server_stopped", "Server stopped"],
+  ["degraded", "Run degraded"], ["stalled", "Run stalled"],
+]);
+
 /** @param {WorkspaceData} data @param {RunRoute} route @param {SavedFinding | null} [previous] */
 export function workspaceFacts(data, route, previous) {
-  const { status, summary, ranks, incidents } = data;
+  const { summary, ranks, incidents } = data;
+  const observed = summary ? null : rankReading(data);
+  const status = observed ? observed.status : data.status;
   const past = unwatched(status, data.old);
-  const state = stateNow(summary?.state || status?.summary, status, past);
+  const { state } = observed || data.capture || captureReading(summary, status, data.old, data.notRead);
   const outcome = captureOutcome(state, status);
-  const capture = outcome.ended ? "Capture ended" : "Capture " + (state != null && Object.hasOwn(STATE_WORDS, state) ? STATE_WORDS[/** @type {keyof typeof STATE_WORDS} */ (state)] : "unknown");
+  const capture = outcome.ended ? "Capture ended" : CAPTURE.get(state ?? "") ?? "Capture unknown";
   const qualified = judgedRanks(ranks, data.reports ?? []);
   const complete = !!incidents && !past && completeCoverage(data, qualified);
-  const coverage = coverageLabel(data, qualified, complete, past);
+  const coverage = coverageLabel(data, qualified, complete, past, state === "capture_stopped");
   const saved = route.view !== "incident" || route.key === previous?.key || route.key === previous?.address ? previous : null;
   const key = saved?.key ?? route.key;
   const index = key && incidents ? findIncident(incidents, key, !saved) : -1;

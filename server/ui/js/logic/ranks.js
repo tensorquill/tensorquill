@@ -43,9 +43,9 @@ export function isLive(state) {
 // a server is back. A status that names another state was read as the run changed. `byClock` is `statusLook`'s.
 /** @param {State} state @param {RunStatus | null} status @param {boolean} [byClock] */
 export function readsAgain(state, status, byClock) {
-  if (byClock || !state || isLive(state)) return true;
+  if (byClock || !state || isLive(state) || (status?.summary && status.summary !== state)) return true;
   if (!["degraded", "stalled", "unknown", "server_stopped"].includes(state)) return false;
-  return !status || status.summary !== state || (status.ranks || []).some((rank) => isLive(rank.state) || (rank.state === "lost" && !status.abandoned));
+  return !status?.summary || (status.ranks || []).some((rank) => isLive(rank.state) || (rank.state === "lost" && !status.abandoned));
 }
 
 // Whether a status is of the past: its server no longer writes it (`old`, from `statusLook`) or says in it that it has stopped.

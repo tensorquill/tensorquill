@@ -2856,6 +2856,18 @@
     "a two-score lower-is-better window preserves zero time and missing token support",
     "a mismatched baseline leaves the linked score eligible for ranking",
     "independent seed differences exclude repeats and retain one observed pair without spread",
-    "save progress belongs to its original history and cannot come from a score selector"
+    "save progress belongs to its original history and cannot come from a score selector",
+    "either expired run read withholds a live row until the status advances",
+    "a clock correction is not proof that the active status advanced",
+    "a new live rank outside the last world needs matching status before it can be shown live",
+    "a crossed terminal read keeps the mounted view polling until agreement without a judge wait",
+    "rank observations need the same rank and attempt before borrowing a heartbeat",
+    "expanding an ended rank page reopens reads when the next rank has restarted",
+    "rejected rank status suppresses live until the next compatible read",
+    "a listing and its detail recover together on advancing writes and expire again when frozen",
+    "a later shutdown remains visible while a conflicting live claim stays unconfirmed",
+    "the latest capture observation and its coverage stay distinct across intersecting reads",
+    "a relist cannot bury a stop from the detail read or leave it cached after recovery",
+    "the ranks view rechecks a live sample contradicted by the run and recovers on agreement"
   ]
 }

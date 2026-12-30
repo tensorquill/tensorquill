@@ -32,7 +32,7 @@ export {
 export { checkedParts, checkedShapes, clearStanding, groupNotChecked, judgedRanks, KNOWN_VALUES, liveCoverage, notCheckedSections, partialReason, thresholdsChanged, thresholdLines } from "./logic/checked.js";
 export {
   captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, LISTING_MS, moreFailedText, partRetryDelay,
-  needsRunState, retimeLastKnown, retryDelay, stateNow, statusLook, troubleText,
+  captureReading, needsRunState, rankReading, rankReadConflict, retimeLastKnown, retryDelay, stateNow, statusLook, troubleText,
 } from "./logic/freshness.js";
 export { admitRuns, comparisonChanged, listedEntry, trainingRange, listingModel, matchingRuns, runLabel, listedStatus, listingChanged, movedAt, reportsAsked, roundingLines, rowChanged, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
 export { HEATMAP_CLIP, heatmapColour } from "./logic/heatmap-colour.js";

@@ -129,8 +129,9 @@ function publish(target, ctx, again, opening) {
     entry.failure = failures.get(run.run_id);
     entry.limited = !opening && !detail && !entry.failure;
     const { status, summary, pending } = entry.kept || {};
-    const old = status && statusOld(run.run_id, listedStatus(run, status), run.state);
-    const reading = !opening && readsOn(run.run_id, run.state, status, joinRanks(summary?.ranks ?? [], status ?? null), again, pending || entry.conflict);
+    const old = status && statusOld(run.run_id, listedStatus(run, status), run.state, summary?.state);
+    const reading = !opening && (Boolean(entry.kept && rowChanged(run, entry.kept)) ||
+      readsOn(run.run_id, run.state, status, joinRanks(summary?.ranks ?? [], status ?? null), again, pending || entry.conflict));
     return { ...entry, old, reading };
   });
   const reading = opening ? null : changed || !runs.length || entries.some((entry) => entry.reading || entry.failure);
