@@ -272,7 +272,7 @@ export function coversParts(replica, ranks) {
 
 // Accept the judge's comparison only for the exact inputs shown with it.
 /** @param {Replica | undefined} replica @param {ComparisonInput[]} [reports] */
-function comparisonRanks(replica, reports) {
+export function comparisonRanks(replica, reports) {
   if (!replica || replica.remake_pending || replica.not_made || replica.waiting ||
       !Array.isArray(reports) || !reports.length || reports.length !== Object.keys(replica.covers || {}).length) return null;
   if (!coversParts(replica, reports.map((report) => ({ rank: report?.rank, report })))) return null;
@@ -282,7 +282,7 @@ function comparisonRanks(replica, reports) {
     const rank = report?.rank;
     const mark = /** @type {NonNullable<Replica["covers"]>} */ (replica.covers)[rank];
     if (report?.history_changed === true || report?.behind === true || ranks.has(rank) ||
-        !Array.isArray(mark) || mark[0] !== report?.attempt || mark[1] !== report?.last_step) return null;
+        !Array.isArray(mark) || mark.length !== 2 || mark[0] !== report?.attempt || mark[1] !== report?.last_step) return null;
     ranks.add(rank);
   }
   return ranks;

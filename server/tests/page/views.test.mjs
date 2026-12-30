@@ -76,7 +76,8 @@ function runData(summaryRanks, status, last, state) {
   const current = ranksJoined.filter(L.hasCurrentReport);
   return {
     runId: "r", summary: { state: state || "finished", last_step: last, ranks: summaryRanks, world_size: null },
-    status, ranks: ranksJoined, reports: current.map((rank) => ({ rank: rank.rank, kind_checks: { grad_spike: { value: "checked" } } })),
+    status, ranks: ranksJoined, reports: current.map((rank) => ({ rank: rank.rank, attempt: rank.report.attempt, last_step: rank.report.last_step,
+      thresholds: { spike_sustain: 3 }, kind_checks: { grad_spike: { value: "checked", enough_history: true } } })),
     incidents: [], first: 0, last, judged: L.judgedThrough(ranksJoined, last, 0), hasJudge: current.length > 0,
   };
 }
@@ -130,6 +131,320 @@ function strip(text) {
 }
 
 export const tests = {
+  "the register shows the listed subset and the supplied group total even after filtering"() {
+    const probe = { incidents_total: 3, incidents: [{ kind: "replica_activation_mismatch", step: 0, group: [0, 1], steps: 2, last_step: 5 }] };
+    const data = runData([{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } }], { ...HEALTHY, replica: { probe } }, 9);
+    data.incidents = [...probe.incidents, { kind: "grad_spike", rank: 0, step: 2 }];
+    const target = element("div");
+    const draw = () => run.draw(target, data, { view: "incidents", run: "r" }, null);
+    draw();
+    const row = [...target.querySelectorAll(".detector-row")].find(row => row.textContent.includes(probe.incidents[0].kind));
+    check(row.querySelector("strong").textContent.includes("1 of 3 groups listed · 2 listed occurrences"), "source denominator");
+    check(row.querySelectorAll(".detector-event").length === 1, "one jump for the listed group");
+    const filter = target.querySelector(".detector-search");
+    filter.value = "grad_spike";
+    filter.listeners.input[0]();
+    check(target.querySelectorAll(".detector-row").length === 1, "probe hidden");
+    const header = () => target.querySelector(".detector-heading").textContent;
+    check(header().includes("2 of 4 groups listed · 3 listed occurrences"), "run denominator preserved");
+    probe.incidents_total = 2 ** 54;
+    draw();
+    check(header().includes("2 groups listed · total unknown"), "unsafe denominator");
+    probe.incidents = [];
+    probe.incidents_total = 1;
+    data.incidents = [];
+    target.querySelector(".detector-search").value = "replica_activation_mismatch";
+    target.querySelector(".detector-search").listeners.input[0]();
+    draw();
+    const withheld = target.querySelector(".detector-row");
+    check(withheld.textContent.includes("0 of 1 group listed") && !withheld.querySelector("a"), "no fabricated jumps for omitted groups");
+    check(target.querySelector(".run-verdict").textContent.includes("Waiting for the incident list"), "no empty verdict");
+    const section = [...target.querySelectorAll("section")].find(part => part.getAttribute("aria-labelledby") === "incidents-head");
+    check(section.textContent.includes("Waiting for the incident list"), "no empty note");
+  },
+
+  "the register keeps the supplied age and listing limit beside the individual rank"() {
+    const ranks = [0, 1].map(rank => ({ rank, state: "finished", attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } }));
+    const data = runData(ranks, { ...HEALTHY, ranks }, 9);
+    data.incidents = ranks.map(({ rank }) => ({ rank, kind: "grad_spike", step: 1, attempt: 1, spike_steps: [1, 4], spike_count: rank ? 3 : 2 }));
+    data.reading = { total: 2, read: 1, failed: [1], pending: 0, earlier: [{ rank: 1, step: 9, at: NOW }] };
+    for (const report of data.reports) report.incidents = [data.incidents[report.rank]];
+    const target = element("div");
+    const draw = () => {
+      run.draw(target, data, { view: "incidents", run: "r" }, null);
+      return Array.from(target.querySelectorAll(".detector-member"));
+    };
+    const members = draw();
+    check(members.length === 2, "one link per supplied member");
+    check(!members[0].textContent.includes("Historical") && !members[0].textContent.includes("2 of 3"), "current member unaffected");
+    check(members[1].textContent.includes(L.utcText(NOW)) && members[1].textContent.includes("2 of 3"), "age and limited list kept together");
+    data.reading = { total: 2, read: 2, failed: [], pending: 0, earlier: [] };
+    data.reports[1].incidents = [{ ...data.incidents[1], spike_steps: [1, 5] }];
+    check(draw()[1].textContent.includes("Pending"), "same-step replacement no longer verified");
+  },
+
+  async "a closed detector index and register share safe labels and never jump to rounded steps"() {
+    serveRun();
+    const items = server.bodies["./v1/runs/r/incidents"].incidents;
+    items.push({ rank: 0, kind: "Bearer private-value", step: 0, sentence: "Bearer private-value at step 0" },
+      { rank: 0, kind: "future_rule", step: 12.75 }, { rank: 0, kind: "future_rule", step: 2 ** 53 });
+    const detail = element("div");
+    await incidentView.render(detail, { view: "incident", run: "r", key: L.incidentKey(items[0]) }, STAND_IN_CTX, false);
+    const index = detail.querySelector(".detector-context details");
+    check(index && !index.open, "index initially closed");
+    const target = element("div");
+    const data = runData([{ rank: 0, attempt: 1, last_step: 9 }], null, 9);
+    run.draw(target, { ...data, incidents: items }, { view: "incidents", run: "r" }, null);
+    const selected = element("div");
+    await incidentView.render(selected, { view: "incident", run: "r", key: L.incidentKey(items[1]), local: true }, STAND_IN_CTX, false);
+    check(selected.querySelector(".raw-json"), "selected incident has a record");
+    for (const region of [index, target.querySelector(".detectors")]) {
+      check(region.textContent.includes("Label withheld") && !region.textContent.includes("private-value"), "safe detector label");
+      const links = [...region.querySelectorAll("a.detector-event")];
+      check(links.length === 2 && links.some(link => link.textContent.includes("step 0")), "only precise steps are linked");
+      check(links.every(link => !link.getAttribute("href").includes("private-value")), "opaque locator");
+      check(!region.textContent.includes("step 13") && !region.textContent.includes("9,007,199,254,740,992"), "do not round");
+    }
+    for (const view of [detail, target, selected]) {
+      check(!view.textContent.includes("private-value"), "no repeated label in headings, records or the ribbon");
+      for (const attr of ["title", "aria-label", "href"]) {
+        for (const node of view.querySelectorAll("[" + attr + "]")) {
+          check(!node.getAttribute(attr).includes("private-value"), attr);
+        }
+      }
+    }
+  },
+
+  async "a return reveals a clipped focus after restoring scroll and leaves a visible target alone"() {
+    const browser = window;
+    let top = 0;
+    const scrolls = [];
+    let next;
+    globalThis.window = { ...browser, innerHeight: 880, scrollY: 120, scrollTo: (_, y) => scrolls.push(y),
+      requestAnimationFrame: fn => { next = fn; } };
+    const main = element("main");
+    const shell = makeShell({ main, crumbs: element("ol"), visible: () => false, forRoute: () => ({
+      async render(target, route, ctx) {
+        const button = element("button");
+        button.setAttribute("id", "return-control");
+        button.scrollIntoView = () => scrolls.push("reveal");
+        button.getBoundingClientRect = () => ({ top, bottom: top + 40 });
+        target.append(button);
+        ctx.read(false);
+      },
+    }) });
+    try {
+      for (const y of [838, 120]) {
+        top = y;
+        const first = await shell.show({ view: "incidents", run: "focus" });
+        first.target.querySelector("button").focus();
+        await shell.show({ view: "ranks", run: "focus" });
+        scrolls.length = 0;
+        const back = await shell.show({ view: "incidents", run: "focus" });
+        next?.();
+        check(document.activeElement === back.target.querySelector("button"), "focus restored");
+        check(scrolls.join() === (y === 838 ? "0,120,reveal" : "0,120"), "avoid clipping or unnecessary scrolling");
+      }
+    } finally {
+      shell.leave();
+      globalThis.window = browser;
+    }
+  },
+
+  async "clock ticks leave the incident focus and unfinished chart request intact while the coverage date advances"() {
+    serveRun();
+    const target = element("div");
+    const item = server.bodies["./v1/runs/r/incidents"].incidents[0];
+    const route = { view: "incident", run: "r", key: L.incidentKey(item) };
+    const status = server.bodies["./v1/runs/r/status"];
+    const rank = status.ranks[0];
+    rank.state = "silent";
+    rank.capture_stopped = { reason: "sink_error", step: 9, seconds: 4 };
+    const place = { rank: 0, file: "train.py", line: 8, still_seconds: 25, unchanged_seconds: 11 };
+    const stall = { kind: "job_stalled", step: 9, ranks: [rank], stuck_at: [place], capture_stopped: rank.capture_stopped,
+      written_at_ms: status.written_at_ms, severity: "warning", assessment: "suspected_hang", critical_seconds: 900 };
+    status.incidents = [stall];
+    status.summary = "stalled";
+    const fetch = globalThis.fetch;
+    const pending = Promise.withResolvers();
+    const requests = [];
+    const releases = [];
+    const ctx = { ...STAND_IN_CTX, onTeardown(release) { releases.push(release); } };
+    globalThis.fetch = async (path, options) => {
+      if (String(path).includes("/series?") || String(path).includes("columns=scalars&")) {
+        requests.push(options.signal);
+        await pending.promise;
+      }
+      return fetch(path, options);
+    };
+    try {
+      await incidentView.render(target, route, ctx, false);
+      const link = target.querySelector(".detector-index");
+      const prior = target.querySelector(".coverage-now").textContent;
+      link.focus();
+      status.written_at_ms += 5000;
+      stall.written_at_ms = status.written_at_ms;
+      Object.assign(rank, { seconds_since_progress: 5, heartbeat_age_seconds: 5, phase_seconds: 5 });
+      rank.capture_stopped.seconds += 5;
+      place.still_seconds += 5;
+      place.unchanged_seconds += 5;
+      await incidentView.render(target, route, ctx, true);
+      check(requests.length === 2 && requests.every(signal => !signal.aborted), "the chart and scalar requests survive");
+      check(link === target.querySelector(".detector-index") && document.activeElement === link, "the same focus owner");
+      check(target.querySelector(".coverage-now").textContent !== prior, "refresh the observed time in place");
+      stall.severity = rank.severity = "critical";
+      await incidentView.render(target, route, ctx, true);
+      check(requests.slice(0, 2).every(signal => signal.aborted) && link !== target.querySelector(".detector-index"), "a changed severity replaces the reads");
+    } finally {
+      for (const release of releases) release();
+      pending.resolve();
+      globalThis.fetch = fetch;
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  },
+
+  "a silent rank changes on new evidence and severity but not elapsed time"() {
+    const data = runData([], null, 9);
+    const rank = { rank: 1, attempt: 2, phase: "train", heartbeat_age_seconds: 15, capture_stopped: { seconds: 6, step: 5 } };
+    const place = { rank: 1, line: 55, unchanged_seconds: 10 };
+    const silent = { kind: "rank_silent", ranks: [rank], step: 5, stuck_at: [place], severity: "warning", critical_seconds: 900 };
+    data.incidents = [silent];
+    const signature = () => JSON.stringify(run.signature(data));
+    const prior = signature();
+    rank.heartbeat_age_seconds++;
+    rank.capture_stopped.seconds++;
+    place.unchanged_seconds++;
+    check(signature() === prior, "silent rank elapsed time");
+    for (const [owner, key, next] of [[rank, "attempt", 3], [rank, "phase", "eval"], [rank.capture_stopped, "step", 7],
+      [place, "line", 56], [silent, "severity", "critical"], [silent, "critical_seconds", 1200]]) {
+      const before = owner[key];
+      owner[key] = next;
+      check(signature() !== prior, "evidence changed " + key);
+      owner[key] = before;
+    }
+  },
+
+  "same-step report replacement and foreign response IDs invalidate the detector register"() {
+    const data = runData([{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } }], structuredClone(HEALTHY), 9);
+    data.listed = { run_id: "r" };
+    data.reports[0].incidents = [{ kind: "grad_spike", step: 1, spike_steps: [1, 4] }];
+    const before = JSON.stringify(run.signature(data));
+    const changed = () => before !== JSON.stringify(run.signature(data));
+    data.reports[0].incidents[0].spike_steps[1] = 5;
+    check(changed(), "same count, new occurrence");
+    data.reports[0].incidents[0].spike_steps[1] = 4;
+    for (const source of [data.status, data.summary, data.listed, data.reports[0]]) {
+      const run = source.run_id;
+      source.run_id = "foreign";
+      check(changed(), "response identity changed");
+      source.run_id = run;
+    }
+  },
+
+  async "the incident keeps a route to detector coverage and rank status next to the selected evidence"() {
+    serveRun();
+    const incident = server.bodies["./v1/runs/r/incidents"].incidents[0];
+    const target = element("div");
+    await incidentView.render(target, { view: "incident", run: "r", key: L.incidentKey(incident) }, STAND_IN_CTX, false);
+    check(target.querySelector(".detector-context .coverage-now"), "coverage beside evidence");
+    check(target.querySelector(".detector-index").getAttribute("href") === "#/runs/r/incidents", "register for this run");
+    check(target.querySelector(".detector-ranks").getAttribute("href") === "#/runs/r/ranks", "rank scope for this run");
+  },
+
+  async "supplying and removing a local finding refreshes the same register without changing its server counts"() {
+    serveRun();
+    const target = element("div");
+    const releases = [];
+    let change;
+    let active = true;
+    try {
+      await run.render(target, { view: "incidents", run: "r" }, {
+        ...STAND_IN_CTX, current: () => active, place: {}, onLocal(listener) { change = listener; }, onTeardown(release) { releases.push(release); },
+      }, false);
+      const before = target.querySelector(".detector-heading").textContent;
+      const search = target.querySelector(".detector-search");
+      search.value = "collective_hang";
+      search.listeners.input[0]();
+      change({ match: "separate", subject: {
+        source_kind: "records_folder", scope: [0], generated_at_utc: "2026-12-29T00:00:00Z",
+        identity: { ranks: [{ rank: 0 }] }, omissions: { findings: 0 },
+        payload: { findings: [{ kind: "collective_hang", step: null, occurrences: null, in_scope: [0], index: 1 }] },
+        coverage: { external: { flight_recorder: "carried" }, missing: [1], degraded: [],
+          flight_recorder: { dumped_ranks: [0], incomplete_dumps: true } },
+      } });
+      check(target.querySelector(".detector-supplied") && target.querySelector(".detector-local"), "supplied count and gap");
+      check(target.querySelector(".detector-row").getAttribute("data-state") === "partial", "missing dump");
+      check(!target.querySelector(".detector-row a"), "no invented server link");
+      check(target.querySelector(".detector-heading").textContent === before, "server totals unchanged");
+      // pagehide clears the local panel even when the tab has already suspended reads.
+      active = false;
+      change({ match: "separate" });
+      check(!target.querySelector(".detector-supplied") && !target.querySelector(".detector-local"), "file detached");
+      check(target.querySelector(".detector-search").value === "collective_hang", "keep filter");
+    } finally {
+      for (const release of releases) release();
+    }
+  },
+
+  "unregistered detector names keep text and class even when they are object keys"() {
+    for (const kind of ["constructor", "__proto__"]) {
+      check(L.classOf({ kind }) === "unknown", kind);
+      check(typeof L.kindWords(kind) === "string" && !L.kindWords(kind).includes("function"), kind);
+    }
+  },
+
+  "the detector register keeps an early hit beside its warming history, even through a failed refresh"() {
+    const data = runData([{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } }], HEALTHY, 9);
+    data.reports[0].kind_checks.hardware_errors = { value: "checked", enough_history: false, records: 1, records_needed: 2 };
+    data.incidents = [{ rank: 0, attempt: 1, step: 0, kind: "hardware_errors" }];
+    data.reports[0].incidents = data.incidents;
+    data.readAt = NOW;
+    const target = element("div");
+    const route = { view: "incidents", run: "r" };
+    run.draw(target, data, route, null);
+    const hit = () => target.querySelector(".detector-row");
+    check(hit().getAttribute("data-state") === "warming" && hit().querySelector(".detector-reason"), "the active gap survives");
+    check(hit().querySelector(".detector-event").textContent.includes("step 0"), "zero is an observation");
+    const search = target.querySelector(".detector-search");
+    search.value = "hardware";
+    search.listeners.input[0]();
+    run.stale(target, { lastGood: NOW });
+    check(hit().getAttribute("data-state") === "stale" && hit().querySelector(".detector-event"), "dated finding");
+    check(target.querySelector(".detector-search").value === "hardware", "filter survives refresh");
+    data.reports[0].kind_checks.hardware_errors.enough_history = true;
+    run.draw(target, data, route, null);
+    check(hit().getAttribute("data-state") === "checked" && !hit().querySelector(".detector-reason"), "recovered");
+  },
+
+  "the register updates on changes to the status evidence and report omissions without a new step"() {
+    const data = runData([{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } }], structuredClone(HEALTHY), 9);
+    const before = JSON.stringify(run.signature(data));
+    data.status.ranks[0].state = "silent";
+    const peerChanged = JSON.stringify(run.signature(data));
+    check(before !== peerChanged, "a changed peer must redraw");
+    data.reports[0].not_checked = [{ kinds: ["hardware_errors"], reason: "counter offline" }];
+    check(peerChanged !== JSON.stringify(run.signature(data)), "a changed gap must redraw");
+  },
+
+  "the detector register stays searchable without a judge and keeps unknown findings outside the denominator"() {
+    const data = runData([{ rank: 0, attempt: 1, last_step: 9 }], null, 9);
+    data.incidents = [{ rank: 0, kind: "future_rule", step: 0 }];
+    const target = element("div");
+    run.draw(target, data, { view: "incidents", run: "r" }, null);
+    const rows = () => target.querySelectorAll(".detector-row");
+    check(rows().length === 45, "44 registered kinds plus the unknown finding");
+    const search = target.querySelector(".detector-search");
+    search.value = "future_rule";
+    search.listeners.input[0]();
+    check(rows().length === 1 && rows()[0].querySelector("a"), "unknown finding still navigable");
+    check(target.querySelector(".detector-total").textContent.includes("44"), "unchanged registered denominator");
+    search.value = "missing";
+    search.listeners.input[0]();
+    check(!rows().length, "empty filter result");
+    target.querySelector(".detector-reset").listeners.click[0]();
+    check(rows().length === 45 && document.activeElement === search, "clear filters restores search focus");
+  },
+
   async "every view drawn as last known shows no check, no live dot and no unqualified judgement"() {
     await atFixedClock(NOW, async () => {
       serveRun();

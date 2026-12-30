@@ -3,6 +3,8 @@
 
 import { atFixedClock } from "./fake-dom.mjs";
 import { BUSY, NONE, onOpenPage, runAnswers } from "./open-page.mjs";
+import { detectorRegister } from "../../ui/js/logic/register.js";
+import { listenReads, loadRun } from "../../ui/js/run-data.js";
 import * as L from "../../ui/js/logic.js";
 
 function check(ok, what) {
@@ -511,6 +513,67 @@ export const tests = {
     }
   }),
 
+  "the cached report dates only its retained finding during failed reads of a new list": onOpenPage(async (page) => {
+    for (const step of [190, 350]) {
+      const run = "new-list-" + step;
+      const prior = { ...NAN, step:190, attempt:1, layers:["first"] };
+      const next = { ...prior, step, layers:["second"] };
+      let advanced = false;
+      const asked = page.serve(path => {
+        if (advanced && path.endsWith("/report")) return BUSY;
+        return runAnswers(run, { last: advanced ? 359 : 320, incidents:[advanced ? next : prior] })(path);
+      });
+      const release = listenReads(run, () => {});
+      try {
+        const first = await loadRun(run);
+        equal(first.reading.read,1);
+        advanced = true;
+        const update = await loadRun(run);
+        equal(asked.filter(path => path.endsWith("/report")).length,2);
+        equal(update.reading.earlier[0].step,320);
+        equal(update.reports[0].last_step,320);
+        equal(update.incidents[0].step,step);
+        const {members,reasons} = detectorRegister(update).rows.find(row => row.kind === prior.kind);
+        equal(members[0].age,"Pending");
+        check(reasons.some(line => line.includes(L.utcText(update.reading.earlier[0].at))),"report date available separately");
+      } finally {
+        release();
+      }
+    }
+  }),
+
+  "same-step replacement invalidates a cached report and a foreign replacement stays outside the reader": onOpenPage(async (page) => {
+    const run = "same-step";
+    const item = { rank: 0, attempt: 1, kind: "grad_spike", step: 0, parameters: [{name: "a"}], spike_steps: [0, 2] };
+    const listed = [item];
+    let report = item;
+    let run_id = run;
+    const answer = runAnswers(run, { incidents: listed, report: () => ({ run_id, incidents: [report] }) });
+    const asked = page.serve(answer);
+    const reads = () => asked.filter(p => p.endsWith("/report")).length;
+    const release = listenReads(run, () => {});
+    try {
+      equal((await loadRun(run)).pending, false);
+      listed[0] = { ...item, parameters: [{name: "b"}], spike_steps: [0, 4] };
+      equal((await loadRun(run)).pending, true);
+      equal(reads(), 2);
+      report = listed[0];
+      equal((await loadRun(run)).pending, false);
+      equal(reads(), 3);
+      equal((await loadRun(run)).pending, false);
+      equal(reads(), 3);
+      run_id = "foreign";
+      report = listed[0] = { ...item, spike_steps: [0, 5] };
+      const result = await loadRun(run);
+      equal(result.pending, true);
+      equal(result.reading.read, 0);
+      equal(result.reading.earlier.length, 1);
+      equal(result.reports[0].run_id, run);
+    } finally {
+      release();
+    }
+  }),
+
   "a report naming an incident the list does not give is read again once at each poll until the two agree": onOpenPage(async (page) => {
     const facts = { attempt: 1, last_step: 9, steps: 10, rebuilds: 0 };
     const spike = { ...NAN, kind: "grad_spike" };
@@ -523,7 +586,7 @@ export const tests = {
       const asked = page.serve((path) => {
         if (busy && path.endsWith("/report")) return BUSY;
         const body = answer(path);
-        if (path.endsWith("/" + run)) body.ranks[0].report = { ...facts, incidents: listed.length };
+        if (path.endsWith("/" + run)) body.ranks[0].report = { ...facts, threshold_group: 0, incidents: listed.length };
         if (older && path.endsWith("/report")) body.incidents = [NAN];
         return body;
       });
@@ -567,7 +630,7 @@ export const tests = {
         if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1 }] };
         const body = runAnswers(run, { state: "finished", runState: "unhealthy", incidents: current ? [NAN] : [],
           summary: { incidents: { invariant: 1 }, first_incident: current ? NAN : first }, report: facts })(path);
-        if (path.endsWith("/" + run)) body.ranks[0].report = { ...facts, incidents: 1 };
+        if (path.endsWith("/" + run)) body.ranks[0].report = { ...facts, threshold_group: 0, incidents: 1 };
         return body;
       });
       const list = await page.open({ view: "runs" }, { polls: false });
@@ -2387,7 +2450,7 @@ export const tests = {
 
   "a kind that one rank's report does not cover is not checked and clear for the run": onOpenPage(async (page) => {
     const answers = runAnswers("uncovered", { state: "finished", ranks: [0, 1, 2],
-      report: (rank) => (rank === 1 ? { kind_checks: { grad_spike: { value: "checked" } } } : {}) });
+      report: (rank) => (rank === 1 ? { kind_checks: { grad_spike: { value: "checked", enough_history: true } } } : {}) });
     page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "uncovered", state: "finished", last_step: 9, ranks: 3, status_written_ms: 1, incidents: {} }] } : answers(path));
     const why = "The report of rank 1 does not cover every kind that the others do: an older judge wrote it.";
     const { main, text } = await page.open({ view: "run", run: "uncovered" }, { polls: false });

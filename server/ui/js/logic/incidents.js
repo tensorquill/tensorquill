@@ -1,4 +1,4 @@
-/** @import { RunSummary, RunStatus, TrainingRow } from "../../../types/api.js" */
+/** @import { RunSummary, RunStatus, StatusRank, TrainingRow } from "../../../types/api.js" */
 /** @import { BatchReference, ComparisonInput, DisplayBatch, Entity, Incident, IncidentBatch, IncidentClass, IncidentRank, IncidentScalars, IncidentsPage, JoinedRank, Report, WatchdogIncident } from "../../../types/evidence.js" */
 
 /** @typedef {{key: string | null, members: Incident[], label: string | null}} IncidentRow */
@@ -129,6 +129,31 @@ function planSentence(incident) {
 }
 
 export const LIVENESS_KINDS = ["job_stalled", "rank_silent"];
+
+/** @param {StatusRank["capture_stopped"]} stopped */
+export function captureSignature(stopped) {
+  return stopped && [stopped.reason, stopped.step];
+}
+
+/** @param {number | StatusRank} rank */
+function watchdogRank(rank) {
+  if (!rank || typeof rank !== "object") return rank;
+  const { seconds_since_progress, heartbeat_age_seconds, phase_seconds, capture_stopped, ...evidence } = rank;
+  return [evidence, captureSignature(capture_stopped)];
+}
+
+/** @param {Incident & {written_at_ms?: number, capture_stopped?: StatusRank["capture_stopped"],
+ *  stuck_at?: { still_seconds?: number, unchanged_seconds?: number }[]}} item */
+export function incidentSignature(item) {
+  if (!item || !LIVENESS_KINDS.includes(item.kind)) return item;
+  const { written_at_ms, capture_stopped, ranks, stuck_at, ...evidence } = item;
+  const places = Array.isArray(stuck_at) ? stuck_at.map(place => {
+    if (!place || typeof place !== "object") return place;
+    const { still_seconds, unchanged_seconds, ...frame } = place;
+    return frame;
+  }) : stuck_at;
+  return [evidence, captureSignature(capture_stopped), Array.isArray(ranks) ? ranks.map(watchdogRank) : ranks, places];
+}
 
 /** @param {Incident} incident */
 export function stoppedRanks(incident) {
@@ -311,17 +336,40 @@ function sameStep(left, right) {
   return (left.step ?? null) === (right.step ?? null);
 }
 
+// The list adds the rank to the first record of each kind. A same-step rejudge
+// can change any part of that record, including the named entity or later steps.
+/** @param {Incident} listed @param {Incident} reported */
+export function sameFinding(listed, reported) {
+  if (!sameStep(listed, reported) || (reported.rank != null && reported.rank !== listed.rank)) return false;
+  /** @type {[unknown, unknown][]} */
+  const pairs = [[{ ...listed, rank: undefined, step: null }, { ...reported, rank: undefined, step: null }]];
+  while (pairs.length) {
+    const [a, b] = pairs.pop() ?? [];
+    if (a === b) continue;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(b, key)) return false;
+      pairs.push([Reflect.get(a, key), Reflect.get(b, key)]);
+    }
+  }
+  return true;
+}
+
 // The incidents read and each report may have been served at different times.
 // A server of an earlier version lists only the first incident of each kind on each rank, so the other categories of a batch
 // plan are taken from the rank's own report too, and the two reads do not disagree for it.
 /**
  * @param {IncidentsPage | null} listed
- * @param {Pick<RunSummary, "first_incident" | "incidents" | "ranks">} summary
+ * @param {Pick<RunSummary, "first_incident" | "incidents" | "ranks" | "run_id">} summary
  * @param {RunStatus | null} status
  * @param {Report[]} reports
  */
 export function incidentEvidence(listed, summary, status, reports) {
-  const rows = Array.isArray(listed?.incidents) ? listed.incidents.slice() : [];
+  const rows = Array.isArray(listed?.incidents) ? listed.incidents.filter(row => typeof row?.kind === "string") : [];
+  const run = summary.run_id ?? listed?.run_id ?? status?.run_id;
+  const foreign = [listed?.run_id, status?.run_id].some(name => name != null && name !== run);
   /** @param {number} rank @param {Incident} item */
   const key = (rank, { kind, category }) => rank + ":" + kind + (kind === PLAN_KIND && category ? ":" + category : "");
   const byKind = new Map(rows.map((row) => [key(row.rank, row), row]));
@@ -330,13 +378,22 @@ export function incidentEvidence(listed, summary, status, reports) {
   for (const row of rows) counts.set(row.rank, (counts.get(row.rank) || 0) + 1);
   const first = summary.first_incident;
   const listedFirst = first && rows.find((row) => row.rank === first.rank && row.kind === first.kind);
-  let pending = Boolean(first && (!listedFirst || !sameStep(listedFirst, first))) ||
+  let pending = foreign || Boolean(first && (!listedFirst || !sameStep(listedFirst, first))) ||
     (summary.incidents && Object.values(summary.incidents).reduce((a, b) => a + b, 0) !== rows.length) ||
     (summary.ranks || []).some(({ rank, report }) => Number.isFinite(report?.incidents) && report?.incidents !== (counts.get(rank) || 0));
   // The ranks whose report names an incident that the list does not give at that step: one of the two reads is the older.
   /** @type {Set<number>} */
   const disputed = new Set();
+  const offered = new Map(reports.map(report => [report.rank, report]));
+  for (const row of rows) {
+    const report = offered.get(row.rank);
+    if (report && (!Array.isArray(report.incidents) || !report.incidents.some(item => item?.kind === row.kind && sameFinding(row, item)))) disputed.add(row.rank);
+  }
   for (const report of reports) {
+    if (foreign || report.run_id != null && run != null && report.run_id !== run) {
+      disputed.add(report.rank);
+      continue;
+    }
     /** @type {Set<string>} */
     const seen = new Set();
     for (const incident of Array.isArray(report.incidents) ? report.incidents : []) {
@@ -346,7 +403,7 @@ export function incidentEvidence(listed, summary, status, reports) {
       const later = incident.kind === PLAN_KIND && seen.has(incident.kind);
       seen.add(own).add(incident.kind);
       const found = byKind.get(own);
-      if (found ? !sameStep(found, incident) : !later) disputed.add(report.rank);
+      if (found ? !sameFinding(found, incident) : !later) disputed.add(report.rank);
       if (!found) rows.push({ ...incident, rank: report.rank });
     }
   }

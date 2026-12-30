@@ -61,13 +61,14 @@ export const KIND_CLASS = {
 export function classOf(incident) {
   const given = incident && incident.class;
   if (/** @type {readonly (string | undefined)[]} */ (CLASSES).includes(given)) return /** @type {IncidentClass} */ (given);
-  return /** @type {Partial<Record<string, IncidentClass>>} */ (KIND_CLASS)[incident && incident.kind] || "unknown";
+  if (!incident || !Object.hasOwn(KIND_CLASS, incident.kind)) return "unknown";
+  return KIND_CLASS[/** @type {KnownKind} */ (incident.kind)];
 }
 
 export const PROVEN_LABELS = {
-  gpu: "caught on a GPU run",
-  cpu: "caught on CPU only",
-  untested: "rule not yet tried on a planted failure",
+  gpu: "Historical rule test · caught on a GPU run",
+  cpu: "Historical rule test · caught on CPU only",
+  untested: "Historical rule test · not yet tried on a planted failure",
 };
 
 /** @param {Pick<Incident, "proven">} incident */
@@ -129,14 +130,14 @@ const ACRONYMS = { lr: "LR", gpu: "GPU", moe: "MoE", nan: "NaN", rms: "RMS", ecc
 
 /** @param {string} name */
 function words(name) {
-  const parts = String(name || "").split("_").filter(Boolean).map((part) => ACRONYMS[part.toLowerCase()] || part);
+  const parts = String(name || "").split("_").filter(Boolean).map((part) => Object.hasOwn(ACRONYMS, part.toLowerCase()) ? ACRONYMS[part.toLowerCase()] : part);
   const text = parts.join(" ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** @param {string | null} kind */
 export function kindWords(kind) {
-  return KIND_WORDS[kind ?? ""] || words(kind || "incident");
+  return (kind && Object.hasOwn(KIND_WORDS, kind) && KIND_WORDS[kind]) || words(kind || "incident");
 }
 
 /** @type {Record<string, string>} */

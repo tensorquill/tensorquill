@@ -97,7 +97,7 @@ export function runAnswers(run, options = {}) {
     last_step: known ? last : null, report: report && { ...report, threshold_group: ranks[0] } }));
   const compared = report && { replica: { covers: Object.fromEntries(ranks.map((rank) => [rank, [attempt, judged]])) } };
   const status = { summary: state, run_state: { state: runState, reasons }, incidents: [], ranks: entries, server_running: true, refresh_seconds: 30, written_at_ms: Date.now(), ...compared, ...options.status };
-  const checks = { non_finite: { value: "checked" }, grad_spike: { value: "checked" } };
+  const checks = { non_finite: { value: "checked", enough_history: true }, grad_spike: { value: "checked", enough_history: true } };
   return (path) => {
     const at = path.replace("./v1/runs/" + run, "");
     if (at === "") return { run_id: run, state, last_step: known ? last : null, world_size: null, ranks: listed, ...options.summary };

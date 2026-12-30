@@ -109,6 +109,7 @@ export interface WorkspaceState {
 
 export interface Place {
   recovery?: boolean;
+  detectors?: import("./register").DetectorFilter;
   disputed?: { rank: number; key: string };
   y?: number;
   disclosed?: Set<string>;
@@ -137,6 +138,7 @@ export interface ListState {
 
 export interface Context {
   list: ListState;
+  onLocal?(listener: (state: import("./local").LocalState) => void): void;
   place: Place;
   inspect?: Inspection;
   readonly signal: AbortSignal;

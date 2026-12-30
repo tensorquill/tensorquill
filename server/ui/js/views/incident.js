@@ -25,6 +25,8 @@ import { drawRibbon } from "../ribbon.js";
 import { loadRun } from "../run-data.js";
 import { POLL_MS } from "../shell.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
+import { detectorLabel, displayIncident } from "../logic/register.js";
+import { detectorContext } from "./register.js";
 import { ribbonCaption, signature } from "./run.js";
 
 const LIST_CAP = 20;
@@ -211,12 +213,17 @@ export async function render(target, route, ctx, again) {
   kept.stale = null;
   const live = liveCoverage(data);
   data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
-  const incident = index >= 0 ? data.incidents[index] : null;
+  const incident = index >= 0 ? displayIncident(data.incidents[index]) : null;
   const rank = incident ? (typeof incident.rank === "number" ? incident.rank : firstRank(incident, data)) : 0;
   const stored = incident ? storedTip(data, rank) : null;
   const extent = incidentExtent(data, stored);
   const seen = unchanged(target, "incident/" + route.run + "/" + route.key, [signature(data), stored, extent]);
   if (again && seen && !ctx.revalidating) {
+    const now = target.querySelector(".coverage-now");
+    if (now && incident && lastDrawn) {
+      coveragePart(now, incident, data, null);
+      lastDrawn.data = { ...lastDrawn.data, status: data.status, ranks: data.ranks, readAt: data.readAt };
+    }
     ctx.read(data.readsOn, undefined, data.readAt);
     return;
   }
@@ -254,7 +261,7 @@ export async function render(target, route, ctx, again) {
   const view = [
     freshness(data.summary.state, live, "", null, data.readsOn),
     route.local ? h("p", { class: "small soft" }, "This selection is available only in this page.") : null,
-    kicker(incident, cls, lastKnown(null, 0)),
+    kicker(data.incidents[index], cls, lastKnown(null, 0)),
     h("h1", { class: "headline" }, breakable(incidentSentence(incident))),
     h("p", { class: "incident-meta" },
       h("span", null, capital(stepText(span?.first, span?.last))),
@@ -270,11 +277,13 @@ export async function render(target, route, ctx, again) {
   const chartPart = h("div");
   const table = "none" in spec && spec.none || !plotted ? null : h("details", { class: "points", "data-fold": "points" },
     h("summary", null, "Show the points as a table"), h("div", { class: "point-values" }));
-  if (span) view.push(h("section", { class: "chart-part", "aria-label": "The series" }, chartPart, table));
+  const plot = span && h("section", { class: "chart-part", "aria-label": "The series" }, chartPart, table);
   const coverage = coveragePart(h("section", { class: "part coverage-now", "aria-labelledby": "coverage-now-head" }), incident, data, null);
+  const context = detectorContext(route.run, data.incidents, data.incidents[index], coverage);
+  view.push(plot ? h("div", { class: "detector-detail" }, plot, context) : context);
   view.push(h("div", { class: "inspection" }, guidancePart(incident),
-    h("div", { class: "observation-facts" }, span && atStep(incident), coverage, fieldsPart(incident, data.ranks))));
-  lastDrawn = { data: plotted ?? data, incident };
+    h("div", { class: "observation-facts" }, span && atStep(incident), fieldsPart(incident, data.ranks))));
+  lastDrawn = { data: plotted ?? data, incident: data.incidents[index] };
   /** @param {Zoom} zoom */
   const ribbon = (zoom) => { if (plotted) incidentRibbon(target, plotted, index, zoom); };
   ctx.redraw(() => {
@@ -334,7 +343,7 @@ export async function render(target, route, ctx, again) {
 /** @param {Incident} incident @param {IncidentClass} cls @param {LastKnown} known */
 export function kicker(incident, cls, known) {
   const proven = provenLabel(incident);
-  return h("p", { class: "kicker" }, markShape(known, cls, null), h("span", null, CLASS_HEADINGS[cls] + ", "), h("span", { class: "code" }, incident.kind),
+  return h("p", { class: "kicker" }, markShape(known, cls, null), h("span", null, CLASS_HEADINGS[cls] + ", "), h("span", { class: "code" }, detectorLabel(incident)),
     proven ? h("span", { class: "proven-label" }, proven) : null);
 }
 
@@ -625,7 +634,7 @@ function incidentRibbon(target, data, index, zoom) {
   const holder = /** @type {HTMLElement | null} */ (target.querySelector(".ribbon-holder"));
   if (holder) drawRibbon(holder, {
     run: data.runId, first: data.first, last: data.last, judged: ribbonJudged(data),
-    incidents: data.incidents, keys: incidentKeys(data.incidents), emphasis: index, caption: ribbonCaption(target, data), zoom });
+    incidents: data.incidents.map(displayIncident), keys: incidentKeys(data.incidents), emphasis: index, caption: ribbonCaption(target, data), zoom });
 }
 
 /** @type {{data:RunData, incident:Incident} | null} */

@@ -60,6 +60,9 @@ export function makeShell(options) {
       list,
       random: options.random || Math.random,
       place: token.place,
+      onLocal(listener) {
+        if (local && local.run === token.route.run) token.teardowns.push(local.observe(listener));
+      },
       get signal() { return token.controller.signal; },
       get refreshing() { return token.reading; },
       get revalidating() { return token.revalidating; },
@@ -172,6 +175,7 @@ export function makeShell(options) {
         mark.href && element.getAttribute("href") === mark.href && element.getAttribute("class") === mark.cls);
     (again || main).focus?.({ preventScroll: true });
     if (again && mark.start != null) again.setSelectionRange?.(mark.start, mark.end ?? null);
+    return again;
   }
 
   /** @param {Page} token */
@@ -288,9 +292,16 @@ export function makeShell(options) {
       }
     }
     if (shown === token && initial === document.activeElement && (initial === main || !main.contains(initial))) {
-      if (place.focus) focusBack(place.focus);
-      else main.focus?.({ preventScroll: true });
       if (place.y) window.scrollTo?.(0, place.y);
+      if (!place.focus) main.focus?.({ preventScroll: true });
+      else {
+        const restored = focusBack(place.focus);
+        if (restored) window.requestAnimationFrame?.(() => {
+          if (shown !== token || document.activeElement !== restored) return;
+          const box = restored.getBoundingClientRect();
+          if (box.top < 4 || box.bottom > window.innerHeight - 4) restored.scrollIntoView({ block: "center", inline: "nearest" });
+        });
+      }
     }
     return token;
   }

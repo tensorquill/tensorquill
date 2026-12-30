@@ -33,9 +33,9 @@ function labels(target) {
 
 export const tests = {
   "an incident's proven value is a label in words, and no label without the key or for a value not known"() {
-    equal(L.provenLabel({ kind: "grad_spike", proven: "gpu" }), "caught on a GPU run");
-    equal(L.provenLabel({ kind: "duplicate_batches", proven: "cpu" }), "caught on CPU only");
-    equal(L.provenLabel({ kind: "non_finite", proven: "untested" }), "rule not yet tried on a planted failure");
+    equal(L.provenLabel({ kind: "grad_spike", proven: "gpu" }), "Historical rule test · caught on a GPU run");
+    equal(L.provenLabel({ kind: "duplicate_batches", proven: "cpu" }), "Historical rule test · caught on CPU only");
+    equal(L.provenLabel({ kind: "non_finite", proven: "untested" }), "Historical rule test · not yet tried on a planted failure");
     // An older report's incident, or one of the status's: nothing, also for a kind the SDK's table holds.
     equal(L.provenLabel({ kind: "grad_spike" }), null);
     equal(L.provenLabel({ kind: "grad_spike", proven: null }), null);
@@ -58,15 +58,15 @@ export const tests = {
     const rows = Array.from(target.querySelectorAll(".incident-row"));
     equal(rows.length, 4, "rows");
     equal(rows.map((row) => Array.from(row.querySelectorAll(".proven-label")).map((label) => label.textContent)),
-      [["caught on a GPU run"], ["rule not yet tried on a planted failure"], [], []]);
+      [["Historical rule test · caught on a GPU run"], ["Historical rule test · not yet tried on a planted failure"], [], []]);
     // The label is beside the sentence, in the row's sentence cell.
-    equal(rows[0].querySelector(".sentence").textContent, "Gradient spike at step 3caught on a GPU run");
+    equal(rows[0].querySelector(".sentence").textContent, "Gradient spike at step 3Historical rule test · caught on a GPU run");
   },
 
   "the incident view's line above the sentence draws the label after the class and kind, and none without the key"() {
     const labelled = incidentView.kicker({ kind: "grad_spike", rank: 0, step: 3, proven: "cpu" }, "observation", L.lastKnown(null, 0));
-    equal(labels(labelled), ["caught on CPU only"]);
-    equal(labelled.textContent, L.CLASS_HEADINGS.observation + ", grad_spikecaught on CPU only");
+    equal(labels(labelled), ["Historical rule test · caught on CPU only"]);
+    equal(labelled.textContent, L.CLASS_HEADINGS.observation + ", grad_spikeHistorical rule test · caught on CPU only");
     const older = incidentView.kicker({ kind: "grad_spike", rank: 0, step: 3 }, "observation", L.lastKnown(null, 0));
     equal(labels(older), []);
     equal(older.textContent, L.CLASS_HEADINGS.observation + ", grad_spike");

@@ -435,7 +435,7 @@ class RunReader {
       const report = await this.read(apiPath("runs", this.runId, "ranks", want.rank, "report"), { missing: true, signal });
       if (signal?.aborted) return;
       if (!report) throw new Error("no report");
-      entry = reportMatches(report, want.summary, want.rank, want.storedStep)
+      entry = (report.run_id == null || report.run_id === this.runId) && reportMatches(report, want.summary, want.rank, want.storedStep)
         ? { report: { rank: want.rank, .../** @type {Omit<Report, "rank">} */ (report) }, current: true, failed: null, unmatched: false }
         : { report: kept, current: false, failed: new Error("the report read is not the one the run's summary names"), unmatched: true };
       // The thresholds of the first report of each rank read while the reader lives, never replaced by a newer report's.

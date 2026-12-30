@@ -103,7 +103,9 @@ export function localEvidence(run) {
   /** @type {string | null | undefined} */
   let fragment;
   let generation = 0;
-  const files = localFiles(run, (next) => { state = next; draw(); });
+  /** @type {((state: LocalState) => void) | undefined} */
+  let observer;
+  const files = localFiles(run, (next) => { state = next; draw(); observer?.(state); });
   /** @type {HTMLDivElement} */
   const controls = h("div", { class: "local-actions" });
   const status = h("p", { role: "status", class: "local-status" });
@@ -214,6 +216,12 @@ export function localEvidence(run) {
   window.addEventListener("pagehide", clear);
   return {
     run,
+    /** @param {(state: LocalState) => void} listener */
+    observe(listener) {
+      observer = listener;
+      listener(state);
+      return () => { observer = undefined; };
+    },
     focused() {
       const active = document.activeElement;
       return panel.contains(active) || toggle === active ? active : null;

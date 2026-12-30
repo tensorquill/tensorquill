@@ -120,10 +120,15 @@ function history(doc, owners) {
   return spans;
 }
 
+/** @param {string} kind */
+export function checksEveryAttempt(kind) {
+  return everyAttempt.includes(kind);
+}
+
 /** @param {LocalSpan | undefined} span @param {bigint} step @param {string} kind */
 function contains(span, step, kind) {
   return span && long(span.first_step) <= step && step <= long(span.last_step) &&
-    (everyAttempt.includes(kind) || span.superseded_from_step == null || step < long(span.superseded_from_step));
+    (checksEveryAttempt(kind) || span.superseded_from_step == null || step < long(span.superseded_from_step));
 }
 
 /** @overload @param {unknown} doc @returns {asserts doc is LocalReport} */

@@ -167,6 +167,11 @@ function planGap(gap) {
  * @returns {CheckParts}
  */
 export function checkedParts(reports, incidents, status, pending) {
+  return checkFacts(reports, incidents, status, pending).parts;
+}
+
+/** @param {Report[]} reports @param {Incident[]} incidents @param {RunStatus | null} status @param {boolean} [pending] */
+export function checkFacts(reports, incidents, status, pending) {
   const result = currentWeighting(status, reports);
   const weighting = result && (result.missing || reports.every(report =>
     report?.kind_checks?.loss_weighting_mismatch && Array.isArray(report.not_checked) &&
@@ -185,7 +190,7 @@ export function checkedParts(reports, incidents, status, pending) {
   describe(weighting, "Loss weighting, ");
   const plan = currentPlan(status, reports);
   const jobOpen = plan ? [...plan.not_checked.map(planGap), ...Object.entries(plan.categories)
-    .filter(([, found]) => found.state === "pending").map(([category, found]) => planWaits(category, found.waits_for))] : [];
+    .filter(([, found]) => !found || found.state === "pending").map(([category, found]) => planWaits(category, found?.waits_for))] : [];
   const planOpen = new Set(jobOpen);
   /** @type {Set<string>} */
   const weightGaps = new Set();
@@ -216,7 +221,11 @@ export function checkedParts(reports, incidents, status, pending) {
       if (!packedGaps.has(kind)) packedGaps.set(kind, new Set());
       packedGaps.get(kind)?.add(reason || "Packed evidence is incomplete.");
     }
-    if (!entry.values.has(rank) || value !== "checked") entry.values.set(rank, { value, reason });
+    const prior = entry.values.get(rank);
+    if (!prior || value !== "checked") {
+      if (prior?.reason && prior.reason !== reason) reason = [prior.reason, reason].filter(Boolean).join("; ");
+      entry.values.set(rank, { value, reason });
+    }
   };
   reports.forEach((report, at) => {
     if (!report || typeof report !== "object") return;
@@ -336,9 +345,9 @@ export function checkedParts(reports, incidents, status, pending) {
   if (packedGaps.size) missing.push("Packed checks have incomplete evidence.");
   if (older.size) missing.push("The " + (older.size === 1 ? "report of " : "reports of ") + rankList([...older].sort((a, b) => a - b)) +
     (older.size === 1 ? " does" : " do") + " not cover every kind that the others do: an older judge wrote " + (older.size === 1 ? "it." : "them."));
-  return { fired: fired.sort(byName), clear: clear.sort(byName), notChecked: notChecked.sort(byName),
+  return { kinds, plan, jobOpen, weighting, parts: { fired: fired.sort(byName), clear: clear.sort(byName), notChecked: notChecked.sort(byName),
     ...(details.length ? { weighting: details } : {}),
-    ...(missing.length ? { outdated: missing.join(" ") } : {}) };
+    ...(missing.length ? { outdated: missing.join(" ") } : {}) } };
 }
 
 // The three standings of a kind not checked, in the order they are said: a check that could not be made (coverage is

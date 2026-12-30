@@ -1,9 +1,12 @@
 import { command, h, incidentHref, on, s, SHAPE_WORDS } from "../dom.js";
 import {
-  AREAS, areaEvidence, batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, findingLead, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
+  AREAS, areaEvidence, batchDisplay, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, findingLead, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, liveCoverage, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
   notchWords, runLabel, stepText, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
+import { captureSignature, incidentSignature } from "../logic/incidents.js";
+import { detectorRegister, displayIncident } from "../logic/register.js";
+import { registerView } from "./register.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
@@ -31,6 +34,9 @@ const catalogs = new WeakMap();
 const training = new WeakMap();
 /** @type {WeakMap<HTMLElement, ReturnType<typeof recoveryPanel>>} */
 const recovery = new WeakMap();
+/** @typedef {{filter: import("../../../types/register").DetectorFilter, local?: import("../../../types/local").LocalState}} RegisterState */
+/** @type {WeakMap<HTMLElement, RegisterState>} */
+const registers = new WeakMap();
 const FIRST_ROWS = 10;
 /** @type {Set<string>} */
 const opened = new Set();
@@ -145,7 +151,7 @@ export async function render(target, route, ctx, again) {
   }
   data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   if (again && unchanged(target, "run/" + route.run, signature(data))) {
-    if (models.has(target) && lastDrawn && lastDrawn.target === target) lastDrawn.data = data;
+    if (lastDrawn?.target === target) lastDrawn.data = data;
     ctx.read(data.readsOn, undefined, data.readAt);
     return;
   }
@@ -163,6 +169,18 @@ const following = new WeakSet();
 function follow(target, route, ctx) {
   if (following.has(ctx)) return;
   following.add(ctx);
+  if (route.view === "incidents") {
+    const state = registerState(target, ctx.place?.detectors);
+    if (ctx.place) ctx.place.detectors = state.filter;
+    ctx.onLocal?.(local => {
+      state.local = local;
+      const last = lastDrawn;
+      if (last?.target !== target) return;
+      const update = () => draw(target, last.data, route, last.stale);
+      if (ctx.current()) ctx.redraw(update);
+      else update(); // pagehide must release supplied results even after the reader is suspended.
+    });
+  }
   ctx.onTeardown(() => {
     if (lastDrawn?.target === target) lastDrawn = null;
   });
@@ -183,6 +201,13 @@ function follow(target, route, ctx) {
   }, /** @param {unknown} error */ (error) => ctx.failedDraw(error)));
 }
 
+/** @param {HTMLElement} target @param {RegisterState["filter"]} [filter] @returns {RegisterState} */
+function registerState(target, filter = {}) {
+  const state = registers.get(target) ?? { filter };
+  registers.set(target, state);
+  return state;
+}
+
 /** @param {HTMLElement} target @param {RunData} data @param {AreaRoute} route @param {Stale | null} stale @param {Set<string | null> | null} [restored] */
 export function draw(target, data, route, stale, restored) {
   const known = lastKnown(stale, Date.now());
@@ -199,7 +224,7 @@ export function draw(target, data, route, stale, restored) {
   const panel = models.get(target);
   const restore = panel?.parameters.keepScroll();
   const restoreHistory = recovery.get(target)?.keepPosition();
-  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target), panel, training.get(target), recovery.get(target)?.element));
+  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target), panel, training.get(target), recovery.get(target)?.element, route.view === "incidents" ? registerState(target) : undefined));
   restore?.();
   if (typeof data.readAt === "number") {
     for (const line of target.querySelectorAll(".freshness")) {
@@ -211,7 +236,7 @@ export function draw(target, data, route, stale, restored) {
   if (holder) {
     const range = /** @type {RunData & { first: number, last: number }} */ (data);
     drawRibbon(holder, { run: route.run, first: range.first, last: range.last, judged: ribbonJudged(range),
-      incidents: data.incidents, keys: incidentKeys(data.incidents), emphasis: null, caption: ribbonCaption(target, data, known),
+      incidents: data.incidents.map(displayIncident), keys: incidentKeys(data.incidents), emphasis: null, caption: ribbonCaption(target, data, known),
       notches: resumeNotches(data.attempts), say: known.fact });
   }
   restoreHistory?.();
@@ -226,20 +251,31 @@ export function stale(target, info) {
 
 /** @param {RunData} data */
 export function signature(data) {
-  const state = data.status && data.status.run_state;
-  return [data.summary.state, data.progress, data.noSteps, data.first, data.last, data.storedRank, data.judged, data.incidents, state, data.reports.map((report) => report && [report.kind_checks, report.thresholds]),
-    data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading,
-    data.status?.missing_ranks, data.status?.missing_ranks_omitted,
+  const { status } = data;
+  return [data.runId, data.summary.run_id, data.listed?.run_id, data.summary.state, data.progress, data.noSteps, data.first, data.last, data.storedRank, data.judged, data.incidents.map(incidentSignature),
+    data.old, data.summary.world_size, data.summary.ranks_omitted,
+    status && [status.run_id, status.summary, status.run_state, status.world_size, status.server_running, status.abandoned,
+      status.missing_ranks, status.missing_ranks_omitted, status.cross_rank_unread, status.replica, status.ranks_compared, status.duplicate_batches,
+      status.ranks?.map(rank => [rank.rank, rank.state, rank.attempt, rank.last_step, rank.severity, rank.stopped_as, rank.liveness,
+        rank.liveness_reason, captureSignature(rank.capture_stopped), rank.attempt_without_steps, rank.ended])],
+    data.reports.map(report => report && [report.run_id, report.rank, report.attempt, report.last_step, report.training_parts,
+      report.steps, report.rebuilds, report.judge_revision, report.behind, report.history_changed, report.batch_plan,
+      report.loss_weighting, report.training_loss, report.checked, report.kind_checks, report.thresholds, report.not_checked,
+      Array.isArray(report.incidents) ? report.incidents.map(incidentSignature) : report.incidents]),
+    data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, captureSignature(rank.entry?.capture_stopped),
+      rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading,
     data.readsOn, data.pending, data.stepsChanged, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old), data.notRead];
 }
 
-/** @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog @param {ReturnType<typeof modelPanels> | undefined} model @param {ReturnType<typeof trainingPanel> | undefined} trainingView @param {HTMLDetailsElement | undefined} checkpoints */
-function build(data, route, live, known, expanded, catalog, model, trainingView, checkpoints) {
-  const parts = checkedParts(data.reports, data.incidents, data.status, data.pending);
+/** @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog @param {ReturnType<typeof modelPanels> | undefined} model @param {ReturnType<typeof trainingPanel> | undefined} trainingView @param {HTMLDetailsElement | undefined} checkpoints
+ * @param {RegisterState} [state] */
+function build(data, route, live, known, expanded, catalog, model, trainingView, checkpoints, state) {
+  const register = detectorRegister(data, known.stale, state?.local);
+  const { parts, pending } = register;
   /** @type {HTMLElement[]} */
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
   const verdict = verdictLines({ incidents: data.incidents, noSteps: data.noSteps, parts, first: data.first, last: data.last, ranks: judgedRanks(data.ranks, data.reports),
-    status: data.status, notRead: data.notRead, omitted: data.summary.ranks_omitted, reading: data.reading, old: data.old, pending: data.pending });
+    status: data.status, notRead: data.notRead, omitted: data.summary.ranks_omitted, reading: data.reading, old: data.old, pending });
   if (route.view && route.view !== "run") {
     out.push(h("h1", { class: "headline" }, AREAS[route.view]));
     out.push(h("p", { class: "run-verdict" }, known.lead(verdict.lead)));
@@ -247,7 +283,7 @@ function build(data, route, live, known, expanded, catalog, model, trainingView,
     const item = data.incidents[0];
     if (item) {
       const href = LIVENESS_KINDS.includes(item.kind) ? routeHash({ view: "ranks", run: route.run }) : incidentHref(route.run, incidentKey(item));
-      out.push(h("a", { class: "finding-lead", href }, markShape(known, classOf(item), null), known.lead(findingLead(item))));
+      out.push(h("a", { class: "finding-lead", href }, markShape(known, classOf(item), null), known.lead(findingLead(displayIncident(item)))));
     }
     out.push(h("h1", { class: "verdict" }, known.lead(verdict.lead)));
   }
@@ -265,7 +301,14 @@ function build(data, route, live, known, expanded, catalog, model, trainingView,
   if (trainingView) out.push(trainingView.element);
   if (checkpoints) out.push(checkpoints);
   if (catalog) out.push(catalog.grid.element, catalog.catalog.element);
-  out.push(...areaParts(data, route, known, expanded, parts));
+  if (state) {
+    const details = h("div", null);
+    checkNotes(details, parts, data, known);
+    out.push(registerView(route.run, register, state.filter, details));
+  } else if (route.view === "run") {
+    out.push(h("a", { class: "all-incidents", href: routeHash({ view: "incidents", run: route.run }) }, "Browse detectors and coverage"));
+  }
+  out.push(...areaParts({ ...data, pending }, route, known, expanded, parts));
   return out;
 }
 
@@ -283,7 +326,7 @@ function areaParts(data, route, known, expanded, parts) {
     if (resumes.length) out.push(h("section", { class: "part" }, h("h2", null, "Attempt changes"),
       h("ul", null, resumes.map((entry) => h("li", null, known.fact(notchWords(entry)))))));
   }
-  if (data.hasJudge && route.view !== "curves" && area.checks) out.push(checkedPart(area.checks, data, known));
+  if (data.hasJudge && route.view !== "incidents" && route.view !== "curves" && area.checks) out.push(checkedPart(area.checks, data, known));
   if (!route.view || route.view === "run" || route.view === "data" || route.view === "curves") out.push(factsPart(data, route, known, parts));
   return out;
 }
@@ -307,7 +350,7 @@ export function ribbonCaption(target, data, known) {
 /** @param {RunData} data @param {AreaRoute} route @param {Known} known @param {Set<string | null>} expanded @param {ReturnType<typeof areaEvidence>} area */
 function incidentsPart(data, route, known, expanded, area) {
   const section = h("section", { class: "part", "aria-labelledby": "incidents-head" },
-    h("h2", { id: "incidents-head" }, area.scope || "Incidents", h("span", { class: "count" }, formatStep(area.incidents.length))));
+    h("h2", { id: "incidents-head" }, area.scope || (route.view === "incidents" ? "Server incidents listed across all detectors" : "Incidents"), h("span", { class: "count" }, formatStep(area.incidents.length))));
   const note = known.fact(area.scope ? area.note : incidentsNote({ noSteps: data.noSteps, ranks: judgedRanks(data.ranks, data.reports), count: data.incidents.length, omitted: data.summary.ranks_omitted, pending: data.pending }));
   if (note) section.append(h("p", { class: area.incidents.length ? "soft small prose" : "soft prose" }, note));
   if (!area.incidents.length) return section;
@@ -321,7 +364,7 @@ function incidentsPart(data, route, known, expanded, area) {
   /** @param {typeof rows[number]} row */
   const append = (row) => {
     /** @param {Incident} item */
-    const member = (item) => incidentRow(item, incidentKey(item), key, known, data.ranks);
+    const member = (item) => incidentRow(displayIncident(item), incidentKey(item), key, known, data.ranks);
     const lead = member(row.members[0]);
     if (row.label) {
       const details = h("details", { class: "related", "data-fold": row.key }, h("summary", null, row.label),
@@ -367,6 +410,16 @@ function incidentRow(incident, key, run, known, ranks) {
     h("span", { class: "rank" }, rankText(incident))));
 }
 
+/** @param {HTMLElement} section @param {CheckParts} parts @param {RunData} data @param {Known} known */
+function checkNotes(section, parts, data, known) {
+  for (const detail of parts.weighting || []) section.append(h("p", { class: "small" }, detail));
+  for (const line of thresholdLines({ reports: data.reports, first: data.firstThresholds, stale: known.stale ? known.info : null, now: Date.now() })) {
+    section.append(h("p", { class: "small thresholds" }, line));
+  }
+  const readNote = known.fact(reportsReadNote(data.reading));
+  if (readNote) section.append(h("p", { class: "soft small prose reports-read" }, readNote));
+}
+
 /** @param {CheckParts} parts @param {RunData} data @param {Known} known */
 function checkedPart(parts, data, known) {
   const fired = parts.fired.length;
@@ -375,12 +428,7 @@ function checkedPart(parts, data, known) {
   const total = fired + clear + off;
   const section = h("section", { class: "part", "aria-labelledby": "checked-head" },
     h("h2", { id: "checked-head" }, "What was checked", h("span", { class: "count" }, plural(total, "kind", "kinds"))));
-  for (const detail of parts.weighting || []) section.append(h("p", { class: "small" }, detail));
-  for (const line of thresholdLines({ reports: data.reports, first: data.firstThresholds, stale: known.stale ? known.info : null, now: Date.now() })) {
-    section.append(h("p", { class: "small thresholds" }, line));
-  }
-  const readNote = known.fact(reportsReadNote(data.reading));
-  if (readNote) section.append(h("p", { class: "soft small prose reports-read" }, readNote));
+  checkNotes(section, parts, data, known);
   const standing = clearStanding({ ranks: judgedRanks(data.ranks, data.reports), first: data.first, last: data.last, omitted: data.summary.ranks_omitted,
     reading: data.reading, pending: data.pending, stale: known.stale, count: clear });
   const bar = s("svg", { class: "checked-bar", role: "img", "aria-label": fired + " fired, " + standing.legend + ", " + off + " not checked",

@@ -87,7 +87,25 @@ export interface Incident extends WatchdogIncident {
   through_step?: number;
   end_step?: number;
   spike_steps?: number[];
-  steps?: number[];
+  spike_count?: number;
+  since_start?: boolean;
+  reportable_step?: number;
+  since_step?: number;
+  rank_reduction?: string;
+  by_reason?: { no_batch?: number; same_batch?: number };
+  scope?: string;
+  label_convention?: string;
+  policy?: string;
+  boundary?: string;
+  position_policy?: string;
+  alignment?: string;
+  reasons?: string[];
+  rule?: string;
+  steps?: number[] | number;
+  duplicated_steps?: number;
+  affected_steps?: number;
+  stalled_steps?: number;
+  numbers?: Record<string, Record<string, unknown>>;
   affected_step_list?: number[];
   repeated?: number;
   step_skipped?: boolean;
@@ -198,6 +216,7 @@ export interface KindCheck extends Explanation {
   categories?: Record<string, string>;
   pending?: string[];
   enough_history?: boolean;
+  records_needed?: number;
 }
 
 interface Comparison {
@@ -226,6 +245,7 @@ export interface LossWeighting {
 }
 
 export interface Report extends ReportFacts {
+  run_id?: string;
   rank: number;
   incidents: Incident[];
   checked?: string[];
@@ -240,14 +260,32 @@ export interface Report extends ReportFacts {
 export interface Replica {
   covers?: Record<string, [number, number]>;
   training_parts?: Record<string, number> | null;
-  made_with?: { judge_revision?: number; batch_plan?: number; loss_weighting?: number };
+  v?: number;
+  tolerance?: number;
+  made_with?: {
+    judge_revision?: number; batch_plan?: number; loss_weighting?: number; drift_tolerance?: number;
+    duplicate_window?: number; columns_not_read?: number; activation_compare?: number; numerical_settings?: number; whole_norms?: number;
+  };
+  columns_not_read?: Record<string, { data_json?: unknown; extra_json?: unknown }>;
+  steps?: { step?: number; group?: number[] | null; launch?: string | null; coverage?: string; fingerprints?: string; gathered?: unknown[]; fingerprints_why?: string; missing?: number[] }[];
   waiting?: Record<string, string>;
   not_made?: string;
   remake_pending?: boolean;
   batch_plan?: BatchPlan & Comparison;
   loss_weighting?: LossWeighting & Comparison;
   replica_drift?: Incident[];
-  probe?: { incidents?: Incident[] };
+  probe?: {
+    incidents?: Incident[];
+    incidents_total?: number;
+    differ?: { entries?: { launch?: string | null; step?: number; can_raise?: boolean; group?: number[]; observed?: number[]; compared?: number[]; missing?: number[] }[] };
+    not_checked?: NotChecked;
+    not_raised_steps?: { count?: number; first?: number; last?: number };
+    steps?: { count?: number };
+    compared?: { count?: number; can_raise?: number };
+    not_compared?: { count?: number; by_why?: { one_rank?: number } };
+    not_run?: { rank?: number; reason?: string }[];
+    not_sent?: string;
+  };
 }
 
 export interface Reading {
