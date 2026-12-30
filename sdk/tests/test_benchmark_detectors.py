@@ -57,6 +57,11 @@ def test_the_store_has_the_servers_layout_and_reads_back_as_the_records_written(
 def test_a_timed_update_builds_what_watch_builds(store, tmp_path):
     path, template, _ = store
     view = bd.make_view(path, range(3), 150, tmp_path / "view", template["attempt"])
+    tail, _ = bd.steady_tail(view, 1, 100)
+    assert [(r["rank"], r["step"]) for r in tail.records] == [(1, step) for step in range(100)]
+    assert tail.poll() and not tail.restarts
+    assert [(r["rank"], r["step"]) for r in tail.records] == [(1, step) for step in range(150)]
+    assert not tail.poll()
     row = bd.watch_update(view, 1, 100, tmp_path / "timed.json")
     assert row["steps"] == 150 and row["new_parts"] == 3 and row["incidents"] == []
     assert row["total"] == pytest.approx(row["poll"] + row["build"] + row["write"])

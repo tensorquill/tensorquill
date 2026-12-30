@@ -12,7 +12,6 @@ import pytest
 
 import tensorquill
 from tensorquill import mcp_server
-from tensorquill import mcp_source
 
 from _reader_helpers import _capture
 
@@ -182,23 +181,23 @@ def test_cli22_the_previous_sample_inside_one_kept_window_is_still_the_previous_
 
 
 def test_cli22_evidence_is_never_kept_under_a_stamp_newer_than_the_records_it_was_built_from(tmp_path, monkeypatch):
-    """A job appends a line just after the capture's stamp is taken, so the records held are the
-    shorter file's. main: the evidence built from them was kept under the longer file's stamp,
-    taken after, and served again once the records themselves had been read again."""
+    """An append between reading the records and judging them must not cache five rows as six."""
     capture = _capture(tmp_path / "r.jsonl", [_row(step) for step in range(5)])
-    real = mcp_server._stamp
-    stamped = []
+    source = mcp_server.Source(capture)
+    read = source.capture
+    appended = False
 
-    def stamping(path):
-        found = real(path)
-        stamped.append(path)
-        if len(stamped) == 2:  # the job writes on, after this stamp was taken
+    def read_then_append(path):
+        nonlocal appended
+        records, skipped = read(path)
+        if not appended:
+            assert len(records) == 5
             with capture.open("a", encoding="utf-8") as file:
                 file.write(json.dumps(_row(5)) + "\n")
-        return found
+            appended = True
+        return records, skipped
 
-    monkeypatch.setattr(mcp_source, "_stamp", stamping)
-    source = mcp_server.Source(capture)
+    monkeypatch.setattr(source, "capture", read_then_append)
 
     def judged() -> tuple[int, int]:  # the records the detectors judged, and the records served beside them
         opened = source.open(None)

@@ -421,18 +421,14 @@ def steady_tail(run_dir: Path, rank: int, flush_low: int):
     """A `_Tail` as a long-running `--watch` has it just before the flush that starts at step
     `flush_low`: every part read, the rank's records in memory, the flush's parts new.
 
-    The state is set directly, so that the update timed from here is the steady-state one
-    and not a cold start from step 0 (which also reads the whole run)."""
+    Warm the selected rank before timing, so the measured poll follows only the new flush."""
     from tensorquill import evidence
 
     tail = evidence._Tail(run_dir, rank)
     parts = evidence._parquet_parts(run_dir)
     new = {p for p in parts if p.name.startswith(f"part-{flush_low:08}-")}
-    tail._seen = set(parts) - new
-    mine = evidence._parquet_parts(run_dir / f"rank={rank}")
-    tail.records = [
-        r for p in mine if int(evidence._PART_NAME.search(p.name).group(1)) < flush_low for r in evidence._read_part(p)
-    ]
+    mine = evidence._parquet_parts(run_dir, rank)
+    tail.poll(parts=[p for p in mine if p not in new])
     return tail, len(new)
 
 

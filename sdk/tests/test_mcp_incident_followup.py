@@ -302,7 +302,7 @@ def test_a_store_is_read_once_with_the_report_s_rules_by_every_tool(tmp_path, no
             row["report_state"], row["report_reason"], [])
         reply, _ = ask(source, "get_incident", id="non_finite@12460", rank=rank)
         assert reply["result"]["isError"] is True
-        said = mcp_context._not_judged(source, rank, 12470)
+        said = mcp_context._not_judged(source.open(rank), rank, 12470)
         assert said is not None and said.startswith(f"Rank {rank}'s stored report is not current ({states})")
 
 

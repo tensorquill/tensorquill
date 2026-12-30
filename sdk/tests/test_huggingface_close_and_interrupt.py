@@ -119,7 +119,8 @@ def test_a_close_made_on_purpose_during_training_is_a_close_and_a_later_raise_is
     assert _steps(tmp_path, "on-purpose") == [0, 1, 2]  # what ran while the session was open
     from tensorquill.runs import _end_text, _local_end
 
-    assert _end_text(_local_end({0: tmp_path / "tensorquill-out" / "on-purpose.rank0.jsonl"})) == "closed"
+    files = {0: tmp_path / "tensorquill-out" / "on-purpose.rank0.jsonl"}
+    assert _end_text(_local_end(files, run_id="on-purpose")) == "closed"
     assert callback.session is None and callback._trainer is None
     assert (Accelerator.clip_grad_norm_, Accelerator.backward, Accelerator.save_state,
             Accelerator.load_state) == originals

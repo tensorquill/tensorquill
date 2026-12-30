@@ -87,13 +87,37 @@ def test_l6_run_state_reads_a_rank_started_again_with_nothing_stored_as_unknown(
 
 
 def test_l6_the_single_rank_watcher_on_a_current_report(tmp_path):
-    run = _store(tmp_path, [{"rank": 0, **STARTED_AGAIN}])
+    run = _store(tmp_path, [{"rank": 0, "attempt": 1, "last_step": 9}])
+    folder = run / "rank=0"
+    report = folder / "incidents.json"
+    report.write_text(json.dumps({**_report(0, 1, 9),
+                                  "incidents": [{"kind": "non_finite", "step": 5, "layers": ["a"], "grads": []}]}))
     out = tmp_path / "out.json"
-    ev.watch(run / "rank=0", out, interval=0.0, polls=1)
-    evidence = json.loads(out.read_text())
+
+    def watch():
+        ev.watch(folder, out, interval=0.0, polls=1)
+        return json.loads(out.read_text())
+
+    evidence = watch()
     assert evidence["detection"]["state"] == "current"
+    assert [item["kind"] for item in evidence["incidents"]] == ["non_finite"]
+
+    (run / "watchdog.json").write_text(json.dumps(_status([{"rank": 0, **STARTED_AGAIN}])))
+    assert ev.read_server_report(folder)["state"] == "current"
+    evidence = watch()
+    assert evidence["detection"]["state"] == "earlier_attempt"
+    assert evidence["freshness"] == {"current": False, "why": "earlier_attempt", "judged_to_step": 9, "records_to_step": 9}
+    assert not evidence["incidents"] and not evidence.get("kind_checks")
     assert evidence["run_state"]["state"] == "unknown"
     assert "ranks_unknown" in [r["code"] for r in evidence["run_state"]["reasons"]]
+
+    # A report on the new attempt can overtake its first heartbeat.
+    (folder / "attempt=2").mkdir()
+    (folder / "attempt=2" / "part-00000000-00000009.parquet").touch()
+    report.write_text(json.dumps(_report(0, 2, 9)))
+    recovered = watch()
+    assert recovered["detection"]["state"] == "current" and recovered["detection"]["report_attempt"] == 2
+    assert not recovered["incidents"]
 
 
 def test_l6_the_all_ranks_view(tmp_path):

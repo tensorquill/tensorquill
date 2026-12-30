@@ -131,7 +131,7 @@ def test_a_process_that_ends_with_train_s_raise_writes_every_step_and_says_it_ra
     from tensorquill.runs import _end_text, _local_end
 
     files = {0: tmp_path / "tensorquill-out" / f"{run}.rank0.jsonl"}
-    assert _end_text(_local_end(files)) == "closed, raised"
+    assert _end_text(_local_end(files, run_id=run)) == "closed, raised"
 
 
 def test_close_after_a_raise_says_raised_and_leaves_nothing_behind(tmp_path, monkeypatch):
