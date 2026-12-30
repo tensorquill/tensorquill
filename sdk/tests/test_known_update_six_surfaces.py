@@ -369,10 +369,21 @@ def _page(served, browser, case: str) -> dict:
             got["shown"], got["hrefs"], got["run_main"] = False, [], page.locator("body").inner_text()
             return got
         got["shown"] = True
-        rows = page.locator("a.incident-row")
-        got["hrefs"] = [rows.nth(i).get_attribute("href") for i in range(rows.count())]
-        got["rows"] = [(rows.nth(i).get_attribute("href"), rows.nth(i).locator("svg.shape").first.get_attribute(
-            "aria-label"), rows.nth(i).inner_text()) for i in range(rows.count())]
+        for summary in page.locator(".observation-notes > summary, .rows .related > summary").all():
+            summary.click()
+        got["rows"] = []
+        for row in page.locator("a.incident-row").all():
+            badge = row.locator(".incident-class")
+            shape = row.locator("svg.shape").first
+            if badge.count():
+                expect(shape).to_have_attribute("aria-hidden", "true")
+                label = badge.inner_text()
+            else:
+                label = shape.get_attribute("aria-label")
+            assert label
+            expect(row).to_have_accessible_name(re.compile("^" + re.escape(label)))
+            got["rows"].append((row.get_attribute("href"), label, row.inner_text()))
+        got["hrefs"] = [href for href, _, _ in got["rows"]]
         got["run_main"] = page.locator("main").inner_text()
         lists = page.locator("section[aria-labelledby=checked-head] .checked-lists > div")
         got["checked"] = {

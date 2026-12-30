@@ -340,3 +340,222 @@ tests["the forecast needs comparable history and forgets remaining work on unit,
   }
   stops.forEach(stop => stop());
 };
+
+tests["jumping to host samples opens and focuses the corresponding table without pinning a step"] = async () => {
+  const { installFakeDom } = await import("./fake-dom.mjs");
+  installFakeDom();
+  const { hostPanel } = await import("../../ui/js/views/host.js");
+  const cpu = { ...descriptor, id: "2".repeat(64), family: "measurement", name: "host_cpu",
+    kind: "sample", source: "host", version: 1, units: null };
+  const sample = { ...page.items[0], ordinal: "0", value: {
+    origin: "supplied", host_id: 1, observed_ns: 2000000000, busy_fraction: .4, elapsed_ns: 1000000000 } };
+  const stops = [];
+  const ctx = { current: () => true, onTeardown: stop => stops.push(stop), place: {},
+    inspect: { current: () => ({}), watch: () => () => {}, choose() { assert.fail(); } } };
+  const panel = hostPanel("trial", ctx, async path => !path.includes("mode=rows") ? { ...catalog, items: [descriptor, cpu] } :
+    path.includes(cpu.id) ? { ...page, id: cpu.id, descriptor: cpu, items: [sample] } : page);
+  panel.element.open = true;
+  await panel.refresh();
+  const fold = panel.element.querySelectorAll("details")[1];
+  assert.ok(fold && !fold.open);
+  const jump = panel.element.querySelector(".host-jumps");
+  assert.ok(jump);
+  jump.querySelectorAll("button")[1].listeners.click[0]();
+  assert.equal(fold.open, true);
+  assert.equal(document.activeElement, fold.querySelector("summary"));
+  stops.forEach(stop => stop());
+};
+
+tests["resource plots keep observer scope, missing values, multiple observations and attachment steps distinct"] = async () => {
+  const { hostTraces } = await import("../../ui/js/logic/host-view.js");
+  const s = { rank: 0, attempt: "7", attachments: ["3"], origin: "linux", name: "process", host: "1",
+    process: "2", cpu_percent: 147, rss_bytes: "1048576", observed_ns: "10000000000", elapsed_ns: "2000000000" };
+  const traces = hostTraces("trial", generation, [
+    s, { ...s, attachments: ["0"], cpu_percent: 0, rss_bytes: undefined, rss_reason: "denied" },
+    { ...s, process: "3" }, { ...s, host: "2" }, { ...s, origin: "supplied" }, { ...s, attempt: "8" }, { ...s, rank: 1 },
+    { ...s, attachments: ["2"] }, { ...s, attachments: ["2"], observed_ns: "10000000001" },
+  ], true);
+  const [cpu, rss] = traces;
+  assert.equal(new Set(traces.map(t => t.key)).size, 12);
+  assert.deepEqual(cpu.items.map(i => [i.step, i.value, i.join]), [["0", 0, false], ["2", null, false], ["3", 147, false]]);
+  assert.deepEqual(rss.items.map(i => i.value), [null, null, 1]);
+  assert.equal(cpu.pending, true);
+  assert.equal(cpu.items[2].target.sample.step, "3");
+};
+
+tests["resource chart navigation follows the chosen rank and stops on a stale read"] = async () => {
+  const { installFakeDom } = await import("./fake-dom.mjs");
+  installFakeDom();
+  const { hostPanel } = await import("../../ui/js/views/host.js");
+  const cpus = [0, 1].map(rank => ({ ...descriptor, rank, id: String(rank + 1).repeat(64), family: "measurement",
+    name: "host_cpu", kind: "sample", source: "host", version: 1, units: null }));
+  const item = { ...page.items[0], ordinal: "0", value: {
+    origin: "linux", host_id: 1, observed_ns: 2000000000, busy_fraction: .4, elapsed_ns: 1000000000 } };
+  const stops = [], selected = [];
+  const ctx = { current: () => true, onTeardown: stop => stops.push(stop), place: {},
+    inspect: { current: () => ({}), watch: () => () => {}, choose(action, point) { selected.push(point.rank); } } };
+  const panel = hostPanel("trial", ctx, async path => {
+    const cpu = cpus.find(d => path.includes(d.id));
+    return cpu ? { ...page, id: cpu.id, descriptor: cpu, rank: cpu.rank, items: [item] } : { ...catalog, items: cpus };
+  });
+  panel.element.open = true;
+  await panel.refresh();
+  const select = panel.element.querySelector(".host-scope select");
+  const move = () => panel.element.querySelector(".grid-plot").listeners.keydown[0]({
+    key: "ArrowRight", preventDefault() {}, stopPropagation() {},
+  });
+  move();
+  select.value = select.children[1].textContent;
+  select.listeners.change[0]();
+  move();
+  panel.stale();
+  move();
+  assert.deepEqual(selected, [0, 1]);
+  assert.equal(select.disabled, true);
+  stops.forEach(stop => stop());
+};
+
+tests["a fractional chart release pins the same attachment that was previewed"] = async () => {
+  const { installFakeDom } = await import("./fake-dom.mjs");
+  installFakeDom();
+  const { trainingPlots } = await import("../../ui/js/views/training-plots.js");
+  const points = ["0", "91", "92", "320"].map(step => ({ run: "run", generation, rank: 0, sample: { step, attempt: "7" } }));
+  const chosen = [];
+  const view = trainingPlots([{ key: "cpu", rank: 0, attempt: "7", metric: "logged",
+    items: points.map(target => ({ target, step: target.sample.step, value: 10, join: false })) }],
+    { current: () => ({}), watch: () => () => {}, hover(p) { chosen.push(p.sample.step); },
+      choose(action, p) { chosen.push(p.sample.step); } }, points);
+  const plot = view.element.querySelector(".grid-plot");
+  plot.clientWidth = 401;
+  plot.getBoundingClientRect = () => ({ left: 712.5, width: 401 });
+  const event = { clientX: 868.75 };
+  plot.listeners.pointermove[0](event);
+  for (const up of plot.listeners.pointerup ?? []) up(event);
+  plot.listeners.click[0]({ clientX: 868, detail: 1 });
+  plot.listeners.click[0]({ clientX: 868, detail: 1 });
+  assert.deepEqual(chosen, ["92", "92", "91"]);
+  view.close();
+};
+
+tests["host sample gaps use verified attachment steps for hover, movement and pin"] = async () => {
+  const { installFakeDom } = await import("./fake-dom.mjs");
+  installFakeDom();
+  const { hostPanel } = await import("../../ui/js/views/host.js");
+  const cpu = { ...descriptor, id: "2".repeat(64), family: "measurement", name: "host_cpu",
+    kind: "sample", source: "host", version: 1, units: null };
+  const phase = { ...descriptor, family: "measurement", name: "phase", kind: "span", source: "phases", version: 1, units: null };
+  const timing = { ...page, descriptor: phase, items: ["78", "79"].map(step => ({ ...page.items[0], step, ordinal: "0",
+    value: { rank: 0, process: 1, operation: Number(step), batch: 1, phase: "pause", start_ns: 1, end_ns: 2 } })) };
+  const samples = { ...page, id: cpu.id, descriptor: cpu, items: ["72", "86"].map(step => ({ ...page.items[0], step, ordinal: "0",
+    value: { origin: "supplied", host_id: 1, observed_ns: Number(step) * 1e9, busy_fraction: .4, elapsed_ns: 1e9 } })) };
+  const stops = [], listeners = new Set();
+  let queued, selection = {};
+  const inspect = {
+    current: () => selection,
+    watch(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    choose(action, point) {
+      selection = action === "pin" ? { pin: point } : { preview: point };
+      for (const fn of listeners) fn(selection);
+    },
+    hover(point) { queued = point; return () => { queued = null; }; },
+  };
+  const ctx = { current: () => true, onTeardown: stop => stops.push(stop), place: {}, inspect };
+  const panel = hostPanel("trial", ctx, async path => !path.includes("mode=rows") ? { ...catalog, items: [phase, cpu] } :
+    path.includes(cpu.id) ? samples : timing);
+  assert.ok(panel.element.hasAttribute("open"));
+  panel.element.open = true;
+  await panel.refresh();
+  const plot = panel.element.querySelector(".grid-plot");
+  plot.clientWidth = 230;
+  plot.getBoundingClientRect = () => ({ left: 0, width: 230 });
+  const move = step => plot.listeners.pointermove[0]({ clientX: 64 + (step - 72) * 10 + 5 });
+  move(72);
+  assert.equal(queued.sample.step, "72");
+  move(74);
+  assert.equal(queued, null);
+  move(78);
+  assert.equal(queued.sample.step, "78");
+  inspect.choose("preview", queued);
+  const key = key => plot.listeners.keydown[0]({ key, preventDefault() {}, stopPropagation() {} });
+  key("ArrowRight");
+  key("Enter");
+  assert.equal(selection.pin.sample.step, "79");
+  move(74);
+  assert.equal(selection.pin.sample.step, "79");
+  stops.forEach(stop => stop());
+};
+
+tests["an oversized training trace keeps the exact table path without drawing over budget"] = async () => {
+  const { installFakeDom } = await import("./fake-dom.mjs");
+  installFakeDom();
+  const { trainingPlots } = await import("../../ui/js/views/training-plots.js");
+  const points = Array.from({length:1025}, (_, i) => ({ run: "run", generation, rank: 0, sample: { step: String(i), attempt: "7" } }));
+  const view = trainingPlots([{ key: "cpu", rank: 0, attempt: "7", metric: "logged", label: "CPU",
+    items: points.map(target => ({ target, step: target.sample.step, value: 10, join: false })) }],
+    { current: () => ({}), watch: () => () => {} }, points);
+  assert.equal(view.element.querySelectorAll(".grid-dot").length, 0);
+  view.close();
+};
+
+tests["step timing traces separate clocks and do not assign a delayed interval to its observed step"] = async () => {
+  const { hostTraces } = await import("../../ui/js/logic/host-view.js");
+  const span = { rank: 0, attempt: "7", attachments: ["16"], process: "1",
+    observed_step: "14", phase: "step", elapsed_ms: 8.125 };
+  const traces = hostTraces("trial", generation, [], false,
+    [span, { ...span, process: "2" }, { ...span, phase: "save" },
+      { ...span, attachments: ["4", "8"] }, { ...span, attachments: ["18"], elapsed_ms: null }]);
+  assert.deepEqual(traces.map(trace => trace.items.map(i => [i.step, i.value])), [
+    [["16", 8.125], ["18", null]], [["16", 8.125]],
+  ]);
+};
+
+tests["compact speed readings keep elapsed time between attempts and exclude incomplete counts"] = async () => {
+  const { elapsedRates } = await import("../../ui/js/logic/work-rates.js");
+  const steps = [
+    { start: 0n, end: 1000000000n, counts: new Map([["Valid tokens", 800n],["Attempted updates",1n]]) },
+    { start: 3000000000n, end: 4000000000n, counts: new Map([["Valid tokens", 200n],["Attempted updates",1n]]) },
+  ];
+  assert.deepEqual(elapsedRates(steps), { tokens: 250, attempts: .5 });
+  steps[0].counts.delete("Valid tokens");
+  assert.deepEqual(elapsedRates(steps), { tokens: null, attempts: .5 });
+  assert.equal(elapsedRates([]), null);
+};
+
+tests["phase-only runs keep parallel ranks and timings distinct without inferring whole steps"] = async () => {
+  const { hostTraces } = await import("../../ui/js/logic/host-view.js");
+  const s = { rank: 0, attempt: "8", attachments: ["14"], process: "2", observed_step: "14", phase: "wait", elapsed_ms: 10 };
+  const traces = hostTraces("trial", generation, [], false, [s, { ...s, rank: 1, elapsed_ms: 20 }, { ...s, phase: "backward", elapsed_ms: 1 }]);
+  assert.deepEqual(traces.map(t => [t.rank, t.items[0].value]), [[0, 10], [1, 20], [0, 1]]);
+};
+
+tests["host highlights use only an unambiguous latest reading and never carry over a missed sample"] = async () => {
+  const { hostTraces, hostHighlights } = await import("../../ui/js/logic/host-view.js");
+  const s = { rank: 0, attempt: "7", attachments: ["3"], origin: "linux", name: "host_cpu", host: "1", cpu_percent: 0 };
+  const read = samples => hostHighlights(hostTraces("trial", generation, samples, false));
+  assert.equal(read([s])[0].step, "3");
+  assert.equal(read([s])[0].value, "0");
+  assert.deepEqual(read([s, { ...s, attachments: ["4"], cpu_percent: undefined, reason: "late" }]), []);
+  assert.deepEqual(read([s, { ...s, host: "2" }]), []);
+};
+
+tests["an incompatible pin distinguishes the last visible resource value from a synchronized step"] = async () => {
+  const { installFakeDom } = await import("./fake-dom.mjs");
+  installFakeDom();
+  const { trainingPlots } = await import("../../ui/js/views/training-plots.js");
+  const point = { run: "run", generation, rank: 0, history: "resolved", sample: { step: "191", attempt: "7" } };
+  const trace = { key: "cpu", rank: 0, attempt: "7", metric: "logged",
+    items: [{ target: point, step: "191", value: 10, text: "10 %", join: false }] };
+  let state = {};
+  let update;
+  const view = trainingPlots([trace], { current: () => state, watch(fn) { update = fn; return () => {}; } }, [point], {}, undefined, true);
+  const label = view.element.querySelector(".grid-value");
+  const latest = label.textContent;
+  state = { pin: { ...point, history: "historical", sample: { step: "96", attempt: "7" } } };
+  update();
+  assert.notEqual(label.textContent, latest);
+  assert.equal(view.element.querySelector(".grid-guide"), null);
+  state = { pin: point };
+  update();
+  assert.ok(view.element.querySelector(".grid-guide"));
+  view.close();
+};

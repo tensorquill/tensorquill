@@ -1,7 +1,7 @@
-import { h, on } from "../dom.js";
+import { h, on, s } from "../dom.js";
 import { deviceReader } from "../device-data.js";
 import { deviceMetrics, deviceReadings } from "../logic/devices.js";
-import { deviceGroups, deviceHistory, deviceRead, deviceRebind, deviceStep, devicePinNotice } from "../logic/device-view.js";
+import { deviceGroups, deviceOptions, initialDeviceGroup, deviceHistory, deviceRead, deviceRebind, deviceStep, devicePinNotice } from "../logic/device-view.js";
 import { catalogRetry } from "../logic/catalog.js";
 import { ReadFailure } from "../api.js";
 import { attachmentStep } from "../logic/training-plots.js";
@@ -31,8 +31,11 @@ export function devicePanel(run, ctx, request) {
   const reload = on(h("button", { type: "button" }, "Refresh"), "click", () => load(null));
   const next = on(h("button", { type: "button" }, "More observations"), "click", () => load(current?.next ?? null));
   next.hidden = true;
-  const element = h("details", { class: "training local-panel devices", open: saved.open },
-    h("summary", { id: "devices-head" }, "Device health, energy and memory"),
+  const element = h("details", { class: "training local-panel devices", open: saved.open ?? true },
+    h("summary", { id: "devices-head" },
+      s("svg", { viewBox: "0 0 20 20", width: 20, height: 20, "aria-hidden": "true" },
+        s("path", { d: "M4 4h12v12H4z M8 8h4v4H8z M8 1v3m4-3v3M8 16v3m4-3v3M1 8h3m-3 4h3M16 8h3m-3 4h3" })),
+      "Device health, energy and memory", h("span", null, "GPU activity, allocation, power and clocks")),
     h("div", { class: "local-actions" }, reload, next, note, notice, stepControls), content,
     h("p", null, "For SM and Tensor Core activity, physical links and kernel bandwidth, choose a device summary in Local evidence."));
   /** @type {Window|undefined} */
@@ -96,7 +99,7 @@ export function devicePanel(run, ctx, request) {
     const groups = deviceGroups(all);
     const slot = h("div");
     const select = h("select", { "aria-label": "Device observations" },
-      [...groups.keys()].map((name) => h("option", null, name)));
+      deviceOptions(groups).map(({ value, label }) => h("option", { value, title: value }, label)));
     const key = document.activeElement && controls.get(document.activeElement);
     /** @type {HTMLElement|undefined} */
     let focus;
@@ -122,7 +125,7 @@ export function devicePanel(run, ctx, request) {
     content.append(h("div", { class: "grid-bar" }, h("label", { class: "device-group" }, "Observations ", select)), slot);
     function show() {
       release();
-      const group = saved.group ?? groups.keys().next().value;
+      const group = saved.group ?? initialDeviceGroup(groups);
       const rows = group && groups.get(group);
       if (!rows) {
         select.selectedIndex = -1;
@@ -139,6 +142,7 @@ export function devicePanel(run, ctx, request) {
         hover(point) {
           if (!active() || ctx.inspect.current().pin) return;
           releasePreview = ctx.inspect.hover(point);
+          return releasePreview;
         },
         /** @param {SelectionAction} action @param {InspectionPoint} [point] */
         choose(action, point) {
@@ -148,10 +152,12 @@ export function devicePanel(run, ctx, request) {
         },
       };
       const history = deviceHistory(run, result.generation, rows, deviceMetrics, all, result.complete);
-      const plots = history.traces.length ? trainingPlots(history.traces, inspect, history.points, saved.plot ??= {}, bind) : null;
-      const entry = records(history.table, run, inspect, saved.table ??= { open: true }, bind);
-      slot.replaceChildren(h("p", null, history.scope), h("div", { class: "local-results" }, entry.fold),
-        plots?.element ?? h("p", null, "No numeric samples to plot."));
+      const plots = history.traces.length ? trainingPlots(history.traces, inspect, history.points, saved.plot ??= {}, bind, true) : null;
+      const entry = records(history.table, run, inspect, saved.table ??= { open: !plots || rows[0].group === "health" }, bind);
+      if (history.device) entry.fold.append(h("p", { class: "small" }, "Device ID · " + history.device));
+      slot.replaceChildren(h("p", null, history.scope),
+        plots ? h("div", { class: "chart-grid" }, plots.element) : h("p", null, "No numeric samples to plot."),
+        h("div", { class: "local-results" }, entry.fold));
       entry.restore();
       updateButtons = () => entry.mark(inspect.current());
       stops.push(inspect.watch(entry.mark), tableWidths(slot));

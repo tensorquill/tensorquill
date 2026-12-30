@@ -5,7 +5,7 @@ import { catalogFailure } from "../logic/catalog.js";
 import { incidentKey } from "../logic.js";
 import { trainingBasis, trainingReports } from "../logic/training-window.js";
 import { trainingEvidence, trainingSelection, trainingRebind } from "../logic/training.js";
-import { trainingRead, trainingTables, trainingLabel, trainingMarker, attachmentStep, trainingGroups } from "../logic/training-plots.js";
+import { trainingRead, trainingTables, trainingLabel, trainingMarker, attachmentStep, trainingGroups, tokenGroups } from "../logic/training-plots.js";
 import { trainingPlots, tableWidths } from "./training-plots.js";
 
 /** @import { TrainingTable } from "../../../types/training.js" */
@@ -15,7 +15,7 @@ import { trainingPlots, tableWidths } from "./training-plots.js";
  * @typedef {import("./training-plots.js").PlotView} PlotView
  * @typedef {import("./training-plots.js").Bind} Bind
  * @typedef {Pick<Inspection,"watch"|"current"|"hover"|"choose"> & {readOnly?:()=>boolean}} Controls
- * @typedef {{group?:string, plot?:PlotView, control?:string, attachment?:string}} Saved
+ * @typedef {{group?:string, plot?:PlotView, control?:string, attachment?:string, records?:boolean}} Saved
  * @typedef {Pick<import("../../../types/app.js").WorkspaceContext,"current"|"inspect"|"onTeardown"> & {
  *   place:{y?:number, focus?:{href?:string|null,cls?:string|null}|null, training?:boolean, trainingTables?:Map<string,TableState>, trainingView?:Saved}
  * }} Context
@@ -34,7 +34,10 @@ export function records(table, run, inspect, state, bind, pinned = false) {
   const id = (pinned ? "detail/" : "history/") + title;
   const body = h("tbody");
   const actions = rows.some((row) => row.target || row.attachments || row.incident);
-  const labels = actions ? ["Inspect", ...columns] : columns;
+  const composition = rows.some(row => row.nonPaddingShare);
+  const labels = [...columns];
+  if (composition) labels.unshift("Non-padding / slots");
+  if (actions) labels.unshift("Inspect");
   const scroll = h("div", { class: "local-scroll", role: "region", "aria-label": title, tabindex: 0 },
     h("table", { "aria-label": title }, h("thead", null, h("tr", null,
       labels.map((label) => h("th", { scope: "col" }, label)))), body));
@@ -60,9 +63,14 @@ export function records(table, run, inspect, state, bind, pinned = false) {
     state.start = start = offset;
     markers.length = 0;
     scroll.scrollTop = 0;
-    body.replaceChildren(...rows.slice(start, start + 100).map(({ target, cells, incident, peers, interval, attachments }) => {
+    body.replaceChildren(...rows.slice(start, start + 100).map(({ target, cells, incident, peers, interval, attachments, nonPaddingShare }) => {
       const links = h("td");
-      const row = h("tr", null, actions ? links : null, cells.map((cell, index) =>
+      const share = composition && h("td", { class: "token-share" }, nonPaddingShare ?
+        [s("svg", { width: 112, height: 8, "aria-hidden": "true" },
+          s("rect", { width: 112, height: 8, fill: "var(--rule)" }),
+          s("rect", { width: nonPaddingShare.fraction * 112, height: 8, fill: "var(--rate)" })),
+        nonPaddingShare.label] : "—");
+      const row = h("tr", null, actions ? links : null, share, cells.map((cell, index) =>
         h("td", null, interval && index === interval.column ? s("svg", { width: 144, height: 12, "aria-hidden": "true" },
           s("line", { x1: 0, x2: 144, y1: 6, y2: 6, stroke: "var(--rule)" }),
           s("rect", { x: interval.start * 142, width: Math.max(2, (interval.end - interval.start) * 142),
@@ -133,6 +141,15 @@ export function records(table, run, inspect, state, bind, pinned = false) {
   } };
 }
 
+// Inspection can renew a rank's basis while retaining the selected sample.
+/** @type {WeakSet<InspectionPoint["sample"]>} */
+const trainingSamples = new WeakSet();
+
+/** @param {string} run @param {InspectionPoint|null|undefined} point @returns {point is InspectionPoint} */
+function owned(run, point) {
+  return !!point && point.run === run && point.history === "resolved" && trainingSamples.has(point.sample);
+}
+
 /** @param {string} run @param {"data"|"curves"} area @param {Context} ctx @param {Parameters<typeof trainingReader>[1]} [request] */
 export function trainingPanel(run, area, ctx, request) {
   const { place } = ctx;
@@ -161,9 +178,14 @@ export function trainingPanel(run, area, ctx, request) {
     button("Read step", isolate), error);
   narrow.hidden = true;
   next.hidden = true;
-  const element = h("details", { class: "training local-panel", open: place.training },
-    h("summary", { id: "training-head" }, area === "data" ? "Consumed batches, supervision and data quality" : "Objectives, learning rates and optimizer outcomes"),
+  const element = h("details", { class: "training local-panel" },
+    area === "data" ? h("summary", { id: "training-head" },
+      s("svg", { viewBox: "0 0 20 20", width: 20, height: 20, "aria-hidden": "true" },
+        s("path", { d: "M3 4h14v12H3z M3 8h14 M3 12h14 M8 8v8" })),
+      "Batches and supervision") :
+      h("summary", { id: "training-head" }, "Objectives, learning rates and optimizer outcomes"),
     h("div", { class: "grid-bar" }, note, next, reload), narrow, content);
+  element.open = place.training ?? (area === "data");
   /** @type {Window | undefined} */
   let windowData;
   /** @type {ReturnType<typeof trainingReports> | undefined} */
@@ -223,41 +245,50 @@ export function trainingPanel(run, area, ctx, request) {
     release();
     const own = version;
     const active = () => own === version && ctx.current();
-    let queued = false;
+    /** @type {ReturnType<Inspection["hover"]>} */
+    let cancelHover;
     /** @type {Controls} */
     const inspect = {
       current: ctx.inspect.current,
       watch: ctx.inspect.watch,
       hover(point) {
         if (!active() || ctx.inspect.current().pin) return;
-        queued = true;
-        ctx.inspect.hover(point);
+        trainingSamples.add(point.sample);
+        cancelHover = ctx.inspect.hover(point);
+        return cancelHover;
       },
       /** @param {SelectionAction} action @param {InspectionPoint} [point] */
       choose(action, point) {
         if (!active()) return;
         if (action === "invalidate" || action === "dismiss" || action === "escape") ctx.inspect.choose(action);
-        else if (point) ctx.inspect.choose(action, point);
+        else if (point) {
+          trainingSamples.add(point.sample);
+          ctx.inspect.choose(action, point);
+        }
       },
     };
-    releases.push(() => { if (queued) ctx.inspect.cancel(false); });
+    releases.push(() => cancelHover?.());
     const { pin, preview } = inspect.current();
-    const selectedPoint = pin ?? preview;
-    if (selectedPoint?.generation && selectedPoint.generation !== model.generation) {
-      const bound = trainingRebind(model, selectedPoint);
-      if (bound) inspect.choose(pin ? "pin" : "preview", bound);
+    if (owned(run, pin) && pin.generation !== model.generation) {
+      const bound = trainingRebind(model, pin);
+      if (bound) inspect.choose("pin", bound);
       else inspect.choose("invalidate");
+    } else if (owned(run, preview) && preview.generation !== model.generation) {
+      const bound = trainingRebind(model, preview);
+      if (bound) inspect.choose(pin ? "move" : "preview", bound);
+      else inspect.choose("escape");
     }
     const tables = trainingTables(model.tables, area);
+    const groups = area === "data" ? tokenGroups(model) : trainingGroups(model.traces);
+    const charted = area === "data" && groups.size > 0;
     const selected = h("div", { class: "local-results training-detail" });
     const entries = tables.map((table, index) => {
-      const state = folds.get(table.title) ?? { open: index === 0 };
+      const state = folds.get(table.title) ?? { open: index === 0 && !charted };
       folds.set(table.title, state);
       return records(table, run, inspect, state, bind);
     });
     content.replaceChildren(h("ul", { class: "local-facts" }, model.summary.map((text) => h("li", null, text))));
-    if (area === "curves") {
-      const groups = trainingGroups(model.traces);
+    if (area === "curves" || charted) {
       const slot = h("div");
       /** @type {ReturnType<typeof trainingPlots>|undefined} */
       let plots;
@@ -272,8 +303,10 @@ export function trainingPanel(run, area, ctx, request) {
         if (saved.group !== key) saved.plot = {};
         saved.group = key;
         plots = trainingPlots(traces, inspect, model.points, saved.plot ??= {},
-          (node, control) => bind(node, JSON.stringify([key, control])));
-        slot.replaceChildren(plots.element);
+          (node, control) => bind(node, JSON.stringify([key, control])), charted);
+        const totals = traces[0].totals;
+        slot.replaceChildren(...(totals ? [h("dl", { class: "token-totals", "aria-label": "Observed microbatches in this window" },
+          totals.map(([label, amount]) => h("div", null, h("dt", null, label), h("dd", null, amount))))] : []), plots.element);
       }
       const group = saved.group ?? [...groups.keys()][0];
       if (groups.size > 1 || groups.size && !groups.has(group)) {
@@ -287,10 +320,19 @@ export function trainingPanel(run, area, ctx, request) {
       content.append(slot);
       if (group) draw(group);
       releases.push(() => plots?.close());
-    } else content.append(h("p", { class: "small" }, "Open Local evidence for supplied leakage and contamination audits."));
-    content.append(selected);
+    }
+    const raw = h("details", { class: "training-raw", open: saved.records }, h("summary", null, "Batch records and data quality"));
+    if (charted) {
+      const toggle = raw.querySelector("summary");
+      if (toggle) bind(toggle, "batch-records");
+      on(raw, "toggle", () => { if (active()) saved.records = raw.open; });
+      content.append(raw);
+    }
+    const recordsRoot = charted ? raw : content;
+    if (area === "data") recordsRoot.append(h("p", { class: "small" }, "Open Local evidence for supplied leakage and contamination audits."));
+    recordsRoot.append(selected);
     if (!entries.length) content.append(h("p", null, "No records in this window. Check training inputs and capture coverage."));
-    else content.append(h("h3", null, "All records in this window"), h("div", { class: "local-results" }, entries.map((entry) => entry.fold)));
+    else recordsRoot.append(h("h3", null, "All records in this window"), h("div", { class: "local-results" }, entries.map((entry) => entry.fold)));
     for (const entry of entries) entry.restore();
     /** @type {Selection["pin"]} */
     let lastPin;
@@ -299,7 +341,6 @@ export function trainingPanel(run, area, ctx, request) {
     let stopDetail;
     releases.push(() => { stop(); stopDetail?.(); });
     releases.push(inspect.watch((state) => {
-      queued = false;
       for (const entry of entries) entry.mark(state);
       const pin = state.pin;
       if (pin === lastPin) return;
@@ -374,7 +415,8 @@ export function trainingPanel(run, area, ctx, request) {
       if (own !== version || !ctx.current()) return;
       invalidate();
       const { pin, preview } = ctx.inspect.current();
-      if (windowData && (pin ?? preview)?.generation === windowData.generation) ctx.inspect.choose("invalidate");
+      if (windowData && owned(run,pin) && pin.generation === windowData.generation) ctx.inspect.choose("invalidate");
+      else if (windowData && owned(run,preview) && preview.generation === windowData.generation) ctx.inspect.choose("escape");
       note.textContent = catalogFailure(error instanceof ReadFailure ? error : {}, at);
     } finally {
       if (own === version) {
@@ -405,7 +447,7 @@ export function trainingPanel(run, area, ctx, request) {
       content.replaceChildren();
       return;
     }
-    return load(null);
+    if (!element.hasAttribute("aria-busy") && !windowData) return load(null);
   });
   function visibility() {
     if (document.hidden) begin(false);

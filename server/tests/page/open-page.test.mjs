@@ -172,7 +172,7 @@ export const tests = {
       check(!shell.shown().live, view + " view: the run is read on");
     }
     equal(JSON.stringify(said), JSON.stringify({ run: "Nothing fired in 2 kinds checked over steps 0 to 9.", facts: "Ranks1, each rank's state",
-      runs: "No run needs a look. 1 run, 0 live.", ranks: "Its one rank finished.", states: "Finished | Unknown, not of the run's newest job | Unknown, not of the run's newest job" }));
+      runs: "No run needs a look. 1 run, 0 live.", ranks: "1 of 1 ranks finished.", states: "Finished | Unknown, not of the run's newest job | Unknown, not of the run's newest job" }));
     // An incident of the killed job, and one that the judge found by comparing every report that the store holds.
     const weighting = { kind: "loss_weighting_mismatch", class: "invariant", step: 4, sentence: "The ranks weight their losses differently at step 4." };
     serve("resized-nan", { incidents: [{ ...NAN, rank: 1 }], runState: "unhealthy" });
@@ -378,7 +378,7 @@ export const tests = {
     const all = () => opened.text(".headline") + " " + state();
     sized(1);
     await opened.shell.refresh();
-    equal(all(), "Its one rank is live. Live | Unknown, not of the run's newest job");
+    equal(all(), "1 of 1 ranks is live. Live | Unknown, not of the run's newest job");
     sized(2);
     await opened.shell.refresh();
     equal(all(), "1 of 2 ranks observed · 1 unobserved. Live | Not observed yet");
@@ -1926,7 +1926,8 @@ export const tests = {
       const { shell, main } = await page.open({ view: "incident", run, key: L.incidentKey(incident) }, { polls: false });
       zoom();
       await page.until(() => main.querySelector(".points-table"), () => asked.join());
-      const old = main.querySelector(".chart-head button");
+      const old = main.querySelector(".step-controls .quiet-button");
+      check(old && !old.hidden, "reset available after zoom");
       last++;
       await shell.refresh();
       check(!main.contains(old), "previous reset button removed");
@@ -2496,7 +2497,7 @@ export const tests = {
         if (view === "run") check(!text(".freshness").startsWith("Live"), what + text(".freshness"));
         if (view === "run" && how === "killed") check(main.textContent.includes(left.said + ", last written " + at), what + main.textContent);
         if (view === "ranks") {
-          equal(text(".headline"), "At the server's last status: its one rank is live.", what);
+          equal(text(".headline"), "At the server's last status: 1 of 1 ranks is live.", what);
           equal(text(".rank-state"), "Live at the last status", what);
           check(main.textContent.includes(left.said) && main.textContent.includes(at), what + main.textContent);
         }

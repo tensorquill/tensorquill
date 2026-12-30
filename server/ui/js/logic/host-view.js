@@ -1,12 +1,13 @@
 import { knownRanks, isLive } from "./ranks.js";
 import { inspectionBasis, displacedBasis } from "./selection.js";
 import { previousRanks } from "./rank-evidence.js";
-import { workRates } from "./work-rates.js";
+import { elapsedRates, workRates } from "./work-rates.js";
 import { hostDescriptor, hostEvidence } from "./host.js";
+import { formatNumber } from "./words.js";
 import { trainingRead } from "./training-plots.js";
 
 /** @import { HostScope, HostEvidence, HostSpan } from "../../../types/host" */
-/** @import { TrainingTable, TrainingRow, TrainingPoint } from "../../../types/training" */
+/** @import { TrainingTrace, TrainingTable, TrainingRow, TrainingPoint } from "../../../types/training" */
 
 /** @param {HostSpan} row */
 const clock = row => [row.rank, row.attempt, row.process].join("/");
@@ -149,6 +150,84 @@ export function replacedScope(previous, next) {
   return false;
 }
 
+/** @param {string} run @param {string} generation @param {HostEvidence["samples"]} samples @param {boolean} partial
+ * @param {HostSpan[]} spans @param {HostEvidence["training"]} training */
+export function hostTraces(run, generation, samples, partial, spans = [], training = []) {
+  /** @type {Map<string, TrainingTrace & {reading?:string, unit:string}>} */
+  const traces = new Map();
+  for (const sample of samples) {
+    const { rank, attempt, origin, host, process, attachments: [step], cpu_percent, rss_bytes } = sample;
+    const isProcess = sample.name === "process";
+    if (sample.name !== "host_cpu" && !isProcess) continue;
+    /** @type {TrainingPoint} */
+    const target = { run, rank, generation, source: "host", history: "resolved", sample: { attempt, step } };
+    /** @param {string} metric @param {string} unit @param {number|null} value @param {string} [reason] */
+    function add(metric, unit, value, reason) {
+      const key = JSON.stringify([rank, attempt, origin, host, process, metric]);
+      const label = metric + " (" + unit + ") · Host " + host + (process ? " · Process " + process : "") + " · " + origin;
+      let trace = traces.get(key);
+      if (!trace) {
+        trace = { key, label, rank, attempt, reading: isProcess && unit === "%" ? "Process CPU" : metric, unit, metric: "logged", pending: partial, items: [] };
+        traces.set(key, trace);
+      }
+      const text = value == null ? reason ?? sample.reason ?? "See exact table" : formatNumber(value) + " " + unit;
+      trace.items.push({ target, step, value, join: false, text });
+    }
+    add(isProcess ? "CPU" : "Host CPU", "%", typeof cpu_percent === "number" ? cpu_percent : null, sample.cpu_reason);
+    if (isProcess) add("RSS", "MiB", rss_bytes != null && Number.isSafeInteger(Number(rss_bytes)) ? Number(rss_bytes) / 1048576 : null, sample.rss_reason);
+  }
+  const stepClocks = new Set(spans.filter(row => row.phase === "step" && row.attachments.length === 1 &&
+    row.elapsed_ms != null && row.reason !== "unreadable").map(clock));
+  const phases = new Map([["step", "Step duration"], ["wait", "Wait"], ["forward", "Forward"],
+    ["backward", "Backward"], ["optimizer", "Optimizer"]]);
+  for (const row of [...spans, ...training]) {
+    if (row.attachments.length !== 1) continue;
+    const { rank, attempt, attachments: [step] } = row;
+    let metric;
+    if ("phase" in row) {
+      const label = phases.get(row.phase);
+      if (!label || row.phase !== "step" && stepClocks.has(clock(row))) continue;
+      metric = label + " · Clock " + row.process;
+    } else metric = row.name === "step_time" ? "Step time" : "Data wait";
+    const key = JSON.stringify([rank, attempt, metric]);
+    let trace = traces.get(key);
+    if (!trace) {
+      trace = { key, label: metric + " (ms)", rank, attempt, unit: "ms",
+        reading: "phase" in row && row.phase === "step" ? "Step duration" : undefined, metric: "logged", pending: partial, items: [] };
+      traces.set(key, trace);
+    }
+    /** @type {TrainingPoint} */
+    const target = { run, rank, generation, source: "host", history: "resolved", sample: { attempt, step } };
+    const value = "phase" in row ? (row.reason === "unreadable" ? null : row.elapsed_ms) : row.ms;
+    const observed = "phase" in row && row.observed_step != null && row.observed_step !== step ? " · Observed at " + row.observed_step : "";
+    const text = (value == null ? "Unavailable" : formatNumber(value) + " ms") + observed;
+    trace.items.push({ target, step, value, join: false, text });
+  }
+  for (const trace of traces.values()) {
+    trace.items.sort((a, b) => Number(BigInt(a.step) - BigInt(b.step)));
+    trace.items = trace.items.filter((item, index, items) => {
+      if (items[index - 1]?.step === item.step) return false;
+      if (items[index + 1]?.step === item.step) {
+        item.value = null;
+        item.text = "Multiple observations · See exact table";
+      }
+      return true;
+    });
+  }
+  return [...traces.values()];
+}
+
+/** @param {ReturnType<typeof hostTraces>} traces */
+export function hostHighlights(traces) {
+  if (traces.some(t => t.rank !== traces[0].rank || t.attempt !== traces[0].attempt)) return [];
+  const fields = Map.groupBy(traces, t => t.reading);
+  return traces.flatMap(({ reading, unit, items }) => {
+    const last = items.at(-1);
+    if (!reading || fields.get(reading)?.length !== 1 || last?.value == null) return [];
+    return [{ reading, unit, value: formatNumber(last.value), step: last.step }];
+  });
+}
+
 /** @param {string} run @param {import("../host-data.js").Window} window @param {Scope|undefined} scope @param {boolean} confirmed */
 export function hostModel(run, window, scope, confirmed) {
   const { descriptors, pages, generation, complete, catalogGaps, limited } = window;
@@ -174,7 +253,19 @@ export function hostModel(run, window, scope, confirmed) {
   const empty = tables.length ? null : partial ? "No readable host observations in this partial history." :
     "No host observations in this window. Check timing and host capture.";
   const rates = workRates(run, window, scope, data, confirmed);
-  return { tables, gaps, facts, empty, partial, canConfirm: data.canConfirm || !!rates.steps.length, rates };
+  const series = hostTraces(run, generation, data.samples, partial, data.spans, data.training);
+  const highlights = scope && !scope.mismatched && !partial && series.every(t =>
+    scope.ready.has(t.rank) && String(scope.bases.get(t.rank)?.attempt) === t.attempt) ? hostHighlights(series) : [];
+  const traces = series.filter(trace => trace.items.some(item => item.value != null));
+  const speed = elapsedRates(rates.steps);
+  const summary = speed && {
+    steps: "Steps " + rates.steps[0].step + "–" + rates.steps[rates.steps.length - 1].step,
+    attempts: formatNumber(speed.attempts), tokens: speed.tokens == null ? null : formatNumber(speed.tokens),
+  };
+  if (scope) for (const trace of traces) {
+    if (!scope.ready.has(trace.rank)) for (const item of trace.items) item.target.available = false;
+  }
+  return { summary, highlights, traces, tables, gaps, facts, empty, partial, canConfirm: data.canConfirm || !!rates.steps.length, rates };
 }
 
 /** @param {number} at @param {boolean} dated @param {boolean} partial

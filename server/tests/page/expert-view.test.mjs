@@ -307,9 +307,12 @@ tests["listed ranks can pool identical step membership but a newly missing or st
     key(byId(panel, "map"), "Enter");
     const pooled = inspect.current().pin;
     assert.notEqual(pooled, single);
+    assert.deepEqual(Array.from(panel.querySelectorAll(".expert-attempts dd"), node => node.textContent), ["5","6"]);
+    panel.querySelector(".expert-attempts").open = true;
     assert.deepEqual(pooled.members.map(({ rank, attempt }) => [rank, attempt]), [[0, "5"], [1, "6"]]);
     await byId(panel, "refresh").listeners.click[0]();
     assert.equal(panel.querySelector(".expert-table [aria-current]").children[0].textContent, "1");
+    assert.equal(panel.querySelector(".expert-attempts").open, true);
     assert.equal(await refresh({ reports: [] }), 2);
     assert.equal(panel.querySelector(".expert-table [aria-current]"), null);
     await model.reports({ ...data, reports, ranks, summary: { world_size: null } });

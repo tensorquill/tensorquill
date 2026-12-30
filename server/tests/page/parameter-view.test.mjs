@@ -44,7 +44,7 @@ export const tests = {
     const { installFakeDom } = await import("./fake-dom.mjs");
     installFakeDom();
     const { parameterCharts } = await import("../../ui/js/views/parameters-charts.js");
-    const plots = parameterPlots([line("weight", [["0", 10], ["2", 11]])], true);
+    const plots = parameterPlots([line("weight", [["0", 10.1234567], ["2", 11]])], true);
     let selection = { pin: point("0") };
     const inspect = {
       current: () => selection,
@@ -52,6 +52,14 @@ export const tests = {
     };
     const charts = parameterCharts(plots, inspect, {});
     assert.equal(charts.element.querySelector("h3")?.textContent, plots[0].label);
+    charts.draw(selection);
+    const raw = charts.element.querySelector(".model-exact");
+    const output = charts.element.querySelector(".grid-value");
+    assert.ok(raw.textContent.includes("10.1234567"));
+    assert.ok(output.textContent.includes("10.12") && !output.textContent.includes("10.1234567"));
+    charts.draw({ preview: point("1") });
+    assert.equal(output.textContent, parameterCursor(plots[0], { preview: point("1") }).label);
+    assert.equal(raw.textContent, output.textContent);
     const area = charts.element.querySelector(".grid-plot");
     area.focus();
     const key = (key) => area.listeners.keydown[0]({ key, preventDefault() {} });
@@ -60,6 +68,10 @@ export const tests = {
     key("Enter");
     assert.deepEqual(selection.pin, point("2"));
     assert.equal(document.activeElement, area);
+    area.getBoundingClientRect = () => ({ left: 0, width: 1000 });
+    for (const up of area.listeners.pointerup ?? []) up({clientX: 370.99});
+    area.listeners.click[0]({clientX: 370, detail: 1});
+    assert.equal(selection.pin.sample.step, "1");
     charts.close();
     key("ArrowLeft");
     assert.equal(selection.preview, undefined);
@@ -752,3 +764,55 @@ async function mountedModel() {
   return { model, data, source, hold, inspect: ctx.inspect, close: () => teardown.forEach((stop) => stop()),
     sides: [panel(model.parameters.element), panel(model.probes.element)] };
 }
+
+tests["model tools share equal visible domains, keep exact pin sources and release retired charts"] = async () => {
+  const { installFakeDom, element } = await import("./fake-dom.mjs");
+  installFakeDom();
+  const { modelControls } = await import("../../ui/js/views/parameters-charts.js");
+  const owner = { current: () => ({}) };
+  const tools = modelControls(owner);
+  const pins = [];
+  const extent = { first: 0, last: 15 };
+  function group(kind) {
+    let range = extent;
+    return { scope: point("0"), extent, bar: element("div"), active: () => true,
+      range: () => range, setRange(next) { range = next; }, pin(step) { pins.push([kind,step]); } };
+  }
+  const left = group("parameters"), right = group("probes");
+  const remove = tools.bind("parameters", left);
+  assert.equal(tools.element.hidden,true);
+  const release = modelControls(owner).bind("probes", right);
+  assert.equal(tools.element.hidden,false);
+  assert.ok(left.bar.hidden && right.bar.hidden);
+  const input = tools.element.querySelector("input");
+  input.value = "0";
+  input.listeners.keydown[0]({key:"Enter",preventDefault(){}});
+  tools.element.querySelector("select").value = "probes";
+  input.value = "5";
+  tools.element.querySelectorAll("button")[0].listeners.click[0]();
+  assert.deepEqual(pins, [["parameters","0"],["probes","5"]]);
+  tools.element.querySelectorAll("button")[1].listeners.click[0]();
+  assert.deepEqual(left.range(),right.range());
+  assert.ok(left.range().last-left.range().first < 15);
+  right.setRange(extent);
+  tools.sync();
+  assert.ok(tools.element.hidden && !left.bar.hidden && !right.bar.hidden);
+  left.setRange(extent);
+  for (const change of [{run:"q"},{rank:2},{generation:"b"},{sample:{attempt:"8",step:"0"}},{history:"historical"}]) {
+    right.scope = {...point("0"),...change};
+    tools.sync();
+    assert.equal(tools.element.hidden,true);
+  }
+  right.scope = point("0");
+  right.active = () => false;
+  tools.sync();
+  assert.equal(tools.element.hidden,true);
+  right.active = () => true;
+  tools.sync();
+  assert.equal(tools.element.hidden,false);
+  release();
+  tools.element.querySelectorAll("button")[0].listeners.click[0]();
+  assert.equal(pins.length,2);
+  assert.ok(tools.element.hidden && !left.bar.hidden);
+  remove();
+};

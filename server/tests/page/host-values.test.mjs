@@ -378,3 +378,29 @@ tests["known refusal counts survive an unknown sibling and split withheld pages 
   const result = read([first,{ ...first, next_page_token: null }]);
   assert.ok(result.gaps.some(g => g.includes("2 withheld")));
 };
+
+tests["process highlights cannot survive an unmatched lifetime or a refusal without an identity"] = async () => {
+  const { hostModel } = await import("../../ui/js/logic/host-view.js");
+  const first = sample("process", { process_id: 932451, cpu_percent: 150, elapsed_ns: 8700000000, rss_bytes: 300 });
+  const replaced = sample("process", { process_id: 932452, cpu_reason: "replaced", rss_bytes: 0, observed_ns: "9007199254740994" });
+  const unavailable = sample("process", { reason: "replaced", observed_ns: "9007199254740994" });
+  const scope = { ready: new Set([0]), bases: new Map([[0, { attempt: 7 }]]) };
+  const model = (pages, current = scope) => hostModel("trial", {
+    generation: "g", complete: true, catalogGaps: [], descriptors: pages.map(p => p.descriptor), pages,
+  }, current, false);
+  for (const replacement of [replaced, unavailable]) {
+    for (const step of ["72", "73"]) {
+      const next = { ...replacement, items: [{ ...replacement.items[0], step }] };
+      const actual = model([first, next]);
+      assert.deepEqual(actual.highlights, []);
+      assert.equal(actual.tables[0].rows.length, 2);
+      assert.equal(actual.tables[0].rows[0].cells[5], "150");
+      assert.equal(actual.tables[0].rows[1].cells[3], replacement === replaced ? "0" : "—");
+      assert.ok(actual.traces.every(t => t.items.some(item => item.value != null)));
+    }
+  }
+  assert.deepEqual(model([replaced]).highlights.map(h => h.value), ["0"]);
+  assert.deepEqual(model([first], { ...scope, ready: new Set() }).highlights, []);
+  assert.deepEqual(model([first], { ...scope, bases: new Map([[0, { attempt: 8 }]]) }).highlights, []);
+  assert.deepEqual(model([first], { ...scope, mismatched: true }).highlights, []);
+};

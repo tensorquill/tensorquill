@@ -399,3 +399,13 @@ export const tests = {
     }
   },
 };
+
+tests["matched histogram counts use one scale for both observations including zero bins and tails"] = async () => {
+  const { matchedCounts } = await import("../../ui/js/logic/probes.js");
+  const counts = matchedCounts({bins:[["[0, 2]",0]], tails:[["Above",4]]},
+    {bins:[["[0, 2]",2]], tails:[["Above",2]]});
+  assert.deepEqual(counts.map(r => [r.label,r.selected,r.comparison,r.left,r.right]),
+    [["[0, 2]",0,2,0,.5],["Above",4,2,1,.5]]);
+  const empty = {bins:[["[0, 2]",0]], tails:[]};
+  assert.equal(matchedCounts(empty,empty)[0].left,0);
+};

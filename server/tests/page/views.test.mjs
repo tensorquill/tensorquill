@@ -379,7 +379,7 @@ export const tests = {
       { rank: 0, kind: "future_rule", step: 12.75 }, { rank: 0, kind: "future_rule", step: 2 ** 53 });
     const detail = element("div");
     await incidentView.render(detail, { view: "incident", run: "r", key: L.incidentKey(items[0]) }, STAND_IN_CTX, false);
-    const index = detail.querySelector(".detector-context details");
+    const index = detail.querySelector(".detector-context .detector-findings");
     check(index && !index.open, "index initially closed");
     const target = element("div");
     const data = runData([{ rank: 0, attempt: 1, last_step: 9 }], null, 9);

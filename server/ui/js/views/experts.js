@@ -13,7 +13,7 @@ import { ReadFailure } from "../api.js";
 /** @import { MeasurementRequest } from "../../../types/measurements" */
 /** @import { Selection, StepRange } from "../../../types/selection" */
 /** @import { RoutingPlot } from "../logic/route-view.js" */
-/** @typedef {{router?:string, after?:string, group?:string, first?:bigint, width?:bigint, calls?:Calls, segment?:string, start?:number, zoom?:StepRange}} Place */
+/** @typedef {{router?:string, attemptsOpen?:boolean, after?:string, group?:string, first?:bigint, width?:bigint, calls?:Calls, segment?:string, start?:number, zoom?:StepRange}} Place */
 /** @typedef {ReturnType<typeof expertReader>} Reader */
 /** @typedef {Extract<Awaited<ReturnType<Reader["catalog"]>>, {items:unknown[]}>} Catalog */
 /** @typedef {ReturnType<typeof routingGroups>[number]} Group */
@@ -224,6 +224,8 @@ export function modelExperts(run, ctx, request) {
   let basis = null;
   /** @type {ReturnType<typeof detail>|undefined} */
   let view;
+  /** @type {HTMLDetailsElement|undefined} */
+  let attempts;
   /** @type {number|undefined} */
   let at;
   let closed = false, revision = 0, focus = ctx.place.focus?.id;
@@ -408,13 +410,19 @@ export function modelExperts(run, ctx, request) {
         if (!plot || !result?.generation) return;
         view?.close();
         choice.value = plot.key;
+        if (attempts) state.attemptsOpen = attempts.open;
+        attempts = plot.segment.members ? h("details", { class: "expert-attempts" },
+          h("summary", { id: "expert-attempts" }, "Attempts by rank"),
+          h("dl", null, plot.segment.members.map(({ rank, attempt }) =>
+            h("div", null, h("dt", null, "Rank ", rank), h("dd", null, attempt))))) : undefined;
+        if (attempts) attempts.open = !!state.attemptsOpen;
         view = detail({ ...plot, run, generation: result.generation, partial: !complete }, ctx, state, () => !holder.disabled && valid());
         display.replaceChildren(h("p", { class: "small expert-scope" }, plot.label),
-          h("p", { class: "small expert-support" },
+          h("div", { class: "expert-meta" }, h("p", { class: "small expert-support" },
           plot.range.first === plot.range.last ? "1 observed step" :
             plot.segment.columns.length + " observed of " + (plot.range.last - plot.range.first + 1) + " steps",
           !plot.segment.window && " · Window unavailable",
-          " · Scroll the measures for logits, exclusions and losses."), view.element);
+          " · Scroll the measures for logits, exclusions and losses."), attempts), view.element);
       }
       if (plots.length) {
         holder.append(choice, display);

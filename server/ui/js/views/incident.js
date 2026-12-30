@@ -12,7 +12,7 @@
 import { apiPath, queryPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  LIVENESS_KINDS, incidentRow, incidentKey, ownAttempt, batchDisplay, coverageNow, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, workspaceFacts, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, liveCoverage, locate,
+  LIVENESS_KINDS, incidentRow, incidentKey, ownAttempt, batchDisplay, coverageNow, guidanceView, findingLead, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, workspaceFacts, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, liveCoverage, locate,
   locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText, unopenedAddress,
 } from "../logic.js";
 import { spikeOccurrences, occurrenceReading, canInspectSpike, spikeReport, incidentExtent, preciseExtent, retainedZoom } from "../logic/investigation.js";
@@ -29,6 +29,7 @@ import { rankLocator } from "../logic/routes.js";
 import { fieldRole } from "../logic/kinds.js";
 import { reportName, hasPrivateName } from "../logic/words.js";
 import { evidencePreview } from "../logic/guidance.js";
+import { preClipMagnitude } from "../logic/overview-report.js";
 import { incidentStepLabel } from "../logic/incidents.js";
 import { detectorLabel, displayIncident, findingProof, findingSource, participants } from "../logic/register.js";
 import { devicePanel } from "./device-detail.js";
@@ -215,7 +216,7 @@ function occurrenceLinks(incident, route, kept, eligible, verifySpike) {
     message.textContent = "Step " + step + " unavailable for this finding.";
   };
   const buttons = steps.map((step, i) => {
-    const button = h("button", { type: "button", id: "spike-" + step }, (i ? "Step " : "Lead · Step ") + step);
+    const button = h("button", { type: "button", id: "spike-" + step }, (steps.length === 1 ? "Inspect step " : i ? "Step " : "Lead · Step ") + step);
     button.disabled = unavailable;
     return on(button, "click", () => jump(step));
   });
@@ -223,7 +224,7 @@ function occurrenceLinks(incident, route, kept, eligible, verifySpike) {
   const previous = on(h("button", { type: "button", id: "previous-spike" }, "Previous"), "click", () => jump(steps[active - 1]));
   const next = on(h("button", { type: "button", id: "next-spike" }, "Next"), "click", () => jump(steps[active + 1]));
   const group = h("div", { class: "spike-steps", id: "spike-steps", tabindex: -1, role: "group", "aria-label": "Spike occurrences" },
-    "Inspect spike", buttons, steps.length > 1 && [previous, next], message);
+    steps.length > 1 && "Inspect spike", buttons, steps.length > 1 && [previous, next], message);
   const stop = inspect.watch(({ pin }) => {
     const selected = pin?.rank === rankNumber && !pin.stale && !pin.pending && pin.history !== "historical" &&
       pin.finding && pin.occurrence === key && pin.sample.step;
@@ -354,8 +355,13 @@ export async function render(target, route, ctx, again) {
   }
   const panel = kept.panel;
   const gaps = h("div", { class: "related-coverage small soft" });
+  const stepLabel = capital(incidentStepLabel(incident, span?.first, span?.last));
+  const lead = h("span", null, stepLabel);
   /** @param {Report} [report] */
   const confirm = report => {
+    const norm = span && span.first === span.last && preClipMagnitude(incident, report);
+    lead.textContent = norm ? "Pre-clip norm " + norm : stepLabel;
+    lead.classList.toggle("incident-magnitude", !!norm);
     if (panel) {
       const revision = report && JSON.stringify([report.attempt, report.last_step, report.judge_revision, report.training_parts,
         report.rebuilds, report.steps, report.thresholds]);
@@ -398,19 +404,23 @@ export async function render(target, route, ctx, again) {
   kept.zoom = retainedZoom(plotted, kept.zoom);
   let spec = seriesFor(original);
   if ("name" in spec && spec.name && !reportName(spec.name)) spec = { none: "Series label withheld." };
+  const spike = spikeOccurrences(incident).length > 0;
+  const explanation = incident.kind === "loss_weighting_mismatch" ? incidentSentence(incident) : breakable(incidentSentence(incident));
   /** @type {(HTMLElement | false | null)[]} */
   const view = [
-    freshness(data.summary.state, live, "", null, data.readsOn),
+    h("div", { class: "run-heading" }, kicker(data.incidents[index], cls, lastKnown(null, 0)),
+      freshness(data.summary.state, live, "", null, data.readsOn)),
     route.local ? h("p", { class: "small soft" }, "This selection is available only in this page.") : null,
-    kicker(data.incidents[index], cls, lastKnown(null, 0)),
-    h("h1", { class: "headline" }, incident.kind === "loss_weighting_mismatch" ? incidentSentence(incident) : breakable(incidentSentence(incident))),
-    h("p", { class: "incident-meta" },
-      h("span", null, capital(incidentStepLabel(incident, span?.first, span?.last))),
-      source,
+    spike ? h("h1", { class: "headline" }, findingLead(incident)) :
+      h("hgroup", { class: "event-title" }, h("p", null, findingLead(incident)), h("h1", { class: "headline" }, explanation)),
+    h("div", { class: "event-actions" }, h("p", { class: "incident-meta" },
+      lead, source,
       affected.length ? affected.map(rank => h("a", { class: "affected-rank", href: routeHash({ view: "ranks", run: route.run, rank }) }, "Rank " + rank))
         : rankText(incident) ? h("span", null, capital(rankText(incident))) : null,
       where ? h("span", { class: "code" }, breakable(locationText(where))) : null),
-    span && occurrenceLinks(original, route, kept, eligible, verifySpike),
+      span && occurrenceLinks(original, route, kept, eligible, verifySpike),
+      spike && h("details", { class: "event-explanation", "data-fold": "spike-evidence" },
+        h("summary", null, "Spike details"), h("p", null, explanation))),
     plotted && h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }), h("p", { class: "ribbon-caption", "aria-live": "polite" })),
   ];
   let router = plotted && routerFor(original);
@@ -424,7 +434,7 @@ export async function render(target, route, ctx, again) {
   const detail = proof.registered && familyDetail(incident, data, batchDisplay(original, data.ranks).text);
   const family = detail && familyPart(detail);
   const plot = h("section", { class: "chart-part", id: "finding-evidence", tabindex: -1, "aria-label": "Finding evidence" },
-    family, detail && gaps, panel && !panel.wide && panel.element, chartPart, table,
+    chartPart, table, family, detail && gaps, panel && !panel.wide && panel.element,
     h("div", { class: "finding-proof" },
       proof.facts.length > 0 && (detail ? h("details", { "data-fold": "reported" },
         h("summary", null, "More reported values"), factTable(proof.caption, proof.facts)) : factTable(proof.caption, proof.facts)),
@@ -524,7 +534,10 @@ export async function render(target, route, ctx, again) {
 /** @param {Incident} incident @param {IncidentClass} cls @param {LastKnown} known */
 export function kicker(incident, cls, known) {
   const proven = provenLabel(incident);
-  return h("p", { class: "kicker" }, markShape(known, cls, null), h("span", null, CLASS_HEADINGS[cls] + ", "), h("span", { class: "code" }, detectorLabel(incident)),
+  return h("p", { class: "kicker" },
+    h("span", { class: "event-class", "data-class": cls }, markShape(known, cls, null), CLASS_HEADINGS[cls]),
+    h("span", { class: "visually-hidden" }, ", "),
+    h("span", { class: "code" }, detectorLabel(incident)),
     proven ? h("span", { class: "proven-label" }, proven) : null);
 }
 
@@ -613,13 +626,15 @@ async function chart(part, state) {
     table.hidden = false;
     holder.setAttribute("role", "img");
     holder.setAttribute("aria-label", spec.label + ", " + plural(points.length, "point", "points") + " over " + stepText(range.first, range.last) + "; the table below gives them.");
+    const trace = ["grad_norm", "clip_grad_norm", "param_grad"].includes(spec.kind) ? "--gradient" :
+      spec.kind === "lr" ? "--rate" : undefined;
     kept.plot = drawChart(holder, { points, range, extent: { first: data.first, last: data.last }, span, cls, rule: spec.rule,
       step: incident.step, onZoom: (from, to) => {
         if (!current()) return;
         kept.zoom = { from, to };
         ribbon(kept.zoom);
         drawWith(kept.zoom);
-      } });
+      } }, trace);
     note.replaceChildren(noteWords(series, spec, span, range, data, zoom).join(""));
     kept.points = pointsTable(values, points, spec.label);
     if (ctx.inspect) kept.unlink = inspectSeries({ ...state, spec, ctx: /** @type {IncidentChart["ctx"]} */ (ctx) }, range, series, holder, head, kept.points, async (next) => {
@@ -629,6 +644,7 @@ async function chart(part, state) {
       await drawWith(next);
       if (ctx.current() && document.activeElement === document.body) holder.focus();
     });
+    if (zoom) part.querySelector(".step-controls")?.append(reset);
     if (table.open && ctx.place?.points) kept.points.scrollTop = ctx.place.points;
   };
   on(reset, "click", () => {
@@ -650,12 +666,12 @@ async function chart(part, state) {
  */
 function noteWords(series, spec, span, range, data, zoom) {
   const words = [incidentMarks(span, data, range)];
-  if (spec.rule) words.push(" The dashed rule is the " + spec.rule.label + " the report gives, " + formatNumber(spec.rule.value) + ".");
+  if (spec.rule) words.push(" Dashed " + spec.rule.label + " " + formatNumber(spec.rule.value) + ".");
   if (series.downsampled) {
     words.push(" " + plural(series.points.length, "point", "points") + " of " + formatStep(series.of) +
       ": each bucket keeps its lowest and highest value, so a spike is not lost.");
   }
-  words.push(zoom ? " Showing " + stepText(zoom.from, zoom.to) + "." : " Select a range on the chart to read it closer.");
+  words.push(zoom ? " Showing " + stepText(zoom.from, zoom.to) + "." : " Drag to zoom.");
   return [words.join("")];
 }
 
@@ -745,8 +761,23 @@ export function guidancePart(incident, { sentence, parts } = guidanceView(incide
 
 /** @param {Element} section @param {Incident} incident @param {RunData} data @param {Stale|null} stale */
 export function coveragePart(section, incident, data, stale) {
-  const { heading, lines } = coverageNow({ incident, ranks: data.ranks, status: data.status, omitted: data.summary.ranks_omitted, old: data.old, stale, now: Date.now() });
-  section.replaceChildren(h("h2", { id: "coverage-now-head" }, heading), h("ul", { class: "guidance-lines" }, lines.map((line) => h("li", null, line))));
+  const { heading, lines, current } = coverageNow({ incident, ranks: data.ranks, status: data.status, omitted: data.summary.ranks_omitted, old: data.old, stale, now: Date.now() });
+  const list = h("ul", { class: "guidance-lines" }, lines.map((line) => h("li", null, line)));
+  const title = h("h2", { id: "coverage-now-head", tabindex: "-1" }, heading);
+  const prior = section.querySelector(".coverage-source");
+  if (current) {
+    const label = "Rank " + current.rank + " · Current through step " + formatStep(current.through);
+    if (prior) {
+      const summary = prior.querySelector("summary");
+      if (summary) summary.textContent = label;
+      prior.querySelector("ul")?.replaceChildren(...Array.from(list.children));
+    } else section.replaceChildren(title, h("details", { class: "coverage-source", "data-fold": "coverage-source" },
+      h("summary", null, label), list));
+  } else {
+    const focused = prior?.contains(document.activeElement);
+    section.replaceChildren(title, list);
+    if (focused) title.focus({ preventScroll: true });
+  }
   return section;
 }
 
@@ -840,6 +871,7 @@ export function stale(target, info) {
   const disputed = !!mount?.ctx.place?.disputed;
   if (mount) {
     mount.stale = info;
+    target.querySelector(".incident-magnitude")?.remove();
     target.querySelector(".related-coverage")?.replaceChildren();
     mount.stopPanel?.(!disputed && !info.reportChanged);
     if (disputed || info.reportChanged) {

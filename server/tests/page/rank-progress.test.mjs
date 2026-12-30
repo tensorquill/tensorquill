@@ -300,7 +300,7 @@ export const tests = {
     const peers = selector => Array.from(main.querySelectorAll(selector), cell => cell.parentNode.children[0].textContent);
     assert.deepEqual(peers(".rank-unobserved"), ["rank 2", "rank 4", "rank 5"]);
     assert.deepEqual(peers(".rank-missing"), []);
-    assert.doesNotMatch(main.querySelector("h1").textContent, /all 3 ranks are live/i);
+    assert.doesNotMatch(main.querySelector("h1").textContent, /3 of 3 ranks are live/i);
     page.serve(runAnswers(run, { ranks: [0, 1, 3], status: { world_size: 6, missing_ranks: [2, 4, 5] } }));
     await shell.refresh();
     assert.deepEqual(peers(".rank-unobserved"), []);

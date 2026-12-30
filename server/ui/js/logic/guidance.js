@@ -523,9 +523,15 @@ export function coverageNow(options) {
   const listed = Array.isArray(ranks) ? ranks : [];
   const past = Boolean(status) && unwatched(status, old);
   const nowWord = past || stale ? "" : " now";
+  let current;
   for (const number of incidentRanks(incident)) {
     const rank = listed.find((item) => item && item.rank === number);
-    lines.push(LIVENESS_KINDS.includes(incident.kind) ? livenessNow(number, rank, status, past) : rankNow(number, rank, status, past, nowWord));
+    const reading = LIVENESS_KINDS.includes(incident.kind) ? livenessNow(number, rank, status, past) : rankNow(number, rank, status, past, nowWord);
+    if (typeof reading === "string") lines.push(reading);
+    else {
+      lines.push(reading.line);
+      current = { rank: number, through: reading.through };
+    }
     const entry = rank && rank.entry;
     const attempt = entry && typeof entry.attempt === "number" ? entry.attempt : null;
     if (Number.isSafeInteger(incident.attempt) && attempt !== null && attempt !== incident.attempt) {
@@ -538,7 +544,8 @@ export function coverageNow(options) {
   if (never.count) lines.push(atLastStatus(status, old, capital(never.words) + "."));
   if (omitted !== undefined && omitted > 0) lines.push(plural(omitted, "rank", "ranks") + " of the run " + (omitted === 1 ? "is" : "are") + " not read here.");
   const heading = past ? "Coverage at the server's last status" : stale ? "Coverage as last read" : "Coverage now";
-  return { heading, lines: lines.map((line) => known.lead(line)) };
+  return { heading, lines: lines.map((line) => known.lead(line)),
+    current: !past && !stale && written && lines.length === 2 ? current : undefined };
 }
 
 /** @param {number} ms */
@@ -611,6 +618,7 @@ function rankNow(number, rank, status, past, now) {
   }
   if (rank.thresholdIssue === READS_PENDING) return who + "report cannot be called current. " + READS_PENDING;
   if (rank.thresholdIssue) return who + "report cannot be called current because " + rank.thresholdIssue + ".";
-  return who + "report " + (past ? "was current at the server's last status" : "is current") + ": judged through step " + formatStep(report.last_step) +
+  const line = who + "report " + (past ? "was current at the server's last status" : "is current") + ": judged through step " + formatStep(report.last_step) +
     " of " + attemptWords(report.attempt) + ".";
+  return { line, through: report.last_step };
 }

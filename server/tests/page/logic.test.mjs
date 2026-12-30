@@ -686,7 +686,7 @@ export const tests = {
     equal(L.livenessLead({ summary: "active", incidents: [] }, [rank(0, "active", 9), rank(1, "silent", 4)]),
       "Rank 1 is silent at step 4; 1 of 2 ranks is live.");
     equal(L.livenessLead({ summary: "stalled", incidents: [] }, [rank(0, "active", 9), rank(1, "active", 9)]),
-      "Stalled at step 9: all 2 ranks are live.");
+      "Stalled at step 9: 2 of 2 ranks are live.");
     equal(L.livenessLead({ summary: "active", incidents: [] }, [rank(0, "active", 9), rank(1, "reconnecting", 9)]), null);
     // One that was stopped when its stream dropped keeps its severity, and the server counts it as stopped still.
     const held = (stopped) => ({ ...rank(1, "reconnecting", 3), severity: "critical", ...stopped });
@@ -1274,8 +1274,8 @@ export const tests = {
 
   "the ranks' sentence counts the live and finished and names the ranks in trouble"() {
     const rank = (n, state, last) => ({ rank: n, state, last_step: last });
-    equal(L.ranksSentence([rank(0, "active", 5), rank(1, "active", 5)]), "All 2 ranks are live.");
-    equal(L.ranksSentence([rank(0, "finished", 5)]), "Its one rank finished.");
+    equal(L.ranksSentence([rank(0, "active", 5), rank(1, "active", 5)]), "2 of 2 ranks are live.");
+    equal(L.ranksSentence([rank(0, "finished", 5)]), "1 of 1 ranks finished.");
     equal(L.ranksSentence([...Array(7)].map((_, n) => rank(n, "active", 500)).concat([rank(7, "lost", 412)])),
       "7 of 8 ranks are live; rank 7 was lost at step 412.");
     equal(L.ranksSentence([rank(0, "active", 9), rank(1, "finished", 9), rank(2, "silent", 3)]),
@@ -1463,8 +1463,8 @@ export const tests = {
     equal(headline([rank(0, "active"), rank(1, "lost")], { missing_ranks: [2, 3, 4, 5, 6, 7], missing_ranks_omitted: 992 }),
       "1 of 1,000 ranks is live; rank 1 was lost at step 5 and ranks 2, 3, 4, 5, 6 and 993 more never connected.");
     // A rank the store holds has connected before, whatever a server started again has seen; and a status may name none.
-    equal(headline([rank(0, "finished"), rank(1, "finished")], { missing_ranks: [1] }), "All 2 ranks finished.");
-    equal(headline([rank(0, "finished")], { missing_ranks: null }), "Its one rank finished.");
+    equal(headline([rank(0, "finished"), rank(1, "finished")], { missing_ranks: [1] }), "2 of 2 ranks finished.");
+    equal(headline([rank(0, "finished")], { missing_ranks: null }), "1 of 1 ranks finished.");
     equal(L.ranksHeadline([rank(0, "finished")], { ranks: [rank(0, "finished")], missing_ranks: [9] }, true),
       "All of the 1 rank listed finished; rank 9 never connected; the run holds more ranks.");
     equal(headline([rank(0, "odd")], { missing_ranks: [1] }), "1 rank is in no state the server names; rank 1 never connected.");

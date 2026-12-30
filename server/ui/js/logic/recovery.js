@@ -256,6 +256,7 @@ export function recoveryEvidence({ run, generation, catalog, pages, incompleteId
   out.rows.sort((a, b) => a.rank - b.rank ||
     (byAttempt.get(address(a)) ?? spans.length) - (byAttempt.get(address(b)) ?? spans.length) ||
     (a.ordinal === "—" || b.ordinal === "—" ? 0 : Number(BigInt(a.ordinal) - BigInt(b.ordinal))));
+  attemptBands(spans, out.spans);
   out.complete = !out.gaps.length;
   return out;
 }
@@ -269,4 +270,51 @@ export function recoverySelection(evidence, selection) {
     (pin.id === undefined || row.target.id === pin.id) && row.target.sample.ordinal === pin.sample.ordinal) : -1;
   return { selected: evidence.rows[index] ?? null, lost: !!pin && index === -1,
     previous: evidence.rows[index - 1] ?? null, next: evidence.rows[index + 1] ?? null };
+}
+
+/** @param {RecoveryEvidence} model */
+export function checkpointOverview(model) {
+  const saves = model.rows.filter(row => row.kind === "save");
+  const loads = model.rows.filter(row => row.kind === "load");
+  const parts = loads.flatMap(row => row.components);
+  const locations = new Set(model.rows.map(row => row.rank + "/" + row.attempt));
+  const origin = model.rows[0];
+  const scope = locations.size === 1 ? "Rank " + origin.rank + " · Attempt " + origin.attempt : null;
+  const states = ["mismatch","incompatible","unverified","verified"].flatMap(state => {
+    const n = parts.filter(part => part.result === state).length;
+    return n ? [n + " " + state] : [];
+  });
+  const unknown = parts.filter(part => !part.result).length;
+  if (unknown) states.push(unknown + " without result");
+  const receipts = saves.filter(row => row.receipt === "completed").length;
+  return { scope, saves:saves.length, loads:loads.length, receipts,
+    restoration: !loads.length ? null : states.join(" · ") || "No component results" };
+}
+
+/** @param {RecoverySpanWire[]} spans @param {RecoveryEvidence["spans"]} rows */
+function attemptBands(spans, rows) {
+  /** @type {Map<number,{first:bigint, end:bigint}>} */
+  const scales = new Map();
+  for (const {rank, first_step, last_step, order_state} of spans) {
+    if (order_state !== "recorded" || first_step == null || last_step == null) continue;
+    const first = BigInt(first_step), end = BigInt(last_step) + 1n;
+    const scale = scales.get(rank) ?? {first, end};
+    if (first < scale.first) scale.first = first;
+    if (end > scale.end) scale.end = end;
+    scales.set(rank, scale);
+  }
+  for (const [i, {rank, first_step, last_step, cutoff}] of spans.entries()) {
+    const row = rows[i];
+    const scale = scales.get(rank);
+    if (!scale || row.displaced == null || first_step == null || last_step == null) continue;
+    /** @param {bigint} step */
+    const at = step => Number(step - scale.first) / Number(scale.end - scale.first);
+    const from = at(BigInt(first_step)), to = at(BigInt(last_step) + 1n);
+    row.band = {from, to};
+    if (row.displaced && cutoff != null) row.band.rollback = Math.max(from, at(BigInt(cutoff)));
+    if (row.resumeStep != null) {
+      const step = BigInt(row.resumeStep);
+      if (step >= scale.first && step < scale.end) row.band.resume = at(step);
+    }
+  }
 }

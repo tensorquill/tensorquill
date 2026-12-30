@@ -281,19 +281,18 @@ export function neverConnected(source, seen) {
   return { count, words: count ? (listed.length ? rankList(listed, omitted) : plural(omitted, "more rank", "more ranks")) + " never connected" : "" };
 }
 
-/** @param {readonly Progress[]} ranks @param {number} missing */
-function countWords(ranks, missing) {
-  const total = ranks.length + missing;
+/** @param {readonly Progress[]} ranks @param {number} missing @param {boolean} [listedOnly] */
+function countWords(ranks, missing, listedOnly = false) {
+  const total = ranks.length + (listedOnly ? 0 : missing);
   const live = ranks.filter((rank) => LIVE_STATES.includes(rank.state)).length;
   const finished = ranks.filter((rank) => rank.state === "finished").length;
+  const counted = listedOnly ? "the " + plural(total, "rank", "ranks") + " listed" : formatStep(total) + " ranks";
+  /** @param {number} n */
+  const fraction = n => (listedOnly && n === total ? "All" : formatStep(n)) + " of " + counted;
   const parts = [];
-  if (finished === total) parts.push(total === 1 ? "Its one rank finished" : "All " + formatStep(total) + " ranks finished");
-  else if (live === total) parts.push(total === 1 ? "Its one rank is live" : "All " + formatStep(total) + " ranks are live");
-  else {
-    if (live > 0) parts.push(formatStep(live) + " of " + plural(total, "rank", "ranks") + (live === 1 ? " is live" : " are live"));
-    if (finished > 0) parts.push(live > 0 ? formatStep(finished) + " finished" : formatStep(finished) + " of " + plural(total, "rank", "ranks") + " finished");
-  }
-  return parts.join(", ");
+  if (live) parts.push(fraction(live) + (live === 1 ? " is live" : " are live"));
+  if (finished) parts.push((live ? formatStep(finished) : fraction(finished)) + " finished");
+  return { live, finished, parts };
 }
 
 /** @param {RunStatus | null | undefined} status @param {readonly Progress[]} ranks @param {boolean} [old] */
@@ -306,7 +305,7 @@ export function livenessLead(status, ranks, old) {
   const steps = (ranks || []).map((rank) => rank.last_step).filter((step) => typeof step === "number");
   const step = stall && typeof stall.step === "number" ? stall.step : steps.length ? Math.max(...steps) : null;
   const missing = neverConnected(status, ranks);
-  const body = [joinWords(named), countWords(ranks || [], missing.count), missing.words].filter(Boolean).join("; ");
+  const body = [joinWords(named), countWords(ranks || [], missing.count).parts.join(", "), missing.words].filter(Boolean).join("; ");
   if (!stalled) return atLastStatus(status, old, capital(body) + ".");
   return atLastStatus(status, old, "Stalled" + (step === null ? "" : " at step " + formatStep(step)) + (body ? ": " + lowerFirst(body) : "") + ".");
 }
@@ -351,22 +350,7 @@ export function ranksHeadline(listed, status, more, notRead) {
 /** @param {readonly Progress[]} ranks @param {boolean} [more] */
 export function ranksSentence(ranks, more, missing = { count: 0, words: "" }, uncounted = false) {
   if (ranks.length === 0) return "No rank of this run has been seen yet.";
-  const listedOnly = more || uncounted;
-  const total = ranks.length + (listedOnly ? 0 : missing.count);
-  const counted = listedOnly ? "the " + plural(total, "rank", "ranks") + " listed" : plural(total, "rank", "ranks");
-  const all = listedOnly ? "All of " + counted : total === 1 ? "Its one rank" : "All " + counted;
-  /** @param {readonly State[]} states */
-  const count = (states) => ranks.filter((rank) => states.includes(rank.state)).length;
-  const live = count(LIVE_STATES);
-  const finished = count(["finished"]);
-  const parts = [];
-  if (finished === total) parts.push(all + " finished");
-  else if (live === total) parts.push(all + (total === 1 ? " is live" : " are live"));
-  else {
-    if (live > 0) parts.push(formatStep(live) + " of " + counted + (live === 1 ? " is live" : " are live"));
-    if (finished > 0) parts.push((live > 0 ? "" : formatStep(finished) + " of " + counted + " ") +
-      (live > 0 ? formatStep(finished) + " finished" : "finished"));
-  }
+  const { live, finished, parts } = countWords(ranks, missing.count, more || uncounted);
   const troubled = ranks.filter((rank) => ATTENTION_STATES.includes(rank.state));
   const named = troubled.slice(0, 3).map((rank) => {
     if (rank.state === "capture_stopped") {

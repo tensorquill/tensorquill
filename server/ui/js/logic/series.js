@@ -209,6 +209,7 @@ export function incidentMarks(span, extent, range) {
   const lead = formatStep(span.first);
   let band;
   if (bandDrawn(span, extent, range)) {
+    if (span.first === span.last) return "The shaded band and marker show " + steps + ".";
     band = span.first < range.first || span.last > range.last
       ? "The shaded band shows part of the incident (" + steps + ")."
       : "The shaded band is the incident's " + steps + ".";

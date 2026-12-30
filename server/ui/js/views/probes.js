@@ -1,10 +1,12 @@
-import { h, on } from "../dom.js";
+import { h, on, s } from "../dom.js";
+import { plotClick } from "./training-plots.js";
 import { drawTrace, pointerStep } from "../grid.js";
-import { utcText } from "../logic/words.js";
+import { formatNumber, utcText } from "../logic/words.js";
 import { catalogFailure } from "../logic/catalog.js";
 import { layerCursor, layerPlots, layerTarget, layerMove, layerStep, layerRange, currentProbeReports, resetProbeBinding } from "../logic/layer-plots.js";
-import { probeDescriptor, probeEvidence, probePanel } from "../logic/probes.js";
+import { matchedCounts, probeDescriptor, probeEvidence, probePanel } from "../logic/probes.js";
 import { probeReader } from "../probe-data.js";
+import { modelTrace, modelControls } from "./parameters-charts.js";
 import { localPlot, table } from "./local.js";
 
 /** @import { WorkspaceContext } from "../../../types/app" */
@@ -14,10 +16,10 @@ import { localPlot, table } from "./local.js";
  * @typedef {ReturnType<typeof probePanel>} Panel
  * @typedef {NonNullable<Panel["detail"]>} Detail
  * @typedef {import("../logic/layer-plots.js").Plot} Plot
- * @typedef {{key:string, peer?:string, folds:boolean[]}} DetailState
+ * @typedef {{key:string, peer?:string, folds:boolean[], compared?:Map<string, boolean>}} DetailState
  * @typedef {{source:string, range?:Plot["range"]}} Zoom
  * @typedef {Pick<Inspection, "watch" | "current" | "hover"> & {choose:(action:"pin"|"move",point:InspectionPoint)=>void}} Inspect
- * @typedef {{probe?:string, probeTable?:import("./local.js").TableControls, probeDetail?:DetailState, probeZoom?:Zoom}} ProbePlace
+ * @typedef {{probe?:string, probeSearch?:string, probeExact?:Set<string>, probeTable?:import("./local.js").TableControls, probeDetails?:{scope:string, entries:Map<string, DetailState>}, probeZoom?:Zoom}} ProbePlace
  * @typedef {WorkspaceContext & {place:ProbePlace}} Context
  * @typedef {ReturnType<typeof probeReader>} Reader
  * @typedef {Exclude<Awaited<ReturnType<Reader["load"]>>,undefined|{unchanged:boolean}>} WindowData
@@ -35,8 +37,21 @@ function distribution(histogram) {
   return [plot, table({ title: "Bin counts and tails", columns: ["Interval", "Count"], rows: [...histogram.bins, ...histogram.tails] })];
 }
 
-/** @param {Panel["comparisons"]} options @param {DetailState} state */
-function comparison(options, state) {
+/** @param {ReturnType<typeof matchedCounts>} rows */
+function countComparison(rows) {
+  /** @param {number} width @param {string|number} count */
+  const cell = (width, count) => h("td", null, h("div", null,
+    s("svg", { width: "100%", height: 8, "aria-hidden": "true" },
+      s("rect", { width: "100%", height: 8, fill: "var(--rule)" }),
+      s("rect", { width: width * 100 + "%", height: 8, fill: "currentColor" })), h("span", null, count)));
+  return h("div", { class: "local-scroll matched-counts", role: "region", tabindex: 0, "aria-label": "Counts on a shared scale" },
+    h("table", null, h("thead", null, h("tr", null, ["Range", "Selected", "Comparison"].map(label => h("th", { scope:"col" }, label)))),
+      h("tbody", null, rows.map(row => h("tr", { class:row.firstTail && "first-tail" },
+        h("td", null, row.label), cell(row.left,row.selected), cell(row.right,row.comparison))))));
+}
+
+/** @param {Panel["comparisons"]} options @param {DetailState} state @param {Detail["histogram"]} histogram */
+function comparison(options, state, histogram) {
   const picker = h("select", { id: "probe-compare", "aria-label": "Comparison observation" },
     options.map((option) => h("option", { value: option.key }, option.label)));
   if (state.peer) picker.value = state.peer;
@@ -50,33 +65,55 @@ function comparison(options, state) {
     state.peer = other.key;
     result.replaceChildren(h("p", null, other.reason));
     if (!other.eligible) return;
-    if (other.table) result.append(table(other.table, true));
-    result.append(table({ title: "Compared values", columns: ["Measure", "Selected", "Comparison"], rows: other.values }, true));
+    if (histogram && other.histogram) result.append(countComparison(matchedCounts(histogram, other.histogram)));
+    const compared = state.compared ??= new Map();
+    const fold = table({ title: "Compared values", columns: ["Measure", "Selected", "Comparison"], rows: other.values },
+      compared.get(other.key) ?? !other.table);
+    on(fold, "toggle", () => compared.set(other.key, fold.open));
+    result.append(fold);
   }
   on(picker, "change", display);
   display();
   return h("section", { class: "probe-compare" }, h("h3", null, "Compare observations"), picker, result);
 }
 
-/** @param {Detail} detail @param {Panel["comparisons"]} comparisons @param {DetailState} state */
-function details(detail, comparisons, state) {
+/** @param {Detail} detail @param {Panel["comparisons"]} comparisons @param {DetailState} state @param {Map<string, DetailState>} [entries] */
+function details(detail, comparisons, state, entries) {
   const { context, facts, tables, histogram } = detail;
   const matrix = "matrix" in detail && detail.matrix;
   const region = h("div", null, h("p", null, context));
   if (histogram) region.append(...distribution(histogram));
   if (matrix) region.append(localPlot("attention", "Pooled attention", matrix.item, matrix.sample));
-  if (facts.length) region.append(h("dl", null, facts.map(([label, value]) => [h("dt", null, label), h("dd", null, value)])));
+  if (facts.length) {
+    const exact = h("dl");
+    const readings = h("dl", { class: "probe-stats" });
+    for (const [label, value] of facts) {
+      const shown = typeof value === "number" && !Number.isInteger(value) ? formatNumber(value) : value;
+      if (String(shown) !== String(value)) exact.append(h("dt", null, label), h("dd", null, value));
+      readings.append(h("div", null, h("dt", null, label), h("dd", null, shown)));
+    }
+    region.append(readings);
+    if (exact.childElementCount) region.append(h("details", { class: "probe-precision" }, h("summary", null, "Exact statistics"), exact));
+  }
   region.append(...tables.map((entry) => table(entry, true)));
-  if (comparisons.length) region.append(comparison(comparisons, state));
   for (const [i, fold] of region.querySelectorAll("details").entries()) {
     if (state.folds[i] != null) fold.open = state.folds[i];
-    on(fold, "toggle", () => { state.folds[i] = fold.open; });
+    const initial = fold.open;
+    on(fold, "toggle", () => {
+      if (fold.open !== initial) entries?.set(state.key, state);
+      state.folds[i] = fold.open;
+    });
+  }
+  if (comparisons.length) {
+    entries?.set(state.key, state);
+    region.append(comparison(comparisons, state, histogram));
   }
   return region;
 }
 
-/** @param {HTMLElement} holder @param {Plot[]} plots @param {Inspect} inspect @param {Zoom} state */
-function traces(holder, plots, inspect, state) {
+/** @param {HTMLElement} holder @param {Plot[]} plots @param {Inspect} inspect @param {Zoom} state @param {Set<string>} opened
+ * @param {ReturnType<typeof modelControls>} tools @param {()=>boolean} active */
+function traces(holder, plots, inspect, state, opened, tools, active) {
   const main = plots[0];
   const extent = main.range;
   let range = state.range ?? extent;
@@ -96,28 +133,38 @@ function traces(holder, plots, inspect, state) {
   /** @param {number} direction */
   function zoom(direction) {
     const { step } = layerCursor(main, inspect.current());
-    state.range = range = layerRange(extent, range, step, direction);
+    setRange(layerRange(extent, range, step, direction));
+    tools.sync();
+  }
+  /** @param {Plot["range"]} next */
+  function setRange(next) {
+    state.range = range = next;
     for (const chart of charts) chart.resize();
   }
   const controls = h("div", { class: "grid-bar probe-zoom" }, h("label", null, "Step ", field),
     button("probe-commit", "Pin", commit), button("probe-closer", "Zoom in", () => zoom(1)),
     button("probe-wider", "Zoom out", () => zoom(-1)), button("probe-reset", "Reset zoom", () => zoom(0)), message);
   const charts = plots.map((plot) => {
-    const output = h("span", { class: "grid-value" });
     const area = h("div", { id: "probe-" + plot.key, class: "grid-plot", role: "group", tabindex: 0,
       "aria-label": plot.label + " · use arrows to inspect and Enter to pin" });
-    const panel = h("section", { class: "grid-panel" }, h("div", { class: "grid-bar" }, h("h4", null, plot.label), output), area);
+    const { panel, display, exact } = modelTrace(h("h4", null, plot.label), area, "probe-value-" + plot.key);
+    const identity = JSON.stringify([plot.scope.rank, plot.scope.sample.attempt, plot.key, plot.label]);
+    exact.open = opened.has(identity);
+    function remember() {
+      if (exact.open) opened.add(identity);
+      else opened.delete(identity);
+    }
     /** @type {import("../../../types/chart").TraceGuide | undefined} */
     let guide;
     /** @param {Selection} selection */
     function draw(selection) {
-      const { step, amount, label } = layerCursor(plot, selection);
-      guide?.(step, !!selection.pin && !selection.preview, amount);
-      output.textContent = label;
+      const cursor = layerCursor(plot, selection);
+      guide?.(cursor.step, !!selection.pin && !selection.preview, cursor.amount);
+      display(cursor);
     }
     function resize() {
       if (area.clientWidth <= 100) return;
-      guide = drawTrace(area, { ...plot, range, experts: null, population: null }, area.clientWidth);
+      guide = drawTrace(area, { ...plot, range, experts: null, population: null }, area.clientWidth, true);
       draw(inspect.current());
     }
     const observer = new ResizeObserver(resize);
@@ -126,7 +173,7 @@ function traces(holder, plots, inspect, state) {
       const step = pointerStep(area, event, range);
       if (step != null) inspect.hover(layerTarget(plot, step));
     });
-    on(area, "click", /** @param {MouseEvent} event */ (event) => {
+    plotClick(area, (event) => {
       const step = pointerStep(area, event, range);
       if (step != null) inspect.choose("pin", layerTarget(plot, step));
     });
@@ -139,18 +186,21 @@ function traces(holder, plots, inspect, state) {
       } else return;
       event.preventDefault();
     });
-    return { panel, draw, observer, resize };
+    return { panel, draw, observer, resize, remember };
   });
+  const release = tools.bind("probes", { scope:main.scope, extent, bar:controls, active,
+    pin:step => inspect.choose("pin", layerTarget(main,step)), range:() => range, setRange });
   holder.replaceChildren(controls, h("div", { class: "grid-list" }, charts.map((chart) => chart.panel)));
   return {
     /** @param {Selection} selection */
     draw(selection) {
       const { step } = layerCursor(main, selection);
+      tools.sync();
       if (document.activeElement !== field) field.value = step ?? "";
       if (step != null && (Number(step) < range.first || Number(step) > range.last)) zoom(0);
       for (const chart of charts) chart.draw(selection);
     },
-    close() { for (const chart of charts) chart.observer.disconnect(); },
+    close() { release(); for (const chart of charts) { chart.remember(); chart.observer.disconnect(); } },
   };
 }
 
@@ -161,6 +211,9 @@ function traces(holder, plots, inspect, state) {
 function observations(run, ctx, input, holder, current, focus) {
   const evidence = probeEvidence({ run, ...input });
   const { place } = ctx;
+  const scope = JSON.stringify([run, evidence.generation, evidence.history]);
+  if (place.probeDetails?.scope !== scope) place.probeDetails = { scope, entries: new Map() };
+  const { entries } = place.probeDetails;
   /** @type {Inspect} */
   const inspect = {
     watch: ctx.inspect.watch, current: ctx.inspect.current,
@@ -172,8 +225,19 @@ function observations(run, ctx, input, holder, current, focus) {
   const rows = model.rows;
   const detail = h("div", { class: "probe-detail" });
   const graphs = h("div");
-  const picker = h("select", { id: "probe-select", "aria-label": "Observation" },
-    h("option", { value: "", disabled: true }, "Choose an observation"), model.choices.map(({ label, key }) => h("option", { value: key }, label)));
+  const picker = h("select", { id: "probe-select", "aria-label": "Observation" });
+  const search = h("input", { type: "search", id: "probe-search", placeholder: "Layer or step", "aria-label": "Filter observations", autocomplete: "off" });
+  search.value = place.probeSearch ?? "";
+  function options() {
+    place.probeSearch = search.value;
+    const query = search.value.toLowerCase();
+    const matches = model.choices.filter(choice => choice.label.toLowerCase().includes(query));
+    picker.replaceChildren(h("option", { value: "", disabled: true }, matches.length ? "Choose an observation" : "No matching observations"),
+      ...matches.map(({ label, key }) => h("option", { value: key }, label)));
+    picker.value = matches.some(item => item.key === active) ? active ?? "" : "";
+  }
+  on(search, "input", options);
+  const tools = h("div", { class: "probe-tools" }, search, picker);
   /** @param {Panel["rows"][number]|undefined} row */
   function pin(row) {
     if (!row?.target || !current()) return;
@@ -194,13 +258,14 @@ function observations(run, ctx, input, holder, current, focus) {
   const restorePage = controls.page != null;
   const focusedRow = buttons.findIndex((pick) => pick.getAttribute("id") === focus);
   const list = table({ title: "Observations", columns: ["Step", "Layer", "Stage", "Rank", "Attached", "Status"],
-    rows: rows.map((row, i) => [buttons[i], row.layer, row.stage, row.rank, row.attachment, row.status]) }, controls.open ?? true, controls);
+    rows: rows.map((row, i) => [buttons[i], row.layer, row.stage, row.rank, row.attachment, row.status]) }, controls.open ?? false, controls);
   on(list, "toggle", () => { controls.open = list.open; });
   const location = h("p", { class: "small", role: "status" });
-  const split = h("div", { class: "probe-split" }, list, h("div", { class: "probe-readout" }, location, graphs, detail));
-  holder.replaceChildren(status, ...(rows.length ? [picker, split] : []), ...model.tables.map((entry) => table(entry, true)));
+  const split = h("div", { class: "probe-split" }, h("div", { class: "probe-readout" }, location, graphs, detail), list);
+  holder.replaceChildren(status, ...(rows.length ? [tools, split] : []), ...model.tables.map((entry) => table(entry, true)));
   /** @type {string|undefined} */
   let active;
+  options();
   /** @type {string|undefined} */
   let source;
   /** @type {ReturnType<typeof traces>|null} */
@@ -227,6 +292,7 @@ function observations(run, ctx, input, holder, current, focus) {
     const next = view.detail?.key;
     location.textContent = view.detail ? "Attempt " + view.detail.target.sample.attempt + " · " + view.status : view.status;
     picker.value = next ?? "";
+    if (picker.selectedIndex < 0) picker.value = "";
     if (active !== next) {
       active = next;
       index = rows.findIndex((row) => row.key === next);
@@ -235,8 +301,8 @@ function observations(run, ctx, input, holder, current, focus) {
       previous?.setAttribute("aria-pressed", "true");
       if (previous && !preservePage && !list.contains(document.activeElement)) controls.reveal?.(index);
       if (view.detail) {
-        if (!place.probeDetail || place.probeDetail.key !== view.detail.key) place.probeDetail = { key: view.detail.key, folds: [] };
-        detail.replaceChildren(details(view.detail, view.comparisons, place.probeDetail));
+        const state = entries.get(view.detail.key) ?? { key: view.detail.key, folds: [] };
+        detail.replaceChildren(details(view.detail, view.comparisons, state, entries));
       } else detail.replaceChildren();
     }
     const line = view.series?.[0];
@@ -247,7 +313,7 @@ function observations(run, ctx, input, holder, current, focus) {
       graphs.replaceChildren();
       const plots = layerPlots(view.series ?? [], evidence.complete);
       if (place.probeZoom?.source !== key) place.probeZoom = { source: key };
-      charts = plots.length ? traces(graphs, plots, inspect, place.probeZoom) : null;
+      charts = plots.length ? traces(graphs, plots, inspect, place.probeZoom, place.probeExact ??= new Set(), modelControls(ctx.inspect), current) : null;
     }
     charts?.draw(selection);
   });
@@ -270,6 +336,7 @@ function observations(run, ctx, input, holder, current, focus) {
 /** @param {string} run @param {Context} ctx @param {Parameters<typeof probeReader>[2]} [request] */
 export function modelProbes(run, ctx, request) {
   const reader = probeReader(run, probeDescriptor, request);
+  const tools = modelControls(ctx.inspect);
   const holder = h("fieldset", { class: "probe-results" });
   const notice = h("p", { role: "status" });
   const refresh = button("probe-refresh", "Refresh probes", () => load());
@@ -319,6 +386,7 @@ export function modelProbes(run, ctx, request) {
   }
   function pause() {
     fresh = false;
+    tools.sync();
     pending = null;
     reader.cancel();
     ctx.inspect.cancel();
@@ -381,6 +449,7 @@ export function modelProbes(run, ctx, request) {
       resume = "";
       if (!snapshot) return;
       fresh = true;
+      tools.sync();
       holder.removeAttribute("aria-disabled");
       more.disabled = false;
       at = Date.now();

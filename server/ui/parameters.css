@@ -23,3 +23,120 @@
 .parameters .parameter-list td:not(:nth-child(6)) { white-space: nowrap; }
 .parameters .parameter-list td:nth-child(6) { min-width: 16rem; }
 .parameter-zoom > span:first-child { flex: 1 1 22rem; }
+
+body:has(.workspace[data-studio="model"]) :is(.parameters, .probes, .experts) {
+  margin-block: 12px 20px;
+  padding: 12px 0 0;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--rule);
+  border-radius: 0;
+  font-variant-numeric: tabular-nums;
+  & > .grid-bar:first-child { margin-bottom: 4px; }
+  & h2 { margin-block: 0; font-size: 1rem; letter-spacing: -.02em; }
+  & :is(input, select, button) { min-height: 40px; font-size: .8125rem; }
+  & :is(.parameter-tools, .parameter-group, .parameter-zoom, .probe-zoom) {
+    font-size: .8125rem; color: var(--secondary); margin-bottom: 8px;
+  }
+  & :is(.parameter-zoom, .probe-zoom) button:not([id$="-commit"]) {
+    padding-inline: 10px; border-color: var(--rule); background: transparent;
+    &:hover { background: var(--hover); border-color: var(--edge); }
+  }
+  & .grid-panel {
+    container-type: inline-size;
+    display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 0;
+    padding: 8px 16px 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 12px;
+  }
+  & .grid-panel > .grid-bar {
+    display: flex; align-items: center; min-height: 44px; gap: 0 8px;
+    & :is(h3, h4) {
+      display: flex; gap: 8px; align-items: center; font-size: .9375rem;
+      letter-spacing: -.015em; margin: 0 auto 0 0;
+      &::before { content: ""; flex: 0 0 16px; height: 3px; border-radius: 2px; background: var(--trace); }
+    }
+  }
+  & .grid-panel .grid-value { color: var(--ink); font-weight: 600; min-height: 0; }
+  @container (max-width: 400px) {
+    & .grid-panel > .grid-bar { display: block; padding-block: 6px; }
+    & .grid-panel .grid-bar .grid-value {
+      display: block; margin-left: 24px; min-height: 1.4em; text-align: left;
+    }
+  }
+  & .grid-panel .grid-plot { background: var(--surface); }
+  & .grid-line { stroke-width: 1.5; }
+  & .grid-step-bg { fill: var(--cursor); }
+  & .grid-coordinate { fill: var(--outline); font-weight: 600; }
+  & .grid-guide { stroke-width: 1.25; }
+  & .grid-panel summary { color: var(--soft); min-height: 40px; font-size: .75rem; padding-block: 10px; }
+  & .model-exact { padding-bottom: 12px; font-size: .8125rem; font-weight: 600; }
+  & summary::marker { color: var(--soft); }
+  & .local-scroll { padding: 0; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); }
+  & .local-scroll td { padding-block: 5px; }
+  & .local-scroll tr:last-child td { border-bottom: 0; }
+  & .parameter-point:enabled { border-color: transparent; background: transparent; color: var(--loss); }
+  & .parameter-list tr:hover { background: var(--hover); }
+  & .parameter-point:enabled:hover { text-decoration: underline; }
+  & .parameter-point:enabled[aria-pressed=true] { color: var(--ink); border-color: var(--cursor); }
+  @media (forced-colors: active) {
+    & .grid-step-bg { fill: Canvas; stroke: CanvasText; }
+    & .grid-coordinate { fill: CanvasText; }
+    & .grid-line { stroke: CanvasText; }
+  }
+}
+body:has(.workspace[data-studio="model"]) .parameters .grid-panel { --trace: var(--gradient); }
+body:has(.workspace[data-studio="model"]) :is(.parameters, .probes) .grid-panel:only-child { grid-column: 1 / -1; }
+body:has(.workspace[data-studio="model"]) :is(.parameters, .probes) {
+  & .grid-list { padding-bottom: 4px; }
+  & .parameter-summaries, & .parameter-results > div > div:has(> .parameter-list) {
+    display: flex; flex-wrap: wrap; column-gap: 24px; align-items: start;
+  }
+  & .parameter-results > div > div:has(> .parameter-list) > :not(.parameter-list,.parameter-selection),
+  & details[open]:not(.grid-panel details), & .parameter-selection:has(details[open]) { flex-basis: 100%; }
+  & .parameter-selection:empty { display: none; }
+  & details > summary { font-size: .8125rem; min-height: 40px; padding-block: 10px; color: var(--secondary); }
+  & .parameter-tools input, & .parameter-tools select, & .probe-tools select { max-width: 100%; }
+}
+
+@media (min-width: 1216px) {
+  body:has(.workspace[data-studio="model"]) .view:has(> .parameters .grid-panel):has(> .probes .grid-panel) {
+    display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 16px;
+    & > * { grid-column: 1 / -1; min-width: 0; }
+    & > :is(.parameters, .probes) { grid-column: auto; }
+    & .grid-list { grid-template-columns: minmax(0,1fr); }
+    & .parameter-tools { display: grid; grid-template-columns: 2fr 3fr; gap: 8px; }
+    & .parameter-zoom > span:first-child { flex-basis: 100%; }
+    & .parameter-zoom > label { margin-right: 0; }
+    & .parameter-zoom #parameter-commit { margin-right: auto; }
+    & .probe-zoom input { width: 10ch; }
+    & .probe-zoom { margin-top: 0; }
+    & .parameter-tools, & .probe-tools { margin-bottom: 8px; }
+    & .parameter-zoom > span:first-child, & .probe-readout > p {
+      min-height: 18px; line-height: 18px; font-size: .75rem; padding-block: 0; color: var(--soft);
+    }
+    & .probe-readout > p { margin-bottom: 8px; }
+    & .parameter-tools + p:empty { display: none; }
+    & .probe-tools input { flex-basis: 36%; }
+    & :is(.parameters,.probes) > .grid-bar:first-child { min-height: 44px; }
+    & :is(.parameters,.probes) > p[role=status]:not(:empty) { min-height: 20px; font-size: .8125rem; }
+    & :is(.parameters,.probes) > .grid-bar button { padding-inline: 8px; }
+  }
+}
+body:has(.workspace[data-studio="model"]) {
+  & .model-linked:not([hidden]) {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+    border-block: 1px solid var(--rule); margin: 12px 0 0; padding: 8px 0;
+    font-size: .8125rem; color: var(--secondary);
+    & strong { color: var(--ink); font-size: .9375rem; margin-right: 8px; }
+    & input { width: 11ch; }
+    & label { display: inline-flex; gap: 8px; align-items: center; }
+    & :is(input, select, button) { min-height: 40px; font-size: inherit; }
+    & [role="status"] { margin-right: auto; }
+    & button { background: transparent; border-color: var(--rule); }
+    & button:hover { background: var(--hover); }
+  }
+  & .model-linked:not([hidden]) ~ :is(.parameters,.probes) { margin-top: 0; border-top: 0; }
+  & .parameter-actions[hidden], & .probe-zoom[hidden], & .model-linked[hidden] { display: none; }
+  & .parameter-actions { flex: 1 1 auto; }
+  & .parameter-actions label { margin-right: 0; }
+  & .parameter-actions #parameter-commit { margin-right: auto; }
+}

@@ -7,6 +7,41 @@ const catalog = { generation, items: [item], scan_complete: true, scan_in_progre
 const rows = { generation, descriptor: item, id: item.id, rank: 0, mode: "rows", resolution: "exact", history: "resolved" };
 
 export const tests = {
+  async "comparison disclosures follow their peer across changes and refresh independently of observation tables"() {
+    const { installFakeDom } = await import("./fake-dom.mjs");
+    const { probeDetails } = await import("../../ui/js/views/probes.js");
+    if (!globalThis.document) installFakeDom();
+    const options = ["a", "b"].map(key => ({ key, label: key, eligible: true, table: {}, values: [["x", 2, 3]] }));
+    const state = { key: "first", folds: [] };
+    const render = (saved) => probeDetails({ key: saved.key, facts: [], tables: [] }, options, saved);
+    let view = render(state);
+    const fold = () => view.querySelector(".probe-compare details");
+    function select(index) {
+      const picker = view.querySelector("select");
+      picker.selectedIndex = index;
+      picker.listeners.change[0]();
+    }
+    function toggle(open) {
+      fold().open = open;
+      fold().listeners.toggle?.[0]();
+    }
+    select(1);
+    toggle(true);
+    select(0);
+    assert.equal(fold().hasAttribute("open"), false);
+    select(1);
+    assert.equal(fold().hasAttribute("open"), true);
+    options.reverse();
+    view = render(state);
+    assert.equal(fold().hasAttribute("open"), true);
+    view = render({ key: "second", folds: [] });
+    assert.equal(fold().hasAttribute("open"), false);
+    view = render(state);
+    assert.equal(fold().hasAttribute("open"), true);
+    toggle(false);
+    view = render(state);
+    assert.equal(fold().hasAttribute("open"), false);
+  },
   async "a fresh partial window cannot rebind a prior structured pin without its retained history"() {
     const { resetProbeBinding } = await import("../../ui/js/logic/layer-plots.js");
     const pin = { generation, occurrence: "probe/0/5/0/2" };
@@ -95,24 +130,34 @@ export const tests = {
     let scrolled = false;
     evidence.element.querySelector("summary").scrollIntoView = () => { scrolled = true; };
     const restore = globalThis.fetch;
-    let inserted = false;
+    let inserted = false, currentGeneration = generation;
     globalThis.fetch = async (path) => {
       const descriptor = { ...item, count: inserted ? 3 : 2, complete: true, version: 1 };
       const body = path.includes("mode=rows") ? { ...rows, descriptor, items: (inserted ? ["0", "5", "100000"] : ["0", "100000"]).map((step) =>
-        ({ status: "available", attempt: "5", step, value: 2 })) } : { ...catalog, items: [descriptor] };
+        ({ status: "available", attempt: "5", step, value: 2.12345678 })) } : { ...catalog, items: [descriptor] };
+      body.generation = currentGeneration;
       return { ok: true, text: async () => JSON.stringify(body), json: async () => body };
     };
     try {
       const panel = modelProbes("r", ctx);
       await panel.refresh({ reports: [] });
       panel.element.querySelector("tbody button").listeners.click[0]();
+      assert.ok(panel.element.querySelector(".probe-precision").textContent.includes("2.12345678"));
+      assert.ok(!panel.element.querySelector(".probe-detail dl").textContent.includes("2.12345678"));
+      const precision = panel.element.querySelector(".probe-precision");
+      precision.open = true;
+      precision.listeners.toggle[0]();
       const plot = panel.element.querySelector(".grid-plot");
       function press(element, key) { element.listeners.keydown[0]({ key, preventDefault() {} }); }
       press(plot, "ArrowRight");
       assert.equal(ctx.inspect.current().preview.sample.step, "100000");
       press(plot, "Enter");
       assert.equal(ctx.inspect.current().pin.sample.step, "100000");
-      const field = panel.element.querySelector("input");
+      plot.getBoundingClientRect = () => ({ left: 0, width: 1000 });
+      for (const up of plot.listeners.pointerup ?? []) up({clientX: 524.75});
+      plot.listeners.click[0]({clientX:524,detail:1});
+      assert.equal(ctx.inspect.current().pin.sample.step, "50082");
+      const field = panel.element.querySelector(".probe-zoom input");
       field.value = "500";
       press(field, "Enter");
       assert.equal(ctx.inspect.current().pin.sample.step, "500");
@@ -122,11 +167,21 @@ export const tests = {
       const last = panel.element.querySelectorAll("tbody button")[1];
       const id = last.getAttribute("id");
       last.focus();
+      const exact = panel.element.querySelector(".grid-panel details");
+      exact.open = true;
       inserted = true;
       await panel.element.querySelector(".grid-bar button").listeners.click[0]();
+      assert.equal(panel.element.querySelector(".grid-panel details").open, true);
       const retained = panel.element.querySelectorAll("tbody button")[2];
       assert.equal(retained.getAttribute("id"), id);
       assert.ok(retained === document.activeElement);
+      panel.element.querySelector("tbody button").listeners.click[0]();
+      assert.equal(panel.element.querySelector(".probe-precision").open, true);
+      currentGeneration = "c".repeat(32);
+      await panel.element.querySelector(".grid-bar button").listeners.click[0]();
+      panel.element.querySelector("tbody button").listeners.click[0]();
+      assert.ok(!panel.element.querySelector(".probe-precision").open);
+      assert.equal(ctx.place.probeDetails.entries.size, 0);
       panel.begin();
       press(plot, "ArrowLeft");
       assert.equal(ctx.inspect.current().preview, null);

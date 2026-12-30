@@ -429,7 +429,7 @@ def test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_
             page.goto(base + "#/runs/r/ranks")
             expect(page.locator(".rank-list .rank-row").nth(2)).to_be_visible()
             headline = page.locator("h1.headline").inner_text()
-            assert (headline == "All 2 ranks finished.") is healthy, headline
+            assert (headline == "2 of 2 ranks finished.") is healthy, headline
             shown += page.locator("main").inner_text()
             page.goto("about:blank")
         assert hidden not in shown and "someone" not in shown
@@ -497,7 +497,7 @@ def test_a_late_training_part_at_the_same_tip_withholds_the_clear_comparison_unt
                 ("duplicate_batches", step, "current") for step in expected
             ]
             page.goto(f"{base}/{run}/ranks")
-            peers = page.locator(".rank-evidence")
+            peers = page.locator(".rank-comparisons .rank-evidence" if matched else ".rank-summary .rank-evidence")
             expect(peers).to_contain_text("Judged peer comparisons" if matched else "Rank comparisons unavailable")
             if duplicate:
                 expect(peers).to_contain_text("Duplicate batches")

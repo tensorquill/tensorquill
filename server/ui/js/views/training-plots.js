@@ -11,8 +11,8 @@ import { trainingDomain, trainingMarks, trainingReading } from "../logic/trainin
  * @typedef {(node:HTMLElement,key:string)=>void} Bind
  */
 
-/** @param {Trace[]} traces @param {Inspection} inspect @param {Point[]} boundaries @param {PlotView} [view] @param {Bind} [bind] */
-export function trainingPlots(traces, inspect, boundaries, view = {}, bind = () => {}) {
+/** @param {Trace[]} traces @param {Inspection} inspect @param {Point[]} boundaries @param {PlotView} [view] @param {Bind} [bind] @param {boolean} [showLatest] */
+export function trainingPlots(traces, inspect, boundaries, view = {}, bind = () => {}, showLatest = false) {
   const element = h("div", { class: "training-plots" });
   const list = h("div", { class: "grid-list" });
   const controls = h("div", { class: "grid-bar" });
@@ -22,7 +22,10 @@ export function trainingPlots(traces, inspect, boundaries, view = {}, bind = () 
   const stops = [];
   /** @type {(() => void)[]} */
   const paints = [];
+  /** @type {void | (() => void)} */
+  let release;
   function close() {
+    release?.();
     observer.disconnect();
     for (const stop of stops.splice(0)) stop();
     paints.length = 0;
@@ -71,6 +74,10 @@ export function trainingPlots(traces, inspect, boundaries, view = {}, bind = () 
 
   /** @param {Trace} trace */
   function plot(trace) {
+    if (trace.items.length > 1024) {
+      return h("section", { class: "grid-panel" }, h("h4", null, trace.label),
+        h("p", null, "More than 1,024 points. See the exact table for this history."));
+    }
     const plot = h("div", { class: "grid-plot", role: "group", tabindex: 0,
       "aria-label": trace.label + ". Use arrows to inspect, Enter to pin and Escape to release." });
     bind(plot, trace.key);
@@ -84,7 +91,7 @@ export function trainingPlots(traces, inspect, boundaries, view = {}, bind = () 
     function paint() {
       if (plot.clientWidth < 100) return;
       const visible = shown ? [...marks.filter((mark) => mark.step !== shown?.step), ...trainingMarks({ ...trace, items: [shown] })] : marks;
-      guide = drawTrace(plot, { key: trace.metric, marks: visible, range, spans: [], experts: undefined, population: undefined }, plot.clientWidth);
+      guide = drawTrace(plot, { key: trace.metric, marks: visible, range, spans: [], experts: undefined, population: undefined }, plot.clientWidth, true);
     }
     function readout() {
       const state = inspect.current();
@@ -95,7 +102,9 @@ export function trainingPlots(traces, inspect, boundaries, view = {}, bind = () 
         shown = reading.alternate;
         paint();
       }
-      value.textContent = reading.label;
+      const last = showLatest && !point ? trace.items.findLast(item => Number(item.step) <= range.last && Number(item.step) >= range.first) : null;
+      const prefix = state.pin || state.preview ? "Last visible · Step " : "Step ";
+      value.textContent = last ? prefix + last.step + " · " + last.text : reading.label;
       guide?.(step ?? null, !!point && point === state.pin, reading.amount);
     }
     stops.push(inspect.watch(readout));
@@ -113,14 +122,19 @@ export function trainingPlots(traces, inspect, boundaries, view = {}, bind = () 
     on(plot, "keydown", keys);
     on(plot, "pointermove", (/** @type {PointerEvent} */ event) => {
       const target = locate(event);
-      if (target) inspect.hover(target);
-      else if (inspect.current().preview && !inspect.current().following) inspect.choose("escape");
+      if (target) release = inspect.hover(target);
+      else {
+        release?.();
+        if (inspect.current().preview && !inspect.current().following) inspect.choose("escape");
+      }
     });
-    on(plot, "click", (/** @type {MouseEvent} */ event) => {
+    plotClick(plot, event => {
       const target = locate(event);
+      release?.();
       if (target) inspect.choose("pin", target);
     });
-    return h("section", { class: "grid-panel" }, h("div", { class: "training-label" },
+    const token = trace.key === "token-share" || trace.key === "token-supervised";
+    return h("section", { class: "grid-panel", "data-trace": token ? trace.key : null }, h("div", { class: "training-label" },
       h("h4", null, trace.label), value), plot);
   }
 
@@ -155,4 +169,18 @@ export function tableWidths(root) {
   });
   for (const scroll of root.querySelectorAll(".local-scroll")) observer.observe(scroll);
   return () => observer.disconnect();
+}
+
+/** Preserve subpixel precision when click rounds a pointer release.
+ * @param {HTMLElement} plot @param {(event: MouseEvent) => void} click */
+export function plotClick(plot, click) {
+  /** @type {MouseEvent | null} */
+  let released = null;
+  on(plot, "pointerdown", () => { released = null; });
+  on(plot, "pointerup", event => { released = event; });
+  on(plot, "click", event => {
+    const location = released && event.detail && Math.floor(released.clientX) === event.clientX ? released : event;
+    released = null;
+    click(location);
+  });
 }

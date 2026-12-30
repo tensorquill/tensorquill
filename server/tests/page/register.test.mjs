@@ -31,6 +31,35 @@ const spike = { kind: "grad_spike", step: 190, rank: 0, attempt: 1, spike_steps:
 const row = (register, kind) => register.rows.find(r => r.kind === kind);
 
 export const tests = {
+  "listed records remain independent of the registered detector denominator and unavailable checks"() {
+    const data = read();
+    data.incidents = [spike];
+    data.reports[0].incidents = [spike];
+    const model = detectorRegister(data);
+    const totals = detectors.detectorSummary(model);
+    assert.deepEqual(totals, { invariant: 0, anomaly: 0, observation: 1, unknown: 0, clear: 4, unchecked: 39 });
+    const hit = row(model, "grad_spike");
+    const checked = row(model, "repeated_steps");
+    assert.equal(detectors.detectorStatus(hit, model.checked), "checked");
+    assert.equal(detectors.detectorStatus(checked, model.checked), "clear");
+    assert.equal(detectors.detectorStatus(checked, null), "checked");
+    for (const change of [{ localGroups: 1 }, { groupsTotal: null }, { groupsTotal: 1 }]) {
+      assert.equal(detectors.detectorStatus({ ...checked, ...change }, model.checked), "checked");
+    }
+    const stale = detectors.detectorSummary(detectorRegister(data, true));
+    assert.deepEqual(stale, { ...totals, clear: null, unchecked: null });
+    data.incidents.push({ rank: 0, kind: "unregistered", step: 0 });
+    assert.deepEqual(detectors.detectorSummary(detectorRegister(data)), { ...stale, unknown: 1 });
+    data.reports[0].incidents.push(data.incidents[1]);
+    const withExtra = detectors.detectorSummary(detectorRegister(data));
+    assert.equal(withExtra.unknown, 1);
+    assert.equal(withExtra.unchecked, 39);
+    assert.equal(withExtra.clear, 4);
+    data.incidents.push({ ...spike, kind: "repeated_steps" }, { ...spike, kind: "update_spike" });
+    assert.deepEqual(filterDetectors(detectorRegister(data).rows, { state: "findings" }).map(r => r.kind),
+      ["repeated_steps", "update_spike", "grad_spike", "unregistered"]);
+  },
+
   "a reader refusal is protected at every length and at every contributing rank"() {
     const data = read(1);
     const report = data.reports[0];

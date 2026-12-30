@@ -14,6 +14,7 @@ export type RecoveryRow = {
   parentKey: string | null; candidates: string[]; components: RecoveryComponent[]; details: [string, string][];
 };
 export type RecoverySpan = {
+  resumeStep?: string; band?: { from: number; to: number; rollback?: number; resume?: number };
   rank: number; attempt: string; range: string; rollback: string; displaced: boolean | null; order: string; resume: string;
 };
 export type SetupField = { name: string; state: string; value: string; expanded?: string; basis: string; reason: string };

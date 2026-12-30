@@ -26,6 +26,26 @@ export function deviceGroups(readings) {
   return groups;
 }
 
+/** @param {Map<string, DeviceReading[]>} groups */
+export function deviceOptions(groups) {
+  /** @type {Map<string, number>} */
+  const names = new Map();
+  return [...groups].map(([value, rows]) => {
+    const { device, scope } = rows[0];
+    if (scope !== "shared" || !device) return { value, label: value };
+    if (!names.has(device)) names.set(device, names.size + 1);
+    return { value, label: value.slice(0, -device.length) + "Device " + names.get(device) };
+  });
+}
+
+/** @param {Map<string, DeviceReading[]>} groups */
+export function initialDeviceGroup(groups) {
+  for (const [name, rows] of groups) {
+    if (rows[0].group === "activity" && rows.some(row => row.values.gpu_busy_pct != null || row.values.memory_activity_pct != null)) return name;
+  }
+  return groups.keys().next().value;
+}
+
 /** @param {string} value */
 function words(value) {
   return value.replaceAll("_", " ");
@@ -86,13 +106,15 @@ export function deviceHistory(run, generation, rows, metrics, all = rows, comple
     key, rank, attempt, otherWindow, pending: !complete, metric: "logged", label: labels[index],
     items: rows.map((row, i) => ({
       target: points[i], step: row.step, value: row.values[key] ?? null, join: false,
-      text: (row.stale ? "Stale · " : "") + reading(row, key) + (row.values[key] != null && unit ? " " + unit : "") +
-        (row.observed == null ? "" : " · " + row.observed + " Unix s"),
+      text: (row.stale ? "Stale · " : "") +
+        (row.values[key] == null ? reading(row, key) : formatNumber(row.values[key]) + (unit ? " " + unit : "")) +
+        (row.age == null ? "" : " · Age " + formatNumber(row.age) + " s"),
     })),
   }));
   return { traces: traces.filter((trace) => trace.items.some((item) => item.value != null)), table, points,
+    device: group === "allocator" ? null : device,
     scope: group === "allocator" ? "Process allocation at flush · capacity is device-wide." :
-      "Shared device" + (device ? " " + device : "") + " · observer rank only." + (group === "activity" ? " Driver window unknown." :
+      "Shared device · observer rank only." + (group === "activity" ? " Driver window unknown." :
         group === "counters" ? " Durations may overlap." : " Xid events are separate from ECC.") };
 }
 

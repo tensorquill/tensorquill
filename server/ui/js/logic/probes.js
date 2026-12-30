@@ -4,7 +4,7 @@
 /** @import { LocalDocument, LocalTable, LocalNumber } from "../../../types/local" */
 /** @import { Descriptor, Measurement, Count } from "../../../types/measurements" */
 import { metricEntry, metricLabel, sampleRows } from "./catalog.js";
-import { histogram } from "./grid.js";
+import { histogram, histogramHeights } from "./grid.js";
 import { isProbeRecord, stepReading } from "./selection.js";
 import { attentionScale } from "./local-research.js";
 
@@ -983,4 +983,14 @@ function checkMoments(s, d, dtype, bins) {
     Math.abs(mean) <= rms * Math.sqrt(share) + tolerance && Math.abs(mean) + Math.sqrt(n - 1) * std + tolerance >= 1);
   requireFact(/** @type {[number, number|bigint][]} */ ([[0, -exact(peak)], [n - 1, exact(peak)]]).some(([rank, value]) =>
     (!points.has(rank) || points.get(rank) === value) && fits(s, data, new Map(points).set(rank, value), tolerance)));
+}
+
+/** @param {Pick<import("../../../types/probes.js").ProbeHistogram,"bins"|"tails">} selected
+ * @param {Pick<import("../../../types/probes.js").ProbeHistogram,"bins"|"tails">} comparison */
+export function matchedCounts(selected, comparison) {
+  const bins = [...selected.bins, ...selected.tails];
+  const other = [...comparison.bins, ...comparison.tails];
+  const sizes = histogramHeights([...bins, ...other]);
+  return bins.map(([label, n], i) => ({ label, selected: n, comparison: other[i][1],
+    left: sizes[i], right: sizes[i + bins.length], firstTail: i === selected.bins.length }));
 }

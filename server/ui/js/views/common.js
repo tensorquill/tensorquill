@@ -260,12 +260,11 @@ export function workspace(route, ctx, state) {
   ctx.onTeardown(() => document.removeEventListener?.("visibilitychange", pause));
   if (detail && route.key === state.selection?.key) ctx.place.selection ??= state.selection;
   const active = detail ? "incidents" : route.view;
-  const studio = active === "run" || active === "curves";
-  const nav = h("nav", { class: "areas", "aria-label": "Investigation" }, studio && areaToggle(),
+  const nav = h("nav", { class: "areas", "aria-label": "Investigation" }, areaToggle(),
     Object.entries(AREAS).map(([key, label]) => {
       const view = /** @type {Area} */ (key);
       return h("a", { href: routeHash({ view, run: route.run }), "aria-current": view === active ? "page" : null,
-        "aria-label": studio && label }, studio ? [navigationIcon(areaIcons[view]), h("span", null, label)] : label);
+        "aria-label": label }, navigationIcon(areaIcons[view]), h("span", null, label));
     }));
   const facts = h("div", { class: "context-facts" });
   const scope = h("strong");
@@ -320,10 +319,10 @@ export function workspace(route, ctx, state) {
     const selected = model.selection ? h("a", { class: "selected-event", href: incidentHref(route.run, model.selection.key) },
       Number.isSafeInteger(model.selection.step) && "Finding · ", model.update, model.previousRead != null ? [" · ", drawAge(h("span"), "selection", model.previousRead)] : null) : null;
     const restore = facts.contains(document.activeElement);
-    const capture = h("span", { class: studio && "capture-label" },
-      studio && navigationIcon("M9 3H4v5 M15 3h5v5 M4 16v5h5 M15 21h5v-5 M4 12h5l2-4 3 8 2-4h4"), known.fact(model.capture));
+    const capture = h("span", { class: "capture-label" },
+      navigationIcon("M9 3H4v5 M15 3h5v5 M4 16v5h5 M15 21h5v-5 M4 12h5l2-4 3 8 2-4h4"), known.fact(model.capture));
     scope.textContent = model.scope;
-    facts.replaceChildren(...[studio ? null : scope, selected, capture,
+    facts.replaceChildren(...[selected, capture,
       model.training ? h("strong", { class: "exception" }, known.fact(model.training)) : null,
       h("span", null, problem?.reportChanged ? "Judgment pending" : known.fact(model.coverage))].filter((item) => item !== null));
     if (restore && selected) selected.focus({ preventScroll: true });
@@ -336,21 +335,19 @@ export function workspace(route, ctx, state) {
     return model;
   }
   const context = h("div", { class: "context" });
-  if (studio) {
-    const crumbs = document.getElementById("crumbs")?.parentElement;
-    const store = document.getElementById("store");
-    const end = store?.parentElement;
-    if (crumbs && store && end) {
-      context.append(crumbs);
-      ctx.onTeardown(() => {
-        end.before(crumbs);
-        end.prepend(store);
-      });
-    }
-    context.append(facts, h("details", { class: "run-details" }, h("summary", null, "Run details"),
-      h("div", { class: "run-metadata" }, scope, store)));
-  } else context.append(facts);
+  const crumbs = document.getElementById("crumbs")?.parentElement;
+  const store = document.getElementById("store");
+  const end = store?.parentElement;
+  if (crumbs && store && end) {
+    context.append(crumbs);
+    ctx.onTeardown(() => {
+      end.before(crumbs);
+      end.prepend(store);
+    });
+  }
+  context.append(facts, h("details", { class: "run-details" }, h("summary", null, "Run details"),
+    h("div", { class: "run-metadata" }, scope, store)));
   context.append(open);
-  const element = h("div", { class: "workspace", "data-studio": studio && active }, nav, context, selection, evidence.element, dialog);
+  const element = h("div", { class: "workspace", "data-studio": active }, nav, context, selection, evidence.element, dialog);
   return { element, update, stale: (/** @type {Stale} */ problem) => update(latest, problem) };
 }

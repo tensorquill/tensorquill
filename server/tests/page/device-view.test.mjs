@@ -571,7 +571,7 @@ tests["device intervals wait for a growing world's missing observer on initial a
       const settle = () => browser.until(() => !panel.hasAttribute("aria-busy"), () => panel.textContent);
       await settle();
       const select = panel.querySelector("select");
-      select.value = select.children[1].textContent;
+      select.value = select.children[1].getAttribute("value");
       select.listeners.change[0]();
       assert.equal(shell.shown().live, true);
       assert.match(panel.textContent, /Partial window/);
@@ -713,4 +713,28 @@ tests["a dated device attachment remains focusable but refuses activation until 
   pick.listeners.click[0]();
   assert.equal(panel.inspect.current().pin.sample.step, "4");
   panel.close();
+};
+
+tests["the initial device view prefers measured activity including zero and keeps allocation available"] = async () => {
+  const { deviceGroups, initialDeviceGroup } = await import("../../ui/js/logic/device-view.js");
+  const allocation = { rank: 0, attempt: "1", device: "0", group: "allocator", step: "1",
+    scope: "process", values: { allocated: 1 } };
+  const busy = { ...allocation, device: "a".repeat(24), group: "activity", scope: "shared", values: { gpu_busy_pct: 0 } };
+  const groups = deviceGroups([allocation, busy]);
+  assert.equal(groups.get(initialDeviceGroup(groups))[0], busy);
+  busy.values = {};
+  assert.equal(groups.get(initialDeviceGroup(groups))[0], allocation);
+};
+
+tests["compact device options retain distinct identities with the exact observation clock"] = async () => {
+  const { deviceGroups, deviceOptions, deviceHistory } = await import("../../ui/js/logic/device-view.js");
+  const r = { rank: 0, attempt: "1", device: "a".repeat(24), group: "activity", step: "2", observed: 104.375,
+    scope: "shared", values: { gpu_busy_pct: 20 }, reasons: {} };
+  const groups = deviceGroups([r, { ...r, device: "a".repeat(12) + "b" + "a".repeat(11) }]);
+  const options = deviceOptions(groups);
+  assert.notEqual(options[0].label, options[1].label);
+  assert.equal(groups.get(options[1].value)[0].device[12], "b");
+  const history = deviceHistory("r", generation, [r], []);
+  assert.equal(history.device, r.device);
+  assert.equal(history.table.rows[0].cells[0], "104.375");
 };

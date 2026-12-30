@@ -1,4 +1,6 @@
 import { trainingCovers } from "./training-window.js";
+import { key } from "./training-inputs.js";
+import { percent } from "./training-batches.js";
 import { utcText } from "./words.js";
 import { trainingMatches, trainingTraceReading } from "./training.js";
 import { inspectedHere } from "./selection.js";
@@ -55,8 +57,13 @@ export function trainingRead(at, stale, partial) {
 
 /** @param {import("../../../types/training.js").TrainingTable[]} tables @param {"data"|"curves"} area */
 export function trainingTables(tables, area) {
-  return tables.filter((table) => table.kind === area || table.kind === "both")
+  const visible = tables.filter((table) => table.kind === area || table.kind === "both")
     .sort((a, b) => Number(a.kind === "both") - Number(b.kind === "both"));
+  if (area === "data") {
+    const tokens = visible.findIndex(table => table.rows.some(row => row.nonPaddingShare));
+    if (tokens > 0) visible.unshift(...visible.splice(tokens, 1));
+  }
+  return visible;
 }
 
 /** @param {import("../../../types/selection.js").InspectionPoint} point */
@@ -110,4 +117,73 @@ export function trainingReading(point, trace) {
   if (!item && !plotted && trace.otherWindow?.has(point.sample.step)) return { label: label + "In another window", amount: null };
   if (!item) return { label: label + (plotted ? "Other occurrence" : known ? "No sample" : "Unresolved"), amount: null };
   return { label: label + item.text, amount: item.value, alternate: item !== plotted ? item : undefined };
+}
+
+/** @param {import("../../../types/training.js").TrainingEvidence} model */
+export function tokenGroups(model) {
+  /** @typedef {NonNullable<import("../../../types/training.js").TrainingRow["tokens"]>} Counts */
+  /** @type {Map<string,Counts[]>} */
+  const batches = new Map();
+  for (const table of model.tables) for (const { target, tokens } of table.rows) {
+    if (!target || !tokens) continue;
+    const id = key(target);
+    if (!batches.has(id)) batches.set(id, []);
+    batches.get(id)?.push(tokens);
+  }
+  /** @param {Counts[]} rows @param {"slots"|"valid"|"supervised"|"eligible"} column */
+  function total(rows, column) {
+    let sum = 0n;
+    for (const row of rows) {
+      const value = row[column];
+      if (value == null) return null;
+      sum += BigInt(value);
+    }
+    return sum;
+  }
+  /** @type {Map<string, Point[]>} */
+  const groups = new Map();
+  for (const point of model.points) {
+    if (!batches.has(key(point))) continue;
+    const id = "Rank " + point.rank + " · Attempt " + point.sample.attempt;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id)?.push(point);
+  }
+  /** @type {Map<string, Trace[]>} */
+  const result = new Map();
+  for (const [id, points] of groups) {
+    points.sort((a,b) => Number(BigInt(a.sample.step) - BigInt(b.sample.step)));
+    const {rank, sample:{attempt}} = points[0];
+    const rows = points.flatMap(point => batches.get(key(point)) ?? []);
+    const slots = total(rows, "slots"), valid = total(rows, "valid");
+    const counted = total(rows,"supervised");
+    const coverage = rows.every(row => row.supported && row.policy != null && row.policy === rows[0].policy)
+      ? percent(counted, total(rows, "eligible")) : "—";
+    /** @type {[string,string][]} */
+    const totals = [["Observed microbatches", rows.length.toLocaleString("en-US")], ["Token slots", slots?.toLocaleString("en-US") ?? "—"],
+      ["Non-padding", percent(valid, slots)], ["Supervised tokens", counted?.toLocaleString("en-US") ?? "—"],
+      ["Supervised / eligible", coverage === "—" ? "Unknown" : coverage]];
+    /** @type {Trace} */
+    const share = {rank, attempt, metric:"logged", key:"token-share", label:"Non-padding · % of slots",
+      pending: !model.complete, items: [], totals};
+    /** @type {Trace} */
+    const supervised = {...share, key:"token-supervised", label:"Supervised tokens", items:[]};
+    let priorSupported = false;
+    for (const target of points) {
+      const step = target.sample.step;
+      const group = batches.get(key(target)) ?? [];
+      const slots = total(group,"slots"), valid = total(group,"valid"), count = total(group,"supervised");
+      const previous = share.items.at(-1);
+      const supported = group.every(row => row.supported);
+      const adjacent = priorSupported && supported && !!previous && BigInt(previous.step) + 1n === BigInt(step);
+      priorSupported = supported;
+      const value = slots && valid != null && Number.isSafeInteger(Number(slots)) ? Number(valid) / Number(slots) * 100 : null;
+      const safeCount = count != null && Number.isSafeInteger(Number(count)) ? Number(count) : null;
+      share.items.push({target, step, value, text:percent(valid, slots), join:adjacent && previous?.value != null && value != null});
+      supervised.items.push({target, step, value:safeCount, text:String(count ?? "—"),
+        join:adjacent && supervised.items.at(-1)?.value != null && safeCount != null});
+    }
+    const visible = [share, supervised].filter(trace => trace.items.some(item => item.value != null));
+    if (visible.length) result.set(id, visible);
+  }
+  return result;
 }

@@ -259,12 +259,38 @@ export const tests = {
     assert.deepEqual(cells(model,"Unlinked observations").map(r=>r.slice(0,4)),
       [["0/7/99","1","4","Optimizer report"],["0/7/99","1","4","Batch 2"]]);
   },
-  "explicit slots minus padding can give valid counts, partial native totals stay counted-only"() {
+  async "explicit slots minus padding can give valid counts, partial native totals stay counted-only"() {
     const native = { batches: 2, train_batches: 2, batches_counted:1, coverage_complete:false, uncounted_batches:1,
       label_convention:"shift_labels",input_tokens:12,pad_tokens:2,non_pad_tokens:10,loss_tokens:4,counted_loss_frac:.5 };
     const facts = { observed_step:0, consumed:true, group:0, mb:0, slots:10, padding:2, eligible:7, supervised:4,
       packed:false,ignore_index:-100,shifted:true };
     const model = evidence([page("boundary",[[0,{microbatches:1,data:native}]]),page("microbatch",[[0,[facts]]])]);
+    const { tokenGroups, trainingTables } = await import("../../ui/js/logic/training-plots.js");
+    const plots = [...tokenGroups(model).values()][0];
+    assert.deepEqual(plots.map(plot => plot.items[0].value), [80, 4]);
+    assert.deepEqual(plots[0].items[0].target, model.points[0]);
+    const combined = evidence([page("boundary", [[0,{microbatches:2}],[2,{microbatches:1}]]),
+      page("microbatch", [[0,[facts]],[0,[{...facts,mb:1,slots:30}]],[2,[{...facts,observed_step:2}]]])]);
+    const pair = [...tokenGroups(combined).values()][0];
+    assert.deepEqual(pair[0].items.map(x=>[x.value,x.join]), [[90,false],[80,false]]);
+    assert.equal(pair[1].items[0].value, 8);
+    const limited = evidence([page("boundary", [[0,{microbatches:2}],[1,{microbatches:1}]]),
+      page("microbatch", [[0,[facts]],[1,[{...facts,observed_step:1}]]])]);
+    const partial = [...tokenGroups(limited).values()][0];
+    assert.equal(partial[0].items[1].join, false);
+    assert.equal(partial[0].totals.at(-1)[1], "Unknown");
+    const huge = evidence([page("boundary",[[0,{microbatches:1}]]),page("microbatch",[[0,[{...facts,
+      slots:"9007199254740994", padding:0, supervised:"9007199254740994", eligible:"9007199254740994"}]]])]);
+    assert.equal(tokenGroups(huge).size, 0);
+    const table = trainingTables(model.tables, "data")[0];
+    assert.deepEqual(table.rows[0].nonPaddingShare, { fraction: .8, label: "80%" });
+    const share = (f) => evidence([page("boundary",[[0,{microbatches:1}]]),
+      page("microbatch",[[0,[{observed_step:0, consumed:true, group:0, mb:0, ...f}]]])])
+      .tables.find(t => t.title === table.title).rows[0].nonPaddingShare?.fraction;
+    assert.equal(share({slots:10,padding:10}), 0);
+    assert.equal(share({slots:10,padding:0}), 1);
+    assert.equal(share({slots:0,padding:0}), undefined);
+    assert.equal(share({slots:10,non_padding:8}), undefined);
     assert.equal(cells(model,"Token populations")[0][3],"8");
     assert.equal(cells(model,"Token populations")[0].at(-2),"50%");
     assert.equal(cells(model,"Recorded batches")[0][8],"—");

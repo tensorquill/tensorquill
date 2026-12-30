@@ -20,9 +20,11 @@ export function resume(span, sample) {
   if (span.resume === "Not recorded" && sample.status === "available" && object(v) && count(v.next_step) &&
       typeof v.source === "string" && ["start_step","tensorquill","trainer","checkpoint"].includes(v.source) &&
       (v.source === "start_step" || v[v.source === "tensorquill" ? "saved_next_step" : v.source + "_next_step"] === v.next_step)) {
+    span.resumeStep = String(v.next_step);
     span.resume = v.source + " · Next step " + v.next_step;
     return true;
   }
+  delete span.resumeStep;
   span.resume = "Invalid position";
   return false;
 }

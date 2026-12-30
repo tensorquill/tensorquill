@@ -16,8 +16,9 @@ const HEIGHT = 280;
 /**
  * @param {HTMLElement} holder
  * @param {ChartOptions} options
+ * @param {string} [trace]
  */
-export function drawChart(holder, options) {
+export function drawChart(holder, options, trace = "--trace") {
   if (typeof window.uPlot !== "function") {
     holder.textContent = "The chart's library did not load; the points are in the table below.";
     return null;
@@ -25,7 +26,7 @@ export function drawChart(holder, options) {
   const { points, range, span, cls, rule, step, onZoom, extent } = options;
   const [xs, ys] = chartData(points);
   const marked = markedPoints(ys);
-  const ink = () => token(options.scatter ? "--compare" : "--trace");
+  const ink = () => token(options.scatter ? "--compare" : trace);
   const soft = () => token("--axis");
   const line = () => token("--rule");
   const classColour = () => token("--" + (cls === "unknown" ? "soft" : cls));

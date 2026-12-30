@@ -433,3 +433,11 @@ function applied(update, skips, consumed, coverage) {
 
   return complete ? !skipped : undefined;
 }
+
+/** @param {WorkStep[]} steps */
+export function elapsedRates(steps) {
+  if (!steps.length) return null;
+  const elapsed = Number(steps[steps.length - 1].end - steps[0].start) / 1e9;
+  const tokens = total(steps, "Valid tokens");
+  return { tokens: tokens == null ? null : Number(tokens) / elapsed, attempts: steps.length / elapsed };
+}

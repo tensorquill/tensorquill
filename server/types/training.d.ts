@@ -5,7 +5,10 @@ import type { InspectionPoint } from "./selection";
 
 export type TrainingScope = { run: string; generation: string; history: History };
 export type TrainingPoint = TrainingScope & InspectionPoint & { related?: string; requiresOccurrence?: boolean; sample: { attempt: string; step: string } };
-export type TrainingRow = { interval?: {column:number;start:number;end:number}; cells: string[]; target?: TrainingPoint; peers?: TrainingPoint[]; attachments?: TrainingPoint[]; incident?: Incident;
+export type TrainingRow = {
+  tokens?: { slots: string | null; valid: string | null; supervised: string | null;
+    eligible: string | null; policy: string | null; supported: boolean };
+  nonPaddingShare?: {fraction:number; label:string}; interval?: {column:number;start:number;end:number}; cells: string[]; target?: TrainingPoint; peers?: TrainingPoint[]; attachments?: TrainingPoint[]; incident?: Incident;
   support?: {type:"packed"; mb:string; training:string; policy:string; alignment:string; source:string; padding:string; checked:string; violations:string; gaps:string}
     | {type:"reply"; first:string; batches:string[]; shift:string; policy:string; boundary:string; eligible:string; masked:string; supervised:string;
       scope:string; excluded:string; truncated:string; padding:string; missing:string; unread:string; empty:string; unknown:string; absent:string} };
@@ -17,6 +20,7 @@ export type TrainingSource = {
   withheld: Map<string,TrainingPosition|null>; gaps: {first:string,last:string}[];
 };
 export type TrainingTrace = {
+  totals?: [string, string][];
   otherWindow?: ReadonlySet<string>;
   coverage?: TrainingCoverage;
   metric: "scale" | "logged" | "loss" | "lr"; key: string; label: string; rank: number; attempt: string;

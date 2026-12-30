@@ -9,6 +9,23 @@ import * as L from "../../ui/js/logic/selection.js";
 const point = (step, extra = {}) => ({ run: "train", rank: 0, sample: { attempt: "9", step: String(step) }, ...extra });
 
 export const tests = {
+  "an incident reading keeps exact off-table precision without applying it to a different series"() {
+    const exact = 0.003836371242050984;
+    const selected = point(96, { series: "main", reading: exact, at: 123 });
+    const main = L.seriesReadout(selected, [], false, "main");
+    assert.deepEqual(main.text.match(/[\d.]+/g), ["96", "0.003836"]);
+    assert.equal(main.exact, String(exact));
+    const stale = L.seriesReadout({ ...selected, stale: true }, [], false, "main");
+    assert.match(stale.text, /0\.003836\b.*1970-01-01 00:00:00 UTC/);
+    assert.equal(stale.exact, String(exact));
+    const gap = L.seriesReadout(selected, [{ step: "95", value: 1 }], true, "peer");
+    assert.deepEqual(gap.text.match(/[\d.]+/g), ["96", "95"]);
+    assert.equal(gap.exact, undefined);
+    assert.deepEqual(L.seriesReadout(selected, [{ step: "96", value: 0 }], true, "peer").text.match(/[\d.]+/g), ["96", "0"]);
+    assert.equal(L.seriesReadout(selected, [{ step: "96", value: 1 / 3 }], true, "peer").exact, String(1 / 3));
+    assert.match(L.seriesReadout({ ...selected, reading: "9007199254740993" }, [], false, "main").text, /\b9007199254740993\b/);
+  },
+
   "preview pauses live, keyboard can inspect beside a pin and Escape never resumes follow"() {
     const a = point(190);
     const b = point(286);
@@ -525,17 +542,19 @@ export const tests = {
   "a partial comparison looks up the missing point in its own generation without replacing the main pin": onOpenPage(async (page) => {
     const run = "partial";
     const incident = { kind: "grad_spike", step: 4, rank: 0, attempt: 1 };
-    const generation = "c".repeat(32);
+    let generation = "c".repeat(32);
     const descriptor = { id: "b".repeat(64), rank: 0, attempt: "1", kind: "scalar", attachment: "training",
       family: "parameter", source: "record", status: "available" };
-    const answer = runAnswers(run, { state: "finished", incidents: [incident], report: { run_id: run } });
+    let last = 9;
+    const norm = 3.123456;
+    const answer = url => runAnswers(run, { state: "finished", last, incidents: [incident], report: { run_id: run } })(url);
     const requests = page.serve((url) => {
-      if (url.includes("/rows?columns")) return { stored_through: { attempt: 1, step: 9 }, rows: [{ run_id: run, rank: 0, step: 4, attempt: 1, grad_norm: 3 }] };
+      if (url.includes("/rows?columns")) return { stored_through: { attempt: 1, step: last }, rows: [{ run_id: run, rank: 0, step: 4, attempt: 1, grad_norm: norm }] };
       if (!url.includes("/measurements/read")) return answer(url);
       const mode = new URL(url, "http://localhost").searchParams.get("mode");
       return { id: descriptor.id, rank: 0, descriptor, generation, history: "resolved", resolution: "exact",
         mode, complete: mode === "point", status: "available", items: [{ status: "available", attempt: "1",
-          step: mode === "point" ? "4" : "2", ordinal: null, seq: null, value: 0 }] };
+          step: mode === "point" ? "4" : "2", ordinal: null, seq: null, value: mode === "point" ? 1 / 3 : 0 }] };
     });
     const { main, shell } = await page.open({ view: "run", run }, { polls: false });
     shell.shown().ctx.inspect.peer = { ...descriptor, generation };
@@ -545,7 +564,35 @@ export const tests = {
     // The inspection and comparison share the discovery reader.
     await page.until(() => requests.some((s) => s.includes("mode=point&step=4") && s.includes(generation)),
       () => "the comparison did not request its own generation's exact point");
-    assert.equal(shell.shown().ctx.inspect.current().pin.reading, 3);
+    const precision = main.querySelector(".comparison .series-precision");
+    await page.until(() => !precision.hidden, () => "exact peer result missing");
+    assert.equal(precision.querySelector("span").textContent, String(1 / 3));
+    assert.ok(!main.querySelector(".comparison .step-value").textContent.includes(String(1 / 3)));
+    precision.open = true;
+    precision.querySelector("summary").focus();
+    await main.querySelector(".step-zoom").listeners.click[0]();
+    const compared = () => main.querySelector(".comparison .series-precision");
+    await page.until(() => compared() && !compared().hidden, () => "zoomed peer result missing");
+    assert.ok(compared().open);
+    assert.ok(document.activeElement === compared().querySelector("summary"));
+    generation = "f".repeat(32);
+    shell.shown().ctx.inspect.peer = { ...descriptor, generation };
+    await main.querySelector(".step-zoom").listeners.click[0]();
+    await page.until(() => compared() && !compared().hidden, () => "replacement generation missing");
+    assert.ok(!compared().open);
+    assert.ok(document.activeElement !== compared().querySelector("summary"));
+    assert.ok(!main.querySelector(".series-precision").open);
+    assert.equal(shell.shown().ctx.inspect.current().pin.reading, norm);
+    const primary = () => main.querySelector(".series-precision");
+    assert.ok(!primary().hidden);
+    primary().open = true;
+    primary().querySelector("summary").focus();
+    last++;
+    await shell.refresh();
+    await page.until(() => primary() && !primary().hidden, () => "refreshed primary result missing");
+    assert.ok(primary().open);
+    assert.ok(document.activeElement === primary().querySelector("summary"));
+    assert.equal(primary().querySelector("span").textContent, String(norm));
   }),
 
   "a missing or unverified peer remains empty, while independent role and sequence fields stay distinct"() {

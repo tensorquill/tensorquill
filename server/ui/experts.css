@@ -52,3 +52,18 @@
 @media (max-width: 1120px) {
   #expert-segment:not([hidden]) + div .expert-scope { display: block; }
 }
+
+body:has(.workspace[data-studio="model"]) .experts {
+  & .expert-split { gap: 16px; }
+  & .expert-chart { background: var(--surface); padding: 12px 16px; border-radius: 12px; border: 1px solid var(--rule); }
+  & .expert-focus h3 { margin-block: 0 8px; font-size: .9375rem; }
+  & .expert-key { gap: 8px 16px; font-size: .75rem; }
+}
+body:has(.workspace[data-studio="model"]) .experts {
+  & .expert-meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+  & .expert-attempts { font-size: .8125rem; }
+  & .expert-attempts summary { min-height: 40px; padding-block: 10px; color: var(--secondary); }
+  & .expert-attempts dl { margin: 0; display: flex; flex-wrap: wrap; gap: 8px 20px; }
+  & .expert-attempts dt { color: var(--soft); }
+  & .expert-attempts dd { margin: 0; font-weight: 600; }
+}

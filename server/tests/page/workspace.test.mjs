@@ -8,6 +8,43 @@ import * as dom from "../../ui/js/dom.js";
 installFakeDom();
 
 export const tests = {
+  "the register and timeline retain the selected finding without highlighting a same-step replacement": onOpenPage(async page => {
+    const run = "linked-findings";
+    const event = { kind: "grad_spike", step: 4, rank: 0, attempt: 1, grad_norm: 23.691 };
+    const other = { ...event, kind: "update_spike" };
+    const incidents = [event, other];
+    page.serve(runAnswers(run, { state: "finished", incidents, report: { run_id: run, gradient_trend: { series: "clip_grad_norm" } } }));
+    const { main, shell } = await page.open({ view: "incident", run, key: L.incidentKey(event) }, { polls: false });
+    const explanation = main.querySelector(".event-explanation");
+    assert.ok(explanation?.querySelector("summary"));
+    assert.ok(!explanation.open);
+    await page.until(() => main.querySelector(".incident-magnitude"), () => "a verified pre-clip reading was not shown");
+    assert.match(main.querySelector(".incident-magnitude").textContent, /23\.69\b/);
+    await shell.show({ view: "incidents", run });
+    assert.ok(main.querySelector(".incident-brief .incident-evidence"));
+    const counts = main.querySelector(".detector-counts");
+    counts.open = true;
+    const filter = main.querySelector(".detector-search");
+    filter.value = "no matches";
+    filter.listeners.input[0]();
+    filter.value = "";
+    filter.listeners.input[0]();
+    assert.deepEqual(Array.from(main.querySelectorAll(".detector-counts"), item => Boolean(item.open)), [true, false]);
+    main.querySelector(".detector-counts summary").focus();
+    incidents.reverse();
+    await shell.refresh();
+    assert.deepEqual(Array.from(main.querySelectorAll(".detector-counts"), item => Boolean(item.open)), [true, false]);
+    assert.ok(document.activeElement === main.querySelector(".detector-counts summary"));
+    incidents.reverse();
+    const selected = main.querySelector(".detector-event[aria-current]");
+    assert.ok(selected);
+    assert.equal(main.querySelector(".ribbon .em").getAttribute("href"), selected.getAttribute("href"));
+    incidents.shift();
+    await shell.refresh();
+    assert.equal(main.querySelector(".detector-event[aria-current]"), null);
+    assert.equal(main.querySelector(".ribbon .em"), null);
+  }),
+
   "active controls follow the current ranks and incident when a redraw replaces their targets": onOpenPage(async (page) => {
     for (const [view, selector] of [["ranks", ".more"], ["incident", "details.raw summary"], ["incident", "details.points summary"]]) {
       const run = "refresh-controls";
@@ -297,6 +334,30 @@ export const tests = {
       }
     }
   }),
+  "detector coverage keeps its denominator through a filter and withdraws on a failed refresh": onOpenPage(async (page) => {
+    const run = "detector-meter";
+    let failed = false;
+    const checks = Object.fromEntries(Object.keys(L.KIND_CLASS).map(kind => [kind, { value: "not_configured" }]));
+    checks.grad_spike = { value: "checked", enough_history: true };
+    const answer = runAnswers(run, { state: "finished", report: { kind_checks: checks } });
+    page.serve(path => failed ? BUSY : answer(path));
+    const { main, shell } = await page.open({ view: "incidents", run }, { polls: false });
+    const meter = () => main.querySelector(".detector-total meter");
+    await page.until(meter, () => main.querySelector(".detector-total").textContent);
+    assert.equal(meter().getAttribute("max"), "44");
+    const checked = Array.from(main.querySelectorAll(".detector-row")).filter(row => row.getAttribute("data-state") === "checked");
+    assert.equal(meter().getAttribute("value"), String(checked.length));
+    const search = main.querySelector(".detector-search");
+    search.value = "grad_spike";
+    search.listeners.input[0]();
+    assert.equal(meter().getAttribute("value"), String(checked.length));
+    failed = true;
+    await shell.refresh();
+    assert.equal(meter(), null);
+    failed = false;
+    await shell.refresh();
+    assert.equal(meter().getAttribute("value"), String(checked.length));
+  }),
   "run metadata retains disclosure and focus through refresh and read failure": onOpenPage(async (page) => {
     const run = "run-metadata";
     let fail = false;
@@ -314,7 +375,7 @@ export const tests = {
       assert.ok(document.activeElement === summary);
     }
     await shell.show({ view: "model", run });
-    assert.equal(main.querySelector(".run-details"), null);
+    assert.ok(main.querySelector(".run-details"));
   }),
   "compact navigation retains every destination, focus and layout through area changes": onOpenPage(async (page) => {
     const run = "navigation";
@@ -328,8 +389,8 @@ export const tests = {
     button.listeners.click[0]();
     assert.equal(reads.length, count);
     assert.ok(document.activeElement === button);
-    for (const view of ["run", "curves"]) {
-      if (view === "curves") await shell.show({ view, run });
+    for (const view of ["run", "curves", "incidents", "model", "data", "ranks"]) {
+      if (view !== "run") await shell.show({ view, run });
       assert.equal(toggle().getAttribute("aria-expanded"), "false");
       const links = Array.from(main.querySelectorAll(".areas a"), (a) => a.getAttribute("href"));
       assert.deepEqual(links, Object.keys(L.AREAS).map((area) => L.routeHash({ view: area, run })));
@@ -337,7 +398,7 @@ export const tests = {
     }
     toggle().listeners.click[0]();
     assert.equal(toggle().getAttribute("aria-expanded"), "true");
-    await shell.show({ view: "incidents", run });
+    await shell.show({ view: "runs" });
     assert.equal(toggle(), null);
   }),
   "navigation retains selected occurrence and independent capture and judgment outcomes": onOpenPage(async (page) => {
@@ -349,6 +410,8 @@ export const tests = {
     const href = link.getAttribute("href");
     link.focus();
     await shell.show(dom.openRoute(href));
+    assert.equal(main.querySelector(".areas [aria-current]").getAttribute("href"), L.routeHash({ view: "incidents", run }));
+    assert.ok(main.querySelector(".areas button"));
     for (const view of ["model", "data", "curves", "ranks", "incidents"]) {
       await shell.show({ view, run });
       assert.equal(main.querySelector(".selected-event").getAttribute("href"), href);

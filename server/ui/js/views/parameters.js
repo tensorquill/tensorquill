@@ -6,7 +6,7 @@ import { parameterDetails, parameterGroups, parameterPlots, parameterReadout } f
 import { utcText } from "../logic/words.js";
 import { catalogFailure } from "../logic/catalog.js";
 import { table } from "./local.js";
-import { parameterCharts, button } from "./parameters-charts.js";
+import { parameterCharts, button, modelControls } from "./parameters-charts.js";
 
 /**
  * @typedef {import("./parameters-charts.js").Selection} Selection
@@ -33,7 +33,7 @@ function explorer(evidence, ctx, state, enabled) {
   const result = h("div");
   const output = h("p", { role: "status" });
   const summariesByTitle = state.summaries ??= new Map();
-  const summary = h("div");
+  const summary = h("div", { class: "parameter-summaries" });
   const element = h("div", null, choices, output, result, summary);
   let last = "";
   /** @param {Evidence["tables"]} tables */
@@ -83,7 +83,7 @@ function explorer(evidence, ctx, state, enabled) {
     output.textContent = rows.length ? "" : "No matching observations in this window.";
     if (!rows.length) return;
     const graphs = h("div");
-    const detail = h("div");
+    const detail = h("div", { class: "parameter-selection" });
     const plots = parameterPlots(series, evidence.complete);
     const groups = parameterGroups(plots);
     /** @type {Inspect} */
@@ -100,7 +100,7 @@ function explorer(evidence, ctx, state, enabled) {
         const group = groups[choose.selectedIndex];
         state.group = group[0].key;
         charts?.close();
-        charts = parameterCharts(group, inspect, state.zoom ??= {});
+        charts = parameterCharts(group, inspect, state.zoom ??= {}, modelControls(ctx.inspect), current);
         graphs.replaceChildren(charts.element);
         charts.draw(inspect.current());
       }
@@ -120,7 +120,7 @@ function explorer(evidence, ctx, state, enabled) {
       on(point, "pointerenter", () => inspect.hover(row.target));
       return point;
     });
-    const controls = state.table ??= { scope: "parameter-observations", page: 0, open: true };
+    const controls = state.table ??= { scope: "parameter-observations", page: 0, open: false };
     const list = table({ title: "Exact observations", columns: ["Step", "Attached", "Rank", "Attempt", "Source", "Measurements", "State"],
       rows: rows.map((row, i) => [buttons[i], row.attached, row.rank, row.attempt, row.label, parameterReadout(row), row.status]) }, controls.open ?? true, controls);
     list.classList.add("parameter-list");
@@ -152,7 +152,7 @@ function explorer(evidence, ctx, state, enabled) {
       if (selected.length) {
         const selectionTable = state.detail ??= { scope: "parameter-selected" };
         const fold = table({ title: "Selected update",
-          columns: ["Observation", "Measure", "Value", "Unit", "Evidence"], rows: parameterDetails(selected) }, selectionTable.open ?? true, selectionTable);
+          columns: ["Observation", "Measure", "Value", "Unit", "Evidence"], rows: parameterDetails(selected) }, selectionTable.open ?? false, selectionTable);
         delete selectionTable.reveal;
         on(fold, "toggle", () => { if (current() && fold.parentNode === detail) selectionTable.open = fold.open; });
         detail.append(fold);
@@ -197,6 +197,7 @@ function explorer(evidence, ctx, state, enabled) {
 
 /** @param {string} run @param {Context} ctx @param {Parameters<typeof parameterReader>[2]} [request] */
 export function modelParameters(run, ctx, request) {
+  const tools = modelControls(ctx.inspect);
   const reader = parameterReader(run, parameterSource, request);
   /** @type {State} */
   const state = ctx.place.parameters ??= {};
@@ -245,6 +246,7 @@ export function modelParameters(run, ctx, request) {
     if (focused && holder.contains(focused)) resume = focused.getAttribute("id") ?? undefined;
     holder.inert = holder.disabled = next.disabled = true;
     holder.setAttribute("aria-disabled", "true");
+    tools.sync();
     notice.textContent = at ? "Last read " + utcText(at) : "Reading parameter measurements…";
   }
   function pause(block = true) {
@@ -399,7 +401,7 @@ export function modelParameters(run, ctx, request) {
       }
     };
   }
-  return { element, begin, stale, revoke, keepScroll,
+  return { element, controls:tools.element, begin, stale, revoke, keepScroll,
     /** @param {Reports} data */
     refresh(data) {
       waiting = refresh.disabled = false;

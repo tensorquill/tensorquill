@@ -568,7 +568,7 @@ tests["each masked batch has a separate pin even when no batch records are avail
     return { ...base, id, descriptor, rank: 0, mode: "rows", resolution: "exact", history: "resolved", status: "available",
       complete: true, items: [{ step: "4", attempt: "1", status: "available", value: { data } }] };
   });
-  panel.element.open = true;
+  assert.equal(panel.element.open, true);
   await panel.refresh({});
   const masks = Array.from(panel.element.querySelectorAll("details")).find((fold) =>
     fold.querySelector("table")?.getAttribute("aria-label") === "Masked reply batches");
@@ -962,4 +962,53 @@ tests["a drained catalog with one unreadable sequence preserves an isolated scor
     assert.equal(plot.querySelectorAll(".grid-dot").length, expected === "0" ? 1 : 0);
     assert.match(panel.element.textContent, /Partial evidence/);
   }
+};
+
+tests["batch revalidation preserves unrelated historical pins and only releases its own preview"] = async () => {
+  const { installFakeDom } = await import("./fake-dom.mjs");
+  const { trainingPanel } = await import("../../ui/js/views/training.js");
+  const { inspection } = await import("../../ui/js/selection.js");
+  installFakeDom();
+  const ctx = { current: () => true, onTeardown() {}, place: {} };
+  const inspect = inspection({}, ctx);
+  let generation = "a".repeat(32), fail = false;
+  const id = "1".repeat(64);
+  const descriptor = { id, reader:"record", rank:0, attempt:"9", attachment:"training",
+    family:"training", kind:"summary", name:"boundary", count:1, status:"available", complete:true };
+  const panel = trainingPanel("r","data",{...ctx,inspect},async path => {
+    if (fail) throw new Error();
+    const meta = { generation, missing_ranges:[], next_page_token:null };
+    if (!path.includes("mode=rows")) return {...meta, scan_complete:true, scan_in_progress:false, items:[descriptor]};
+    return {...meta, descriptor, rank:0, id, mode:"rows", resolution:"exact", history:"resolved", status:"available",
+      complete:true, items:[{step:"4",attempt:"9",status:"available",value:{microbatches:1}}]};
+  });
+  await panel.refresh({});
+  const pin = { run:"r",rank:0,generation,history:"historical",id:"events",occurrence:"checkpoint/0/9/3",
+    sample:{step:"4",attempt:"9",occurrence:true} };
+  const release = inspect.history("r", generation, [pin]);
+  inspect.choose("pin",pin);
+  assert.equal(inspect.current().pin,pin);
+  fail = true;
+  await panel.refresh({});
+  assert.equal(inspect.current().pin,pin);
+  fail = false;
+  generation = "b".repeat(32);
+  await panel.refresh({});
+  assert.equal(inspect.current().pin,pin);
+  inspect.choose("dismiss");
+  const table = panel.element.querySelector("details");
+  table.open = true;
+  table.listeners.toggle[0]();
+  table.querySelector("tbody button").listeners.click[0]();
+  const update = inspect.current().pin;
+  inspect.choose("pin",pin);
+  inspect.choose("move",update);
+  fail = true;
+  await panel.refresh({});
+  assert.equal(inspect.current().pin,pin);
+  assert.equal(inspect.current().preview,null);
+  inspect.choose("pin", update);
+  await panel.refresh({});
+  assert.equal(inspect.current().pin.stale,true);
+  release();
 };

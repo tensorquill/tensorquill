@@ -20,6 +20,7 @@ export interface RankProgress {
 }
 
 export interface RankTable {
+  diagnostic?: boolean;
   title: string;
   columns: string[];
   rows: (number | string)[][];
@@ -33,6 +34,7 @@ export interface RankEvidence {
   pending: boolean;
   failure?: unknown;
   staleAt?: number;
+  configuration?: string;
   summary: string[];
   tables: RankTable[];
   notes: string[];

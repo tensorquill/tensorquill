@@ -102,20 +102,20 @@ function progress(rank, membership, input, full) {
 /** @param {RankEvidence} view @param {RunStatus} status @param {string[]} notRead */
 function watcher(view, status, notRead) {
   const factor = Number.isFinite(status.silent_factor) ? " · Factor " + status.silent_factor : "";
-  view.summary.push("Configured · Start " + seconds(status.start_seconds) + " · Pause " + seconds(status.pause_seconds) +
-    " · Silence floor " + seconds(status.silent_floor_seconds) + factor + " · Critical " + seconds(status.critical_seconds));
+  view.configuration = "Configured · Start " + seconds(status.start_seconds) + " · Pause " + seconds(status.pause_seconds) +
+    " · Silence floor " + seconds(status.silent_floor_seconds) + factor + " · Critical " + seconds(status.critical_seconds);
   const visible = new Set(view.rows.filter(row => row.current).map(row => row.rank));
   const intervals = status.ranks.filter(r => r.rank != null && visible.has(r.rank) &&
     (r.phase_seconds != null || r.seconds_since_progress != null || r.heartbeat_age_seconds != null));
   const limits = status.ranks.filter(r => r.rank != null && visible.has(r.rank));
-  if (limits.length) view.tables.push({ title: "Watchdog thresholds · start limit applies before the first training step",
+  if (limits.length) view.tables.push({ diagnostic: true, title: "Watchdog thresholds · start limit applies before the first training step",
     columns: ["Rank", "Silence after stepping", "Critical after quiet in this state"], rows: limits.map(r =>
       [r.rank ?? "—", seconds(r.silence_threshold_seconds), seconds(r.critical_after_seconds)]) });
-  if (intervals.length) view.tables.push({ title: "Watchdog intervals at last status",
+  if (intervals.length) view.tables.push({ diagnostic: true, title: "Watchdog intervals at last status",
     columns: ["Rank", "In phase", "Since progress", "Since heartbeat"], rows: intervals.map(r =>
       [r.rank ?? "—", seconds(r.phase_seconds), seconds(r.seconds_since_progress), seconds(r.heartbeat_age_seconds)]) });
   const pauses = Object.entries(status.pauses ?? {});
-  if (pauses.length) view.tables.push({ title: "Recorded pauses", columns: ["Phase", "Count", "Total", "Longest", "Last"],
+  if (pauses.length) view.tables.push({ diagnostic: true, title: "Recorded pauses", columns: ["Phase", "Count", "Total", "Longest", "Last"],
     rows: pauses.map(([phase, v]) => [phaseLabel(phase), v.count, seconds(v.total_seconds), seconds(v.max_seconds), seconds(v.last_seconds)]) });
   if (unreadLiveness(notRead, status)) return;
   for (const event of status.incidents ?? []) {

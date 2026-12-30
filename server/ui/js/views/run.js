@@ -6,11 +6,11 @@ import {
 } from "../logic.js";
 import { captureSignature, incidentSignature, incidentStepLabel } from "../logic/incidents.js";
 import { displayIncident } from "../logic/register.js";
-import { batchDisclosure, incidentNorm, observationNotes, overviewFrame, overviewSignature, overviewVerdict } from "../logic/overview-report.js";
+import { batchDisclosure, confirmedRows, incidentNorm, observationNotes, overviewFrame, overviewSignature, overviewVerdict } from "../logic/overview-report.js";
 import { enterOverview, leaveOverview, recentCharts, recentView, refreshReadings, reportView } from "./overview.js";
 import { serviceHealth, serviceSignature } from "../logic/service-health.js";
 import { table } from "./local.js";
-import { registerView } from "./register.js";
+import { detectorIds, detectorOverview, registerView } from "./register.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
@@ -39,7 +39,7 @@ const catalogs = new WeakMap();
 const training = new WeakMap();
 /** @type {WeakMap<HTMLElement, ReturnType<typeof recoveryPanel>>} */
 const recovery = new WeakMap();
-/** @typedef {{filter: import("../../../types/register").DetectorFilter, local?: import("../../../types/local").LocalState}} RegisterState */
+/** @typedef {{filter: import("../../../types/register").DetectorFilter, selected?: Incident, local?: import("../../../types/local").LocalState}} RegisterState */
 /** @type {WeakMap<HTMLElement, RegisterState>} */
 const registers = new WeakMap();
 /** @type {WeakMap<HTMLElement, import("../../../types/local").LocalState>} */
@@ -146,7 +146,7 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current() || !data) return;
-  ctx.workspace?.(data);
+  syncWorkspace(target, route, ctx, data);
   models.get(target)?.refresh(data);
   if (route.view === "curves") {
     if (!catalogs.has(target)) {
@@ -190,6 +190,22 @@ function follow(target, route, ctx) {
   if (route.view === "incidents" || route.view === "run") {
     const state = route.view === "incidents" ? registerState(target, ctx.place?.detectors) : null;
     if (ctx.place && state) ctx.place.detectors = state.filter;
+    if (state) {
+      const links = ".ribbon a, .detector-event";
+      /** @param {Event} event */
+      const highlight = event => {
+        const source = event.target instanceof Element && event.target.closest(links);
+        if (!source) return;
+        const active = event.type === "focusin" || event.type === "pointerover";
+        for (const link of target.querySelectorAll(links)) {
+          link.toggleAttribute("data-linked", active && link.getAttribute("href") === source.getAttribute("href"));
+        }
+      };
+      on(target, "pointerover", highlight);
+      on(target, "pointerout", highlight);
+      on(target, "focusin", highlight);
+      on(target, "focusout", highlight);
+    }
     ctx.onLocal?.(local => {
       if (state) state.local = local;
       else supplied.set(target, local);
@@ -235,11 +251,17 @@ function follow(target, route, ctx) {
     if (restart) data.readsOn = true;
     const stale = lastDrawn.stale;
     ctx.redraw(() => {
-      ctx.workspace?.(data);
+      syncWorkspace(target, route, ctx, data);
       draw(target, data, route, stale);
     });
     if (restart) ctx.read(true, undefined, data.readAt);
   }, /** @param {unknown} error */ (error) => ctx.failedDraw(error)));
+}
+
+/** @param {HTMLElement} target @param {AreaRoute} route @param {Context} ctx @param {RunData} data */
+function syncWorkspace(target, route, ctx, data) {
+  const workspace = ctx.workspace?.(data);
+  if (route.view === "incidents") registerState(target).selected = data.incidents[workspace?.index ?? -1];
 }
 
 /** @param {HTMLElement} target @param {RegisterState["filter"]} [filter] @returns {RegisterState} */
@@ -269,9 +291,14 @@ export function draw(target, data, route, stale, restored, saved, returned) {
   const restoreHistory = recovery.get(target)?.keepPosition();
   const service = route.view === "run" ? serviceView(target, serviceHealth(data, known.stale, supplied.get(target)), expanded, saved) : null;
   const content = build(target, data, route, live, known, expanded, catalogs.get(target), panel, training.get(target), recovery.get(target)?.element, route.view === "incidents" ? registerState(target) : undefined, service?.sections);
+  const showIds = target.querySelector(".detector-ids input:checked");
   const preview = target.querySelector(".overview-report pre");
   const position = preview ? { scrollTop: preview.scrollTop, scrollLeft: preview.scrollLeft } : returned;
   target.replaceChildren(...content);
+  if (showIds) {
+    const ids = /** @type {HTMLInputElement | null} */ (target.querySelector(".detector-ids input"));
+    if (ids) ids.checked = true;
+  }
   if (focusedReason) {
     const fold = Array.from(target.querySelectorAll("details.coverage-reason")).find(item => item.getAttribute("data-fold") === focusedReason);
     const focus = fold?.querySelector("summary") ?? /** @type {HTMLElement | null} */ (target.querySelector(".checked-head"));
@@ -292,8 +319,9 @@ export function draw(target, data, route, stale, restored, saved, returned) {
   const holder = /** @type {HTMLElement | null} */ (target.querySelector(".ribbon-holder"));
   if (holder) {
     const range = /** @type {RunData & { first: number, last: number }} */ (data);
+    const selected = registers.get(target)?.selected;
     drawRibbon(holder, { run: route.run, first: range.first, last: range.last, judged: ribbonJudged(range),
-      incidents: data.incidents.map(displayIncident), keys: incidentKeys(data.incidents), emphasis: null, caption: ribbonCaption(target, data, known),
+      incidents: data.incidents.map(displayIncident), keys: incidentKeys(data.incidents), emphasis: selected ? data.incidents.indexOf(selected) : null, caption: ribbonCaption(target, data, known),
       notches: resumeNotches(data.attempts), say: known.fact });
   }
   restoreHistory?.();
@@ -369,36 +397,33 @@ function build(target, data, route, live, known, expanded, catalog, model, train
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
   const verdict = overviewVerdict(report, { incidents: data.incidents, noSteps: data.noSteps, parts, first: data.first, last: data.last, ranks: judgedRanks(data.ranks, data.reports),
     status: data.status, notRead: data.notRead, omitted: data.summary.ranks_omitted, reading: data.reading, old: data.old, pending });
-  const studio = route.view === "run" || route.view === "curves";
-  if (studio) {
-    const heading = h("h1", { class: "headline" }, route.view === "run" ? "Overview" : AREAS.curves);
-    out[0] = h("div", { class: "run-heading" }, heading, out[0]);
-  }
+  const heading = h("h1", { class: "headline" }, route.view === "run" ? "Overview" : AREAS[route.view]);
+  out[0] = h("div", { class: "run-heading" }, heading, out[0]);
   if (route.view && route.view !== "run") {
-    if (!studio) out.push(h("h1", { class: "headline" }, AREAS[route.view]));
-    out.push(h("p", { class: "run-verdict" }, known.lead(verdict.lead)));
+    out.push(h("p", { class: "run-verdict" }, state && h("strong", null, "Run report · "), known.lead(verdict.lead)));
   } else {
     const item = report?.leadIndex == null ? undefined : data.incidents[report.leadIndex];
     if (item) {
       const href = LIVENESS_KINDS.includes(item.kind) ? routeHash({ view: "ranks", run: route.run }) : incidentHref(route.run, incidentKey(item));
       out.push(h("a", { class: "finding-lead", href }, markShape(known, classOf(item), null), report?.leadLabel, known.lead(findingLead(displayIncident(item)))));
     }
-    out.push(h(studio ? "p" : "h1", { class: "verdict" }, known.lead(verdict.lead)));
+    out.push(h("p", { class: "verdict" }, known.lead(verdict.lead)));
   }
   if (verdict.second) out.push(h("p", { class: "verdict-next" }, verdict.second));
   const status = { status: data.status, ranks: data.ranks, shown: [verdict.lead, verdict.second], stopped: Boolean(verdict.standing.stopped),
     old: data.old, notRead: data.notRead };
-  const extra = studio && data.incidents.length ? observationNotes(status) : [];
+  const extra = data.incidents.length ? observationNotes(status) : [];
   if (extra.length) out.push(h("details", { class: "observation-notes", "data-fold": "observation-notes", open: expanded.has("observation-notes") },
     h("summary", null, "Observation details"), extra.map(note => h("p", null, note))));
-  if (studio) out.push(h("div", { class: "run-finding" }, out.splice(1)));
+  out.push(h("div", { class: "run-finding" }, out.splice(1)));
   const hint = judgeHint(data.ranks, data.progress);
   if (hint && hint.command) out.push(h("div", { class: "commands" }, command(hint.text, "python -m tensorquill serve --ui <this server's flags>")));
   else if (hint) out.push(h("p", { class: "under-verdict small" }, hint.text));
   const notes = [...serverLines(status).filter(note => !extra.includes(note)),
     ...raisedLines(data.status), ...notStoredLines(data.status)].filter(Boolean);
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
-  const confirmed = report ? new Map(report.confirmed.map(i => [data.incidents[i], report.preClip.has(i)])) : undefined;
+  const confirmed = report ? new Map(report.confirmed.map(i => [data.incidents[i], report.preClip.has(i)]))
+    : state ? confirmedRows(data, register, known.stale) : undefined;
   const areas = areaParts({ ...data, pending }, route, known, expanded, parts, confirmed);
   if (report) {
     const checks = h("a", { class: "overview-coverage", href: routeHash({ view: "incidents", run: route.run }) },
@@ -409,16 +434,19 @@ function build(target, data, route, live, known, expanded, catalog, model, train
     out.push(...areas.splice(0, 1));
   }
   if (catalog) out.push(catalog.grid.element);
-  if (data.progress !== null) out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
-    h("p", { class: "ribbon-caption", "aria-live": "polite" })));
-  if (model) out.push(model.parameters.element, model.probes.element, model.experts.element);
+  if (state) out.push(detectorOverview(register));
+  const ribbon = data.progress !== null ? h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
+    h("p", { class: "ribbon-caption", "aria-live": "polite" })) : null;
+  if (ribbon && !checkpoints) out.push(ribbon);
+  if (model) out.push(model.parameters.controls, model.parameters.element, model.probes.element, model.experts.element);
   if (trainingView) out.push(trainingView.element);
   if (checkpoints) out.push(checkpoints);
+  if (ribbon && checkpoints) out.push(ribbon);
   if (catalog) out.push(catalog.catalog.element);
   if (state) {
     const details = h("div", null);
     checkNotes(details, parts, data, known);
-    out.push(registerView(route.run, register, state.filter, details));
+    out.push(registerView(route.run, register, state.filter, details, state.selected, expanded));
   }
   if (report) out.push(reportView(target, route.run, report));
   if (service) out.push(...service);
@@ -440,7 +468,7 @@ function areaParts(data, route, known, expanded, parts, confirmed) {
     if (resumes.length) out.push(h("section", { class: "part" }, h("h2", null, "Attempt changes"),
       h("ul", null, resumes.map((entry) => h("li", null, known.fact(notchWords(entry)))))));
   }
-  if (data.hasJudge && route.view !== "incidents" && route.view !== "curves" && area.checks) out.push(checkedPart(area.checks, data, known, expanded));
+  if (data.hasJudge && route.view !== "incidents" && route.view !== "curves" && area.checks) out.push(checkedPart(area.checks, data, known, expanded, route.view === "data"));
   if (!route.view || route.view === "run" || route.view === "data" || route.view === "curves") out.push(factsPart(data, route, known, parts));
   return out;
 }
@@ -464,7 +492,7 @@ export function ribbonCaption(target, data, known) {
 /** @param {RunData} data @param {AreaRoute} route @param {Known} known @param {Set<string | null>} expanded @param {ReturnType<typeof areaEvidence>} area @param {Map<Incident, boolean>} [confirmed] */
 function incidentsPart(data, route, known, expanded, area, confirmed) {
   const section = h("section", { class: "part", "aria-labelledby": "incidents-head" },
-    h("h2", { id: "incidents-head" }, area.scope || (route.view === "incidents" ? "Server incidents listed across all detectors" : "Incidents"), h("span", { class: "count" }, formatStep(area.incidents.length))));
+    h("h2", { id: "incidents-head" }, area.scope || (route.view === "incidents" ? "All server findings" : "Incidents"), h("span", { class: "count" }, formatStep(area.incidents.length))));
   const note = known.fact(area.scope ? area.note : incidentsNote({ noSteps: data.noSteps, ranks: judgedRanks(data.ranks, data.reports), count: data.incidents.length, omitted: data.summary.ranks_omitted, pending: data.pending }));
   if (note) section.append(h("p", { class: area.incidents.length ? "soft small prose" : "soft prose" }, note));
   if (!area.incidents.length) return section;
@@ -553,8 +581,11 @@ function checkNotes(section, parts, data, known) {
   if (readNote) section.append(h("p", { class: "soft small prose reports-read" }, readNote));
 }
 
-/** @param {CheckParts} parts @param {RunData} data @param {Known} known @param {Set<string | null>} expanded */
-function checkedPart(parts, data, known, expanded) {
+/** @param {CheckParts} parts @param {RunData} data @param {Known} known @param {Set<string | null>} expanded @param {boolean} names */
+function checkedPart(parts, data, known, expanded, names) {
+  /** @param {string} kind @param {string} [scope] */
+  const label = (kind, scope = "") => names ? h("span", { class: "check-kind" },
+    kindWords(kind), scope, h("code", null, kind)) : kind + scope;
   const fired = parts.fired.length;
   const clear = parts.clear.length;
   const off = parts.notChecked.length;
@@ -581,7 +612,7 @@ function checkedPart(parts, data, known, expanded) {
   section.append(h("div", { class: "checked-legend" },
     h("span", null, markShape(known, checkedShapes(parts.fired).fired, null), fired + " fired"),
     h("span", null, markShape(known, standing.mark, null), known.fact(standing.legend)),
-    h("span", null, markShape(known, checkedShapes(parts.fired).off, null), off + " not checked")));
+    h("span", null, markShape(known, checkedShapes(parts.fired).off, null), off + " not checked"), names && detectorIds()));
   /** @template T @param {T[]} items @param {(item: T) => HTMLElement} text */
   const list = (items, text) => h("ul", null, items.map((item) => text(item)));
   const shapes = checkedShapes(parts.fired);
@@ -598,18 +629,20 @@ function checkedPart(parts, data, known, expanded) {
   };
   section.append(h("div", { class: "checked-lists" },
     h("div", null, h("h3", null, markShape(known, shapes.fired, null), "Fired"),
-      fired ? list(parts.fired, (entry) => h("li", { class: "code" }, entry.kind,
+      fired ? list(parts.fired, (entry) => h("li", { class: !names && "code" }, label(entry.kind),
         entry.detail ? h("p", null, entry.detail) : null, entry.reason ? h("p", null, entry.reason) : null)) : h("p", { class: "soft small" }, "None.")),
     h("div", null, h("h3", null, markShape(known, standing.mark, null), known.fact(standing.heading)),
-      clear ? list(parts.clear, (kind) => h("li", { class: "code" }, kind)) : h("p", { class: "soft small" }, "None.")),
+      clear ? list(parts.clear, (kind) => h("li", { class: !names && "code" }, label(kind))) : h("p", { class: "soft small" }, "None.")),
     h("div", { class: "not-checked" }, h("h3", null, markShape(known, shapes.off, null), "Not checked"),
-      off ? notCheckedSections(groupNotChecked(parts.notChecked)).map((section) => [h("h4", null, section.heading), list(section.groups, (group) => h("li", null,
-        explanation(group),
-        h("span", { class: "kinds code" }, group.kinds.map((entry, at) => [
-          at ? ", " : "",
-          entry.kind + (entry.ranks ? " (" + (entry.ranks.length === 1 ? "rank " : "ranks ") + entry.ranks.join(", ") + ")" : ""),
+      off ? notCheckedSections(groupNotChecked(parts.notChecked)).map((section) => [h("h4", null, section.heading), list(section.groups, (group) => {
+        const kinds = h("span", { class: names ? "kinds" : "kinds code" }, group.kinds.map((entry, at) => [
+          at && !names ? ", " : "",
+          label(entry.kind, entry.ranks ? " (" + (entry.ranks.length === 1 ? "rank " : "ranks ") + entry.ranks.join(", ") + ")" : ""),
           h("wbr"),
-        ]))))])
+        ]));
+        const why = explanation(group);
+        return h("li", null, names ? [kinds, why] : [why, kinds]);
+      })])
         : h("p", { class: "soft small" }, "None."))));
   return section;
 }

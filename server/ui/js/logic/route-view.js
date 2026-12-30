@@ -188,7 +188,7 @@ export function routingGaps(descriptors, entries, range) {
 /** @param {ExpertSegment} segment */
 export function segmentLabel(segment) {
   const { rank, ranks, attempt, config, call, topK, scoring, stage, expertSet, mask, replica, shard } = segment;
-  return [rank == null ? "Pooled listed ranks " + ranks.join(", ") : "Rank " + rank, "Attempt " + attempt,
+  return [rank == null ? "Pooled listed ranks " + ranks.join(", ") : "Rank " + rank, !segment.members && "Attempt " + attempt,
     topK != null && "Top-" + topK, scoring && scoring + (segment.partialScoring ? " where recorded" : ""), stage, config != null && "Configuration " + config,
     call != null && "Call " + call, expertSet != null && "Expert set " + expertSet, mask != null && "Mask " + mask,
     replica != null && "Replica " + replica, shard != null && "Shard " + shard].filter(Boolean).join(" · ");

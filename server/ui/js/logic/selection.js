@@ -7,7 +7,7 @@
 
 import { findIncident, isIncidentStep } from "./incidents.js";
 import { partsChanged } from "./reports.js";
-import { utcText } from "./words.js";
+import { formatNumber, utcText } from "./words.js";
 
 /**
  * Only a missing watcher permits a stored rank tip in place of a status owner.
@@ -300,19 +300,22 @@ export function selectedReading(point, series) {
  * @param {string} series
  */
 export function seriesReadout(point, rows, complete, series) {
-  if (!point) return "Point or use ← → to inspect";
+  if (!point) return { text: "Point or use ← → to inspect" };
+  const prefix = "Step " + point.sample.step + " · ";
   const prior = selectedReading(point, series);
-  if (point.stale) return prior == null || point.at == null ? "Step " + point.sample.step + " · Unavailable" :
-    "Step " + point.sample.step + " · " + prior + " · Read " + utcText(point.at);
-  const sample = { step: point.sample.step };
-  const reading = stepReading(rows, sample, complete);
-  const exact = prior !== undefined;
-  const value = exact ? prior : reading.item?.value;
+  if (point.stale && (prior == null || point.at == null)) return { text: prefix + "Unavailable" };
+  const reading = stepReading(rows, { step: point.sample.step }, complete);
+  const value = prior !== undefined ? prior : reading.item?.value;
+  if (value != null) {
+    const compact = typeof value === "number" ? formatNumber(value) : String(value);
+    const age = point.stale && point.at != null ? " · Read " + utcText(point.at) : "";
+    return { text: prefix + compact + age, exact: compact === String(value) ? undefined : String(value) };
+  }
   const before = reading.before == null ? "" : " · Earlier " + reading.before;
   const after = reading.after == null ? "" : " · Later " + reading.after;
-  const gap = exact || reading.status === "no_sample" ? "No sample" :
+  const gap = prior !== undefined || reading.status === "no_sample" ? "No sample" :
     reading.status === "unknown" ? "Checking…" : "Unavailable";
-  return "Step " + sample.step + " · " + (value == null ? gap + before + after : String(value));
+  return { text: prefix + gap + before + after };
 }
 
 // Probe records are attached to training rows independently of their observed update.

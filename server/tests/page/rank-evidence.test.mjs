@@ -84,7 +84,7 @@ export const tests = {
     assert.deepEqual(view.rows.map(row => [row.observed, row.stored, row.judged, row.lag]), [[100, 100, 97, null], [104, 104, null, null]]);
     assert.match(view.rows[0].notes.join(" "), /98.*100/);
     assert.match(view.rows[1].notes.join(" "), /history changed/i);
-    assert.match(view.summary.join(" "), /21.5 s/);
+    assert.match(view.configuration, /21.5 s/);
     model.ranks[0].report.history_changed = true;
     model.status.ranks[1].attempt++;
     assert.deepEqual(rankEvidence(model).rows.map(row => [row.observed, row.judged]), [[100,null],[null,null]]);

@@ -8,7 +8,7 @@ import { rankDestination } from "../logic/ranks.js";
 import { apiPath, queryPath, read, ReadFailure } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  atLastStatus, attemptText, attemptTitle, formatStep, hostAliases, isLive, knownRanks, lastKnown, moreFailedText, rankColumns, rankMark, rankStateText, readsAgain, routeHash,
+  atLastStatus, attemptText, attemptTitle, formatNumber, formatStep, hostAliases, isLive, knownRanks, lastKnown, moreFailedText, rankColumns, rankMark, rankStateText, readsAgain, routeHash,
   needsRunState, rankReading, readStatus, statusNotReadSentence, unwatched, unwatchedLine, utcText,
 } from "../logic.js";
 import { oldByClock, statusOld } from "../run-data.js";
@@ -152,6 +152,11 @@ export function draw(target, model, route, stale, ctx, again = true) {
   const destination = h("p", { class: "rank-destination", role: "status" });
   const coverage = h("div", { class: "rank-coverage small soft" });
   const details = h("div", { class: "rank-evidence small" });
+  const comparisons = target.querySelector(".rank-comparisons .rank-evidence") ?? h("div", { class: "rank-evidence small" });
+  const diagnostics = /** @type {HTMLDetailsElement | null} */ (target.querySelector(".rank-diagnostics")) ?? h("details", { class: "rank-diagnostics small" },
+    h("summary", null, "Watchdog configuration and intervals"), h("div", { class: "rank-evidence small" }));
+  const exact = target.querySelector(".rank-exact") ?? h("label", { class: "rank-exact small" },
+    h("input", { type: "checkbox", autocomplete: "off" }), "Exact values");
   const notice = h("p", { class: "small", role: "status" });
   const inspect = ctx?.inspect;
   const reader = inspect && !stale ? readers.get(target) : null;
@@ -180,8 +185,14 @@ export function draw(target, model, route, stale, ctx, again = true) {
     const stamp = evidence.staleAt;
     const source = stamp == null ? known : lastKnown({ lastGood: null }, Date.now());
     details.replaceChildren(...evidence.notes.map(text => h("p", { class: "soft" }, text)),
-      ...(stamp != null ? [h("p", { "data-stale-at": stamp }, "Details read " + utcText(stamp))] : []),
-      ...evidence.tables.map(table => comparison(table, source)));
+      ...(stamp != null ? [h("p", { "data-stale-at": stamp }, "Details read " + utcText(stamp))] : []));
+    comparisons.replaceChildren(...evidence.tables.filter(table => !table.diagnostic).map(table => comparison(table, source)));
+    if (comparisons.querySelector(".rank-compact")) exact.removeAttribute("hidden");
+    else exact.setAttribute("hidden", "");
+    if (evidence.configuration) diagnostics.removeAttribute("hidden");
+    else diagnostics.setAttribute("hidden", "");
+    diagnostics.querySelector(".rank-evidence")?.replaceChildren(h("p", { class: "soft" }, evidence.configuration),
+      ...evidence.tables.filter(table => table.diagnostic).map(table => comparison(table, source)));
     // Contact clocks tick in place. An action, however, must always bind to the newest peer proof.
     const actions = reader && evidence.rows.some(row => row.target);
     const key = actions ? null : JSON.stringify([evidence.rows, evidence.missing, evidence.unobserved, model.token],
@@ -269,8 +280,7 @@ export function draw(target, model, route, stale, ctx, again = true) {
   refresh();
   /** @type {(HTMLElement | null)[]} */
   const view = [
-    timing,
-    headline,
+    h("div", { class: "run-heading" }, headline, timing),
     statusNotReadSentence(model.notRead) ? h("p", { class: "prose" }, statusNotReadSentence(model.notRead)) : null,
     unwatched(status, old) ? h("p", { class: "prose" }, unwatchedLine(status, old)) : null,
     coverage,
@@ -329,9 +339,14 @@ export function draw(target, model, route, stale, ctx, again = true) {
     view.push(more);
   }
   view.push(pending, details);
-  const panels = [devices.get(target), hostPanels.get(target)].filter(panel => panel != null);
+  const panels = [hostPanels.get(target), devices.get(target)].filter(panel => panel != null);
   const summary = panels.length ? target.querySelector(".rank-summary") ?? h("div", { class: "rank-summary" }) : target;
-  if (panels.length && !target.contains(summary)) target.replaceChildren(summary, ...panels.map(panel => panel.element));
+  if (panels.length) {
+    const tail = target.querySelector(".rank-comparisons") ?? h("div", { class: "rank-comparisons" });
+    if (!target.contains(summary)) target.replaceChildren(summary, ...panels.map(panel => panel.element), tail);
+    if (!target.contains(diagnostics)) target.append(diagnostics);
+    if (!tail.contains(exact)) tail.append(exact, comparisons);
+  } else view.push(h("div", { class: "rank-comparisons" }, exact, comparisons), diagnostics);
   const previous = document.activeElement;
   const action = previous && summary.contains(previous) && previous.classList.contains("rank-action") ? previous.getAttribute("id") : null;
   summary.replaceChildren(...view.filter((item) => item !== null));
@@ -339,6 +354,7 @@ export function draw(target, model, route, stale, ctx, again = true) {
   if (known.stale) {
     for (const panel of panels) panel.stale();
     markLastKnown(summary);
+    if (panels.length) { markLastKnown(comparisons); markLastKnown(diagnostics); }
   }
 }
 
@@ -357,11 +373,18 @@ function mark(state, known, past) {
 /** @param {RankEvidence["tables"][number]} table @param {Known} known */
 function comparison(table, known) {
   const title = known.lead(table.title);
+  /** @param {number|string} value */
+  function cell(value) {
+    if (typeof value !== "number") return h("td", null, value);
+    return h("td", { class: "rank-number" }, !table.diagnostic && !Number.isInteger(value) && String(value).length > 10
+      ? [h("span", { class: "rank-compact" }, formatNumber(value)), h("span", { class: "rank-full" }, value)]
+      : value);
+  }
   return h("section", null,
     h("h2", null, title),
     h("table", { class: "plain", "aria-label": title },
       h("thead", null, h("tr", null, table.columns.map(title => h("th", { scope: "col" }, title)))),
-      h("tbody", null, table.rows.map(values => h("tr", null, values.map(value => h("td", { class: typeof value === "number" ? "rank-number" : null }, value)))))));
+      h("tbody", null, table.rows.map(values => h("tr", null, values.map(cell))))));
 }
 
 /** @param {Rank} rank @param {RankProgress} progress

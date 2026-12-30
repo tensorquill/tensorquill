@@ -9,7 +9,7 @@ import { reportName, capital, formatStep, rankList, utcText, hasPrivateName } fr
 import { boundedReason, checkFacts, judgedRanks, publicNeed } from "./checked.js";
 import { evidenceFields, evidencePreview as preview } from "./guidance.js";
 import { probeBlockCount, members as peers, probeParticipants, detectorIdentity, ownAttempt, isIncidentStep, LIVENESS_KINDS, rankText, sameFinding } from "./incidents.js";
-import { classOf, fieldLabel, fieldRole, numericEvidence, KIND_CLASS, kindWords, PLAN_KIND } from "./kinds.js";
+import { CLASSES, classOf, countsByClass, fieldLabel, fieldRole, numericEvidence, KIND_CLASS, kindWords, PLAN_KIND } from "./kinds.js";
 import { relatedLabel } from "./related-label.js";
 import { runLabel } from "./runs.js";
 import { checksEveryAttempt, serverKind } from "./local-report.js";
@@ -23,6 +23,8 @@ export const detectorStates = {
   unavailable: "Unavailable", not_configured: "Not configured",
 };
 
+export const coverageLabels = { ...detectorStates, clear: "Checked and clear" };
+
 /** @param {DetectorRow} row */
 function hasServerFindings(row) {
   return (row.groupsTotal ?? row.groups) > 0;
@@ -33,13 +35,34 @@ function hasFindings(row) {
   return hasServerFindings(row) || row.localGroups > 0;
 }
 
+/** @param {DetectorRow} row @param {number|null} checked */
+export function detectorStatus(row, checked) {
+  return checked != null && row.registered && row.state === "checked" && row.groupsTotal === 0 && !row.localGroups
+    ? "clear" : row.state;
+}
+
+/** @param {DetectorRegister} model */
+export function detectorSummary(model) {
+  const listed = countsByClass(model.rows.flatMap(row => row.findings));
+  const clear = model.checked == null ? null : model.rows.filter(row => detectorStatus(row, model.checked) === "clear").length;
+  return { ...listed, clear, unchecked: model.checked == null ? null : model.total - model.checked };
+}
+
+const order = [...CLASSES, "unknown"];
+
+/** @param {DetectorRow} row */
+function priority(row) {
+  return hasFindings(row) ? order.indexOf(row.cls) : order.length;
+}
+
 /** @param {DetectorRow[]} rows @param {DetectorFilter} filters */
 export function filterDetectors(rows, { query = "", cls, state, rank }) {
   const needle = query.trim().toLowerCase();
   return rows.filter(row => (!cls || row.cls === cls) &&
     (!state || (state === "findings" ? hasFindings(row) : row.state === state)) &&
     (rank == null || row.localAffected.includes(rank) || (hasServerFindings(row) ? row.affected : row.expected).includes(rank)) &&
-    (!needle || row.registered && row.kind.toLowerCase().includes(needle) || row.name.toLowerCase().includes(needle)));
+    (!needle || row.registered && row.kind.toLowerCase().includes(needle) || row.name.toLowerCase().includes(needle)))
+    .sort((a, b) => priority(a) - priority(b));
 }
 
 const registered = Object.keys(KIND_CLASS);

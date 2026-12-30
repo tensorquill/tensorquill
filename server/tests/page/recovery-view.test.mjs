@@ -40,6 +40,9 @@ tests["same-step saves retain their event identity and displaced load comparison
   });
   const evidence = { run: "r", rows, spans: [], gaps: [], complete: true };
   const view = timeline(evidence, inspect);
+  const events = view.element.querySelectorAll(".history-point");
+  events[0].listeners.click[0]();
+  assert.equal(inspect.current().pin.occurrence, rows[0].key);
   const picks = view.element.querySelectorAll("button.event-pick");
   picks[1].listeners.click[0]();
   assert.equal(inspect.current().pin.occurrence, "checkpoint/0/2/11");
@@ -73,6 +76,13 @@ tests["closed checkpoint history does no work, failed reads keep dated evidence 
       setup: null, scan_complete: true, scan_in_progress: false, missing_ranges: [], missing_omitted: 0,
       items: [], next_page_token: null };
   };
+  const initial = recoveryPanel("r", ctx, request);
+  assert.equal(initial.element.open, true);
+  await initial.refresh();
+  assert.equal(calls, 1);
+  calls = 0;
+  initial.close();
+  ctx.place.recovery = false;
   const panel = recoveryPanel("r", ctx, request);
   await panel.refresh();
   assert.equal(calls, 0);
@@ -109,7 +119,15 @@ tests["keyboard navigation follows the exact event beyond the first hundred rows
   assert.equal(inspect.current().pin.occurrence, "checkpoint/0/3/100");
   assert.equal(document.activeElement.textContent, "Save 100");
   assert.equal(view.element.querySelectorAll("button.event-pick").length, 2);
+  const marker = view.element.querySelector(".history-point");
+  marker.listeners.keydown[0]({key:"ArrowLeft",preventDefault(){},stopPropagation(){}});
+  assert.equal(document.activeElement, view.element.querySelectorAll(".history-point")[99]);
+  document.activeElement.listeners.keydown[0]({key:"ArrowRight",preventDefault(){},stopPropagation(){}});
+  assert.equal(document.activeElement, view.element.querySelector(".history-point"));
   view.release();
+  const restored = timeline({ run: "r", rows, spans: [], gaps: [], complete: true }, inspect, "rail/" + rows[99].key);
+  assert.equal(restored.element.querySelectorAll(".history-point")[99].getAttribute("data-event"), "rail/" + rows[99].key);
+  restored.release();
   view.element.querySelectorAll("button.event-pick")[1].listeners.click[0]();
   assert.equal(inspect.current().pin.occurrence, "checkpoint/0/3/100");
 };
@@ -266,4 +284,27 @@ tests["a lagging live report does not hide a remapped historical parent on a ran
   assert.ok(!inspect.current().pin.stale);
   view.release();
   assert.ok(inspect.current().pin.stale);
+};
+
+tests["a restored checkpoint rail keeps its scroll and reveals the focused event after positions change"] = async () => {
+  installFakeDom();
+  const { recoveryPanel } = await import("../../ui/js/views/recovery.js");
+  const {element} = await import("./fake-dom.mjs");
+  const panel = recoveryPanel("r",{ place:{}, current:()=>true, onTeardown() {} });
+  const rail = element("div");
+  rail.classList.add("history-rail");
+  rail.setAttribute("aria-label","Events");
+  rail.scrollLeft = 220;
+  panel.element.append(rail);
+  const pick = element("button");
+  pick.classList.add("history-point");
+  rail.append(pick);
+  pick.focus();
+  const restore = panel.keepPosition();
+  rail.scrollLeft = 0;
+  let revealed = false;
+  pick.scrollIntoView = opts => { revealed = opts.inline === "nearest"; };
+  restore();
+  assert.equal(rail.scrollLeft,220);
+  assert.ok(revealed);
 };

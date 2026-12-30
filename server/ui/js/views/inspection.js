@@ -16,6 +16,41 @@ import { incidentPoint, incidentReading, secondarySpike } from "../logic/selecti
 import { seriesValue } from "../logic/series.js";
 import { inspectionZoom, adjacentUpdate, inspectedHere, ownAttempt, seriesQuery, seriesReadout, stepInput } from "../logic.js";
 
+/** @type {WeakMap<IncidentMount, { key: string, primary: boolean, target: HTMLElement }>} */
+const restorePrecision = new WeakMap();
+
+/** @param {IncidentMount} kept @param {string} key @param {string} [id] */
+function seriesOutput(kept, key, id) {
+  const output = h("span", { class: "step-value", id });
+  const raw = h("span");
+  const summary = h("summary", null, "Exact value");
+  const details = h("details", { class: "series-precision", hidden: true }, summary, raw);
+  details.open = kept.open.has(key);
+  const pending = restorePrecision.get(kept);
+  if (pending?.primary === !!id) restorePrecision.delete(kept);
+  let refocus = pending?.key === key ? pending.target : null;
+  const element = h("div", { class: "series-reading" }, output, details);
+  /** @param {ReturnType<typeof seriesReadout>} value */
+  function show(value) {
+    output.textContent = value.text;
+    raw.textContent = value.exact ?? "";
+    details.hidden = value.exact == null;
+    if (refocus && !details.hidden) {
+      const active = document.activeElement;
+      if (active === refocus || active === document.body || active?.getAttribute("id") === "finding-evidence") {
+        summary.focus({ preventScroll: true });
+      }
+      refocus = null;
+    }
+  }
+  function save() {
+    if (details.open) kept.open.add(key);
+    else kept.open.delete(key);
+    if (document.activeElement === summary) restorePrecision.set(kept, { key, primary: !!id, target: summary });
+  }
+  return { element, output, show, save };
+}
+
 /**
  * verifySpike checks the resolved row against the finding's current report before publication.
  * @param {IncidentChart} state
@@ -55,8 +90,8 @@ export function inspectSeries({ route, data, incident, rank, spec, kept, ctx, ve
   const live = h("button", { type: "button", id: "inspect-live" }, "Live");
   const message = h("span", { class: "small", role: "status" });
   const controls = h("div", { class: "step-controls" }, h("label", null, "Step ", input), pin, live, message);
-  const output = h("span", { class: "step-value", id: "series-step" });
-  head.append(output);
+  const reading = seriesOutput(kept, JSON.stringify(["series", rank, attempt, source]), "series-step");
+  head.append(reading.element);
   const parent = head.parentNode;
   parent?.append(controls);
   /** @type {HTMLButtonElement[]} */
@@ -178,15 +213,15 @@ export function inspectSeries({ route, data, incident, rank, spec, kept, ctx, ve
   const binding = { choose, watch: (draw) => control.watch((state) => draw(selectedHere(state), !state.preview && !!state.pin)) };
   const unlink = linkPlot(kept.plot, range, binding);
   const unlinkHeat = kept.heat && linkHeat(kept.heat, binding, range, key);
-  const release = control.peer && parent && comparison(parent, control.peer, scope, range, binding, key, ctx);
+  const release = control.peer && parent && comparison(parent, control.peer, scope, range, binding, key, ctx, kept);
   /** @type {AbortController | undefined} */
   let linked;
   const stop = control.watch(async (state) => {
     linked?.abort();
     let point = selectedHere(state);
     if (document.activeElement !== input) input.value = point?.sample.step ?? scope.sample.step;
-    output.setAttribute("aria-live", document.activeElement === holder || state.pin ? "polite" : "off");
-    output.textContent = seriesReadout(point, [], false, source);
+    reading.output.setAttribute("aria-live", document.activeElement === holder || state.pin ? "polite" : "off");
+    reading.show(seriesReadout(point, [], false, source));
     live.setAttribute("aria-pressed", String(Boolean(state.following)));
     marked?.removeAttribute("aria-current");
     if (!point || point.stale || point.pending || point.at == null) return;
@@ -198,7 +233,7 @@ export function inspectSeries({ route, data, incident, rank, spec, kept, ctx, ve
       const result = await lookup(bound, signal).catch(() => null);
       if (signal.aborted || !ctx.current()) return;
       point = result ?? { ...target(step), stale: true };
-      output.textContent = seriesReadout(point, [], false, source);
+      reading.show(seriesReadout(point, [], false, source));
     }
     marked = point.status === "available" ? byStep.get(step) : null;
     if (!marked) return;
@@ -216,7 +251,8 @@ export function inspectSeries({ route, data, incident, rank, spec, kept, ctx, ve
     unlinkHeat?.();
     release?.();
     controls.remove();
-    output.remove();
+    reading.save();
+    reading.element.remove();
     holder.removeEventListener("keydown", key);
     holder.removeAttribute("tabindex");
     holder.removeAttribute("aria-describedby");
@@ -232,10 +268,11 @@ export function inspectSeries({ route, data, incident, rank, spec, kept, ctx, ve
  * @param {PlotBinding} binding
  * @param {KeyHandler} key
  * @param {Context} ctx
+ * @param {IncidentMount} kept
  */
-function comparison(parent, peer, scope, range, binding, key, ctx) {
+function comparison(parent, peer, scope, range, binding, key, ctx, kept) {
   const section = h("section", { class: "comparison" });
-  const output = h("span", { class: "step-value" });
+  const reading = seriesOutput(kept, JSON.stringify(["peer", peer.rank, peer.attempt, peer.id, peer.generation, peer.launch, peer.group]));
   const holder = h("div", { class: "chart", id: "inspect-comparison", tabindex: "0" });
   const caption = h("p", { class: "chart-note" });
   const owner = ctx.signal;
@@ -264,6 +301,7 @@ function comparison(parent, peer, scope, range, binding, key, ctx) {
     plot?.stopObserving();
     plot?.destroy();
     window.removeEventListener("tensorquill-theme", theme);
+    reading.save();
     section.remove();
   };
   owner?.addEventListener("abort", release, { once: true });
@@ -280,7 +318,7 @@ function comparison(parent, peer, scope, range, binding, key, ctx) {
     const descriptor = page.descriptor;
     const entry = metricEntry(descriptor);
     const points = comparisonPoints(page, range);
-    const head = h("div", { class: "chart-head" }, h("h2", { class: "label" }, entry.heading), output);
+    const head = h("div", { class: "chart-head" }, h("h2", { class: "label" }, entry.heading), reading.element);
     section.replaceChildren(head, holder, caption);
     holder.setAttribute("aria-label", entry.heading);
     on(holder, "keydown", key);
@@ -300,11 +338,11 @@ function comparison(parent, peer, scope, range, binding, key, ctx) {
      * @param {number} readAt
      */
     function display(point, rows, whole, readAt) {
-      output.textContent = seriesReadout(point, rows, whole, peer.id);
+      reading.show(seriesReadout(point, rows, whole, peer.id));
       if (!point || point.stale) return;
       const selected = stepReading(rows, { step: point.sample.step }, whole);
       const time = timingNote(selected.item, descriptor, readAt);
-      if (time) output.append(h("small", null, time));
+      if (time) reading.output.append(h("small", null, time));
       return selected;
     }
     stop = watch(async (point) => {
@@ -320,7 +358,7 @@ function comparison(parent, peer, scope, range, binding, key, ctx) {
             answer.sample.seq != null || answer.sample.ordinal != null) throw new Error();
         display(point, answer.item ? [answer.item] : [], true, answer.at);
       } catch {
-        if (current()) output.textContent = "Comparison unavailable";
+        if (current()) reading.show({ text: "Comparison unavailable" });
       }
     });
   }

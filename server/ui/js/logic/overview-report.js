@@ -29,6 +29,18 @@ function usesPreClip(report) {
   return !!trend && typeof trend === "object" && "series" in trend && trend.series === "clip_grad_norm";
 }
 
+/** @param {RunData["incidents"][number]} item @param {RunData["reports"][number] | undefined} report */
+function preClipFinding(item, report) {
+  return item.kind === "grad_spike" && report && isIncidentStep(report.attempt) &&
+    ownAttempt(item) === report.attempt && usesPreClip(report);
+}
+
+/** @param {RunData["incidents"][number]} item @param {RunData["reports"][number] | undefined} report */
+export function preClipMagnitude(item, report) {
+  return preClipFinding(item, report) && typeof item.grad_norm === "number" && Number.isFinite(item.grad_norm) && item.grad_norm >= 0
+    ? formatNumber(item.grad_norm) : null;
+}
+
 /** @param {RunData} data */
 export function overviewSignature(data) {
   return [data.listed?.incidents, data.reports.map(usesPreClip)];
@@ -179,8 +191,7 @@ function snapshot(data, stale, local, register) {
   const preClip = new Set(confirmed.filter(i => {
     const item = data.incidents[i];
     const report = scope.reports.get(item.rank ?? -1);
-    return item.kind === "grad_spike" && report && isIncidentStep(report.attempt) &&
-      ownAttempt(item) === report.attempt && usesPreClip(report);
+    return preClipFinding(item, report);
   }));
   const { info, blocks } = supplied(local);
   const facts = Object.freeze([
@@ -211,6 +222,15 @@ function snapshot(data, stale, local, register) {
 export function overviewFrame(data, stale, local, enabled) {
   const register = detectorRegister(data, stale, local);
   return { register, report: enabled ? snapshot(data, stale, local, register) : null };
+}
+
+/** @param {RunData} data @param {DetectorRegister} register @param {boolean} stale */
+export function confirmedRows(data, register, stale) {
+  const { changing, past, scope } = judgmentScope(data, stale);
+  if (changing || past) return;
+  return new Map(register.rows.filter(row => row.registered).flatMap(row =>
+    row.members.filter(member => member.source === "current").map(({ item }) =>
+      [item, !!preClipFinding(item, scope.reports.get(item.rank ?? -1))])));
 }
 
 /** @param {ReturnType<typeof snapshot> | null} report @param {Parameters<typeof verdictLines>[0]} options */

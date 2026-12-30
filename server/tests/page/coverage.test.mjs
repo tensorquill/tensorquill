@@ -38,6 +38,14 @@ export const tests = {
   "beside the stored guidance the incident view says what the status and the rank's report give now, dated by the server's clock"() {
     // Every expected line is worked out from what each case plants: the report's attempt and step, the rank's stored step and
     // the attempt the status names.
+    const current = (read, extra = {}) => L.coverageNow({ incident: SPIKE, ...read, omitted: 0, old: false, ...extra }).current;
+    equal(current(ranksWith()), { rank: 1, through: 50 }, "current rank and step");
+    equal(current(ranksWith({ report: { attempt: 2, last_step: 44 } })), undefined, "behind");
+    equal(current(ranksWith(), { old: true }), undefined, "past");
+    equal(current(ranksWith(), { omitted: 1 }), undefined, "omitted");
+    equal(current(ranksWith(), { stale: { lastGood: WRITTEN } }), undefined, "last known");
+    equal(current(ranksWith({}, {}, {})), undefined, "undated");
+    equal(current(ranksWith(), { incident: { ...SPIKE, attempt: 1 } }), undefined, "different attempt");
     equal(now(SPIKE, ranksWith()), [DATED, "Rank 1's report is current: judged through step 50 of attempt 2."], "current");
     equal(now(SPIKE, ranksWith({ report: { attempt: 2, last_step: 44 } })),
       [DATED, "Rank 1's report is behind what is stored: judged through step 44 of attempt 2, stored through step 50."], "behind stored");

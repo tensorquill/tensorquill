@@ -116,6 +116,7 @@ export const tests = {
     assert.deepEqual(result.rows.map(r => r.eventId), ["2", "3", "1", "4"]);
     assert.deepEqual(result.spans.map(s => s.attempt), ["80", "30", "10"]);
     assert.equal(result.spans[0].displaced, true);
+    assert.deepEqual(result.spans.map(s => s.band), [{from:0,to:1,rollback:7/16},undefined,{from:7/16,to:1}]);
     assert.match(result.spans[1].range, /scalar/i);
     assert.equal(result.rows[3].parentKey, null);
     assert.deepEqual(new Set(result.rows[3].candidates), new Set(result.rows.slice(0, 3).map(r => r.key)));
@@ -130,6 +131,7 @@ export const tests = {
     assert.equal(lost.selected, null);
     const unordered = recoveryEvidence(source([save(2),receipt(2),load(4,2)], [{ ...prior, order_state: "read_error", order: null }]));
     assert.equal(unordered.spans[0].displaced, null);
+    assert.equal(unordered.spans[0].band, undefined);
     assert.equal(unordered.rows[0].displaced, null);
     assert.equal(unordered.rows[1].link, "confirmed");
     assert.equal(unordered.complete, false);
@@ -188,6 +190,8 @@ export const tests = {
     assert.equal(result.rows[0].savedPosition, "Invalid position");
     assert.ok(result.rows[0].details.some(([name, value]) => /refused/i.test(name) && value === "short_file"));
     assert.match(result.spans[0].resume, /0/);
+    assert.equal(result.spans[0].resumeStep, "0");
+    assert.equal(result.spans[0].band.resume, 0);
     const broken = source([["resume_position", {}, 0, span, "training"]]);
     broken.pages[0].items[0].status = "unreadable";
     assert.match(recoveryEvidence(broken).spans[0].resume, /invalid/i);

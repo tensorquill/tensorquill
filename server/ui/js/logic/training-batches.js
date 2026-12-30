@@ -243,7 +243,7 @@ function populations({facts:f, sources, lengths}, details) {
 }
 
 /** @param {bigint|null} n @param {bigint|null} d */
-function percent(n,d) {
+export function percent(n,d) {
   if (n == null || !d) return "—";
   const p = Number((n * 10000n + d / 2n) / d) / 100;
   return p === 0 && n ? "<0.01%" : p === 100 && n !== d ? ">99.99%" : p + "%";
@@ -265,7 +265,14 @@ function distributions(state, kept) {
       f.caller_shifted === true ? "Caller" : f.caller_shifted === false ? "Model" : "Shifted";
     const supervised = shifted ? qty(f.supervised) : null;
     const nonpad = qty(f.non_padding);
-    tokens.push({target, cells:[label,...[f.slots,f.padding,f.non_padding,f.eligible,f.supervised,f.masked].map(amount),
+    const slots = qty(f.slots);
+    const nonPaddingShare = slots && nonpad != null && qty(f.padding) != null ?
+      { fraction: Number(nonpad) / Number(slots), label: percent(nonpad, slots) } : undefined;
+    const counts = { slots: slots?.toString() ?? null, valid: qty(f.padding) != null && nonpad != null ? String(nonpad) : null,
+      supported: !!state.updates.get(key(target))?.support && state.closed,
+      policy: hasTargets(f) ? targetPolicy(f) : null, eligible: qty(f.eligible)?.toString() ?? null,
+      supervised: qty(f.supervised)?.toString() ?? null };
+    tokens.push({target, tokens: counts, nonPaddingShare, cells:[label,...[f.slots,f.padding,f.non_padding,f.eligible,f.supervised,f.masked].map(amount),
       stage, f.derived ? "Slots − padding" : nonpad == null ? "—" : "Recorded", percent(supervised, qty(f.eligible)), percent(supervised, nonpad), percent(f.packed ? nonpad : null, qty(f.slots))]});
     if (lengths.size) {
       const orderedBins = [...lengths].sort(([a],[b]) => Number(BigInt(a) - BigInt(b)));
@@ -601,9 +608,14 @@ function launches(state) {
   }
 }
 
+/** @param {Fields} facts */
+function targetPolicy(facts) {
+  return ids(facts,["ignore_index","loss_mask","shifted","caller_shifted","boundaries","packed"]);
+}
+
 /** @param {Window[]} rows */
 function supervisedShare(rows) {
-  const policies = new Set(rows.map(({facts})=>ids(facts,["ignore_index","loss_mask","shifted","caller_shifted","boundaries","packed"])));
+  const policies = new Set(rows.map(({facts}) => targetPolicy(facts)));
   if (policies.size !== 1) return "—";
   let eligible = 0n, supervised = 0n;
   for (const {facts:f} of rows) {

@@ -10,7 +10,7 @@ import * as L from "../../ui/js/logic.js";
 const CASES = JSON.parse(readFileSync(new URL("../../../sdk/tests/fixtures/status_types/cases.json", import.meta.url), "utf8")).cases;
 const PLANTED = "/home/someone/private/run-page";
 const HEALTHY = "Judged, nothing fired";
-const ALL_FINISHED = "All 2 ranks finished.";
+const ALL_FINISHED = "2 of 2 ranks finished.";
 
 function check(ok, what) {
   if (!ok) throw new Error(what);
