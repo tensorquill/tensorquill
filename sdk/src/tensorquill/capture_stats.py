@@ -656,7 +656,14 @@ def _add_square(acc: torch.Tensor, value: torch.Tensor | float) -> None:
     one float32 squares added up gave, bit for bit: scaling by a power of two is exact. A NaN or an
     infinite norm stays one. Called once per clipping call: a dozen element-wise operations on two
     numbers, traced like any other under `torch.compile`."""
-    if isinstance(value, torch.Tensor) and value.dtype == torch.float64:
+    if isinstance(value, torch.Tensor) and value.device.type == "cpu" and acc.device.type != "cpu":
+        # Split before narrowing. As in _move_statistics, scalar operands avoid borrowing host storage.
+        mantissa, exponent = torch.frexp(value.double())
+        one = torch.ones((), dtype=acc.dtype, device=acc.device)
+        m = one * mantissa.to(dtype=acc.dtype)
+        e = one * exponent.to(dtype=acc.dtype)
+        m2 = m * m
+    elif isinstance(value, torch.Tensor) and value.dtype == torch.float64:
         mantissa, exponent = torch.frexp(value)
         m, e = mantissa.to(acc), exponent.to(acc)
         m2 = m * m

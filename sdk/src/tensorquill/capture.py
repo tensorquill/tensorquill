@@ -634,7 +634,7 @@ def _clip_wrapper(original: Callable[..., Any], *, value: bool = False) -> Calla
             if l2 is None:
                 session._clip_unread = _UNKNOWN_CLIP_ORDER
             elif l2:
-                session.record_grad_norm(total_norm)
+                session._record_grad_norm(total_norm, whole=False, watched=True)
         return total_norm
 
     wrapper.original = original  # type: ignore[attr-defined]
@@ -784,7 +784,7 @@ def _eager_clip(original, known, parameters, args, kwargs, sessions, *, value=Fa
             if l2 is None:
                 session._clip_unread = _UNKNOWN_CLIP_ORDER
             elif l2:
-                session._record_grad_norm(total_norm, whole=False)
+                session._record_grad_norm(total_norm, whole=False, watched=True)
         except Exception:
             continue
     return total_norm
@@ -1508,6 +1508,9 @@ class Session:
         self._ring_grad_seen: list[bool] = []
         self._ring_weight_seen: list[Any] = []
         self._clip = torch.zeros(2, **f32)
+        self._clip_host_norms = self.device.type in ("mps", "cuda") and all(
+            type(p) in _PLAIN_TYPES and p.device == self.device for _, p in everything
+        )
         self._clip_writers = 0
         self._ring_clip = torch.zeros(every, 2, **f32)
         self._clip_recorded = False
@@ -3227,10 +3230,13 @@ class Session:
     def record_grad_norm(self, norm: torch.Tensor | float, *, whole: bool = False) -> None:
         """Record the total gradient norm (L2, before clipping) computed this step.
 
-        Called automatically with the value `torch.nn.utils.clip_grad_norm_` returns.
-        Call it yourself with a norm computed elsewhere, such as the `grad_norm` that
-        Megatron's `optimizer.step()` returns. A tensor stays on its device; no sync. A tensor that
-        holds no values to read, judged from its device and layout alone (on `meta`, nested, sparse),
+        The watch records the value `torch.nn.utils.clip_grad_norm_` returns automatically.
+        Call this method with a norm computed elsewhere, such as the `grad_norm` that
+        Megatron's `optimizer.step()` returns. If all parameters at init were plain tensors
+        on one MPS or CUDA device, a manually supplied real CPU scalar can contribute without
+        a device transfer. Other device mismatches, including those from watched clipping,
+        withhold the step total. A tensor that holds no values to read, judged from its
+        device and layout alone (on `meta`, nested, sparse),
         is not read and never raises: the step it was given in has no `clip_grad_norm`, and the
         session says why once.
 
@@ -3263,7 +3269,7 @@ class Session:
             self._clip_unread = reason
 
     @torch.no_grad()
-    def _record_grad_norm(self, norm: torch.Tensor | float, *, whole: bool) -> None:
+    def _record_grad_norm(self, norm: torch.Tensor | float, *, whole: bool, watched: bool = False) -> None:
         if self._closed_call("record_grad_norm()"):
             return
         compiled = torch.compiler.is_compiling()
@@ -3286,9 +3292,14 @@ class Session:
                 return
             if value.numel() != 1:
                 return
-            if value.device != self._clip.device:
+            if value.device != self._clip.device and not (
+                not watched and self._clip_host_norms and type(norm) is torch.Tensor
+                and value.device.type == "cpu" and not value.is_complex() and not value.is_quantized
+            ):
                 self._refuse_clip(step, "the norm and capture buffer are on different devices")
                 return
+            if not compiled and hasattr(torch.Tensor, "has_names") and value.has_names():
+                value = value.rename(None)
             value = value.reshape(())
         else:
             value = float(norm)

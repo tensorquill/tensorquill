@@ -57,7 +57,10 @@ def _snapshot(value: Any, *, boolean: bool = False) -> Any:
             stream = torch.cuda.current_stream(value.device)
         elif value.is_mps and hasattr(torch.mps, "current_stream"):
             stream = torch.mps.current_stream()
-        return _Snapshot(value.detach().reshape(()).clone(), stream)
+        scalar = value.detach()
+        if hasattr(torch.Tensor, "has_names") and scalar.has_names():
+            scalar = scalar.rename(None)
+        return _Snapshot(scalar.reshape(()).clone(), stream)
     except Exception:
         return None
 

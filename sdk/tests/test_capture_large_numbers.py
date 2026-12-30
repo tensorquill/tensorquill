@@ -505,3 +505,59 @@ def test_a_float32_norm_too_small_to_square_in_float32_is_recorded_not_as_zero(n
         optimizer.step()
     expected = math.hypot(*(float(norm) for norm in given))
     assert sink.records[0]["clip_grad_norm"] == pytest.approx(expected, rel=1e-6, abs=0)
+
+
+def test_manual_cpu_norms_keep_their_scale_and_snapshot_without_a_device_transfer():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    transfers = []
+
+    class Copies(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            kw = kwargs or {}
+            if func in (torch.ops.aten._to_copy.default, torch.ops.aten.copy_.default):
+                copy = func == torch.ops.aten.copy_.default
+                source = args[1] if copy else args[0]
+                target = args[0].device if copy else kw.get("device", source.device)
+                if source.device.type != torch.device(target).type:
+                    transfers.append((source.device, target))
+            elif func == torch.ops.aten._local_scalar_dense.default:
+                transfers.append(args[0].device)
+            return func(*args, **kw)
+
+    model = nn.Linear(1, 1).to("mps" if _HAS_MPS else "cpu")
+    for details in (False, True):
+        sink = MemorySink()
+        with tensorquill.init(model, sink=sink, auto_step=False, clip_details=details) as session:
+            host = torch.full((1, 1), 4., dtype=torch.float64)
+            if hasattr(host, "refine_names"):
+                host = host.refine_names("batch", "group")
+            session.record_grad_norm(3.)
+            session.record_grad_norm(host)
+            if hasattr(host, "refine_names"):
+                assert host.names == ("batch", "group")
+            host.fill_(99.)
+            session.step()
+            session.record_grad_norm(7.)
+            session.step()
+        first, second = sink.records
+        assert first["clip_grad_norm"] == 5 and first["clip_calls"] == 2
+        assert second["clip_grad_norm"] == 7
+        if details:
+            assert [call["norm"] for call in first["clipping"]["calls"]] == [3., 4.]
+
+    sink = MemorySink()
+    cases = [(torch.float64, 1e300), (torch.float64, 2e-300), (torch.float32, 3.), (torch.float16, 4.)]
+    with tensorquill.init(model, sink=sink, auto_step=False, clip_details=True, every=16) as session:
+        for dtype, norm in cases:
+            host = torch.tensor([norm], dtype=dtype)
+            with Copies():
+                session.record_grad_norm(host, whole=True)
+            host.fill_(99.)
+            session.record_grad_norm(norm, whole=True)
+            session.step()
+    assert not transfers
+    for row, (_, norm) in zip(sink.records, cases, strict=True):
+        assert row["clip_grad_norm"] == pytest.approx(math.hypot(norm, norm), rel=1e-6, abs=0)
+        assert row["clip_grad_norm_whole"] and row["clip_calls"] == 2
+        assert [c["norm"] for c in row["clipping"]["calls"]] == [norm, norm]
