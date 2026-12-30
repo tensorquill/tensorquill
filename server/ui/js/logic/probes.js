@@ -361,7 +361,7 @@ export function probeEvidence({ run, generation, history = "resolved", catalog, 
         if (old) {
           if (!same([old.layer, old.stage, old.settings, old.summary, old.status],
             [entry.layer, entry.stage, entry.settings, entry.summary, entry.status])) {
-            const conflict = key + "/conflict";
+            const conflict = `${key}/conflict`;
             Object.assign(old, { key: conflict, target: { ...old.target, occurrence: conflict },
               layer: "—", stage: "Conflict", settings: null, summary: null, histogram: null,
               attachment: "—", ordinal: null, status: "Incompatible · conflict", label: "Step " + old.step +
@@ -498,7 +498,7 @@ export function probePanel(evidence, selection = {}, focus) {
   const at = point ? rows.filter((r) => !held && point.rank === r.rank &&
     r.attempt === point.sample.attempt && r.step === point.sample.step) : rows;
   const gap = point?.occurrence === "probe-gap";
-  const conflict = point?.occurrence && at.some((r) => r.stage === "Conflict" && r.key === point.occurrence + "/conflict");
+  const conflict = point?.occurrence && at.some((r) => r.stage === "Conflict" && r.key === `${point.occurrence}/conflict`);
   const chosen = at.find((r) => r.key === (point?.occurrence ?? focus)) ??
     (!point ? at.at(-1) : at.length === 1 && !point.occurrence && complete ? at[0] : null);
   const anchor = gap ? rows.find((r) => r.key === point.series) : chosen ?? rows.find((r) => r.key === focus) ??

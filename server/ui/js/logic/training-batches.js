@@ -15,7 +15,7 @@ function batch({ header: f, details, target, attached }) {
       "rows examples sequences slots padding non_padding eligible supervised masked unknown_source ignore_index weight",
       "consumed carried dropped pending packed boundaries shifted caller_shifted loss_mask");
     requireFact(!f.dropped && !f.pending && (!f.carried || draw.every((name) => count(f[name]))));
-    target = { ...target, entity: "group/" + f.group + "/mb/" + f.mb, sample: { ...target.sample, step: String(f.observed_step) } };
+    target = { ...target, entity: `group/${f.group}/mb/${f.mb}`, sample: { ...target.sample, step: String(f.observed_step) } };
   } else {
     validate(f, "loader batch origin_pass", "dataset split revision window partition shard plan epoch", "consumed pending dropped");
     requireFact(f.consumed === false && !details.length && !(f.pending && f.dropped));
@@ -29,7 +29,7 @@ function batch({ header: f, details, target, attached }) {
 const drawKey = (b) => [b.target.rank,b.target.sample.attempt,ids(b.facts,draw)].join("/");
 
 /** @param {Window} b */
-const claim = (b) => drawKey(b) + (b.facts.consumed || b.facts.dropped ? "/outcome" : b.facts.pending ? "/pending" : "/unknown");
+const claim = (b) => `${drawKey(b)}/${b.facts.consumed || b.facts.dropped ? "outcome" : b.facts.pending ? "pending" : "unknown"}`;
 
 /** @param {Window} b */
 const scopeKey = (b) => claim(b) + "/" + ids(b.facts,identity);
@@ -445,7 +445,7 @@ export function recorded(state, observations, incidents) {
   for (const {facts:f, target} of observations) {
     if (!count(f.data_mb) || !f.consumed || !count(f.mb) || !count(f.group) || !count(f.observed_step)) continue;
     const id = [target.rank,target.sample.attempt,f.observed_step,f.data_mb].join("/");
-    const entity = "group/" + f.group + "/mb/" + f.mb;
+    const entity = `group/${f.group}/mb/${f.mb}`;
     byBatch.set(id, byBatch.has(id) && byBatch.get(id) !== entity ? null : entity);
   }
   const hits = new Map();
@@ -501,7 +501,7 @@ export function recorded(state, observations, incidents) {
           missing(state,"Unresolved data note");
           continue;
         }
-        notes.push({target:native(index),incident:hits.get(id + "/loss_mask_empty/" + index),cells:[id,
+        notes.push({target:native(index),incident:hits.get(`${id}/loss_mask_empty/${index}`),cells:[id,
           ...[row.mb,row.input_tokens,row.pad_tokens,row.non_pad_tokens,row.loss_tokens].map(amount),word(row.convention,labels)]});
       }
     }
@@ -522,7 +522,7 @@ export function recorded(state, observations, incidents) {
         else missing(state,"Unresolved masked note");
       }
       const scope = trainingOnly ? "Training" : "All notes";
-      const incident = hits.get(id + "/reply_terminator_masked/");
+      const incident = hits.get(`${id}/reply_terminator_masked/`);
       const peers = [...batches].map(native);
       for (const mb of batches) masks.push({target:native(mb),incident,cells:[id,mb,scope]});
       endings.push({target:peers.length > 1 ? undefined : peers[0] ?? target,peers,incident,

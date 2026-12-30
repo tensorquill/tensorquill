@@ -122,7 +122,7 @@ export function trainingMatches(point, target) {
       point.rank !== target.rank || point.sample.attempt !== target.sample.attempt || point.sample.step !== target.sample.step ||
       point.launch !== target.launch || point.group !== target.group) return false;
   if (point.entity && target.entity && point.entity !== target.entity &&
-      !(point.entity.startsWith(target.entity + "/mb/") || target.entity.startsWith(point.entity + "/mb/")) &&
+      !(point.entity.startsWith(`${target.entity}/mb/`) || target.entity.startsWith(`${point.entity}/mb/`)) &&
       point.entity !== target.related && !("related" in point && point.related === target.entity)) return false;
   const {sample} = point;
   if (!target.sample.occurrence || !exact(point)) return !target.requiresOccurrence;

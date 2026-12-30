@@ -327,8 +327,8 @@ export function forecast({steps, units}, unit, remaining) {
     Number(total(steps.slice(mid),unit))*1e9/Number(end.end - steps[mid].start),
   ];
   const facts = ["Estimated time remaining " + show(seconds) + " s · " + remaining + " " + unit.toLowerCase() +
-    " at " + show(rate) + "/s elapsed · steps " + steps[0].step + "\u2060–\u2060" + end.step + ".",
-    "First and second half rates " + halves.map(v => show(v) + "/s (" + (v > 0 ? show(Number(remaining)/v) + " s" : "no estimate") + ")").join(" and ") + "."];
+    ` at ${show(rate)}/s elapsed · steps ${steps[0].step}\u2060–\u2060${end.step}.`,
+    "First and second half rates " + halves.map(v => `${show(v)}/s (${v > 0 ? show(Number(remaining)/v) + " s" : "no estimate"})`).join(" and ") + "."];
   return { seconds, halves, facts, gaps:[] };
 }
 

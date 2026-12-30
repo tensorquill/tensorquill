@@ -29,7 +29,7 @@ export function incidentHref(run, key) {
 
 /** @param {string} hash @returns {import("../../types/app").Route} */
 export function openRoute(hash) {
-  if (String(hash).includes("//")) return { view: "missing" };
+  if (/\/{2}/.test(String(hash))) return { view: "missing" };
   const route = parseRoute(hash);
   if (route.run !== undefined && !runLocator(route.run)) return { view: "missing" };
   if (route.view === "local") {

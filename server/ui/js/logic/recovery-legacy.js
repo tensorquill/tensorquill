@@ -116,7 +116,7 @@ export function legacyEvents(carriers, out, incompleteIds) {
     /** @param {"save"|"load"} kind @param {Record<string,unknown>} note @param {string} slot */
     function event(kind, note, slot) {
       const carrier = out.generation + "/" + sample.step + "/" + (index ?? "unknown");
-      const key = "checkpoint/" + scope + "/legacy/" + carrier + "/" + slot;
+      const key = `checkpoint/${scope}/legacy/${carrier}/${slot}`;
       const label = "legacy " + sample.step + (repeated ? " · Index " + index : "") + " · " + slot;
       const row = eventRow(item, sample, out.run, out.generation, kind, key, "—", label);
       row.receipt = "";

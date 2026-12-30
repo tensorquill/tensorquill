@@ -246,8 +246,9 @@ export function hostEvidence(descriptors, pages, generation, complete, pausesKno
       phase: s.phase, a: s.start_ns == null ? null : BigInt(s.start_ns), b: s.end_ns == null ? null : BigInt(s.end_ns),
     }));
     const {rank,attempt} = group[0];
-    const unreadable = !complete || missing.has(clock) || missing.has(rank + "/" + attempt + "/*") ||
-      missing.has(rank + "/*/*") || missing.has("*/" + attempt + "/*") || missing.has("*/*/*");
+    const unreadable = !complete || missing.has(clock) || missing.has([rank,attempt,"*"].join("/")) ||
+      missing.has([rank,"*","*"].join("/")) || missing.has(["*",attempt,"*"].join("/")) ||
+      missing.has(["*","*","*"].join("/"));
     for (const span of group) {
       if (span.phase !== "step" || span.elapsed_ms == null) continue;
       if (unreadable) span.reason = "unreadable";

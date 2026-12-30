@@ -41,9 +41,9 @@ export function records(table, run, inspect, state, bind, pinned = false) {
   const prev = button("Previous", () => show(start - 100));
   const next = button("Next", () => show(start + 100));
   const note = h("span", { role: "status" });
-  bind(scroll, id + "/scroll");
-  bind(prev, id + "/previous");
-  bind(next, id + "/next");
+  bind(scroll, `${id}/scroll`);
+  bind(prev, `${id}/previous`);
+  bind(next, `${id}/next`);
   on(scroll, "scroll", () => {
     state.top = scroll.scrollTop;
     state.left = scroll.scrollLeft;
