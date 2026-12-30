@@ -624,6 +624,7 @@ async fn incomplete_history_keeps_an_exact_seq_without_guessing_a_merge() {
     assert_eq!(r["complete"], false);
     assert_eq!(r["items"][0]["value"], 0.);
     assert_eq!(r["missing_ranges"][0]["domain"], "seq");
+    assert!(r["missing_ranges"][0].get("indexed_columns").is_none());
     assert_eq!(r["missing_ranges"][1]["domain"], "attempts");
     for resolution in ["latest_scalar", "exact"] {
         let r = read(address, &format!("{q}&resolution={resolution}"), 200).await;
@@ -1241,6 +1242,55 @@ async fn known_unrelated_or_displaced_parts_cannot_affect_one_pinned_read() {
 }
 
 #[tokio::test]
+async fn indexed_columns_preserve_the_step_of_a_refusal_in_a_mixed_part() {
+    for scalar in [true, false] {
+        let store = store();
+        let mut good = logged(9, 1, "score");
+        if !scalar {
+            good.seq = None;
+        }
+        let bad = Row {
+            step: 10,
+            seq: scalar.then_some(2),
+            ..Row::default()
+        };
+        let rows = batch(7, &[good, bad], false);
+        let mut fields = rows.schema().fields().to_vec();
+        fields.push(Arc::new(Field::new("extra_json", DataType::Utf8, false)));
+        let mut columns = rows.columns().to_vec();
+        columns.push(Arc::new(StringArray::from(vec!["{}", "{"])));
+        let mixed = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        let (domain, first, last) = if scalar {
+            store.storage.write_scalars(RUN, 0, 7, &[mixed], 1, 2).await.unwrap();
+            ("seq", "1", "2")
+        } else {
+            store.storage.write_part(RUN, 0, 7, &[mixed], 9, 10).await.unwrap();
+            ("step", "9", "10")
+        };
+        let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+        let catalog = ready(address).await;
+        let gap = &catalog["missing_ranges"][0];
+        assert_eq!(gap["domain"], domain);
+        assert_eq!(gap["first"], first);
+        assert_eq!(gap["last"], last);
+        assert_eq!(gap["indexed_columns"], true);
+        assert_eq!(catalog["scan_complete"], false);
+        let score = selector(&catalog, "score");
+        for (step, status) in [(9, "available"), (10, "unavailable")] {
+            let result = read(
+                address,
+                &format!("{score}&mode=point&step={step}&resolution=latest_scalar"),
+                200,
+            )
+            .await;
+            assert_eq!(result["status"], status);
+            assert_eq!(result["complete"], false);
+            assert_eq!(result["missing_ranges"], catalog["missing_ranges"]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_column_gap_in_the_same_part_survives_a_work_continuation() {
     let store = store();
     let rows = batch(
@@ -1278,6 +1328,10 @@ async fn a_column_gap_in_the_same_part_survives_a_work_continuation() {
     let fresh = selector(&ready(address).await, "score");
     let merged = pages(address, &format!("{fresh}&mode=point&step=9&resolution=latest_scalar")).await;
     assert_eq!(merged.last().unwrap()["items"][0]["seq"], "12");
+    for reply in merged {
+        assert_eq!(reply["missing_ranges"][0]["indexed_columns"], true);
+        assert_eq!(reply["complete"], false);
+    }
 }
 
 fn changed_call(comparison: &str, changed: bool) -> Value {
@@ -2102,5 +2156,204 @@ async fn ordinary_weight_checks_distinguish_empty_comparisons_and_filter_precisi
     for result in [&rows, &point, &bad] {
         let text = result.to_string();
         assert!(!text.contains("secret") && !text.contains("private") && !text.contains("unrelated"));
+    }
+}
+
+#[tokio::test]
+async fn training_boundaries_are_independent_of_skip_marks_and_logged_scalars() {
+    let store = store();
+    extra(
+        &store,
+        7,
+        3,
+        json!({
+            "microbatches":2,"loss_weighting":{"objective":"token_mean","world_size":2,"window_id":"private",
+                "terms":[{"loss_sum":50.0,"target_count":100},{"loss_sum":1800.0,"target_count":900}]},
+            "batch_plan":{"v":1,"plan":{"tail":"carry","microbatches":4}},
+            "batch_units":{"groups":[{"pass":"private","n":2,"examples":3}]},
+            "data":{"batches":2,"train_batches":2,"batch_hash":"private",
+                "microbatches":[{"mb":0,"loss_tokens":4,"ref":{"ids":["private"]}}],
+                "packed":[{"mb":0,"train_mb":0,"position":{"checked":6,"violations":1}}],
+                "reply_endings":{"shift":"model","eligible":4,"masked":1,"terminators":[99999]}}
+        }),
+    )
+    .await;
+    store.scalars(7, &[logged(99, 5, "loss")]).await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "training=true", 200).await;
+    let q = selector(&page, "boundary");
+    let rows = read(address, &format!("{q}&mode=rows"), 200).await;
+    assert_eq!(rows["items"].as_array().unwrap().len(), 1);
+    let point = read(address, &format!("{q}&mode=point&step=3"), 200).await;
+    assert_eq!(point["items"], rows["items"]);
+    let value = &point["items"][0]["value"];
+    assert_eq!(value["microbatches"], 2);
+    assert_eq!(value["loss_weighting"]["terms"][1]["target_count"], 900);
+    assert_eq!(value["batch_plan"]["plan"]["tail"], "carry");
+    assert_eq!(value["batch_units"]["groups"][0]["examples"], 3);
+    assert_eq!(value["data"]["microbatches"][0]["loss_tokens"], 4);
+    assert_eq!(value["data"]["packed"][0]["position"]["checked"], 6);
+    assert_eq!(value["data"]["reply_endings"]["masked"], 1);
+    assert!(!point.to_string().contains("private"));
+    assert!(!point.to_string().contains("terminators"));
+    assert_eq!(request(address, "q=boundary", 200).await["items"], json!([]));
+    read(address, &format!("{q}&mode=overview"), 400).await;
+    read(address, &format!("{q}&mode=rows&field=microbatches"), 400).await;
+}
+
+#[tokio::test]
+async fn training_counts_retain_integer_type_and_disclose_bad_input() {
+    let store = store();
+    extra(
+        &store,
+        1,
+        3,
+        json!({"measurements":{"version":1,"entries":[
+        {"name":"microbatch","version":1,"source":"training","kind":"calls","value":[{"consumed":true,
+        "observed_step":3,"mb":0,"group":4,"slots":2.0}]},
+        {"name":"microbatch","version":1,"source":"training","kind":"calls","value":[{"consumed":true,
+        "observed_step":3,"mb":1,"group":4,"slots":9007199254740993i64,"weight":2.0}]}
+    ],"omissions":[],"overflow":0}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "training=true", 200).await;
+    let q = selector(&page, "microbatch");
+    let rows = read(address, &format!("{q}&mode=rows"), 200).await;
+    assert_eq!(rows["items"][0]["training_invalid"], true);
+    assert!(rows["items"][1].get("training_invalid").is_none());
+    assert_eq!(rows["items"][1]["value"][0]["slots"], "9007199254740993");
+}
+
+#[tokio::test]
+async fn training_boundaries_keep_scoped_launch_equality_and_only_typed_comparison_reasons() {
+    let store = store();
+    for (step, launch) in [(1, "private"), (2, "private"), (3, "distinct")] {
+        extra(&store,7,step,json!({
+            "microbatches":1,"phase":"train",
+            "batch_units":{"plan":"private-plan","launch":launch,"groups":[{"n":1}]},
+            "data":{"batches":1,"train_batches":1,"packed":[{"mb":0,"train_mb":0,
+            "position":{"checked":1,"violations":0,"reasons":["packed_positions_missing"]},
+            "padding":{"checked":0,"violations":0,"reasons":["private"]},
+            "first_token":{"checked":0,"violations":0,"reasons":["packed_targets_missing","packed_layout_missing"]}}]}
+        })).await;
+    }
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "training=true", 200).await;
+    let rows = read(address, &format!("{}&mode=rows", selector(&page, "boundary")), 200).await;
+    let values = &rows["items"];
+    let item = &values[0]["value"];
+    assert_eq!(item["phase"], "train");
+    let comparison = &item["data"]["packed"][0];
+    assert_eq!(comparison["position"]["reasons"], json!(["packed_positions_missing"]));
+    assert!(comparison["padding"]["reasons"].is_null());
+    assert!(comparison["first_token"]["reasons"].is_null());
+    let launch = &item["batch_units"]["launch_ref"];
+    assert!(launch.is_string());
+    assert_eq!(launch, &values[1]["value"]["batch_units"]["launch_ref"]);
+    assert_ne!(launch, &values[2]["value"]["batch_units"]["launch_ref"]);
+    assert!(page["items"][0]["attempt_order"].is_number());
+    assert!(!rows.to_string().contains("private"));
+}
+
+#[tokio::test]
+async fn training_launch_occurrences_include_displaced_attempts_before_resolution() {
+    let store = store();
+    store.order(&[99, 7, 1]).await;
+    for (attempt, launch, plan) in [(99, "private", "old"), (7, "another", "new"), (1, "private", "new")] {
+        extra(
+            &store,
+            attempt,
+            0,
+            json!({"microbatches":1,"batch_units":{"plan":plan,"launch":launch,"groups":[{"n":1}]}}),
+        )
+        .await;
+    }
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "training=true", 200).await;
+    let latest = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "boundary")
+        .unwrap();
+    assert_eq!(latest["attempt"], "1");
+    assert_eq!(latest["launch_ordinal"], 1);
+    let page = request(address, "training=true&attempt=7&rank=0", 200).await;
+    let other = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "boundary")
+        .unwrap();
+    assert_eq!(other["launch_ordinal"], 0);
+    assert!(!page.to_string().contains("another"));
+}
+
+#[tokio::test]
+async fn training_launch_membership_requires_whole_units_and_positive_groups() {
+    let store = store();
+    store.order(&[8, 9]).await;
+    extra(
+        &store,
+        8,
+        0,
+        json!({"batch_units":{"plan":"private","launch":"private","groups":[{"n":0}]}}),
+    )
+    .await;
+    for (step, groups) in [
+        json!([{"n":1},{"n":0}]),
+        json!([{"n":-1}]),
+        json!([{"n":true}]),
+        json!([{"n":2.0}]),
+        json!([{"n":"2"}]),
+        json!([null]),
+        json!([{}]),
+        json!({"n":1}),
+        json!([{"n":i64::MAX}]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        extra(
+            &store,
+            9,
+            step as i64,
+            json!({"batch_units":{"plan":"private","launch":"private","groups":groups}}),
+        )
+        .await;
+    }
+    extra(&store, 9, 9, json!({"batch_units":{"groups":[{"n":1}]}})).await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    ready(address).await;
+    let page = request(address, "training=true", 200).await;
+    let boundary = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "boundary")
+        .unwrap();
+    assert_eq!(boundary["launch_ordinal"], 0);
+    let q = selector(&page, "boundary");
+    let mut rows = read(address, &format!("{q}&mode=rows"), 200).await;
+    let mut items = Vec::new();
+    loop {
+        assert!(!rows.to_string().contains("private"));
+        items.extend(rows["items"].as_array().unwrap().iter().cloned());
+        let Some(token) = rows["next_page_token"].as_str() else {
+            break;
+        };
+        rows = read(address, &format!("{q}&mode=rows&page_token={token}"), 200).await;
+    }
+    assert_eq!(items.len(), 10);
+    for item in items {
+        let units = &item["value"]["batch_units"];
+        if item["step"] == "8" {
+            assert!(units["launch_ref"].is_string());
+            assert!(units["invalid"].is_null());
+        } else {
+            assert!(units["launch_ref"].is_null());
+            assert_eq!(units["invalid"], true);
+        }
     }
 }

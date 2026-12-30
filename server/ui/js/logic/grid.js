@@ -134,7 +134,7 @@ export function traceMarks(key, page) {
     : page.mode === "overview" ? page.items.map((bucket) => bucketMark(key, bucket))
     : page.items.map((sample) => ({ step: sample.step, sample, ...reading(key, sample) }));
   marks.sort((a, b) => Number(BigInt(a.step) - BigInt(b.step)));
-  const continuous = !["busy", "power", "temperature", "memory", "logged", "clip"].includes(key);
+  const continuous = !["busy", "power", "temperature", "memory", "logged", "clip", "lr", "loss"].includes(key);
   for (const [i, mark] of marks.entries()) {
     const prev = marks[i - 1];
     mark.join = continuous && mark.y != null && prev?.y != null && BigInt(mark.step) === BigInt(prev.step) + 1n &&
@@ -491,7 +491,7 @@ export function zoomRange(range, step, direction, extent = range) {
   return zoom ? { first: zoom.from, last: zoom.to } : extent;
 }
 
-/** @param {RunData} data @param {Descriptor} item */
+/** @param {Pick<RunData,"first"|"last">} data @param {Partial<Pick<Descriptor,"first"|"last">>} item */
 export function plotExtent(data, item) {
   const starts = [data.first, item.first?.step].filter((n) => n != null).map(Number);
   const ends = [data.last, item.last?.step].filter((n) => n != null).map(Number);
@@ -624,7 +624,7 @@ export function gridSource(entry, slot) {
   const scope = item.population && ["job", "rank", "all", "process", "shared", "device", "whole", "shard", "group", "local", "global"]
     .includes(item.population) && "Population " + item.population;
   const cadence = typeof item.cadence === "string" && ["poll", "call", "flush"].includes(item.cadence) && item.cadence;
-  const entity = entry.entity && (slot.key === "lr" ? "Group " + entry.entity : entry.entity);
-  return join(entry.name, entity, "Observer " + item.rank, label, scope, item.process != null && "Process " + item.process,
+  const entity = entry.entity && (slot.key === "lr" ? "Rate index " + entry.entity : entry.entity);
+  return join(entry.name, entity, "Observer " + item.rank, label, slot.key === "loss" && "Contribution counts unverified", scope, item.process != null && "Process " + item.process,
     Array.isArray(item.group) && "Group " + item.group.join(", "), cadence, slot.unit || entry.units);
 }

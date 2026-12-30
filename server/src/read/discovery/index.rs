@@ -13,7 +13,7 @@ pub(super) const CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
 
 type Summary = BTreeMap<(Samples, Option<Samples>), Vec<Arc<Key>>>;
-type Saved = Result<Summary, &'static str>;
+type Saved = Result<(Summary, super::Launch), &'static str>;
 pub(super) type Register = BTreeMap<Arc<Key>, Views>;
 
 pub(super) struct Run {
@@ -45,7 +45,7 @@ fn compatible(old: &Part, part: &Part, saved: &Saved) -> bool {
     }
     saved
         .as_ref()
-        .is_ok_and(|groups| part.cut == old.cut || !groups.keys().any(|(all, _)| all.straddles(part.cut)))
+        .is_ok_and(|(groups, _)| part.cut == old.cut || !groups.keys().any(|(all, _)| all.straddles(part.cut)))
 }
 
 fn charge(groups: &Summary, register: &Register) -> usize {
@@ -171,7 +171,7 @@ impl Run {
             .await
             .map_err(|_| "store_unavailable")?;
         let mut entries = Entries::default();
-        records::read(bytes, &self.name, part, &mut entries)?;
+        let launch = records::read(bytes, &self.name, part, &mut entries, &self.signing)?;
         let mut groups = Summary::new();
         for (key, v) in entries.values {
             let prefix = v.all.straddles(part.cut).then_some(v.resolved);
@@ -181,7 +181,7 @@ impl Run {
                 .map_or_else(|| Arc::new(key), |(k, _)| k.clone());
             groups.entry((v.all, prefix)).or_default().push(shared);
         }
-        Ok(groups)
+        Ok((groups, launch))
     }
 
     async fn advance(&mut self, reader: &StoreReader) -> Result<(), ReadError> {
@@ -198,7 +198,7 @@ impl Run {
                 if !compatible(old, part, saved) {
                     return false;
                 }
-                if let Ok(groups) = saved {
+                if let Ok((groups, _)) = saved {
                     self.charged += charge(groups, &self.sorted);
                     merge(&mut self.sorted, groups, part);
                 }
@@ -216,7 +216,7 @@ impl Run {
             }
             bytes += part.size.min(MAX_PART_BYTES);
             let mut read = self.load(reader, path, part).await;
-            if let Ok(groups) = &read {
+            if let Ok((groups, _)) = &read {
                 let cost = charge(groups, &self.sorted);
                 if self.charged + cost > CACHE_BYTES {
                     read = Err("limit")
@@ -241,11 +241,13 @@ impl Run {
             for (part, read) in self.parts.values() {
                 if read
                     .as_ref()
-                    .is_ok_and(|groups| groups.values().flatten().any(|k| k.family == "column"))
+                    .is_ok_and(|(groups, _)| groups.values().flatten().any(|k| k.family == "column"))
                 {
                     self.missing += 1;
                     if self.gaps.len() < 100 {
-                        self.gaps.push(part.missing("unreadable"));
+                        let mut gap = part.missing("unreadable");
+                        gap["indexed_columns"] = Value::Bool(true);
+                        self.gaps.push(gap);
                     }
                 }
             }

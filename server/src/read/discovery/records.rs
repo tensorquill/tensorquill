@@ -106,7 +106,14 @@ fn as_views(field: &arrow::datatypes::FieldRef) -> arrow::datatypes::FieldRef {
     field.as_ref().clone().with_data_type(data).into()
 }
 
-pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) -> Result<(), &'static str> {
+pub(super) fn read(
+    bytes: Bytes,
+    run: &str,
+    part: &Part,
+    entries: &mut Entries,
+    signing: &super::hmac::Key,
+) -> Result<super::Launch, &'static str> {
+    let mut launch = super::Launch::Unknown;
     scan(
         bytes,
         run,
@@ -114,6 +121,13 @@ pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) 
         None,
         |_| Ok(true),
         |key, pos, facts, _| {
+            if key.family == "training" && key.name == "boundary" {
+                if let Some((_, Some(name))) = training_units(facts.value) {
+                    let bytes = serde_json::to_vec(&("training.occurrence", name)).unwrap();
+                    let tag = super::hmac::sign(signing, &bytes);
+                    launch.merge(super::Launch::Seen(tag.as_ref().try_into().unwrap()));
+                }
+            }
             let unknown = matches!(key.family, "measurement" | "clipping") && facts.omitted.is_none();
             entries.add(key, pos, part.cut, unknown);
             if entries.bytes > super::index::CACHE_BYTES {
@@ -121,7 +135,18 @@ pub(super) fn read(bytes: Bytes, run: &str, part: &Part, entries: &mut Entries) 
             }
             Ok(true)
         },
-    )
+    )?;
+    Ok(launch)
+}
+
+pub(super) fn training_units(row: &Value) -> Option<(&str, Option<&str>)> {
+    let note = &row["batch_units"];
+    let plan = note["plan"].as_str()?;
+    let groups = note["groups"].as_array()?;
+    groups
+        .iter()
+        .all(|g| g["n"].as_i64().is_some_and(|n| n > 0))
+        .then_some((plan, note["launch"].as_str()))
 }
 
 /// The validated observation supplied alongside its descriptor. Unknown counts
@@ -448,6 +473,9 @@ fn from_record(
     if pos.seq.is_some() {
         return;
     }
+    let mut boundary = key("training", "boundary");
+    boundary.kind = "summary";
+    add(boundary, row);
     for field in [
         "grad_norm",
         "weight_norm",
@@ -1087,6 +1115,7 @@ fn wanted(key: &Key, name: &str) -> bool {
         "scalar" | "measurement" => matches!(name, "scalars" | "system_json"),
         "layer" => name == "layers",
         "parameter" => name == key.name,
+        "training" if key.name == "boundary" => name == "data_json",
         "training" => name == key.name || name.strip_suffix("_json") == Some(&key.name),
         "system" => {
             name == "system_json" || name == "ts" && matches!(key.name.as_str(), "gpu_busy_pct" | "memory_activity_pct")

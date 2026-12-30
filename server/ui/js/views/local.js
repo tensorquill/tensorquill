@@ -2,6 +2,8 @@
 /** @import { LocalState, LocalTable } from "../../../types/local" */
 import { h, on } from "../dom.js";
 import { drawLocal } from "../grid.js";
+import { tableWidths } from "./training-plots.js";
+import { trainingAudits } from "../logic/training.js";
 import { localFiles } from "../local.js";
 import { localPanel, shareView } from "../logic/local.js";
 
@@ -107,6 +109,8 @@ export function localEvidence(run) {
   const status = h("p", { role: "status", class: "local-status" });
   const relation = h("div");
   const evidence = h("div", { class: "local-results" });
+  /** @type {(() => void) | undefined} */
+  let stopWidths;
   const share = h("div", { class: "local-share" });
   const feedback = h("span", { role: "status" });
   /** @type {HTMLElement} */
@@ -181,14 +185,19 @@ export function localEvidence(run) {
     if (model.preview && model.status !== model.relation) relation.append(h("strong", null, model.relation));
     if (model.hint) relation.append(h("p", null, model.hint));
     if (selected === state.subject) return;
+    stopWidths?.();
     selected = state.subject;
     evidence.replaceChildren();
     if (model.preview) {
       const subject = selected;
+      const audits = trainingAudits(subject);
       evidence.append(h("ul", { class: "local-facts" }, model.facts.map((fact) => h("li", null, fact))),
+        ...audits.map(({ title, columns, rows }) =>
+          table({ title, columns, rows: rows.map(({ cells }) => cells) }, false)),
         ...model.tables.map((item, index) => table(item, !index)),
         h("details", null, h("summary", null, "Preview aggregate summary"), h("pre", null, model.preview),
           copy("Copy aggregate summary", () => model.preview, "local-copy", () => selected === subject)));
+      if (audits.length) stopWidths = tableWidths(evidence);
     }
   }
 
@@ -238,6 +247,7 @@ export function localEvidence(run) {
     },
     dispose() {
       window.removeEventListener("pagehide", clear);
+      stopWidths?.();
       files.dispose();
       fragment = null;
       generation++;

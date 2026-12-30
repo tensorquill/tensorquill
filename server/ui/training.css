@@ -1,0 +1,36 @@
+.training.local-panel {
+  margin: 16px 0; padding: 0; border: none; border-block: 1px solid var(--rule);
+  border-radius: 0; background: var(--ground); font-variant-numeric: tabular-nums;
+}
+.training > summary { font-size: var(--s-sub); font-weight: 600; }
+.training > .grid-bar { font-size: var(--s-small); color: var(--secondary); margin-block: 4px 12px; }
+.training .local-facts { color: var(--secondary); }
+.training-plots { margin: 12px 0; }
+.training-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 8px 0; }
+.training-label h4 { margin: 0; flex: 1 1 12rem; }
+.training .grid-plot:focus-visible { outline: 2px solid var(--cursor); outline-offset: 2px; }
+.training table :is(td, th) { padding-inline: 8px; text-align: right; }
+.training table :is(td, th):first-child { text-align: left; }
+.training td { max-width: 36rem; white-space: normal; overflow-wrap: break-word; }
+.training td:has(button, a) { white-space: nowrap; }
+.training td button { font-size: inherit; }
+.training td a { display: inline-block; padding: 10px 8px; }
+.training tr:hover { background: var(--hover); }
+.training tr.training-selected { background: var(--selected); }
+.training-selected button { text-decoration: underline; text-underline-offset: .2em; }
+.training .grid-bar select { max-width: 100%; }
+.training h3 { font-size: var(--s-body); font-weight: 600; margin: 16px 0 8px; }
+.training[open] > :not(summary), .training details[open] > :not(summary) { animation: none; }
+.training-detail:not(:empty) { margin-bottom: 24px; }
+.training-detail > .grid-bar { margin-bottom: 8px; }
+.training .local-actions[hidden] { display: none; }
+.training td:first-child, .training td:nth-child(2) { max-width: none; white-space: nowrap; }
+
+.training [inert] :is(button, select, a) { color: var(--soft); border-color: var(--rule); }
+.training [inert] .grid-plot { cursor: default; }
+.training table th { white-space: nowrap; }
+.local-results details[open]:has(> .training-wide) > summary::after {
+  content: " · Scroll horizontally for more columns";
+  font-weight: 400; color: var(--soft);
+}
+.training .inspect-step { width: 23ch; max-width: 100%; }

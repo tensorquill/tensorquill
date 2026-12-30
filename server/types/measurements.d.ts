@@ -85,6 +85,7 @@ export type Descriptor = RecordDescriptor | (DescriptorFields & {
 });
 
 export interface MeasurementGap {
+  indexed_columns?: true;
   domain: "seq" | "step" | "attempts" | "manifest";
   reason: string;
   rank?: number | null;

@@ -25,7 +25,13 @@ fn precision(value: &Value) -> &'static str {
     }
 }
 
-pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &Selection) -> Value {
+pub(super) fn item(
+    key: &Key,
+    pos: Position,
+    facts: super::records::Facts,
+    q: &Selection,
+    signing: &aws_lc_rs::hmac::Key,
+) -> Value {
     let mut out = pos.json();
     out["attempt"] = json!(key.scope.unwrap().attempt.to_string());
     out["ordinal"] = json!(pos.ordinal.map(|n| n.to_string()));
@@ -70,6 +76,14 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
                 out["status"] = json!("unreadable");
                 return out;
             }
+            if matches!(q.mode, "point" | "rows")
+                && key.source == "training"
+                && key.kind == "calls"
+                && matches!(name.as_str(), "update" | "microbatch" | "coverage")
+                && super::training::invalid(entry)
+            {
+                out["training_invalid"] = json!(true);
+            }
             for field in ["mask", "metadata", "dtype"] {
                 if let Some(value) = entry.get(field) {
                     out[field] = value.clone();
@@ -85,6 +99,7 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
             json!(facts.skipped)
         }
         "training" if key.kind == "scalar" => row.clone(),
+        "training" if name == "boundary" => super::training::boundary(row, &mut out, signing),
         "training" if name == "weight_dtypes" => {
             if !weight_dtypes(&row[name]) {
                 out["status"] = json!("unreadable");

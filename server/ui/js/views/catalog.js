@@ -378,7 +378,7 @@ export function metricCatalog(run, ctx, onPage, request) {
     }
     picked.replaceChildren();
     const pin = ctx.inspect.current().pin;
-    if (!pin?.id) return;
+    if (!pin?.id || pin.position == null) return;
     if (display.historical && !pin.stale) {
       ctx.inspect.choose("invalidate");
       return;

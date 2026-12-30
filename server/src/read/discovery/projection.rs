@@ -2,6 +2,7 @@
 use super::{changed, inventory, records, Key, Position, Query, ReadError, Run, StoreReader};
 mod envelope;
 mod extract;
+mod training;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -130,6 +131,12 @@ impl<'a> Selection<'a> {
     fn validate(&self, key: &Key) -> Result<(), ReadError> {
         let scope = key.scope.ok_or_else(invalid)?;
         if scope.rank != self.rank || self.attempt.is_some_and(|a| a != scope.attempt) {
+            return Err(invalid());
+        }
+        if key.family == "training"
+            && key.name == "boundary"
+            && (!matches!(self.mode, "point" | "rows") || self.field.is_some())
+        {
             return Err(invalid());
         }
         if self.latest && (key.family != "scalar" || key.status != "available") {
@@ -488,7 +495,7 @@ pub(super) async fn read(
         if !q.eligible(key, part) {
             continue;
         }
-        let Ok(groups) = saved else {
+        let Ok((groups, _)) = saved else {
             if q.mode == "point" {
                 result.gap(part, part.scalar.then_some(part.last));
             }
@@ -558,7 +565,7 @@ pub(super) async fn read(
                     result.ambiguous = true;
                     return Ok(q.latest);
                 }
-                let mut item = extract::item(&k, p, row, &q);
+                let mut item = extract::item(&k, p, row, &q, &run.signing);
                 item["displaced"] = json!(part.cut.is_some_and(|c| p.step >= c));
                 if q.mode == "tile" {
                     for field in ["value", "mask"] {

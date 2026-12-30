@@ -7,6 +7,7 @@ import {
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
+import { trainingPanel } from "./training.js";
 import { chartGrid } from "./grid.js";
 import { metricCatalog } from "./catalog.js";
 import { modelParameters } from "./parameters.js";
@@ -25,6 +26,8 @@ const models = new WeakMap();
 
 /** @type {WeakMap<HTMLElement, Panels>} */
 const catalogs = new WeakMap();
+/** @type {WeakMap<HTMLElement, ReturnType<typeof trainingPanel>>} */
+const training = new WeakMap();
 const FIRST_ROWS = 10;
 /** @type {Set<string>} */
 const opened = new Set();
@@ -106,6 +109,7 @@ export async function render(target, route, ctx, again) {
     await models.get(target)?.begin();
     if (!ctx.current()) return;
   }
+  training.get(target)?.begin();
   let data;
   try {
     data = await loadRun(route.run, { attempts: true, current: ctx.current, signal: ctx.signal,
@@ -127,6 +131,10 @@ export async function render(target, route, ctx, again) {
     const { grid, catalog } = /** @type {Panels} */ (catalogs.get(target));
     grid.update(data);
     catalog.refresh();
+  }
+  if (route.view === "curves" || route.view === "data") {
+    if (!training.has(target)) training.set(target, trainingPanel(route.run, route.view, ctx, catalogs.get(target)?.grid.request));
+    training.get(target)?.refresh(data);
   }
   data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   if (again && unchanged(target, "run/" + route.run, signature(data))) {
@@ -155,6 +163,7 @@ function follow(target, route, ctx) {
     if (!ctx.current() || !lastDrawn || lastDrawn.target !== target || lastDrawn.data.runId !== route.run || lastDrawn.stale) return;
     const data = withReads(lastDrawn.data);
     models.get(target)?.reports(data);
+    training.get(target)?.reports(data);
     if (JSON.stringify(signature(data)) === lastDrawn.signature) return;
     const restart = !data.readsOn && data.pending && readsOn(route.run, data.summary.state, data.status, data.ranks, true, data.pending);
     if (restart) data.readsOn = true;
@@ -172,6 +181,7 @@ export function draw(target, data, route, stale, restored) {
   const known = lastKnown(stale, Date.now());
   if (known.stale) models.get(target)?.stale();
   catalogs.get(target)?.grid.update(known.stale ? { ...data, old: true } : data);
+  if (known.stale) training.get(target)?.stale();
   const live = known.live(liveCoverage(data));
   /** @type {Set<string | null>} */
   const expanded = new Set(restored);
@@ -180,7 +190,7 @@ export function draw(target, data, route, stale, restored) {
   }
   const panel = models.get(target);
   const restore = panel?.parameters.keepScroll();
-  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target), panel));
+  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target), panel, training.get(target)));
   restore?.();
   if (typeof data.readAt === "number") {
     for (const line of target.querySelectorAll(".freshness")) {
@@ -213,8 +223,8 @@ export function signature(data) {
     data.readsOn, data.pending, data.stepsChanged, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old), data.notRead];
 }
 
-/** @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog @param {ReturnType<typeof modelPanels> | undefined} model */
-function build(data, route, live, known, expanded, catalog, model) {
+/** @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog @param {ReturnType<typeof modelPanels> | undefined} model @param {ReturnType<typeof trainingPanel> | undefined} trainingView */
+function build(data, route, live, known, expanded, catalog, model, trainingView) {
   const parts = checkedParts(data.reports, data.incidents, data.status, data.pending);
   /** @type {HTMLElement[]} */
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
@@ -242,6 +252,7 @@ function build(data, route, live, known, expanded, catalog, model) {
   if (data.progress !== null) out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));
   if (model) out.push(model.parameters.element, model.probes.element);
+  if (trainingView) out.push(trainingView.element);
   if (catalog) out.push(catalog.grid.element, catalog.catalog.element);
   out.push(...areaParts(data, route, known, expanded, parts));
   return out;

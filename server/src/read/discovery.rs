@@ -392,6 +392,7 @@ fn changed() -> ReadError {
 
 #[derive(Serialize)]
 struct Search {
+    training: bool,
     q: String,
     rank: Option<i32>,
     attempt: Option<i64>,
@@ -402,7 +403,7 @@ impl Search {
     fn parse(query: &Query) -> Result<Self, ReadError> {
         let bad = || ReadError::bad_parameter("measurements", "invalid search, rank, attempt, limit or page_token");
         query
-            .only(&["q", "rank", "attempt", "limit", "page_token"])
+            .only(&["q", "training", "rank", "attempt", "limit", "page_token"])
             .map_err(|_| bad())?;
         let q = query.get("q").unwrap_or("");
         let rank = query
@@ -421,6 +422,11 @@ impl Search {
             return Err(bad());
         }
         Ok(Self {
+            training: match query.get("training") {
+                Some("true") => true,
+                None => false,
+                _ => return Err(bad()),
+            },
             q: q.to_lowercase(),
             rank,
             attempt,
@@ -429,6 +435,20 @@ impl Search {
     }
 
     fn matches(&self, key: &Key) -> bool {
+        let include = if self.training {
+            match key.family {
+                "backward" | "scalar" => true,
+                "training" => matches!(key.name.as_str(), "boundary" | "step_skipped" | "lr" | "grad_scale"),
+                "measurement" => key.source == "training" || key.kind == "scalar" || key.status != "available",
+                "column" => matches!(key.name.as_str(), "extra_json" | "data_json"),
+                _ => false,
+            }
+        } else {
+            key.family != "training" || key.name != "boundary"
+        };
+        if !include {
+            return false;
+        }
         self.rank.is_none_or(|r| key.scope.is_some_and(|s| s.rank == r))
             && self.attempt.is_none_or(|a| key.scope.is_some_and(|s| s.attempt == a))
             && (self.q.is_empty()
@@ -446,7 +466,56 @@ impl Search {
 
 // Scan cursors represent progress only. They always enter sorted results at the first item.
 const SCANNING: usize = 1 << 31;
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Launch {
+    #[default]
+    Unknown,
+    Seen([u8; 32]),
+    Conflict,
+}
+
+impl Launch {
+    fn merge(&mut self, other: Self) {
+        if *self == Self::Unknown {
+            *self = other;
+        } else if other != Self::Unknown && *self != other {
+            *self = Self::Conflict;
+        }
+    }
+}
+
 impl Run {
+    /// Recount against the current inventory order. A fully replaced attempt
+    /// still consumes its occurrence of the launch on that rank.
+    fn training_attempts(&self) -> BTreeMap<Scope, (usize, Option<usize>)> {
+        let mut ordered = BTreeMap::new();
+        for (path, (_, saved)) in &self.parts {
+            let part = &self.inventory.parts[path];
+            let (_, launch) = ordered
+                .entry((part.scope.rank, part.order))
+                .or_insert((part.scope, Launch::Unknown));
+            if let Ok((_, reported)) = saved {
+                launch.merge(*reported);
+            }
+        }
+        let verified = self.gaps.is_empty() && ordered.values().all(|(_, launch)| *launch != Launch::Conflict);
+        let mut counts = BTreeMap::new();
+        ordered
+            .into_iter()
+            .map(|((rank, order), (scope, launch))| {
+                let ordinal = match launch {
+                    Launch::Seen(reference) if verified => {
+                        let n = counts.entry((rank, reference)).or_insert(0usize);
+                        *n += 1;
+                        Some(*n - 1)
+                    }
+                    _ => None,
+                };
+                (scope, (order, ordinal))
+            })
+            .collect()
+    }
+
     fn token(&self, search: &Search, offset: usize) -> String {
         let scope = serde_json::to_vec(&(&self.generation, search, offset)).expect("bounded search");
         let tag = hmac::sign(&self.signing, &scope);
@@ -460,6 +529,11 @@ impl Run {
         let mut items = Vec::new();
         let mut used = 0;
         if !scanning {
+            let attempts = if search.training {
+                self.training_attempts()
+            } else {
+                BTreeMap::new()
+            };
             for (key, samples) in self
                 .sorted
                 .iter()
@@ -470,6 +544,12 @@ impl Run {
                 .skip(offset)
             {
                 let mut item = key.item(&self.name, samples);
+                if let Some((order, ordinal)) = key.scope.and_then(|s| attempts.get(&s)) {
+                    item["attempt_order"] = json!(order);
+                    if key.family == "training" && key.name == "boundary" {
+                        item["launch_ordinal"] = json!(ordinal);
+                    }
+                }
                 if !self.gaps.is_empty() {
                     item["complete"] = Value::Bool(false);
                 }
