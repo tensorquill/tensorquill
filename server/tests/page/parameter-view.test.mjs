@@ -51,6 +51,7 @@ export const tests = {
       choose(action, target) { selection = action === "move" ? { preview: target } : { pin: target }; },
     };
     const charts = parameterCharts(plots, inspect, {});
+    assert.equal(charts.element.querySelector("h3")?.textContent, plots[0].label);
     const area = charts.element.querySelector(".grid-plot");
     area.focus();
     const key = (key) => area.listeners.keydown[0]({ key, preventDefault() {} });

@@ -1,7 +1,7 @@
 .parameters { overflow-wrap: anywhere; }
 .parameters .grid-plot { background: var(--ground); }
 .parameters .grid-panel > .grid-bar { grid-template-columns: minmax(0, 1fr) minmax(0, auto); min-height: 48px; }
-.parameters .grid-panel h4 { margin: 4px 0; }
+.parameters .grid-panel h3 { margin: 4px 0; font-size: 1rem; font-weight: 600; }
 .parameters .grid-value { font-variant-numeric: tabular-nums; }
 .parameters .grid-bar > h2 { margin: 0 auto 0 0; }
 .parameters .grid-bar:last-child { color: var(--soft); margin-top: 12px; }

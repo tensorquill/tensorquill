@@ -305,9 +305,12 @@ export function setupView(raw, stale, now, run) {
       if (isObject(earlier)) lines.push(earlierLine(earlier, manifest));
     }
   }
-  const said = lines.map((line) => {
+  const said = lines.flatMap((line) => {
     const text = visibleText(line);
-    return known.lead(text.length > 160 ? text.slice(0, 159) + "…" : text);
+    if (text.length <= 160) return known.lead(text);
+    const preview = known.lead(text.slice(0, 159) + "…");
+    return line.startsWith("capture.layers: ") ? [preview,
+      "Layer list shortened. In Curves & Evals, search by name. Layer results show recorded layers. Parameter results may share the name."] : preview;
   });
   const folded = said.slice(SETUP_LINES_SHOWN);
   return { heading: "Setup", introCount, shown: said.slice(0, SETUP_LINES_SHOWN), folded, more: folded.length ? plural(folded.length, "more line", "more lines") : "" };

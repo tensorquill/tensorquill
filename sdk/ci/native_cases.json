@@ -3280,6 +3280,8 @@
     "standard packed and token inputs preserve their exact requirement and private reason precedence",
     "private variants of a public packed requirement stay withheld in both coverage lists and the register",
     "a rank can report separate packed requirements and private gaps without cancelling its other reasons",
-    "private and oversized check values never escape through a degraded diagnostic or its fallback"
+    "private and oversized check values never escape through a degraded diagnostic or its fallback",
+    "when a finding disappears the recovery link takes focus only from the retired detail",
+    "a shortened setup layer list directs readers to recorded layers without exposing omitted names"
   ]
 }

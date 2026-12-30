@@ -17,6 +17,15 @@ function catalog() {
       }) } } };
 }
 export const tests = {
+  "a shortened setup layer list directs readers to recorded layers without exposing omitted names"() {
+    const layers = Array.from({ length: 24 }, (_, i) => "blocks." + i + ".mlp");
+    const { shown } = setupView({ capture: { layers: ["private/path", ...layers] } });
+    const index = shown.findIndex(line => line.startsWith("capture.layers:"));
+    assert.ok(index >= 0 && shown[index].length <= 160 && shown[index].endsWith("…"));
+    assert.doesNotMatch(shown.join(" "), /private\/path|blocks\.23/);
+    assert.match(shown[index + 1], /Curves & Evals.*Layer.*Parameter/);
+    assert.doesNotMatch(setupView({ capture: { layers: layers.slice(0, 2) } }).shown.join(" "), /Curves & Evals/);
+  },
   "setup compares matching typed facts in recorded order while unavailable origins stay incomparable"() {
     const result = setupEvidence(catalog());
     assert.deepEqual(result.starts.map(v => v.attempt), ["77", "13"]);

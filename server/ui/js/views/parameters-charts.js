@@ -56,7 +56,7 @@ export function parameterCharts(plots, inspect, zoom) {
     const output = h("span", { class: "grid-value", id: "parameter-value-" + index });
     const area = h("div", { id: "parameter-chart-" + index, class: "grid-plot", tabindex: 0, role: "group",
       "aria-describedby": "parameter-value-" + index, "aria-label": plot.address + " · " + plot.label + " · arrows to inspect, Enter to pin" });
-    const panel = h("section", { class: "grid-panel" }, h("div", { class: "grid-bar" }, h("h4", null, plot.label), output), area);
+    const panel = h("section", { class: "grid-panel" }, h("div", { class: "grid-bar" }, h("h3", null, plot.label), output), area);
     /** @type {ReturnType<typeof drawTrace>|undefined} */
     let guide;
     /** @param {Selection} selection */

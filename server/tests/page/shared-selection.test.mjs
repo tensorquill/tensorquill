@@ -309,18 +309,21 @@ export const tests = {
     const incident = { kind: "grad_spike", step: 190, rank: 0, attempt: 1, grad_norm: 14 };
     const answer = runAnswers(run, { state: "finished", last: 320, incidents: [incident] });
     const asked = page.serve((url) => {
-      if (url.includes("/series?")) return { points: [[190, 14], [285, 1], [286, 9.5], [287, 0]], of: 4 };
+      if (url.includes("/series?")) return { points: [[190, 14], [285, 1.012345678], [286, 9.5], [287, 0], [288, null], [289, "nan"], [290, "9007199254740993"]], of: 7 };
       if (!url.includes("/rows?columns")) return answer(url);
       const step = Number(new URL(url, "http://localhost").searchParams.get("from_step"));
-      return { rows: [{ run_id: run, rank: 0, attempt: step === 187 ? 2 : 1, step, grad_norm: step === 287 ? 0 : 12 }] };
+      return { rows: [{ run_id: run, rank: 0, attempt: step === 187 ? 2 : 1, step, grad_norm: step === 287 ? 0 : 12.12345678 }] };
     });
     const { main, shell } = await page.open({ view: "incident", run, key: incidentKey(incident) }, { polls: false });
+    const values = Array.from(main.querySelectorAll(".points-table tbody td"), cell => cell.textContent);
+    assert.deepEqual(values.filter((_, i) => i % 2), ["14", "1.012345678", "9.5", "0", "No sample", "nan", "9007199254740993"]);
     const selected = () => shell.shown().ctx.inspect.current();
     const field = main.querySelector(".inspect-step");
     field.value = "286";
     await main.querySelector(".pin-step").listeners.click[0]();
     assert.equal(selected().pin.sample.step, "286");
-    assert.equal(selected().pin.reading, 12);
+    assert.equal(selected().pin.reading, 12.12345678);
+    assert.equal(main.querySelectorAll(".points-table tbody td")[5].textContent, "12.12345678");
     assert.equal(main.querySelector(".point-action[aria-current]").getAttribute("data-step"), "286");
     const key = (key) => main.querySelector(".inspect-series").listeners.keydown[0]({ key, preventDefault() {} });
     await key("ArrowLeft");

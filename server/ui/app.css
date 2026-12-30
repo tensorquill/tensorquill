@@ -414,6 +414,7 @@ table.runs .failed-read { color: var(--anomaly); }
   color: var(--secondary); font-size: var(--s-small); overflow-wrap: anywhere;
 }
 .recent-readings strong { margin-left: 4px; color: var(--ink); font-size: var(--s-body); font-weight: 600; }
+.recent-readings summary + div { margin-top: 4px; }
 .overview-report { margin-top: 16px; padding-block: 16px 8px; border-block: 1px solid var(--rule); }
 .report-links, .report-controls, .report-controls [role="group"], .overview-report nav {
   display: flex; gap: 8px; flex-wrap: wrap; align-items: center;

@@ -12,7 +12,7 @@ import { retryDelay, routeHash } from "../logic.js";
 const recent = new WeakMap();
 
 function readingsSection() {
-  return h("section", { class: "recent-readings", "aria-label": "Recent training measurements" });
+  return h("section", { id: "recent-readings", class: "recent-readings", tabindex: -1, "aria-label": "Recent training measurements" });
 }
 
 /** @param {HTMLElement} target @param {RunData} data @param {boolean} stale */
@@ -22,9 +22,18 @@ export function recentView(target, data, stale) {
   if (stale || !compatible) state?.cancel();
   const { scope, loss, lossNote, lossExact, lossAge, gradient, gradientExact, gradientAge } = overviewReadings(data, stale, compatible ? state.input : null);
   const element = state?.element ?? readingsSection();
+  const prior = element.querySelector("details");
+  const focused = prior?.contains(document.activeElement);
+  const precision = lossExact && lossExact !== loss || gradientExact && gradientExact !== gradient
+    ? h("details", null, h("summary", { id: "recent-precision" }, "Exact values"),
+      lossExact && h("div", null, "Backward loss ", lossExact, lossAge && " · " + lossAge),
+      gradientExact && h("div", null, "Gradient norm ", gradientExact, gradientAge && " · " + gradientAge)) : null;
+  if (precision && prior?.open) precision.open = true;
   element.replaceChildren(h("span", null, scope),
     h("span", null, "Backward loss ", h("strong", { title: lossExact }, loss), lossNote && " · " + lossNote, lossAge && " · " + lossAge),
     h("span", null, "Gradient norm ", h("strong", { title: gradientExact }, gradient), gradientAge && " · " + gradientAge));
+  if (precision) element.append(precision);
+  if (focused) (precision?.querySelector("summary") ?? element).focus({ preventScroll: true });
   return element;
 }
 

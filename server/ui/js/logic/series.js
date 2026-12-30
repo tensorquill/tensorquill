@@ -278,6 +278,13 @@ export function markedPoints(ys) {
   return ys.flatMap((value, at) => (value !== null && (ys.length < 60 || lone(at)) ? [at] : []));
 }
 
+/** @param {unknown} value */
+export function seriesValue(value) {
+  if (value === null) return "No sample";
+  if (Number.isFinite(value) || value === "nan" || value === "inf" || value === "-inf") return String(value);
+  return typeof value === "string" && /^-?\d+$/.test(value) ? value : "Unreadable";
+}
+
 /**
  * @param {readonly ChartPoint<unknown>[]} points
  * @returns {ChartData}

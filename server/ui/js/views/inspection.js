@@ -13,7 +13,8 @@ import { cursorCenter, timingNote, stepReading, comparisonPoints, comparisonSeri
 import { apiPath, queryPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import { incidentPoint, incidentReading, secondarySpike } from "../logic/selection.js";
-import { formatNumber, inspectionZoom, adjacentUpdate, inspectedHere, ownAttempt, seriesQuery, seriesReadout, stepInput } from "../logic.js";
+import { seriesValue } from "../logic/series.js";
+import { inspectionZoom, adjacentUpdate, inspectedHere, ownAttempt, seriesQuery, seriesReadout, stepInput } from "../logic.js";
 
 /**
  * verifySpike checks the resolved row against the finding's current report before publication.
@@ -202,7 +203,7 @@ export function inspectSeries({ route, data, incident, rank, spec, kept, ctx, ve
     marked = point.status === "available" ? byStep.get(step) : null;
     if (!marked) return;
     const row = marked.parentNode?.parentNode;
-    if (row) row.children[1].textContent = formatNumber(point.reading);
+    if (row) row.children[1].textContent = seriesValue(point.reading);
     marked.setAttribute("aria-current", "true");
     if (state.pin && !state.preview && !table.contains(document.activeElement)) stopAt(marked);
   });

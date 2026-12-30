@@ -43,9 +43,11 @@ export const tests = {
       const read = shell.shown().ctx.inspect.current().pin;
       assert.deepEqual(read.sample, { attempt: "2", step: "286" });
       if (back) await shell.show({ view: "ranks", run });
+      if (!back) button(main, "spike-286").focus();
       incident.spike_steps = [190, 300];
       if (back) await shell.show(route);
       else await shell.refresh();
+      if (!back) assert.equal(document.activeElement === main.querySelector(".spike-steps"), true, "removed occurrence retains group focus");
       const kept = shell.shown().ctx.inspect.current().pin;
       assert.equal(kept.at, read.at);
       assert.equal(kept.sample.step, "286");
@@ -70,6 +72,10 @@ export const tests = {
       assert.match(main.querySelector(".finding-proof caption").textContent, /190/);
       assert.equal(next.disabled, true);
       assert.equal(prev.disabled, false);
+      prev.focus();
+      shell.shown().ctx.inspect.choose("invalidate");
+      assert.ok(document.activeElement === main.querySelector(".spike-steps"), "disabled Previous leaves focus in the group");
+      await next.listeners.click[0]();
       await prev.listeners.click[0]();
       assert.deepEqual(pin().sample, { attempt: "1", step: "190" });
       assert.equal(prev.disabled, true);
@@ -77,6 +83,21 @@ export const tests = {
       shell.shown().ctx.inspect.choose("pin", { run: route.run, rank: 0, occurrence: "other",
         sample: { attempt: "1", step: "190" }, at: 10 });
       assert.equal(button(main, "spike-190").getAttribute("aria-pressed"), "false");
+    }
+  }),
+
+  "when a finding disappears the recovery link takes focus only from the retired detail": onOpenPage(async page => {
+    for (const away of [false, true]) {
+      const run = "removed-focus-" + away;
+      const { route } = spikes(page, run);
+      const { main, shell } = await page.open(route, { polls: false });
+      const setup = button(main, "setup");
+      (away ? setup : main.querySelector(".pin-step")).focus();
+      page.serve(runAnswers(run, { attempt: 2, last: 320, incidents: [] }));
+      await shell.refresh();
+      const link = main.querySelector(".recovery-link");
+      assert.ok(link);
+      assert.ok(document.activeElement === (away ? setup : link));
     }
   }),
 
@@ -348,7 +369,9 @@ export const tests = {
     await new Promise(setImmediate);
     replaced = true;
     main.querySelector(".inspect-step").value = "190";
+    main.querySelector(".pin-step").focus();
     await main.querySelector(".pin-step").listeners.click[0]();
+    assert.ok(document.activeElement === main.querySelector(".chart-part"), "focus stays with disputed evidence");
     assert.ok(shell.shown().place.disputed);
     assert.ok(!shell.shown().ctx.inspect.current().pin || shell.shown().ctx.inspect.current().pin.stale);
   }),

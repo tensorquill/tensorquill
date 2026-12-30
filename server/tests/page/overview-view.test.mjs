@@ -9,7 +9,7 @@ const click = button => button.listeners.click[0]();
 export const tests = {
   "Overview asks for one recent training step and keeps a later scalar out of both readings": onOpenPage(async page => {
     const run = "overview-readings";
-    const answer = runAnswers(run, { state: "finished", last: 7, status: { run_id: run } });
+    let answer = runAnswers(run, { state: "finished", last: 7, status: { run_id: run } });
     let generation = "f".repeat(32);
     let failure = "";
     let advance = false;
@@ -32,7 +32,7 @@ export const tests = {
       return { ...common, id: descriptor.id, rank: 0, descriptor, mode: "rows", complete: true, resolution: "exact",
         history: query.has("attempt") ? "historical" : "resolved", requested: range, actual: range, status: "available",
         thinned: false, omitted: 0, projection_omitted: 0, items: [{ ...descriptor.last, attempt: "1", status: "available",
-          precision: "float64", displaced: false, contributions: 1, value: { backward: 0.125, training: 3.375, scalar: 999 }[descriptor.family] }] };
+          precision: "float64", displaced: false, contributions: 1, value: { backward: 0.125012345, training: 3.375012345, scalar: 999 }[descriptor.family] }] };
     });
     const fetch = globalThis.fetch;
     let release = Promise.withResolvers();
@@ -63,6 +63,12 @@ export const tests = {
     assert.match(text(".recent-readings"), /0\.125/);
     assert.match(text(".recent-readings"), /3\.375/);
     assert.doesNotMatch(text(".recent-readings"), /999/);
+    const precision = () => main.querySelector(".recent-readings details");
+    assert.ok(precision()?.querySelector("summary"), "keyboard access to unrounded readings");
+    assert.match(precision().textContent, /0\.125012345/);
+    assert.match(precision().textContent, /3\.375012345/);
+    precision().open = true;
+    precision().querySelector("summary").focus();
     const reads = requests.filter(path => path.includes("/measurements"));
     assert.equal(reads.length, 4);
     assert.deepEqual(reads.filter(path => path.includes("measurements?")).map(path => new URLSearchParams(path.split("?")[1]).get("q")).sort(), ["backward", "training"]);
@@ -84,6 +90,9 @@ export const tests = {
       assert.match(held, /0\.125/);
       assert.match(held, /3\.375/);
       assert.match(held, /UTC/);
+      assert.equal(precision().open, true);
+      assert.equal(document.activeElement, precision().querySelector("summary"));
+      assert.match(precision().textContent, /UTC/);
       failure = "";
       time += 30000;
       assert.equal(await refresh(), held, "server retry advice");
@@ -134,6 +143,19 @@ export const tests = {
       assert.equal(blocked, 3);
       assert.equal(signal.aborted, false);
       assert.match(text(".recent-readings"), /3\.375/);
+      precision().querySelector("summary").focus();
+      answer = runAnswers(run, { state: "finished", last: 8, status: { run_id: run } });
+      await shell.refresh();
+      assert.ok(signal.aborted);
+      assert.match(text(".recent-readings"), /step 8.*Loading/);
+      assert.equal(precision(), null);
+      assert.doesNotMatch(text(".recent-readings"), /3\.375|0\.125/);
+      assert.ok(document.activeElement === main.querySelector(".recent-readings"));
+      const old = release;
+      release = Promise.withResolvers();
+      old.resolve();
+      await page.until(() => blocked === 4, () => "new readings did not start");
+      assert.equal(signal.aborted, false);
       await shell.show({ view: "runs" });
       assert.ok(signal.aborted);
       release.resolve();

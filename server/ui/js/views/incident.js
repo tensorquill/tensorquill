@@ -16,7 +16,7 @@ import {
   locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText, unopenedAddress,
 } from "../logic.js";
 import { spikeOccurrences, occurrenceReading, canInspectSpike, spikeReport, incidentExtent, preciseExtent, retainedZoom } from "../logic/investigation.js";
-import { incidentMarks } from "../logic/series.js";
+import { incidentMarks, seriesValue } from "../logic/series.js";
 import { incidentPoint, storedTip } from "../logic/selection.js";
 import { inspectSeries } from "./inspection.js";
 import { drawChart } from "../chart.js";
@@ -222,6 +222,8 @@ function occurrenceLinks(incident, route, kept, eligible, verifySpike) {
   let active = 0;
   const previous = on(h("button", { type: "button", id: "previous-spike" }, "Previous"), "click", () => jump(steps[active - 1]));
   const next = on(h("button", { type: "button", id: "next-spike" }, "Next"), "click", () => jump(steps[active + 1]));
+  const group = h("div", { class: "spike-steps", id: "spike-steps", tabindex: -1, role: "group", "aria-label": "Spike occurrences" },
+    "Inspect spike", buttons, steps.length > 1 && [previous, next], message);
   const stop = inspect.watch(({ pin }) => {
     const selected = pin?.rank === rankNumber && !pin.stale && !pin.pending && pin.history !== "historical" &&
       pin.finding && pin.occurrence === key && pin.sample.step;
@@ -230,11 +232,12 @@ function occurrenceLinks(incident, route, kept, eligible, verifySpike) {
     const focused = document.activeElement;
     previous.disabled = unavailable || active <= 0;
     next.disabled = unavailable || active < 0 || active >= steps.length - 1;
-    if (selected && (focused === previous && previous.disabled || focused === next && next.disabled)) buttons[active]?.focus();
+    if (focused === previous && previous.disabled || focused === next && next.disabled) {
+      (selected && buttons[active] || group).focus();
+    }
   });
   kept.stopOccurrences = () => { mounted.abort(); stop(); };
-  return h("div", { class: "spike-steps", role: "group", "aria-label": "Spike occurrences" }, "Inspect spike", buttons,
-    steps.length > 1 && [previous, next], message);
+  return group;
 }
 
 /** @param {HTMLElement} target @param {IncidentRoute} route @param {Context} ctx @param {boolean} again */
@@ -283,6 +286,11 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current()) return;
+  const focused = document.activeElement;
+  const inDetail = target.contains(focused);
+  const inSpikes = target.querySelector(".spike-steps")?.contains(focused);
+  const inPoints = target.querySelector(".points")?.contains(focused);
+  const inSeries = target.querySelector(".series-part")?.contains(focused);
   const { selection: selected, index } = ctx.workspace?.(data) ?? workspaceFacts(data, route);
   const recovering = !!kept.stale;
   kept.stale = null;
@@ -313,11 +321,14 @@ export async function render(target, route, ctx, again) {
   release(kept, !!original && kept.panel?.basis === basis);
   if (!original) {
     kept.lastDrawn = undefined;
+    const recovery = h("a", { class: "recovery-link", href: routeHash({ view: "incidents", run: route.run }) },
+      data.pending ? "Current findings" : "Current findings (" + plural(data.incidents.length, "incident", "incidents") + ")");
     ctx.redraw(() => target.replaceChildren(freshness(data.summary.state, live, "", null, data.readsOn),
       h("h1", { class: "headline" }, pending ?? "No incident of this run has this identity now."),
       pending ? "" : h("p", { class: "prose soft" }, "It was ", h("span", { class: "code" }, route.local || route.legacy || hasPrivateName(route.key) ? "a prior selection" : breakable(route.key)),
         ". " + unopenedAddress(data.incidents, key, data.ranks).sentence),
-      h("p", { class: "prose" }, h("a", { class: "recovery-link", href: routeHash({ view: "incidents", run: route.run }) }, data.pending ? "Current findings" : "Current findings (" + plural(data.incidents.length, "incident", "incidents") + ")"))));
+      h("p", { class: "prose" }, recovery)));
+    if (inDetail) recovery.focus();
     ctx.read(data.readsOn, undefined, data.readAt);
     return;
   }
@@ -407,12 +418,12 @@ export async function render(target, route, ctx, again) {
   const heatPart = router ? h("section", { class: "chart-part heatmap-part", "aria-label": "The router's experts" }) : null;
   if (heatPart && router && router.none !== undefined) heatPart.append(h("p", { class: "no-series" }, router.none));
 
-  const chartPart = h("div");
+  const chartPart = h("div", { class: "series-part" });
   const table = "none" in spec && spec.none || !plotted ? null : h("details", { class: "points", "data-fold": "points" },
     h("summary", null, "Show the points as a table"), h("div", { class: "point-values" }));
   const detail = proof.registered && familyDetail(incident, data, batchDisplay(original, data.ranks).text);
   const family = detail && familyPart(detail);
-  const plot = h("section", { class: "chart-part", "aria-label": "Finding evidence" },
+  const plot = h("section", { class: "chart-part", id: "finding-evidence", tabindex: -1, "aria-label": "Finding evidence" },
     family, detail && gaps, panel && !panel.wide && panel.element, chartPart, table,
     h("div", { class: "finding-proof" },
       proof.facts.length > 0 && (detail ? h("details", { "data-fold": "reported" },
@@ -438,6 +449,14 @@ export async function render(target, route, ctx, again) {
       on(fold, "toggle", () => (fold.open ? kept.open.add(fold.getAttribute("data-fold")) : kept.open.delete(fold.getAttribute("data-fold"))));
     }
     ribbon(kept.zoom);
+    if (inSpikes) {
+      const group = /** @type {HTMLElement | null} */ (target.querySelector(".spike-steps"));
+      const same = Array.from(group?.querySelectorAll("button") ?? []).find(button => button.getAttribute("id") === focused?.getAttribute("id") && !button.disabled);
+      (same ?? group ?? plot).focus();
+    } else if (inPoints || inSeries) {
+      const summary = inPoints && table?.querySelector("summary");
+      (summary || plot).focus();
+    }
   });
   if (!needsReport || !eligible) confirm(verified);
   if (needsReport && eligible) drawPart(kept, "owner", async (current, signal) => {
@@ -602,7 +621,7 @@ async function chart(part, state) {
         drawWith(kept.zoom);
       } });
     note.replaceChildren(noteWords(series, spec, span, range, data, zoom).join(""));
-    kept.points = pointsTable(values, points);
+    kept.points = pointsTable(values, points, spec.label);
     if (ctx.inspect) kept.unlink = inspectSeries({ ...state, spec, ctx: /** @type {IncidentChart["ctx"]} */ (ctx) }, range, series, holder, head, kept.points, async (next) => {
       if (!current()) return;
       kept.zoom = next;
@@ -640,12 +659,12 @@ function noteWords(series, spec, span, range, data, zoom) {
   return [words.join("")];
 }
 
-/** @param {Element} values @param {ChartPoint[]} points */
-function pointsTable(values, points) {
+/** @param {Element} values @param {ChartPoint[]} points @param {string} label */
+function pointsTable(values, points, label) {
   const body = h("tbody", null, points.map((point) =>
     h("tr", null, h("td", { class: "num-cell" }, h("button", { type: "button", class: "point-action", id: "step-" + point[0],
-      "data-step": point[0], "aria-label": "Pin step " + formatStep(point[0]) }, formatStep(point[0]))), h("td", { class: "num-cell" }, formatNumber(point[1])))));
-  const table = h("div", { class: "points-table" }, h("table", { class: "plain" },
+      "data-step": point[0], "aria-label": "Pin step " + formatStep(point[0]) }, formatStep(point[0]))), h("td", { class: "num-cell" }, seriesValue(point[1])))));
+  const table = h("div", { class: "points-table" }, h("table", { class: "plain", "aria-label": label },
     h("thead", null, h("tr", null, h("th", { class: "num-cell", scope: "col" }, "Step"), h("th", { class: "num-cell", scope: "col" }, "Value"))), body));
   values.replaceChildren(table);
   return table;
@@ -830,10 +849,20 @@ export function stale(target, info) {
     // A part read still out, or made again, would draw what it reads as fresh: it is let go, and the shell's next good read draws the view whole.
     cancelParts(mount, disputed);
     if (disputed) {
+      const active = document.activeElement;
+      const buttons = /** @type {NodeListOf<HTMLButtonElement>} */ (target.querySelectorAll(".chart-part button"));
+      if (target.querySelector(".series-part")?.contains(active) || Array.from(buttons).some(button => button === active)) {
+        const points = target.querySelector("details.points");
+        const summary = points?.contains(active) && points.querySelector("summary");
+        const evidence = /** @type {HTMLElement | null} */ (target.querySelector(".chart-part"));
+        (summary || evidence)?.focus();
+      }
       mount.unlink?.();
       mount.unlink = null;
-      for (const button of /** @type {NodeListOf<HTMLButtonElement>} */ (target.querySelectorAll(".chart-part button"))) button.disabled = true;
+      for (const button of buttons) button.disabled = true;
     }
+    const group = /** @type {HTMLElement | null} */ (target.querySelector(".spike-steps"));
+    if (group?.contains(document.activeElement)) group.focus();
     for (const button of /** @type {NodeListOf<HTMLButtonElement>} */ (target.querySelectorAll(".spike-steps button"))) button.disabled = true;
     const status = target.querySelector(".spike-steps .small");
     if (status) status.textContent = "Waiting for a current report.";
