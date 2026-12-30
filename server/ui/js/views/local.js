@@ -5,6 +5,7 @@ import { drawLocal } from "../grid.js";
 import { tableWidths } from "./training-plots.js";
 import { trainingAudits } from "../logic/training.js";
 import { alignedReading, evaluationGroups, selectAligned } from "../logic/evaluation-tables.js";
+import { resourceRates } from "../logic/resource-rates.js";
 import { localFiles } from "../local.js";
 import { localPanel, shareView } from "../logic/local.js";
 
@@ -182,9 +183,16 @@ function alignedPlot(plot, data, controls, list, view) {
 
 /** @param {LocalState["subject"]} subject */
 export function evaluationPanel(subject) {
-  const { groups, note } = evaluationGroups(subject);
+  return resultPanel(evaluationGroups(subject), "Evaluation and comparison", "Local result");
+}
+
+/**
+ * @param {{ groups: { name: string, detail: import("../logic/evaluation-tables.js").Detail & { gaps?: string[] } }[], note: string }} model
+ * @param {string} heading @param {string} label
+ */
+function resultPanel({ groups, note }, heading, label) {
   if (!groups.length) return null;
-  const select = h("select", { "aria-label": "Local result" },
+  const select = h("select", { "aria-label": label },
     groups.map(({ name }, i) => h("option", null, (i + 1) + " · " + name)));
   const content = h("div", { class: "local-results" });
   /** @type {ResultView[]} */
@@ -196,12 +204,13 @@ export function evaluationPanel(subject) {
     save();
     const index = select.selectedIndex ?? 0;
     const view = views[index];
-    const { facts, tables, opened, plot, emphasis = facts.length - 1 } = groups[index].detail;
+    const { facts, tables, opened, plot, gaps = [], emphasis = facts.length - 1 } = groups[index].detail;
     const controls = { scope: "aligned" };
     const lists = tables.map((item, i) => table(item, view.open[i] ?? i < opened, plot && !i ? controls : undefined));
     const chart = h("div");
     content.replaceChildren(h("ul", { class: "local-facts" }, facts.map((fact, i) =>
-      h("li", null, i === emphasis ? h("strong", null, fact) : fact))), chart, ...lists);
+      h("li", null, i === emphasis ? h("strong", null, fact) : fact))),
+      ...gaps.map(text => h("p", { class: "local-caution" }, text)), chart, ...lists);
     active = plot ? alignedPlot(plot, tables[0], controls, lists[0], view) : undefined;
     if (active) chart.append(active.graph);
     save = () => {
@@ -212,7 +221,7 @@ export function evaluationPanel(subject) {
   on(select, "change", show);
   show();
   const panel = h("section", { class: "evaluations" }, h("div", { class: "local-actions" },
-    h("h3", null, "Evaluation and comparison"), select), h("p", { class: "small" }, note), content);
+    h("h3", null, heading), select), h("p", { class: "small" }, note), content);
   return Object.assign(panel, { reveal: () => active?.draw(true) });
 }
 
@@ -236,6 +245,13 @@ export function localEvidence(run) {
   const controls = h("div", { class: "local-actions" });
   const status = h("p", { role: "status", class: "local-status" });
   const relation = h("div");
+  const resources = on(h("div", { class: "resource-rates" }), "change", watchResources);
+  /** @type {(() => void) | undefined} */
+  let stopResourceWidths;
+  function watchResources() {
+    stopResourceWidths?.();
+    stopResourceWidths = resources.querySelector("table") ? tableWidths(resources) : undefined;
+  }
   const evidence = h("div", { class: "local-results" });
   /** @type {(() => void) | undefined} */
   let stopWidths;
@@ -245,7 +261,7 @@ export function localEvidence(run) {
   const panel = h("section", { class: "local-panel", id: "local-panel", "aria-labelledby": "local-head" },
     h("h2", { id: "local-head" }, "Local evidence"),
     h("p", null, "User-supplied observations stay in this tab. They cannot confirm the live judgment."),
-    controls, status, relation, evidence, share, feedback);
+    controls, status, relation, resources, evidence, share, feedback);
   panel.hidden = true;
   const toggle = button("Local evidence", () => {
     panel.hidden = !panel.hidden;
@@ -315,6 +331,12 @@ export function localEvidence(run) {
     relation.replaceChildren();
     if (model.preview && model.status !== model.relation) relation.append(h("strong", null, model.relation));
     if (model.hint) relation.append(h("p", null, model.hint));
+    const rates = resourceRates(state);
+    resources.replaceChildren();
+    const results = resultPanel(rates, "Modeled work and cost", "Work window");
+    if (results) resources.append(results);
+    else if (rates.note) resources.append(h("p", null, rates.note));
+    watchResources();
     if (selected === state.subject) return;
     stopWidths?.();
     selected = state.subject;

@@ -1,5 +1,6 @@
 import { h, on } from "../dom.js";
 import { ReadFailure } from "../api.js";
+import { forecast } from "../logic/work-rates.js";
 import { hostReader } from "../host-data.js";
 import { hostModel, hostRebind, hostNotice, hostRead, replacedScope } from "../logic/host-view.js";
 import { catalogRetry } from "../logic/catalog.js";
@@ -9,8 +10,50 @@ import { tableWidths } from "./training-plots.js";
 /** @import { Window } from "../host-data.js" */
 /** @typedef {{open?:boolean, tables?:Map<string, Parameters<typeof records>[3]>}} Saved */
 
+/** @typedef {ReturnType<typeof hostModel>["rates"]} Rates */
+
+function workForecast() {
+  const amount = h("input", { class: "inspect-step", type: "text", inputmode: "numeric", autocomplete: "off" });
+  const unit = h("select", { "aria-label": "Remaining work unit" });
+  const confirm = h("input", { type: "checkbox", class: "work-confirm", autocomplete: "off" });
+  const assumption = h("span");
+  const result = h("div", { role: "status" });
+  const element = h("section", { class: "work-forecast", hidden: true },
+    h("h3", null, "Conditional ETA"),
+    h("div", { class: "local-actions" }, h("label", null, "Remaining work", amount), unit),
+    h("label", null, confirm, assumption), result);
+  /** @type {Rates | undefined} */
+  let rates;
+  function reset() {
+    amount.value = "";
+    confirm.checked = false;
+    result.replaceChildren();
+  }
+  function estimate() {
+    result.replaceChildren();
+    if (!rates || !confirm.checked) return;
+    const { facts, gaps } = forecast(rates, rates.units[unit.selectedIndex], amount.value);
+    result.append(...facts.map(text => h("p", null, text)), ...gaps.map(text => h("p", { class: "local-caution" }, text)));
+  }
+  on(amount, "input", estimate);
+  on(confirm, "change", estimate);
+  on(unit, "change", reset);
+  /** @param {Rates} [next] */
+  function show(next) {
+    if (!next || rates?.key !== next.key) {
+      reset();
+      unit.replaceChildren(...(next?.units ?? []).map(name => h("option", null, name)));
+    }
+    rates = next;
+    element.hidden = !rates?.units.length;
+    assumption.textContent = rates?.assertion ?? "";
+    estimate();
+  }
+  return { element, show, reset };
+}
+
 /** @param {string} run
- * @param {Pick<import("../../../types/app").WorkspaceContext,"current"|"inspect"|"onTeardown"|"random"> & {place:{y?:number,host?:Saved}}} ctx
+ * @param {Pick<import("../../../types/app").WorkspaceContext,"current"|"inspect"|"onTeardown"|"random"|"onLocal"> & {place:{y?:number,host?:Saved}}} ctx
  * @param {Parameters<typeof hostReader>[1]} [request] */
 export function hostPanel(run, ctx, request) {
   const saved = ctx.place.host ??= {};
@@ -19,13 +62,17 @@ export function hostPanel(run, ctx, request) {
   const note = h("span", { role: "status" });
   const notice = h("span", { role: "status" });
   const content = h("div");
+  const basis = h("div");
+  const work = h("div", { class: "work-rates" });
+  const eta = workForecast();
+  ctx.onLocal?.(eta.reset);
   const reload = on(h("button", { type: "button" }, "Refresh"), "click", () => load(null));
   const more = on(h("button", { type: "button", hidden: true }, "More observations"), "click", () => load(current?.next ?? null));
   const pauses = on(h("input", { type: "checkbox", autocomplete: "off" }), "change", display);
   const assertion = h("label", { hidden: true }, pauses, " I recorded all pauses in this history or there were none");
   const element = h("details", { class: "training local-panel host-timing", open: saved.open },
-    h("summary", { id: "host-head" }, "Host timing, loader and resources"),
-    h("div", { class: "local-actions" }, reload, more, note, notice), assertion, content,
+    h("summary", { id: "host-head" }, "Host timing, work rates, loader and resources"),
+    h("div", { class: "local-actions" }, reload, more, note, notice), assertion, basis, h("div", { class: "work-window" }, work, eta.element), content,
     h("p", null, "For compilation, communication and device overlap, choose a trace summary in Local evidence."));
   /** @type {Window|undefined} */
   let current;
@@ -85,19 +132,31 @@ export function hostPanel(run, ctx, request) {
         if (active() && action === "pin" && target && target.available !== false) ctx.inspect.choose("pin", target);
       },
     };
-    const entries = tables.map((table, index) => {
+    /** @param {Rates["tables"]} source */
+    const renderTables = source => source.map((table, index) => {
       const state = folds.get(table.title) ?? { open: index === 0 };
       folds.set(table.title, state);
       return records(table, run, inspect, state, bind);
     });
+    const rates = model.rates;
+    const comparisons = renderTables(rates.tables);
+    basis.replaceChildren(
+      h("ul", { class: "local-facts" }, rates.facts.map(text => h("li", null, text))),
+      ...rates.gaps.map(gap => h("p", { class: "local-caution" }, gap)));
+    work.replaceChildren(
+      h("div", { class: "local-results" }, comparisons.map(entry => entry.fold)),
+      h("p", { class: "small" }, "Cost and MFU need a work summary and matching report in Local evidence."));
+    eta.show(rates);
+    const observations = renderTables(tables);
+    const entries = [...comparisons, ...observations];
     content.replaceChildren(...gaps.map(gap => h("p", { class: "local-caution" }, gap)));
     if (empty) content.append(h("p", null, empty));
     else content.append(
       h("ul", { class: "local-facts" }, facts.map(text => h("li", null, text))),
-      h("div", { class: "local-results" }, entries.map(entry => entry.fold)));
+      h("div", { class: "local-results" }, observations.map(entry => entry.fold)));
     entries.forEach(entry => entry.restore());
     mark = () => entries.forEach(entry => entry.mark(inspect.current()));
-    releases.push(tableWidths(content), inspect.watch(selection => {
+    releases.push(tableWidths(work), tableWidths(content), inspect.watch(selection => {
       notice.textContent = hostNotice(selection.pin, run, generation, !partial);
       entries.forEach(entry => entry.mark(selection));
     }));
@@ -116,6 +175,8 @@ export function hostPanel(run, ctx, request) {
   function markDated() {
     releasePreview?.();
     dated = true;
+    if (eta.element.contains(document.activeElement)) reload.focus();
+    eta.show();
     more.hidden = true;
     pauses.disabled = true;
     note.textContent = hostRead(at, true, partial, "idle");
@@ -173,6 +234,9 @@ export function hostPanel(run, ctx, request) {
     cancel();
     release();
     current = undefined;
+    eta.show();
+    basis.replaceChildren();
+    work.replaceChildren();
     content.replaceChildren();
     notice.textContent = "";
     pauses.checked = false;
@@ -185,6 +249,7 @@ export function hostPanel(run, ctx, request) {
   document.addEventListener("visibilitychange", visibility);
   ctx.onTeardown(() => {
     document.removeEventListener?.("visibilitychange", visibility);
+    eta.show();
     cancel();
     release();
   });

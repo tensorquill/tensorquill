@@ -20,8 +20,8 @@ export function trainingDescriptors(items) {
     d.family === "column" && ["extra_json", "data_json"].includes(d.name ?? ""))).sort((a,b) => priority(a) - priority(b));
 }
 
-/** @param {TrainingInput} input @returns {TrainingEvidence} */
-export function trainingEvidence(input) {
+/** @param {TrainingInput} input */
+export function trainingState(input) {
   const { run, generation, history } = input;
   const window = trainingWindow(input);
   const scope = { run, generation, history };
@@ -75,6 +75,13 @@ export function trainingEvidence(input) {
   }
   for (const [id,boundary] of state.updates) if (boundary.conflict) state.updates.delete(id);
   state.updates = new Map([...state.updates].sort(([,a],[,b]) => Number(BigInt(a.target.sample.step) - BigInt(b.target.sample.step))));
+  return { state, omitted };
+}
+
+/** @param {TrainingInput} input @returns {TrainingEvidence} */
+export function trainingEvidence(input) {
+  const { state, omitted } = trainingState(input);
+  const { scope } = state;
   const points = [...state.updates.values()].map((u) => u.target);
   const ranks = new Set(points.map((p) => p.rank));
   if (count(input.status?.world_size) && ranks.size < Number(input.status?.world_size)) missing(state, "Ranks outside the read", Number(input.status?.world_size) - ranks.size);

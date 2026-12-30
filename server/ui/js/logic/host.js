@@ -314,7 +314,7 @@ function phaseSpan(spans, scope, d, fields) {
 
 /** @typedef {[bigint,bigint]} Interval */
 /** @param {Interval[]} intervals */
-function union(intervals) {
+export function union(intervals) {
   let total = 0n, end = 0n;
   for (const [left,right] of intervals.sort(([a],[b]) => Number(a-b))) {
     if (right <= end) continue;

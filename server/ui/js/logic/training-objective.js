@@ -218,8 +218,7 @@ function outcomes(state) {
     }
     group.native[0]++;
     group.native[native]++;
-    /** @type {Map<string,Set<boolean>>} */
-    const decisions = new Map();
+    const decisions = optimizerDecisions(reports);
     for (const update of reports.size ? reports.values() : [undefined]) {
       const linked = update ? {...target,entity:"group/" + update.facts.group} : target;
       for (const rate of update?.rates ?? []) {
@@ -229,13 +228,10 @@ function outcomes(state) {
       let skipped = 0, known = 0;
       for (const m of update?.outcomes ?? []) {
         const optimizer = amount(m.optimizer);
-        const reported = decisions.get(optimizer) ?? new Set();
         if (typeof m.skipped === "boolean") {
           known++;
           if (m.skipped) skipped++;
-          reported.add(m.skipped);
         }
-        decisions.set(optimizer,reported);
         members.push({ target:linked, cells: [key(target), amount(update?.facts.group), optimizer, m.skipped === true ? "Skipped" : m.skipped === false ? "Applied" : "Unknown",
           ["Caller", "Optimizer", "Scaler"][Number(m.reporter)] ?? "Unknown", amount(m.cause_id)] });
       }
@@ -348,4 +344,18 @@ function comparisons(state, input) {
   if (joint) reportRows(null,joint,joint.incidents);
   else if (input.status?.replica?.loss_weighting) missing(state,"Rank comparison pending");
   planRows("Job",currentPlan(input.status ?? null,reports));
+}
+
+
+/** @param {import("../../../types/training").Boundary["groups"]} reports */
+export function optimizerDecisions(reports) {
+  /** @type {Map<string,Set<boolean>>} */
+  const decisions = new Map();
+  for (const {outcomes} of reports.values()) for (const {optimizer,skipped} of outcomes) {
+    const id = amount(optimizer);
+    const values = decisions.get(id) ?? new Set();
+    if (typeof skipped === "boolean") values.add(skipped);
+    decisions.set(id,values);
+  }
+  return decisions;
 }

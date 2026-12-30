@@ -48,11 +48,26 @@
 .devices .local-actions > span:empty { display: none; }
 .devices button[aria-disabled="true"] { color: var(--soft); border-color: var(--rule); cursor: default; }
 
-.host-timing > label:not([hidden]) { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
-.host-timing input[type="checkbox"] { margin: 0; padding: 0; min-height: 0; width: 16px; height: 16px; accent-color: var(--ink); }
-.host-timing > .local-actions { align-items: center; }
+.host-timing > label:not([hidden]), .work-forecast > label { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
+.host-timing input[type="checkbox"] { flex: none; margin: 0; padding: 0; min-height: 0; width: 16px; height: 16px; accent-color: var(--ink); }
+.host-timing > .local-actions { align-items: center; margin-top: 4px; }
 .host-timing td { white-space: nowrap; }
 .trace-results table :is(th, td) { padding-inline: 8px; text-align: right; font-variant-numeric: tabular-nums; }
 .trace-results tr:hover { background: var(--hover); }
 .host-timing td select { min-height: 40px; font-size: inherit; }
 .host-timing .training-selected select { font-weight: 600; text-decoration: underline; }
+.work-window:has(.work-forecast:not([hidden])) {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 32rem), 1fr));
+  gap: 8px 32px; margin-bottom: 16px;
+}
+.work-window > * { min-width: 0; }
+.work-rates .local-scroll, .resource-rates .local-scroll { margin-top: 4px; max-height: 28rem; }
+.work-rates details:first-child td:last-child { font-weight: 600; }
+.work-forecast .local-actions label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.work-forecast > label { margin-block: 12px; }
+.work-forecast h3 { margin: 12px 0 16px; }
+.work-forecast p { text-wrap: pretty; }
+.resource-rates details:first-of-type :is(th, td):nth-child(3) { text-align: left; padding-left: 32px; color: var(--secondary); }
+.resource-rates details:first-of-type td:nth-child(2) { font-weight: 600; }
+.work-forecast select { max-width: 100%; }
+.work-forecast [role=status] p:first-child { font-weight: 600; }

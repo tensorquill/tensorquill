@@ -555,7 +555,7 @@ function validateResearch(doc) {
   }
 }
 
-export { validateResearch };
+export { validateResearch, units, unit };
 // Use the same exact products as the local reader after it has verified both sides.
 /** @param {import("../../../types/parameters.js").ParameterReplay} d */
 export function replayReading(d) {

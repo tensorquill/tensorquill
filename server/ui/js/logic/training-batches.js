@@ -87,8 +87,8 @@ function total(members, field) {
   return n > 0 && n === members.length ? String(sum) : n ? sum + " · " + n + " of " + members.length + " counted" : "Unknown";
 }
 
-/** @param {TrainingState} state @param {Input[]} observations */
-export function batches(state, observations) {
+/** @param {TrainingState} state @param {Input[]} observations @param {boolean} [workOnly] */
+export function batches(state, observations, workOnly = false) {
   const consumed = table(state, "data", "Consumed microbatches", ["Rank / attempt / step", "Group", "Batch", "Data note",
     "Loader / draw / pass", "Carried", "Dataset / revision / split / partition / shard", "Epoch", "Plan", "Window", "Weight", "Attached"]);
   const groups = table(state, "both", "Accumulation groups", ["Rank / attempt / step", "Group", "Observed", "Expected in update", "Rows", "Examples", "Scope"]);
@@ -182,8 +182,9 @@ export function batches(state, observations) {
     groups.push({target:{...target,entity:"group/"+facts.group}, cells:[id, amount(facts.group), String(members.length), amount(expected),
       total(members,"rows"), total(members,"examples"), !state.closed ? "Unresolved" : complete ? "Counted" : "Incomplete"]});
   }
-  unique(state, observations);
   launches(state);
+  if (workOnly) return kept;
+  unique(state, observations);
   partitions(state, kept);
   distributions(state, kept);
   return kept;
@@ -614,8 +615,8 @@ function supervisedShare(rows) {
   return percent(supervised, eligible);
 }
 
-/** @param {TrainingState} state @param {Window[]} kept */
-function partitions(state, kept) {
+/** @param {TrainingState} state @param {Window[]} kept @param {Map<string,Window[]>} [counted] */
+export function partitions(state, kept, counted) {
   const totals = table(state,"data","Counted tokens",["Rank / attempt / step","Group","Microbatches","Slots","Padding","Valid",
     "Eligible","Supervised","Min","Max","Supervised / eligible"]);
   const parts = table(state,"data","Distinct data partitions",["Step · dataset / split / revision / window","Scope","Partitions",
@@ -655,6 +656,7 @@ function partitions(state, kept) {
     /** @type {Window[]} */
     const rows = [];
     let confirmed = 0;
+    const uncertain = new Set();
     const participants = new Set(), launches = new Set();
     const step = scope.split(" ")[0];
     let supported = state.closed && !!state.world, observations = 0;
@@ -676,6 +678,12 @@ function partitions(state, kept) {
         missing(state,"Inconsistent partition");
         continue;
       }
+      if (counted && claims.length > 1) {
+        for (const field of ["rows","examples"]) {
+          const values = new Set(claims.map(entries => entries.map(b => ids(b.facts,["group","mb",field])).sort().join(",")));
+          if (values.size !== 1) uncertain.add(field);
+        }
+      }
       confirmed++;
       rows.push(...claims[0]);
     }
@@ -685,6 +693,11 @@ function partitions(state, kept) {
       if (participants.size > 1 || Number(state.world) > 1) missing(state,"Unresolved data partitions");
       rows.length = 0;
     }
+    if (!partial) counted?.set(step, uncertain.size ? rows.map(row => {
+      const facts = {...row.facts};
+      for (const field of uncertain) delete facts[field];
+      return {...row, facts};
+    }) : rows);
     parts.push({cells:[scope,partial ? "Unresolved" : "Observed", partial ? "—" : String(confirmed),
       ...["non_padding","eligible","supervised"].map((k) => total(rows,k)),partial ? "—" : supervisedShare(rows)]});
   }

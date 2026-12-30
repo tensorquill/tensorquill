@@ -798,6 +798,20 @@ export const tests = {
         choose("subject", basis);
         await page.until(() => main.querySelector(".local-copy"), () => "no replacement");
         assert.ok(!main.contains(opened));
+        const window = { model: digest("m"), target: digest("t"), phase: digest("p"), window: digest("w"),
+          start_ns: "0", end_ns: "3600000000000", precision: "bfloat16" };
+        const allocation = { ...window, device: digest("dev"), hourly_price: 3, currency: "USD", peak_flops: 200 };
+        const work = { ...window, partition: digest("part"), convention: digest("count"), active_experts: 2,
+          unit: "valid_token", units: "500000000", passes: "forward_backward", recomputation: false, flops_per_unit: .00072 };
+        const rates = experiment(["allocation", allocation], ["work", work]);
+        choose("subject", rates);
+        await page.until(() => main.querySelector(".local-copy"), () => "no work summary");
+        assert.doesNotMatch(main.querySelector(".resource-rates").textContent, /50%/);
+        choose("reference", rates.basis);
+        await page.until(() => main.querySelector(".local-earlier"), () => "no matching reference");
+        assert.match(main.querySelector(".resource-rates").textContent, /50%/);
+        choose("reference", basis);
+        assert.doesNotMatch(main.querySelector(".resource-rates").textContent, /50%/);
       })();
     } finally {
       if (original === undefined) delete globalThis.FileReader;

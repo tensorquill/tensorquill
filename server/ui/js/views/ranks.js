@@ -93,8 +93,8 @@ export async function render(target, route, ctx, again) {
   ctx.workspace?.(model);
   if (ctx.inspect && !readers.has(target)) readers.set(target, rankReader(route.run));
   if (ctx.inspect && !hostPanels.has(target)) {
-    const { current, onTeardown, place, inspect, random } = ctx;
-    hostPanels.set(target, hostPanel(route.run, { current, onTeardown, place, inspect, random }));
+    const { current, onTeardown, place, inspect, random, onLocal } = ctx;
+    hostPanels.set(target, hostPanel(route.run, { current, onTeardown, place, inspect, random, onLocal }));
   }
   const observed = rankReading(model);
   if (ctx.inspect && !devices.has(target)) {

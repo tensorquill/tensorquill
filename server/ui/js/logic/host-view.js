@@ -1,6 +1,8 @@
 import { knownRanks, isLive } from "./ranks.js";
 import { inspectionBasis, displacedBasis } from "./selection.js";
-import { hostEvidence } from "./host.js";
+import { previousRanks } from "./rank-evidence.js";
+import { workRates } from "./work-rates.js";
+import { hostDescriptor, hostEvidence } from "./host.js";
 import { trainingRead } from "./training-plots.js";
 
 /** @import { HostScope, HostEvidence, HostSpan } from "../../../types/host" */
@@ -119,13 +121,20 @@ export function hostScope(model, polling, observed) {
   const listed = model.ranks.map(row => [row.rank, row.attempt, row.report?.attempt, row.report?.rebuilds,
     row.end_state, row.report?.history_changed, isLive(row.state)]);
   const watched = (model.status?.ranks ?? []).map(row => [row.rank, row.attempt, row.capture_stopped]);
-  const key = JSON.stringify([polling, model.old, model.status?.server_running, model.status?.world_size,
+  const prior = previousRanks(model.status);
+  const missing = new Set(model.status?.missing_ranks);
+  const mismatched = !!(observed.conflict || model.status?.missing_ranks_omitted ||
+    model.notRead?.some(name => ["world_size","missing_ranks","missing_ranks_omitted","ranks[]","ranks[].rank"].includes(name)) ||
+    model.status?.ranks?.some(r => r.rank != null && r.attempt != null && bases.has(r.rank) &&
+      (r.attempt_without_steps || bases.get(r.rank)?.attempt !== r.attempt)) ||
+    [...bases.keys()].some(rank => prior.has(rank) || missing.has(rank)));
+  const key = JSON.stringify([mismatched, polling, model.old, model.status?.server_running, model.status?.world_size,
     !!model.token, listed, watched, observers]);
   const ready = new Set();
   for (const [rank, basis] of bases) {
     if (available.has(rank) && basis && !basis.changed && !model.old) ready.add(rank);
   }
-  return { key, bases, ready, more: !!model.token };
+  return { key, bases, ready, more: !!model.token, mismatched, world: model.status?.world_size };
 }
 
 /** @typedef {ReturnType<typeof hostScope>} Scope */
@@ -143,7 +152,7 @@ export function replacedScope(previous, next) {
 /** @param {string} run @param {import("../host-data.js").Window} window @param {Scope|undefined} scope @param {boolean} confirmed */
 export function hostModel(run, window, scope, confirmed) {
   const { descriptors, pages, generation, complete, catalogGaps, limited } = window;
-  const data = hostEvidence(descriptors, pages, generation, complete, confirmed, catalogGaps);
+  const data = hostEvidence(descriptors, pages.filter(p => hostDescriptor(p.descriptor)), generation, complete, confirmed, catalogGaps);
   const tables = hostTables(run, generation, data);
   const gaps = [...data.gaps];
   if (limited) gaps.push("Earlier pages fell outside the retained window. Refresh to start again.");
@@ -164,7 +173,8 @@ export function hostModel(run, window, scope, confirmed) {
   }
   const empty = tables.length ? null : partial ? "No readable host observations in this partial history." :
     "No host observations in this window. Check timing and host capture.";
-  return { tables, gaps, facts, empty, partial, canConfirm: data.canConfirm };
+  const rates = workRates(run, window, scope, data, confirmed);
+  return { tables, gaps, facts, empty, partial, canConfirm: data.canConfirm || !!rates.steps.length, rates };
 }
 
 /** @param {number} at @param {boolean} dated @param {boolean} partial

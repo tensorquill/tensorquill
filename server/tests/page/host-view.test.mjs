@@ -293,3 +293,50 @@ tests["the last page from a superseded host continuation cannot overwrite the ne
   assert.ok(more.hidden);
   stops.forEach(stop => stop());
 };
+
+tests["the forecast needs comparable history and forgets remaining work on unit, local source and freshness changes"] = async () => {
+  const { installFakeDom } = await import("./fake-dom.mjs");
+  installFakeDom();
+  const { hostPanel } = await import("../../ui/js/views/host.js");
+  const { hostScope } = await import("../../ui/js/logic/host-view.js");
+  const { workFixture } = await import("./work-fixture.mjs");
+  const { pages, descriptors } = workFixture();
+  const ranks = [{ rank: 0, attempt: 7, last_step: 9 }];
+  const model = { ranks, status: { ranks, world_size: 1 } };
+  const stops = [];
+  let local;
+  const ctx = { current: () => true, place: {}, onTeardown: stop => stops.push(stop), onLocal: listen => { local = listen; },
+    inspect: { current: () => ({}), watch: () => () => {} } };
+  const panel = hostPanel("trial", ctx, async path => {
+    const query = new URL(path, "http://localhost").searchParams;
+    return query.has("id") ? pages.find(p => p.id === query.get("id")) :
+      { ...catalog, next_page_token: null, items: query.has("training") ? descriptors.slice(0, 1) : descriptors.slice(1) };
+  });
+  panel.element.open = true;
+  await panel.refresh(hostScope(model, false, model));
+  const form = panel.element.querySelector(".work-forecast");
+  assert.ok(form);
+  const amount = form.querySelector(".inspect-step");
+  const unit = form.querySelector("select");
+  const confirm = form.querySelector(".work-confirm");
+  const result = form.querySelector("[role]");
+  unit.selectedIndex = 0;
+  function estimate() {
+    amount.value = "500";
+    amount.listeners.input[0]();
+    assert.doesNotMatch(result.textContent, /10 s\b/);
+    confirm.checked = true;
+    confirm.listeners.change[0]();
+    assert.match(result.textContent, /10 s\b/);
+  }
+  for (const reset of [() => unit.listeners.change[0](), () => local({ busy: "subject" }), panel.stale]) {
+    estimate();
+    amount.focus();
+    reset();
+    assert.equal(amount.value, "");
+    assert.equal(confirm.checked, false);
+    assert.ok(document.activeElement === (form.hidden ? panel.element.querySelector("button") : amount));
+    assert.doesNotMatch(result.textContent, /10 s\b/);
+  }
+  stops.forEach(stop => stop());
+};
