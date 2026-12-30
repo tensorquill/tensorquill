@@ -506,59 +506,43 @@ store refuses to give, and is `503` when it is refused every run.
 start lines, and by `python -m tensorquill serve --ui` once its judge runs. With no `--http-listen`
 it turns on `127.0.0.1:50052`. `--ui` alone is a viewer of the store.
 
-The page leads with whether anything is wrong and then to the evidence. It has four views, each
-with an address of its own:
+### Investigate an update
 
-- **Runs** (`#/runs`): how many need a look, then one row a run (those with an incident first, then
-  live ones, then the newest) with a small ribbon of its incidents, its counts by class, last step,
-  ranks and when it last moved.
-- **A run** (`#/runs/<id>`): one sentence (the classes of its incidents and the first step, or how
-  many kinds were checked over which steps and how many were not; never "healthy" alone), then the
-  step ribbon, the incidents earliest first, what was checked, fired, clear and not checked with
-  each reason, and the run's facts. Under the sentence it says what the server received and did not
-  store (lines skipped or left out, rows not newer, rows dropped, batches refused, scalar-only
-  records not newer) and which ranks' sessions an exception closed; such a run still reads finished.
-  A run no judge has reported on says that nothing on the page says whether it is healthy.
-- **An incident** (`#/runs/<id>/incidents/<key>`): its sentence, the ribbon with its span
-  emphasised, and below it the series that shows it, with its steps shaded and the report's baseline
-  or threshold marked. For `moe_imbalance`, `starved_experts` and `routing_entropy_collapse` a
-  heatmap of the router's tokens per expert comes first. The page also shows the scalars on the
-  training record of the incident step (not those logged at the step as records of their own, with
-  `step=`), its fields and its raw record.
-- **Ranks** (`#/runs/<id>/ranks`): each rank's state, its last step against the furthest rank, its
-  attempt and when it was last heard from.
+Start in **Runs**. Choose the run and check the date of the evidence. A finished capture means recording ended. Check [rank states](#rank-states) for a reported exception or a capture that stopped while training continued. Check the training job's own outcome separately. Compare the steps observed, stored and judged before interpreting a quiet run. A writer may have dropped rows or the judge may still be catching up.
 
-A class is told by a shape as well as a colour. The page reads again every 5 s while its tab shows
-and a run is live, has no status yet, or can come back: a rank of it was live or lost when its
-status was last written, and the server has not given the run up. A run that is over is read on,
-except on the ranks page, until the judge's reports and its comparison of the ranks reach the last
-stored steps, or until nothing more was judged for ten minutes. The runs page is also read again
-while the store is empty or a run's latest read failed. While none of that holds, the runs page
-lists the runs again every 30 s while its tab shows, and once when the tab shows again, so that a
-run that starts later appears; of a run it then reads more only where the run's row in the listing
-is new, or has another time of its status, another last step or other counts of incidents than when
-the run was last read. A chart, the scalars or a heatmap that could
-not be read is read again after 5 s, then 10, 20 and every 30 s. A run whose server no longer writes
-its status is not shown as live: the page says when the status was last written and that nothing
-watches the run for stalls. Light and dark themes follow the system, or the button in the top bar.
+| Where to look | What to check |
+| --- | --- |
+| Overview & Report | Read the first finding, affected ranks and coverage. Check setup for the launch and attempt. Follow the report's next checks. |
+| Curves & Evals | Search the metric catalog by name and check its source, scope and units. Use the layer metrics if setup shows only a preview. Keep the backward objective separate from a logged loss or a later evaluation of an earlier checkpoint. |
+| Incidents | Search the detector register. A kind can have a finding and gaps in coverage at the same time. Open the group, then choose a specific occurrence. |
+| Model & Internals | Inspect a parameter, a probe or a router. Check the sampling interval and the number of observations behind a distribution. Zero assignments and missing traffic mean different things. |
+| Data & Checkpoints | Match the consumed batches, save and restore to the attempt. A save at the same step may be a different checkpoint. Check which components and next positions were verified. |
+| Distributed & Performance | Compare rank progress, resource use and timing. Check which process or device was sampled, when and for how long. A host wait cannot tell you how long a GPU was idle. |
 
-**How sure.** Beside an incident's class a small label says how its kind's rule has been proven,
-from the report's `proven`: "caught on a GPU run", "caught on CPU only" or "rule not yet tried on a
-planted failure".
+For example, open a gradient spike and check the selected rank and attempt. Hover on the incident plot to preview a step. Click to pin it or enter the step in **Step** and choose **Pin**. With the plot focused, use the left and right arrows to move between updates and Enter to pin. Check the value beside the plot and the corresponding row. Zoom changes the displayed range. **Live** resumes following the current attempt when available.
 
-**What it loads.** Its files are compiled into the binary and served at `/` and `/ui/<name>`. Every
+A shared cursor aligns compatible steps. Each trace keeps its own scale. A missing point is a gap, even when another trace has a value there. Compare the norm with loss on that update, then check the next occurrence before deciding whether the spike repeated. A count of detector kinds, a count of incidents and a count of individual occurrences answer different questions.
+
+### When evidence is incomplete
+
+- **No finding.** Check which kinds actually ran and over which ranks and steps. Open the reason for an unavailable check. A disabled collector, an unsupported device, a model with no routers and a missed sample call for different responses.
+- **Pending or stale.** Check when the last verified reading arrived. Reconnect the tunnel or restart the service against the same store if necessary. A late training part can invalidate an older judgment even at the same last step. A scalar-only row cannot advance training.
+- **An occurrence is unavailable.** Return to current evidence and choose the rank, attempt and occurrence again. A repeated step after a restart does not establish identity.
+- **Older recording.** Open the original records with the current SDK and a fresh store. A missing per-call clipping history cannot be recovered from one aggregate norm. A missing device reading cannot establish zero activity. Keep the earlier files. Store layouts and SDK-to-server protocols have separate compatibility limits.
+
+### Keep the investigation local
+
+Use [Local evidence](../sdk/RUN_ON_YOUR_JOB.md#open-the-dashboard) to examine a supplied summary alongside the run. It stays separate from live judgments. Review the aggregate preview before copying. A shared view can identify a run and occurrence. Use **Share this view** when available. Its link omits imported data and free-text searches. Treat even an opaque locator as private. Keep raw records, configuration, sample identifiers, stack traces, dump files and full reports on trusted machines. Hidden or redacted fields cannot establish a match.
+
+The page starts dark by default. The theme button saves the choice in this browser for this origin when storage is available. Changing the theme keeps the current selection.
+
+The page files are compiled into the binary and served at `/` and `/ui/<name>`. Every
 request passes the `Host` and `Origin` checks of the read API and is answered with a
 Content-Security-Policy that allows nothing but this server. The page asks for every file and every
 read relative to its own address, so it works under a proxy's path prefix, and it loads nothing
 from the network: its type family (Recursive, SIL Open Font License) and its chart library (uPlot,
 MIT) are served from the binary with their licences. Text from a run is put in the page as text
 only, never parsed as markup.
-
-**Limits.** The page shows what the read API serves and no more. An incident whose kind has no
-series of the read API (liveness, data and resume identities, collectives, the ranks' probe
-compare) says so. The heatmap draws one router. Until every rank's report is read, the page says
-from how many it reads and the run is not judged whole. Checked in headless Chrome, and in
-Playwright's builds of WebKit and Firefox, on macOS; not in Safari itself.
 
 ## The judge's intake
 

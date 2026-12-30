@@ -17,7 +17,7 @@ This installs the SDK from the checkout with the capture dependencies. Reading l
 Add extras by naming them in the brackets, for example `'./sdk[torch,flight,lightning]'`:
 
 - `lightning`: PyTorch Lightning.
-- `huggingface`: Transformers and Accelerate.
+- `huggingface`: Transformers 4.47.0 or later and Accelerate 1.1.0 or later. See the [tested combinations](README.md#install).
 - `flight`: `pyarrow`, to stream to an ingest server and to run the judge beside it (`python -m tensorquill serve`).
 
 Keep the job's own PyTorch build. TensorQuill needs PyTorch 2.6 or later, and an installed 2.6 or later meets the requirement as it is. CI runs the tests on CPU builds of PyTorch 2.6 and 2.16 for every change, and on every PyTorch minor version from 2.6 to 2.16 every night (`.github/workflows/ci.yml`). NumPy is optional.
@@ -43,6 +43,21 @@ Without the binary, the commands in section 5 that read a local file still work;
 | Dense model | `tensorquill.init(model)`: full capture | +4.15% on Granite (RTX PRO 6000); not measured on a dense model |
 
 Router-only records each router's expert load every step. Full capture adds per-block activation statistics, per-parameter gradient norms every step and a weight check every 50 steps. In either mode, if your job clips gradients, TensorQuill records the total gradient norm that clipping already computes. That is enough to detect gradient spikes.
+
+### Choose extra measurements
+
+Start with a question. The [capability table](README.md#what-the-training-integrations-record) identifies the plain-loop call, any named reader and which integrations supply the input. For example, `watch_accelerator` observes the Accelerate clipping call. If you already compute a norm in custom code, record that result once. Do not clip again for the dashboard.
+
+| Question | Input and additional work |
+| --- | --- |
+| Which call clipped the gradients? | Set `clip_details=True` to keep ordered calls, parameter references and limits. This adds bookkeeping and uses more disk space. Check omitted calls before counting. |
+| How large was the proposed update? | `updates=True` adds optimizer-specific reads and computation. Check reader support and skipped steps. A gradient alone cannot establish an update. |
+| How concentrated is routing? | Supply the router layout. `token_entropy=True` adds work over router logits and needs readable scores. A dense model has no expert traffic. |
+| Was the device busy? | `system=True` requests allocator readings and background device samples. For NVIDIA counters install the `nvml` extra on a supported host with the driver and permissions. Shared-device readings can include other jobs. |
+| What delayed the next update? | `data_wait=True` times fetching. For device overlap or kernel throughput, profile separately and import a summary. Account for the profiler's own overhead. |
+| What changed inside the model? | A fixed probe needs extra forward work and storage. Attention collection may switch the backend. Keep the input and sampling schedule comparable. |
+
+Budget for storage on each rank. Compare repeated runs with and without the combination you choose. The [published measurements](README.md#overhead) cover their stated configurations. They cannot predict the cost of combining options on your hardware.
 
 **Job-script overrides.** When the matching argument is left unset, your Slurm or `torchrun` script can change mode, folder, or capture without touching model code:
 
@@ -438,6 +453,76 @@ Worked out from those, not measured: 100,000 steps of full capture is 2.6 to 3.9
 - **Not measured:** the size of the server's Parquet copy of the same steps.
 
 ## 5. After the run
+
+### Try a single CPU update
+
+Use a fresh, empty directory in the environment from [section 1](#1-install), outside any distributed launcher. This example records one update and makes a small JSON summary for the dashboard. Use the default TensorQuill environment settings. You can run it without the server.
+
+```python
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import torch
+import tensorquill as tq
+from tensorquill.offline import Occurrence, RankWindow, export_summary, read_summary
+
+model = torch.nn.Linear(1, 1, bias=False)
+torch.nn.init.ones_(model.weight)
+optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+records = Path("tensorquill-out/demo.rank0.jsonl")
+with tq.init(model, run_id="demo", sink=tq.JsonlSink(records), clip_details=True, system=True) as session:
+    loss = model(torch.ones(1, 1)).square().mean()
+    loss.backward()
+    session.record_training_loss(loss)
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    optimizer.step()
+
+row, = tq.load_records(records)
+print(tq.training_loss(row), row["clipping"]["calls"][0]["norm"], row["system"])
+subprocess.run([sys.executable, "-m", "tensorquill", "report", str(records),
+                "--format", "json"], check=True)
+report = Path("demo.report.json").read_bytes()
+revision = json.loads(report)["snapshot"]["snapshot_sha256"]
+history = hashlib.sha256(records.read_bytes()).hexdigest()
+window = RankWindow(0, session.launch, row["attempt"], 0, 0, history)
+run = Occurrence(session.run.run_id, revision, (window,))
+summary = export_summary(report, occurrence=run)
+print(read_summary(summary, selected=run)["match"])
+Path("dashboard-summary.json").write_bytes(summary)
+```
+
+A weight of 1 and input of 1 give a squared loss of 1 and a gradient of 2. Check for one contribution and a norm of 2 **before** clipping. The system reading explains why CUDA and NVML are unavailable on CPU. Remove `record_training_loss` and run in a new directory to see `not_checked` for the objective. Logging a scalar called `train/loss` alone cannot tell the reader what went into backward.
+
+With [Accelerate](#accelerate-in-your-own-loop), use `accelerator.backward(loss)` and `accelerator.clip_grad_norm_(model.parameters(), 1.0)` under the watch in place of the backward, recording and clipping calls above. Keep `clip_details=True`. For this one-step CPU example, compare the loss and norm. A wrapper that reports `norm_only` can give the same norm without establishing whether the gradients changed.
+
+Here one closed file contains exactly one training row. Its digest identifies that history. For a distributed or resumed job, [identify each rank's ordered training history](README.md#offline-report-summaries) independently. Never use the last step alone. The printed `exact` checks the summary against the occurrence you supplied. It says nothing about the current server state.
+
+### Open the dashboard
+
+From the directory containing `tensorquill-out`, start the service and leave it running. Use a separate local store directory outside the records folder.
+
+```bash
+python -m tensorquill serve --records tensorquill-out --store ./store --ui
+```
+
+Open the printed loopback address, normally [http://127.0.0.1:50052](http://127.0.0.1:50052). For a remote job, run the service on the machine with the records. In a terminal on your computer, substitute your SSH host for `training-host` and keep the tunnel open.
+
+```bash
+ssh -N -L 127.0.0.1:50052:127.0.0.1:50052 training-host
+```
+
+Open the same loopback address locally. If the local port is busy, change the first port and the browser address together. If the service uses another port, match the last port to it. Forward just the HTTP listener. The page has no login. Keep access to the machine, records and store private.
+
+Choose **demo** in Runs. In **Local evidence**, select **Choose summary** and open `dashboard-summary.json`. Keep the full `demo.report.json` private. The picker accepts normalized JSON summaries up to 8 MiB. It cannot read raw profiles, checkpoints or the report itself. For a different job, use its own export. If the file is too large, narrow the rank selection with the exporter's scope function. Regenerate invalid summaries with the [matching exporter](README.md#offline-report-summaries).
+
+Check the training windows, omissions and source before interpreting a value. **Compare offline** takes an independently prepared report summary as the reference. Only add an earlier report when you know the order. A match against that reference still describes supplied evidence. It cannot change a detector result. Preview the aggregate before copying it. Local files stay in the page's memory and a link cannot carry them. Reopen them after changing runs or reloading.
+
+Follow the [investigation guide](../server/README.md#the-page) for a longer run with several steps, ranks or incidents.
+
+### Read your own records
 
 `init` prints the command that reads the records file, and `close()` prints the command that serves the page over the records folder:
 

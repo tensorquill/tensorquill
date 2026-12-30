@@ -8531,7 +8531,8 @@
     "tests/test_operations_history.py::test_the_recomputed_reader_can_have_no_part_for_a_peer",
     "tests/test_operations_history.py::test_unusable_participation_never_promotes_a_delivery_or_poisons_the_next_one[0--1]",
     "tests/test_operations_history.py::test_unusable_participation_never_promotes_a_delivery_or_poisons_the_next_one[0-9223372036854775808]",
-    "tests/test_operations_history.py::test_unusable_participation_never_promotes_a_delivery_or_poisons_the_next_one[None-15]"
+    "tests/test_operations_history.py::test_unusable_participation_never_promotes_a_delivery_or_poisons_the_next_one[None-15]",
+    "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Try a single CPU update:1]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
