@@ -532,3 +532,45 @@ def test_a_late_training_part_at_the_same_tip_withholds_the_clear_comparison_unt
                "repaired comparison")
         assert comparison()["covers"] == initial["covers"]
         check("current", True, duplicate=True)
+
+
+def test_only_the_theme_survives_a_local_summary_and_its_oversized_replacement(tmp_path, page):
+    from tensorquill import offline
+    from test_offline import _export, _report as rank_report
+
+    records = tmp_path / "records"
+    records.mkdir()
+    summary = offline.scope_summary(_export(rank_report(records)), ranks=(0,))
+    choice = tmp_path / "private-training-file.json"
+    choice.write_bytes(summary.ljust(8 * 1024 * 1024))
+    served = Served(tmp_path, records, tmp_path / "store", "--ui", wait=False)
+    try:
+        base = _ready(served, page)
+        served.wait_for(lambda: judged(tmp_path / "store", "trial", {0: 7}), "the trial report", timeout=WAIT_S)
+        page.goto(base + "#/runs/trial")
+        page.locator(".local-toggle").press("Enter")
+        picker = page.locator(".local-subject")
+        preview = page.locator("details:has(> .local-copy) pre")
+        picker.set_input_files(choice)
+        expect(preview).to_have_count(1)
+        aggregate = json.loads(preview.text_content())
+        assert aggregate["findings"] == 1
+        page.locator("#theme").press("Enter")
+        assert json.loads(preview.text_content()) == aggregate
+
+        with choice.open("ab") as file:
+            file.write(b" ")
+        picker.set_input_files(choice)
+        expect(page.locator(".local-status.local-caution")).to_be_visible()
+        expect(preview).to_have_count(0)
+        assert choice.name not in page.locator("#local-panel").text_content()
+        assert page.url == base + "#/runs/trial"
+        assert page.evaluate("[Object.entries(localStorage), Object.entries(sessionStorage)]") == [
+            [["tensorquill-theme", "light"]], []
+        ]
+        page.reload()
+        expect(page.locator("html")).to_have_attribute("data-theme", "light")
+        page.locator(".local-toggle").click()
+        expect(preview).to_have_count(0)
+    finally:
+        served.stop()

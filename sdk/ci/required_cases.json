@@ -9247,7 +9247,8 @@
     "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[catalog-folder]",
     "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[store-flight]",
     "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[store-folder]",
-    "tests/test_ui_browser.py::test_a_late_training_part_at_the_same_tip_withholds_the_clear_comparison_until_repair[chromium]"
+    "tests/test_ui_browser.py::test_a_late_training_part_at_the_same_tip_withholds_the_clear_comparison_until_repair[chromium]",
+    "tests/test_ui_browser.py::test_only_the_theme_survives_a_local_summary_and_its_oversized_replacement[chromium]"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",
