@@ -120,7 +120,7 @@ def test_a_block_whose_output_holds_no_values_is_left_out_not_raised(tmp_path, c
 
 @needs_mps
 @pytest.mark.parametrize(("first", "second"), [("cpu", "mps"), ("mps", "cpu")], ids=["cpu-then-mps", "mps-then-cpu"])
-def test_blocks_on_cpu_and_mps_train_and_only_a_read_back_is_left_out(tmp_path, first, second):
+def test_blocks_on_cpu_and_mps_train_and_only_a_read_back_is_left_out(tmp_path, first, second, monkeypatch):
     """The first parameter sets the buffer device. CPU buffers leave out the MPS block's activation
     statistics and weight norms because reading them back would make the host wait. With buffers
     on MPS both blocks are read. Keep the reference weights on their devices until training ends."""
@@ -128,8 +128,33 @@ def test_blocks_on_cpu_and_mps_train_and_only_a_read_back_is_left_out(tmp_path, 
     model = Chain()
     model.blocks[0].to(first)
     model.blocks[1].to(second)
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    transfers, indices = [], []
+    tensor = torch.tensor
+
+    def make(data, *args, **kwargs):
+        if kwargs.get("dtype") == torch.int64 and torch.device(kwargs.get("device", "cpu")).type == "mps":
+            indices.append(data)
+        return tensor(data, *args, **kwargs)
+
+    class Copies(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            kw = kwargs or {}
+            if func in (torch.ops.aten._to_copy.default, torch.ops.aten.copy_.default):
+                copy = func == torch.ops.aten.copy_.default
+                source = args[1] if copy else args[0]
+                target = args[0].device if copy else kw.get("device")
+                if source.device.type == "cpu" and target is not None and torch.device(target).type == "mps":
+                    if source.ndim < 2:  # the model moves its matrices itself
+                        transfers.append(source.shape)
+            return func(*args, **kw)
+
+    monkeypatch.setattr(torch, "tensor", make)
     snapshots = []
-    records, problems = _train(tmp_path, model, capture="full", weights=1, snapshots=snapshots)
+    with Copies():
+        records, problems = _train(tmp_path, model, capture="full", weights=1, snapshots=snapshots)
+    assert not transfers and not indices
     on = {name: str(torch.empty(0, device=d).device) for name, d in (("first", first), ("second", second))}
     assert len(records) == 3
     assert problems["blocks.0"] == []
@@ -145,7 +170,12 @@ def test_blocks_on_cpu_and_mps_train_and_only_a_read_back_is_left_out(tmp_path, 
         assert all(set(r["layers"]) == {"blocks.0", "blocks.1"} for r in records)
         assert problems["blocks.1"] == []
         refused = {}
+    reasons = dict.fromkeys(refused, "gradient norm reduction would require a host wait")
+    assert records[0].get("grads_not_read", {}) == reasons
+    assert all("grads_not_read" not in row for row in records[1:])
     for row, weights in zip(records, snapshots, strict=True):
+        assert set(row["grad_norms"]) == weights.keys() - refused.keys()
+        assert row["grad_norm"] == pytest.approx(math.hypot(*row["grad_norms"].values()))
         assert row.get("weights_not_read", {}) == refused
         if first == "cpu" and row["step"] > 0:
             assert row["weights_unchanged"] == []
@@ -154,6 +184,93 @@ def test_blocks_on_cpu_and_mps_train_and_only_a_read_back_is_left_out(tmp_path, 
         expected = {key: torch.linalg.vector_norm(p.cpu().double()).item()
                     for key, p in weights.items() if key not in refused}
         assert row["weight_norms"] == pytest.approx(expected, rel=1e-6)
+
+    split = nn.ParameterList([nn.Parameter(torch.ones(1, device=first)),
+                              nn.Parameter(torch.empty(0, 4, device=second))])
+    split[1].grad = torch.empty_like(split[1])
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(split, layers=(), auto_step=False, weights=1, sink=sink) as session:
+        session.step()
+        session.step()
+    for row in sink.records:
+        assert row["grad_norms"] == {} and row["grad_norm"] is None
+        assert row["weight_norms"] == {"0": 1., "1": 0.}
+        assert "1" not in row.get("weights_unchanged", [])
+        assert "grads_not_read" not in row and "weights_not_read" not in row
+
+
+def test_uncoalesced_device_gradients_and_weights_are_refused_before_reduction(monkeypatch):
+    model = nn.Module()
+    model.good = nn.Parameter(torch.tensor([3., 4.]))
+    model.good.grad = torch.tensor([0., 2.])
+    repeated = torch.sparse_coo_tensor([[0, 0, 1]], [1., 2., 4.], (2,), check_invariants=True)
+    model.sparse = nn.Parameter(repeated)
+    model.sparse.grad = repeated
+    table = nn.Embedding(3, 4, padding_idx=0, sparse=True)
+    table(torch.tensor([0, 0])).sum().backward()
+    model.padding = nn.Parameter(table.weight.grad)
+    model.padding.grad = table.weight.grad
+    blank = torch.sparse_coo_tensor([[0, 0]], torch.empty(2, 0), (3, 0), check_invariants=True)
+    model.blank = nn.Parameter(blank)
+    model.blank.grad = blank
+    original, device = torch.Tensor.coalesce, torch.Tensor.device
+    calls = []
+
+    def coalesce(tensor):
+        calls.append(tensor.device)
+        return original(tensor)
+
+    monkeypatch.setattr(torch.Tensor, "coalesce", coalesce)
+    for on_device in (False, True):
+        sink = tensorquill.MemorySink()
+        with tensorquill.init(model, auto_step=False, weights=1, sink=sink) as session:
+            if on_device:
+                monkeypatch.setattr(torch.Tensor, "device", property(
+                    lambda t: torch.device("cuda") if t.is_sparse else device.__get__(t)))
+            calls.clear()
+            session.step()
+        row, = sink.records
+        if on_device:
+            assert not calls
+            assert row["grad_norms"] == {"good": 2.}
+            assert row["weight_norms"] == {"good": 5., "padding": 0., "blank": 0.}
+            assert row["grads_not_read"] == {"sparse": "gradient norm reduction would require a host wait"}
+            assert row["weights_not_read"] == {"sparse": "weight norm reduction would require a host wait"}
+        else:
+            assert row["grad_norms"] == {"good": 2., "sparse": 5.}
+            assert row["weight_norms"] == {"good": 5., "sparse": 5., "padding": 0., "blank": 0.}
+
+
+def test_gradient_norms_never_wait_for_a_device_on_the_cpu():
+    """A wrapper with local inputs and device reductions, through the batch and the individual retry."""
+    transfers = []
+
+    class Wrapped(torch.Tensor):
+        @property
+        def device(self):
+            return torch.device("cpu" if self.ndim == 2 else "cuda")
+
+        def to(self, *args, **kwargs):
+            transfers.append(self.shape)
+            return self.as_subclass(torch.Tensor).to(*args, **kwargs)
+
+    model = nn.Linear(2, 1)
+    model.weight.grad = torch.tensor([[3., 4.]]).as_subclass(Wrapped)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, auto_step=False, every=1, weights=False, sink=sink) as session:
+        for bias in (7., 0., None):
+            model.bias.grad = torch.full_like(model.bias, bias) if bias is not None else None
+            session.record_grads()
+            session.step()
+    assert not transfers
+    first, second, last = sink.records
+    assert first["grads_not_read"] == {"weight": "gradient norm reduction would require a host wait"}
+    assert "grads_not_read" not in second and "grads_not_read" not in last
+    assert [r["grad_norms"] for r in sink.records] == [{"bias": 7.}, {"bias": 0.}, {}]
+    assert [r["grad_norm"] for r in sink.records] == [7., 0., None]
+    evidence = tensorquill.build_evidence(sink.records)
+    assert evidence["kind_checks"]["grad_spike"]["value"] == "unavailable"
+    assert evidence["run_state"]["state"] == "degraded"
 
 
 def test_between_two_gpus_and_from_the_cpu_the_four_numbers_are_moved_not_left_out():

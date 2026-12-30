@@ -144,7 +144,7 @@ from .capture_stats import (
     _restore_versions, _NotRecomputed, _add_compiled, _copy_rows, _entropy_update_compiled, _row_max_compiled, _set_row_compiled, _mark_static,
     _leaf_layers, _block_layers, _root_leaf, _select_layers, _recomputing, _Evaluating, _evaluating, _Held,
     _skip_forward, _add_square, _SQUARE_SPLIT, _SQUARE_SHIFT, _SQUARE_SHRINK, _SQUARE_TINY, _SQUARE_GROW_SHIFT,
-    _SQUARE_GROW, _norm_of_squares, _from_signal_handler, _foreach_norm,
+    _SQUARE_GROW, _norm_of_squares, _from_signal_handler, _foreach_norm, _move_statistics,
 )
 from .capture_routers import (
     Router, _detached, _routing_map, _tokens, _index_range_problem, _refusal, _AutoIndices, _auto_refusal,
@@ -2276,8 +2276,8 @@ class Session:
 
         Nothing here raises into training. A gradient that cannot be read is left out on its
         own, with no norm in `grad_norms` (so none in `grad_norm` either), and the others keep
-        theirs: one on `meta`, which holds no values, or nested, judged from its device and
-        layout alone; or one whose norm raised (float8 on the CPU, say), found by reading the
+        theirs: one on `meta`, which holds no values, a nested gradient, a norm that would
+        require a device read back to CPU buffers, or one whose norm raised, found by reading the
         rest of its group one at a time. Which parameters, and why, is said once per parameter
         under `grads_not_read` on the first record written after it was found. A gradient that is
         not there (None) is passed over here; one cleared or moved before this read, found later
@@ -2328,6 +2328,8 @@ class Session:
             return
 
         groups: dict[tuple[torch.device, torch.dtype], list[tuple[int, torch.Tensor]]] = {}
+        host_wait = "gradient norm reduction would require a host wait"
+        cpu = into.device.type == "cpu"
         prepared = {}
         sources = {}
         for index in range(n_params) if indices is None else indices:
@@ -2352,17 +2354,15 @@ class Session:
                 if type(grad) is not torch.Tensor:
                     grad = unwrap_local(grad)
                 why = _grad_unread(grad)
-                if why is not None:
-                    self._grad_not_read(index, why)
+                grad = why if why is not None else _norm_values(grad, into, host_wait)
+                if grad is None or isinstance(grad, str):
+                    sources.pop(index, None)
+                    if grad is not None:
+                        self._grad_not_read(index, grad)
                     continue
-                if grad.layout == torch.sparse_coo:
-                    grad = grad.coalesce().values()
-                elif grad.layout != torch.strided:
-                    grad = grad.values()
             except Exception as error:  # noqa: BLE001
+                sources.pop(index, None)
                 self._grad_not_read(index, f"reading it raised {type(error).__name__}")
-                continue
-            if grad.numel() == 0:
                 continue
             groups.setdefault((grad.device, grad.dtype), []).append((index, grad))
 
@@ -2379,20 +2379,31 @@ class Session:
         for (_, dtype), items in groups.items():
             out = torch.float32 if dtype in _LOW_PRECISION else None
             try:
-                stacked = torch.stack(_foreach_norm([grad for _, grad in items], out)).to(self._grad)
+                stacked = torch.stack(_foreach_norm([grad for _, grad in items], out))
+                if stacked.device != into.device:
+                    stacked = None if cpu else _move_statistics(stacked, into)
+                if stacked is not None:
+                    stacked = stacked.to(self._grad)
             except Exception:  # noqa: BLE001
-                read: list[tuple[int, torch.Tensor]] = []
+                stacked = None
+            if stacked is None:
                 for index, grad in items:
                     try:
-                        read.append((index, torch.linalg.vector_norm(grad, 2, dtype=out).reshape(()).to(self._grad)))
+                        norm = torch.linalg.vector_norm(grad, 2, dtype=out).reshape(())
+                        if norm.device != into.device:
+                            if cpu:
+                                sources.pop(index, None)
+                                self._grad_not_read(index, host_wait)
+                                continue
+                            norm = _move_statistics(norm, into)
+                        into[index, 0].copy_(norm)
+                        into[index, 1].fill_(1.0)
                     except Exception as error:  # noqa: BLE001
                         source = sources.pop(index, None)
                         kind = type(error).__name__
                         why = source.refuse(kind) if source else f"reading it raised {kind}"
                         self._grad_not_read(index, why)
-                if not read:
-                    continue
-                items, stacked = read, torch.stack([norm for _, norm in read])
+                continue
             if len(items) == n_params:
                 into[:, 0].copy_(stacked)
                 into[:, 1].fill_(1.0)
@@ -2497,7 +2508,7 @@ class Session:
         dtype), which the general read then takes. Measured on an Apple M1 Pro's CPU, Dec 5, 2026, 200 optimizers
         stepped in backward (16x16 weights, batch 8): see the commit."""
         grad = self._params[position].grad
-        if type(grad) is not torch.Tensor:
+        if type(grad) is not torch.Tensor or grad.is_nested or grad.numel() == 0:
             return False
         views = self._one_views
         ring = self._ring_grad
@@ -2608,7 +2619,7 @@ class Session:
         """`_held_indices`'s entry: the key it was judged at, the positions, and a one-item list that holds their
         index tensor on the session's device once one was made (`_held_index`), kept with them so that an optimizer
         per parameter (Hugging Face's layer-wise optimizers, PyTorch's optimizer-in-backward recipe) makes it once, not
-        once a step: on CUDA a device index made from host integers is a blocking copy (review of 175e54e2)."""
+        once a step. Constructing the index directly on device avoids a blocking copy from host integers."""
         key = (_group_sizes(optimizer), len(self._params))
         found = self._held_at.get(optimizer)
         if found is not None and found[0] == key:
@@ -2628,7 +2639,7 @@ class Session:
         if not entry[1] or self._held_at.get(optimizer) is not entry:
             return None
         if entry[2][0] is None:
-            entry[2][0] = torch.tensor(entry[1], dtype=torch.int64, device=self._grad.device)
+            entry[2][0] = _device_index(entry[1], self._grad.device)
         return entry[2][0]
 
     def _newest_row(self) -> int:
@@ -2891,11 +2902,11 @@ class Session:
 
     def _index(self, key: tuple[int, ...]) -> torch.Tensor:
         """The positions `key` as an index tensor on the session's device. The `INDEX_CACHE_SIZE`
-        sets used most recently are kept; one not kept is made again, a copy of a few integers."""
+        sets used most recently are kept; one not kept is made again on the device."""
         cache = self._grad_idx_cache
         idx = cache.pop(key, None)
         if idx is None:
-            idx = torch.tensor(key, dtype=torch.int64, device=self._grad.device)
+            idx = _device_index(key, self._grad.device)
             if len(cache) >= max(INDEX_CACHE_SIZE, 2 * len(self._held_at)):
                 del cache[next(iter(cache))]
         cache[key] = idx
@@ -2928,6 +2939,7 @@ class Session:
         unread: list[int] = []
         not_read: dict[str, str] = {}
         inexact: list[int] = []
+        host_wait = "weight norm reduction would require a host wait"
         for index, param in enumerate(self._params):
             reason = None
             if type(param) is not nn.Parameter:
@@ -2955,19 +2967,19 @@ class Session:
             if data.device.type == "meta":
                 unread.append(index)
                 continue
-            if data.layout == torch.sparse_coo:
-                data = data.coalesce().values()
-            elif data.layout != torch.strided and not data.is_nested:
-                data = data.values()
-            if data.numel() == 0:
+            data = _norm_values(data, current, host_wait)
+            if data is None:
                 inexact.append(index)
+                continue
+            if isinstance(data, str):
+                current[index].fill_(math.nan)
+                not_read[self.param_names[index]] = data
                 continue
             if data.is_complex():
                 data = torch.view_as_real(data.resolve_conj())
             groups.setdefault((data.device, data.dtype), []).append((index, data))
         self._weight_dtypes = dtypes
         self._weight_16bit = frozenset(sixteen)
-        host_wait = "weight norm reduction would require a host wait"
         for (device, param_dtype), items in groups.items():
             exact = self._exact_weights and device.type != "mps"
             out = dtype if exact else (torch.float32 if param_dtype in _LOW_PRECISION else None)
@@ -2982,7 +2994,7 @@ class Session:
                             current[index].fill_(math.nan)
                             not_read[self.param_names[index]] = host_wait
                         continue
-                    norms = norms.to(current.device, non_blocking=True)
+                    norms = _move_statistics(norms, current)
                 norms = norms.to(current)
             except Exception as error:  # noqa: BLE001
                 if _from_signal_handler(error):
@@ -2997,6 +3009,8 @@ class Session:
                             current[index].fill_(math.nan)
                             not_read[self.param_names[index]] = host_wait
                             continue
+                        if norm.device.type == "cpu" and current.device.type == "mps":
+                            norm = _move_statistics(norm, current)
                         current[index].copy_(norm, non_blocking=True)
                     except Exception as failure:  # noqa: BLE001
                         if _from_signal_handler(failure):
@@ -3011,8 +3025,7 @@ class Session:
                 current.copy_(norms)
             elif (self._weights_retried and indices not in self._grad_idx_cache
                     and not self._weights_retried.isdisjoint(indices)):
-                # A group retried before may have no index on the device, and making one is a blocking
-                # copy on CUDA. Write its rows through views, as the retry does.
+                # Preserve the retry's direct writes when a recovered group has no cached index.
                 for index, norm in zip(indices, norms.unbind()):
                     current[index].copy_(norm)
             else:
@@ -7644,6 +7657,36 @@ def _eager_only(hook: Callable[..., Any]) -> Callable[..., Any]:
 
 
 _ONE_DTYPES = frozenset((torch.float32, torch.bfloat16, torch.float16))
+
+
+def _norm_values(tensor: torch.Tensor, buffer: torch.Tensor, host_wait: str) -> torch.Tensor | str | None:
+    """Stored values for a norm, None for empty storage, or the reason a read would wait.
+
+    COO may store no values even for a nonempty table. Inspect its payload size before
+    coalescing, which reads the number of distinct indices back from an accelerator.
+    """
+    coo = tensor.layout == torch.sparse_coo
+    if coo:
+        values = tensor._values()
+    elif tensor.layout != torch.strided and not tensor.is_nested:
+        values = tensor.values()
+    else:
+        values = tensor
+    if values.numel() == 0:
+        return None
+    if tensor.device.type != "cpu" and (buffer.device.type == "cpu" or (coo and not tensor.is_coalesced())):
+        return host_wait
+    return tensor.coalesce().values() if coo else values
+
+
+def _device_index(key: tuple[int, ...], device: torch.device) -> torch.Tensor:
+    """Build cached positions locally. torch.tensor(host_indices, device=...) waits for a copy."""
+    if device.type == "cpu":
+        return torch.tensor(key, dtype=torch.int64, device=device)
+    if key and all(i == key[0] + j for j, i in enumerate(key)):
+        return torch.arange(key[0], key[0] + len(key), device=device, dtype=torch.int64)
+    positions = torch.arange(max(key, default=-1) + 1, device=device, dtype=torch.int64)
+    return torch.stack([positions[i] for i in key]) if key else positions
 
 
 def _grad_unread(grad: torch.Tensor) -> str | None:

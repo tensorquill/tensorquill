@@ -68,6 +68,22 @@ def _compiled_subclass(t: torch.Tensor) -> bool:
     return torch.compiler.is_compiling() and type(t) not in _PLAIN_TYPES
 
 
+def _move_statistics(values: torch.Tensor, buffer: torch.Tensor) -> torch.Tensor:
+    """Move a scalar or vector to an accelerator without a blocking host copy.
+
+    PyTorch 2.6 MPS can borrow an asynchronous upload's host storage beyond its
+    lifetime. Pass CPU scalars as kernel arguments instead. Multiplication by
+    one preserves a negative zero and needs no Python read of the value.
+    """
+    if values.device.type == "cpu" and buffer.device.type == "mps":
+        one = torch.ones((), device=buffer.device, dtype=buffer.dtype)
+        values = values.to(dtype=buffer.dtype)
+        if values.ndim == 0:
+            return one * values
+        return torch.stack([one * v for v in values.unbind()])
+    return values.to(buffer.device, non_blocking=True)
+
+
 def _output_unread(x: torch.Tensor, device: torch.device) -> str | None:
     """Why a watched block's output is not read into the layer statistics kept on `device`, from
     its type, layout and device alone: no data, so no sync, and the same under `torch.compile`,
@@ -76,7 +92,7 @@ def _output_unread(x: torch.Tensor, device: torch.device) -> str | None:
     Another device is read when the four numbers can be moved to `device` without a wait the hook
     did not already make: between two GPUs, a device-to-device copy that PyTorch orders with
     stream events (`copy_device_to_device` in `aten/src/ATen/native/cuda/Copy.cu`, read at v2.6.0,
-    not run here: no GPU), so the host does not wait; from the CPU, one copy to the device, where
+    not run here: no GPU), so the host does not wait; from the CPU, a nonblocking transfer or scalar arguments, where
     the hook before this made three (`torch.where` copied each CPU number to the device). An output
     on a device whose numbers would have to be read back to the host, an MPS or CUDA output with
     the statistics on the CPU (a model split between CPU and MPS; by reading, not run, also FSDP's
@@ -205,7 +221,7 @@ def _stats_hook(
         peak = xf.abs().amax()
         zfrac = ((xf if x.dtype.itemsize == 1 else x) == 0).float().mean()
         if x.device != buf.device:
-            mean, std, peak, zfrac = torch.stack((mean, std, peak, zfrac)).to(buf.device).unbind()
+            mean, std, peak, zfrac = _move_statistics(torch.stack((mean, std, peak, zfrac)), buf).unbind()
         kept = _row_max_compiled(buf, index) if torch.compiler.is_compiling() else kept_eager()
         amax = torch.maximum(peak, kept)
         stats = torch.where(

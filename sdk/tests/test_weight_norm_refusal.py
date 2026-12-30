@@ -209,6 +209,11 @@ def test_a_cached_refusal_does_not_turn_an_upload_into_a_blocking_copy(monkeypat
         def device(self):
             return torch.device("cuda")
 
+        def copy_(self, source, non_blocking=False):
+            if source.device.type == "cpu":
+                uploads.append((source.shape, non_blocking))
+            return super().copy_(source, non_blocking=non_blocking)
+
     uploads, indices = [], []
     zeros, to = torch.zeros, torch.Tensor.to
 
@@ -220,8 +225,8 @@ def test_a_cached_refusal_does_not_turn_an_upload_into_a_blocking_copy(monkeypat
 
     def transfer(t, *args, **kwargs):
         if args and isinstance(args[0], torch.device) and args[0].type == "cuda":
-            uploads.append(kwargs.get("non_blocking", False))
-            return t
+            uploads.append((t.shape, kwargs.get("non_blocking", False)))
+            return t.as_subclass(DeviceBuffer)
         return to(t, *args, **kwargs)
 
     model, sink = _model(), tq.MemorySink()
@@ -232,8 +237,10 @@ def test_a_cached_refusal_does_not_turn_an_upload_into_a_blocking_copy(monkeypat
         monkeypatch.setattr(torch, "zeros", allocate)
         monkeypatch.setattr(torch.Tensor, "to", transfer)
         session.step()
+        assert uploads == [((), True), ((), True)] and not indices
+        uploads.clear()
         session.step()
-    assert uploads == [True] and not indices
+    assert uploads == [((2,), True)] and not indices
     first, second = sink.records
     assert first["weights_not_read"] == second["weights_not_read"] == {"packed": REASON}
     assert first["weight_norms"] == second["weight_norms"]
