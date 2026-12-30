@@ -1,114 +1,106 @@
 # TensorQuill
 
-> [!WARNING]
-> **In development.** TensorQuill has no release yet: 0.1.0 is being prepared and it is not on PyPI. From 0.1.0, the names [sdk/README.md](sdk/README.md#what-is-public-and-how-a-name-is-retired) lists as public are kept through every 0.1.x release and retired only as it says, and a run recorded with 0.1.0 or later stays readable and comparable by every later 0.x version. A server's store and the protocol between the SDK and the server are not covered.
+**TensorQuill is a debugger for PyTorch training runs.** When loss jumps, you can see which layers had unusual activations, how large the gradients were before clipping, and whether other ranks saw the same change.
 
-TensorQuill is a debugger for PyTorch training runs. It records statistics inside a training job on every step (MoE router load, block activations, gradient and weight norms, logged values), cheaply enough to leave on and in a way that survives `torch.compile`, and its detectors say what went wrong, where and from which step: 44 kinds of incident, from expert collapse and gradient spikes to stalled weights and silent ranks. Each kind also says whether it was checked, so "no incidents" is never read as "nothing wrong".
+TensorQuill records statistics during training, including under `torch.compile`. Its [detectors](sdk/README.md#incident-kinds) flag events such as gradient spikes, stalled weights and overloaded experts. Each finding points to the evidence and suggests what to check next.
 
-## One package, two parts
-
-- [`sdk/`](sdk/README.md): the Python package `tensorquill`. Capture (`tensorquill.init`), the detectors, and the readers: the command line (`python -m tensorquill`), a read-only MCP server for a coding agent, run comparison, and `python -m tensorquill serve`, which starts the server and runs the detectors beside it.
-- [`server/`](server/README.md): the Rust program `tensorquill-server`, which the `tensorquill` wheel carries. It takes each rank's records over Arrow Flight, or reads the folder the SDK writes them to, stores them as Parquet on local disk, judges each rank's liveness and serves what it stored over a read-only HTTP API on loopback. It runs no detector of its own.
-
-The two speak one protocol number (8): `serve` refuses a server program that reports another.
+[Try it on CPU](#install) · [Use your training loop](#use-tensorquill-in-your-training-job) · [Open the dashboard](#reading-a-run) · [Check hardware coverage](sdk/VERIFICATION.md)
 
 ## Install
 
-The package declares version 0.1.0 (`sdk/src/tensorquill/__init__.py`, `server/Cargo.toml`), which is not yet published: there is no release and it is not on PyPI. Once it is, `pip install tensorquill` installs the package, pyarrow and, on Linux x86-64 and arm64 (glibc 2.17 or newer) and macOS arm64, the server program beside the interpreter; elsewhere (Windows, Intel macOS, musl Linux) it installs without the program, which reading local records does not need, and `serve` says how to build one. From a clone, in the training job's environment (Python 3.11 or later, PyTorch 2.6 or later; [sdk/README.md](sdk/README.md#install) says which versions CI tests and how often), as CI installs it:
+TensorQuill 0.1.0 is in development. To install from source, activate your training environment and run this command from the repository root. Capture requires **Python 3.11+** and **PyTorch 2.6+**.
 
 ```bash
-python -m pip install -e './sdk[torch,flight]'
+python -m pip install -e './sdk[torch]'
 ```
 
-`torch` is an extra: without it the package installs the readers alone, and `tensorquill.init` says in one line what to install. Other extras are listed in [sdk/README.md](sdk/README.md#install). An install for editing builds no program.
+Local recording and analysis need no GPU or server. See [installation options](sdk/README.md#install) for framework extras and tested versions.
 
-To build a wheel from source, run `python -m build sdk` from the clone. Once the package is published, `pip install --no-binary tensorquill tensorquill` requests a source distribution. pip may reuse a locally cached wheel. Building either wheel from source compiles the server by default and requires Rust and `cargo`. Set `TENSORQUILL_BUILD_SKIP_SERVER=1` to build without the server.
+<details>
+<summary>Build a wheel from source</summary>
 
-To build the server separately for streaming or serving a store, use a Rust toolchain.
+The default wheel build compiles the server and requires Rust and Cargo. To build a wheel without the server, run this command from the repository root.
 
 ```bash
-cargo build --release --manifest-path server/Cargo.toml
-export TENSORQUILL_SERVER_BIN=$PWD/server/target/release/tensorquill-server
+TENSORQUILL_BUILD_SKIP_SERVER=1 python -m pip wheel --no-deps ./sdk
 ```
+
+</details>
 
 ## Quickstart
 
-<!-- invisible-code-block: python
-import torch
-from torch import nn
-
-torch.manual_seed(0)
-device = "cpu"
-
-
-class Model(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.blocks = nn.ModuleList(nn.Linear(8, 8) for _ in range(4))
-
-    def forward(self, x):
-        for block in self.blocks:
-            x = torch.relu(block(x))
-        return x.pow(2).mean()
-
-
-model = Model()
-optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-loader = [torch.randn(4, 8) for _ in range(3)]
--->
+Make one input ten times larger at step 15 and see what changes. Save this as `demo.py` in an empty directory. Use the default TensorQuill settings and run outside any distributed launcher.
 
 ```python
 import torch
-import tensorquill
+import tensorquill as tq
 
-session = tensorquill.init(model)          # after model.to(device), before the first compiled call; routers={...} for MoE
-model = torch.compile(model)
-for batch in loader:
-    loss = model(batch)
-    optimizer.zero_grad()
-    loss.backward()
-    session.log({"train/loss": loss})      # before optimizer.step(), which ends the step
-    optimizer.step()
-session.close()                            # one JSON line a step in tensorquill-out/<run_id>.rank<rank>.jsonl
+model = torch.nn.Linear(1, 1, bias=False)
+torch.nn.init.ones_(model.weight)
+optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+
+with tq.init(model, run_id="spike") as session:
+    for step in range(20):
+        x = torch.tensor([[10.0 if step == 15 else 1.0]])
+        optimizer.zero_grad()
+        loss = model(x).square().mean()
+        loss.backward()
+        session.record_training_loss(loss)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
 ```
 
-**Resuming from a checkpoint?** Include `"tensorquill": session.state_dict()` when building your training checkpoint. Restore the model and optimizer first, then call `session = tensorquill.init(model, resume_state=checkpoint)`. A save after step 499 continues at 500 under the same run ID. If progress is unavailable, a requested resume leaves capture off unless you supply a trusted `start_step`. See the [checkpoint example](sdk/README.md). A checkpoint is recorded only where your loop asks for it (`session.checkpoint`) or an integration confirms it, and its folder only where you pass `folder=` (an integration's `record_folder=True`).
+From that directory, run the demo and inspect its recording.
 
-A check TensorQuill could not make is listed under `not_checked` with its reason, and its kind reads `unavailable`: a run with no incidents there has not been found clean.
+```bash
+python demo.py
+python -m tensorquill tensorquill-out/spike.rank0.jsonl --guidance
+```
 
-## With a training framework
+Look for these two lines in the output.
 
-Each integration makes the calls of the loop above at its framework's own moments, through the same public calls ([what each one records](sdk/README.md#training-frameworks)). Install its extra (`lightning`, or `huggingface` for the Trainer and Accelerate) or, for OLMo-core, the library itself. Importing an integration without its library raises Python's `ModuleNotFoundError`, which names the library.
+```text
+Gradient spike at step 15: norm 170, 91× the median of recent steps (score 1417.6)
+Activation spike at step 15 in Linear: abs_max 9× its recent median (score 127.6); 1 step affected
+```
 
-- **Hugging Face Trainer.** `from tensorquill.integrations.huggingface import TensorQuillCallback`; pass `callbacks=[TensorQuillCallback()]` to `Trainer`. It opens the session when training begins and adds the loss, the norm before clipping, the data wait, evaluation and checkpoint phases and confirmed saves.
-- **PyTorch Lightning.** `from tensorquill.integrations.lightning import TensorQuillCallback`; pass `callbacks=[TensorQuillCallback()]` to `Trainer`. It opens the session when fitting begins and adds the trainer's step count, the accumulated loss, the data wait, validation as a phase and saves of the standard writer.
-- **Accelerate.** `from tensorquill.integrations.accelerator import watch_accelerator`; after `session = tensorquill.init(model, scaler=accelerator.scaler)`, call `watch_accelerator(session, accelerator=accelerator)`. It adds the loss passed to `accelerator.backward`, the norm `clip_grad_norm_` returns, the fetch time and the main writer's saves and loads.
-- **OLMo-core.** `from tensorquill.integrations.olmo_core import TensorQuillCallback`; once the trainer is built, `trainer.add_callback("tensorquill", TensorQuillCallback())`. It opens the session before the first forward and adds OLMo-core's own step numbers and rates, gradients before clipping, its metrics, evaluations and completed saves. CI tests it with OLMo-core 3.0.0 on PyTorch 2.13: OLMo-core 3.0.0 holds its users below PyTorch 2.14.
+**Why is the norm 170 when the clipping limit is 1?** TensorQuill records the norm that PyTorch computes *before* clipping. The output of the linear layer also jumped on that step. In your own run, check the input batch and nearby steps before changing the learning rate.
 
-TorchTitan 0.4.0 has an integration too (`tensorquill.integrations.torchtitan.build_trainer`), tested on the CPU only, with PyTorch 2.15.0; any other TorchTitan, 0.5.0 among them, is refused by name and records nothing. Its hardware proof has not been run on this release ([sdk/README.md](sdk/README.md#training-frameworks)). What has run, and on what, is in [sdk/VERIFICATION.md](sdk/VERIFICATION.md).
+The CLI saves the findings in `tensorquill-out/spike.rank0.evidence.json`. Look under `kind_checks` to see what the detectors could check. In this run, `grad_spike` reads `checked`. The model has no experts, so `moe_imbalance` reads `not_configured`.
+
+## Use TensorQuill in your training job
+
+In a [plain PyTorch loop](sdk/RUN_ON_YOUR_JOB.md#plain-pytorch), open the session after moving the model to its device and before the first compiled call. Record the loss you used for backpropagation before `optimizer.step()`, which marks the step boundary. The context manager closes the session and flushes the records.
+
+| Training setup | Start here |
+| --- | --- |
+| Hugging Face Trainer or PyTorch Lightning | Add the [Trainer callback](sdk/README.md#hugging-face-trainer) or [Lightning callback](sdk/README.md#pytorch-lightning). |
+| Accelerate or OLMo-core | [Watch the accelerator](sdk/README.md#accelerate) or [register the OLMo-core callback](sdk/README.md#olmo-core). |
+| TorchTitan | [Build the trainer](sdk/README.md#torchtitan-040) with version 0.4.0. TensorQuill supports only this version and has verified it on CPU. |
+| Mixture-of-experts models | [Choose the routers to watch](sdk/README.md#moe-routers) to see how tokens reach experts. |
+| Distributed training | [Set up multiple ranks](sdk/README.md#several-ranks) and check for missing records. |
+| Checkpoint resume | [Save the session state](sdk/README.md#quick-start) to continue with the same run ID and step numbering. [Record the save](sdk/README.md#data-progress-and-checkpoints) separately. |
 
 ## Reading a run
 
-With the command line, on a records file or a run folder in a server's store:
+**Dashboard.** [Build the Rust server](sdk/RUN_ON_YOUR_JOB.md#1-install) from the same checkout. In the directory containing `tensorquill-out`, start the read-only dashboard.
 
 ```bash
-python -m tensorquill tensorquill-out/<run_id>.rank0.jsonl          # incidents, and <run_id>.rank0.evidence.json
-python -m tensorquill runs tensorquill-out                          # every run in the folder
-python -m tensorquill serve --records tensorquill-out --store ./store   # a server and its judge over the folder
-python -m tensorquill ./store/runs/<run_id> --rank all --watch      # every rank, as the run goes
+python -m tensorquill serve --records tensorquill-out --store ./store --ui
 ```
 
-[Record one CPU update and open the dashboard](sdk/RUN_ON_YOUR_JOB.md#try-a-single-cpu-update) to see how a loss, a clipping call and an unavailable device reading appear together. For existing records, [start the local service or connect through SSH](sdk/RUN_ON_YOUR_JOB.md#open-the-dashboard). The [investigation guide](server/README.md#the-page) shows how to pin a step, compare ranks and check coverage. A finished capture tells you that recording ended. Check the job separately for training success.
+Open the printed local address. In **Runs**, choose **spike**, then open **Incidents** and pin step 15. [Compare nearby steps](server/README.md#investigate-an-update) or [connect over SSH](sdk/RUN_ON_YOUR_JOB.md#open-the-dashboard). A finished capture means recording ended. Check the training job itself to confirm it succeeded.
 
-With a coding agent, through the read-only MCP server over standard input and output: `python -m tensorquill.mcp_server PATH` (installed, also `tensorquill-mcp PATH`; it needs the SDK's `mcp` extra, `tensorquill[mcp]`), where `PATH` is a records file, an evidence file or a run folder in a store. On a cluster that lets you in by SSH, the agent's client starts it on the head node through `ssh` ([RUN_ON_YOUR_JOB.md](sdk/RUN_ON_YOUR_JOB.md), "A coding agent on a cluster, through SSH"). Give the agent [AGENT_INSTRUCTIONS.md](sdk/AGENT_INSTRUCTIONS.md).
+**Command line.** [List, watch or compare runs](sdk/README.md#reading-a-run), or [save a Markdown and JSON report](sdk/README.md#a-single-run-report).
 
-## More
+**Coding agents.** [Set up the read-only MCP server](sdk/README.md#for-a-coding-agent-a-read-only-mcp-server) and give your agent the [investigation instructions](sdk/AGENT_INSTRUCTIONS.md).
 
-- [sdk/RUN_ON_YOUR_JOB.md](sdk/RUN_ON_YOUR_JOB.md): adding TensorQuill to your own job, framework by framework, and reading what it found.
-- [sdk/README.md](sdk/README.md): the reference: what is captured, the incident kinds and their thresholds, streaming, serving and the readers.
-- [sdk/VERIFICATION.md](sdk/VERIFICATION.md): what has been run, and on what hardware.
-- [server/README.md](server/README.md): the server, its store, rank states, the folder route and the read API.
+## Reference
+
+- [Python SDK](sdk/README.md) covers capture, detectors, readers and [measured overhead](sdk/README.md#overhead).
+- [Rust server](server/README.md) covers streaming, local storage, rank status and the read API.
+- [Compatibility policy](sdk/README.md#what-is-public-and-how-a-name-is-retired) covers public names and recorded runs starting with 0.1.0. The server store and SDK–server protocol are outside that guarantee.
 
 ## License
 
-TensorQuill is licensed under the [MIT License](LICENSE-MIT).
+[MIT](LICENSE-MIT)
