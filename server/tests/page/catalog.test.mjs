@@ -418,6 +418,38 @@ export const tests = {
     await submitting;
     assert.equal(main.querySelector(".metric-applied").getAttribute("data-filtered"), "true");
   }),
+  async "the grid receives the active descriptor page after next previous and a generation restart"() {
+    const { metricCatalog } = await import("../../ui/js/views/catalog.js");
+    const { gridPage } = await import("../../ui/js/logic/grid.js");
+    const token = "a".repeat(72);
+    const handlers = [], calls = [], pages = [];
+    const ctx = { place: {}, current: () => true, redraw: fn => fn(), onTeardown: fn => handlers.push(fn),
+      inspect: { current: () => ({}), watch() {} } };
+    let restart = false;
+    const catalog = metricCatalog("run", ctx, (page, query) => {
+      const { groups } = gridPage(page, query);
+      pages.push([query.page_token, groups[0].outside.some(slot => slot.key === "loss")]);
+    }, async path => {
+      const cursor = new URL(path, "http://localhost").searchParams.get("page_token");
+      calls.push(cursor);
+      if (restart && cursor) throw Object.assign(new Error(), { status: 409 });
+      return result([scalar], { next_page_token: cursor || restart ? null : token });
+    });
+    const move = index => catalog.element.querySelectorAll(".metric-pages button")[index].listeners.click[0]();
+    try {
+      await catalog.refresh();
+      await move(1);
+      await catalog.refresh();
+      await move(0);
+      restart = true;
+      await move(1);
+      assert.deepEqual(calls, [null, token, token, null, token, null]);
+      assert.deepEqual(pages, [[undefined, true], [token, true], [token, true], [undefined, true], [undefined, false]]);
+      assert.deepEqual(ctx.place.catalog.pages, []);
+    } finally {
+      handlers.forEach(fn => fn());
+    }
+  },
   "previous results cannot supersede a busy or invalid draft while refreshing": onOpenPage(async (page) => {
     const run = "catalog-draft";
     const answer = runAnswers(run);

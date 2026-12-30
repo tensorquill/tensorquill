@@ -166,6 +166,10 @@ export function metricCatalog(run, ctx, onPage, request) {
     return catalogAccess({ ...state, pin: ctx.inspect.current().pin }, page?.generation, draft, pending?.query, Boolean(detail));
   }
 
+  function publish(unchanged = false) {
+    onPage?.(page, { ...state.query, page_token: state.pages.at(-1) }, unchanged);
+  }
+
   function reflectScope() {
     const { applied: scope, locked, previous: past } = access();
     results.disabled = locked;
@@ -242,7 +246,7 @@ export function metricCatalog(run, ctx, onPage, request) {
     pending = null;
     if (status.contains(document.activeElement)) apply.focus({ preventScroll: true });
     status.textContent = "";
-    if (query.mode && answer.generation === page?.generation) onPage?.(page, state.query, true);
+    if (query.mode && answer.generation === page?.generation) publish(true);
     ctx.redraw(() => done(/** @type {Q extends CatalogQuery ? CatalogPage : SamplePage} */ (answer)));
   }
 
@@ -256,13 +260,13 @@ export function metricCatalog(run, ctx, onPage, request) {
       const samePage = refresh && !answer.restarted;
       if (samePage && page.generation === answer.generation) {
         page.at = Date.now();
-        onPage?.(page, query, true);
+        publish(true);
         return;
       }
       state.query = query;
       state.pages = answer.restarted ? [] : pages;
       page = { ...answer, at: Date.now() };
-      onPage?.(page, query);
+      publish();
       if (access().previous && state.selected) state.selected.pages = [];
       drawList(samePage);
       drawPin();

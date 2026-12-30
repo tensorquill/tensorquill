@@ -1,13 +1,15 @@
-import { h, on } from "../dom.js";
+import { h, on, s } from "../dom.js";
+import { chartGrid } from "./grid.js";
 import { metricReader, observeGeneration } from "../catalog-data.js";
 import { read, ReadFailure } from "../api.js";
-import { overviewTip, overviewOwner, overviewCatalogs, overviewQueries, overviewReadings } from "../logic/overview-report.js";
+import { overviewTip, overviewOwner, overviewCatalogs, overviewQueries, overviewCharts, overviewReadings, overviewTrend } from "../logic/overview-report.js";
 import { retryDelay, routeHash } from "../logic.js";
 
-/** @import { RunData, Context } from "../../../types/app" */
+/** @import { RunData, Context, WorkspaceContext } from "../../../types/app" */
 /** @typedef {NonNullable<Parameters<typeof overviewReadings>[2]>} Readings */
 /** @typedef {{element: HTMLElement, cancel: () => void, input: Readings, frame: RunData, owner: string | null, busy: boolean,
- * retry: Partial<Record<keyof Readings, {at:number, failures:number, advice:number}>>}} Recent */
+ * grid?: ReturnType<typeof chartGrid>, chartKey?: string, chartScope?: string, focus?: string, loading: HTMLElement,
+ * trends: Record<"loss"|"gradient", HTMLElement>, retry: Partial<Record<keyof Readings, {at:number, failures:number, advice:number}>>}} Recent */
 /** @type {WeakMap<HTMLElement, Recent>} */
 const recent = new WeakMap();
 
@@ -15,29 +17,108 @@ function readingsSection() {
   return h("section", { id: "recent-readings", class: "recent-readings", tabindex: -1, "aria-label": "Recent training measurements" });
 }
 
+/** @param {Recent} state */
+function restoreControl(state) {
+  if (!state.focus || !state.grid) return;
+  if (document.activeElement !== state.element) {
+    state.focus = undefined;
+    return;
+  }
+  const next = Array.from(/** @type {NodeListOf<HTMLElement>} */ (state.grid.element.querySelectorAll("[id]")))
+    .find(node => node.getAttribute("id") === state.focus);
+  if (next) {
+    next.focus({ preventScroll: true });
+    state.focus = undefined;
+  }
+}
+
+/** @param {HTMLElement} target @param {"loss"|"gradient"} key @param {import("../../../types/measurements").PanelPage|null} page */
+function showTrend(target, key, page) {
+  const state = recent.get(target);
+  if (!state) return;
+  const holder = state.trends[key];
+  holder.replaceChildren();
+  if (!page || !state.chartKey) return;
+  restoreControl(state);
+  const trend = overviewTrend(key, page, state.input[key === "loss" ? "backward" : "training"]);
+  if (!trend) return;
+  const { values, label, join } = trend;
+  const low = Math.min(...values);
+  const span = Math.max(...values) - low;
+  const points = values.map((v, i) => [2 + i * 3, span ? 30 - 28 * ((v - low) / span) : 16]);
+  holder.append(s("svg", { width: 100, height: 32, viewBox: "0 0 100 32", "aria-hidden": "true" },
+    join ? s("polyline", { fill: "none", stroke: "currentColor", "stroke-width": 1.5, "stroke-linejoin": "round", points: points.join(" ") })
+      : points.map(([cx, cy]) => s("circle", { cx, cy, r: 1.35, fill: "currentColor" }))));
+  if (label) holder.append(h("span", null, label));
+}
+
 /** @param {HTMLElement} target @param {RunData} data @param {boolean} stale */
 export function recentView(target, data, stale) {
   const state = recent.get(target);
   const compatible = state && state.owner === overviewOwner(data);
   if (stale || !compatible) state?.cancel();
-  const { scope, loss, lossNote, lossExact, lossAge, gradient, gradientExact, gradientAge } = overviewReadings(data, stale, compatible ? state.input : null);
+  const readings = overviewReadings(data, stale, compatible ? state.input : null);
+  const { scope, tip, loss, lossNote, lossExact, lossAge, gradient, gradientExact, gradientAge } = readings;
   const element = state?.element ?? readingsSection();
   const prior = element.querySelector("details");
   const focused = prior?.contains(document.activeElement);
-  const precision = lossExact && lossExact !== loss || gradientExact && gradientExact !== gradient
+  const charts = compatible ? overviewCharts(readings, state.input) : null;
+  const precision = lossExact || gradientExact
     ? h("details", null, h("summary", { id: "recent-precision" }, "Exact values"),
+      h("div", null, scope),
       lossExact && h("div", null, "Backward loss ", lossExact, lossAge && " · " + lossAge),
-      gradientExact && h("div", null, "Gradient norm ", gradientExact, gradientAge && " · " + gradientAge)) : null;
+      lossNote && h("div", null, lossNote),
+      gradientExact && h("div", null, "Gradient norm ", gradientExact, gradientAge && " · " + gradientAge),
+      charts?.clip && h("div", null, "Automatic capture reads gradients after clipping. Manual capture can read them earlier.")) : null;
   if (precision && prior?.open) precision.open = true;
-  element.replaceChildren(h("span", null, scope),
-    h("span", null, "Backward loss ", h("strong", { title: lossExact }, loss), lossNote && " · " + lossNote, lossAge && " · " + lossAge),
-    h("span", null, "Gradient norm ", h("strong", { title: gradientExact }, gradient), gradientAge && " · " + gradientAge));
-  if (precision) element.append(precision);
+  element.replaceChildren(
+    h("div", null, "Latest step ", tip ? h("strong", null, tip.step) : h("span", null, scope), precision,
+      tip && !precision && h("span", null, "Rank ", tip.rank, " · Attempt ", tip.attempt)),
+    h("div", null, "Backward loss ", h(lossExact ? "strong" : "span", { title: lossExact }, loss),
+      h("div", null, state?.trends.loss, readings.lossSupport && h("span", null, readings.lossSupport)), lossAge && h("span", null, lossAge)),
+    h("div", null, charts?.clip ? "Gradient norm · observed " : "Gradient norm ", h(gradientExact ? "strong" : "span", { title: gradientExact }, gradient),
+      state?.trends.gradient, gradientAge && h("span", null, gradientAge)));
+  if (state?.grid) {
+    const { grid } = state;
+    const key = charts ? JSON.stringify([charts.page.generation, charts.page.items.map(d => d.id)]) : undefined;
+    const scopeKey = tip && JSON.stringify([tip.rank, tip.attempt]);
+    if (key !== state.chartKey && grid.element.contains(document.activeElement)) {
+      const active = document.activeElement;
+      state.focus = active?.getAttribute("id") ?? undefined;
+      const table = active?.closest?.("details")?.querySelector("summary");
+      if (table) state.focus = table.getAttribute("id") ?? state.focus;
+      element.focus({ preventScroll: true });
+    }
+    if (state.chartScope !== scopeKey) state.focus = undefined;
+    if (key !== state.chartKey) {
+      state.trends.loss.replaceChildren();
+      state.trends.gradient.replaceChildren();
+    }
+    if (charts && (!state.busy || key === state.chartKey)) {
+      grid.update(data);
+      grid.accept(charts.page, charts.query, key === state.chartKey);
+      state.chartKey = key;
+      state.chartScope = scopeKey ?? undefined;
+    } else if (key !== state.chartKey) {
+      grid.release();
+      state.chartKey = undefined;
+    }
+    grid.element.hidden = !state.chartKey;
+    state.loading.hidden = !!state.chartKey || !state.busy;
+    if (state.chartKey) restoreControl(state);
+    else if (!state.busy) state.focus = undefined;
+  }
   if (focused) (precision?.querySelector("summary") ?? element).focus({ preventScroll: true });
   return element;
 }
 
-/** @param {HTMLElement} target @param {RunData} data @param {Context} ctx @param {Record<keyof Readings, number>} [attempts] */
+/** @param {HTMLElement} target */
+export function recentCharts(target) {
+  const state = recent.get(target);
+  return state?.grid ? [state.grid.element, state.loading] : [];
+}
+
+/** @param {HTMLElement} target @param {RunData} data @param {WorkspaceContext} ctx @param {Record<keyof Readings, number>} [attempts] */
 export async function refreshReadings(target, data, ctx, attempts) {
   const previous = recent.get(target);
   const owner = overviewOwner(data);
@@ -53,6 +134,10 @@ export async function refreshReadings(target, data, ctx, attempts) {
   let timer;
   /** @type {Recent} */
   const state = { owner, frame: data, busy: !!tip, cancel, element: previous?.element ?? readingsSection(),
+    grid: previous?.grid ?? (ctx.inspect && ctx.place ? chartGrid(data.runId, ctx, true, (key, page) => showTrend(target, key, page)) : undefined),
+    chartKey: previous?.chartKey, chartScope: previous?.chartScope, focus: previous?.focus,
+    loading: previous?.loading ?? h("div", { class: "overview-loading", role: "status" }, h("span", null, "Loading training curves…")),
+    trends: previous?.trends ?? { loss: h("div", { class: "kpi-trend" }), gradient: h("div", { class: "kpi-trend" }) },
     input: same ? previous.input : { backward: "loading", training: "loading" }, retry: same ? previous.retry : {} };
   if (!same && previous) {
     for (const { q } of tip ? overviewCatalogs(tip) : []) {
@@ -122,6 +207,7 @@ export async function refreshReadings(target, data, ctx, attempts) {
     recentView(target, state.frame, false);
   }
   state.busy = false;
+  recentView(target, state.frame, false);
   // An otherwise successful read can displace a sibling. Keep its retry
   // budget independent of failures and server advice for the other family.
   const used = attempts ?? { backward: 0, training: 0 };

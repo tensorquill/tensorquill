@@ -39,7 +39,7 @@ function runViewSays(main) {
   const facts = all(".facts dt");
   const incidents = [...main.querySelectorAll("section")].find(part => part.getAttribute("aria-labelledby") === "incidents-head");
   return {
-    verdict: all("h1").join(" | "),
+    verdict: all(".verdict").join(" | "),
     caption: all(".ribbon-caption").join(" | "),
     dashed: main.querySelector(".ribbon").getAttribute("aria-label").includes("dashed outline over steps 0 to 12"),
     incidents: incidents.querySelector("p").textContent,
@@ -166,7 +166,7 @@ export const tests = {
     // Two ranks, both reports of the status's attempt through the stored step, as the SDK's readers find none of them current.
     page.serve(thresholdRun("differ-two", (rank) => ({ thresholds: { spike_sustain: 3, grad_spike: rank === 1 ? 8 : 6, loss_spike: 4 } })));
     const { main, text } = await page.open({ view: "run", run: "differ-two" });
-    await page.until(() => text("h1").startsWith("No rank"), () => "the run view after the reports were read: " + text("h1"));
+    await page.until(() => text(".verdict").startsWith("No rank"), () => "the run view after the reports were read: " + text(".verdict"));
     equal(runViewSays(main), {
       verdict: OTHER_LEAD,
       caption: "No step is judged for every rank: the ranks' reports were not judged under the same thresholds (the dashed outline).",
@@ -185,7 +185,7 @@ export const tests = {
   "of three ranks two of which were judged under the same thresholds, none has a current report on the run view, as the SDK's readers hold": onOpenPage(async (page) => {
     page.serve(thresholdRun("differ-three", (rank) => ({ thresholds: { spike_sustain: 3, grad_spike: rank === 2 ? 8 : 6, loss_spike: 4 } }), [0, 1, 2]));
     const { main, text } = await page.open({ view: "run", run: "differ-three" });
-    await page.until(() => text("h1").startsWith("No rank"), () => "the run view after the reports were read: " + text("h1"));
+    await page.until(() => text(".verdict").startsWith("No rank"), () => "the run view after the reports were read: " + text(".verdict"));
     const said = runViewSays(main);
     equal([said.verdict, said.thresholds, said.judged], [OTHER_LEAD,
       "The ranks' reports were not judged under the same thresholds: ranks 0, 1 list grad_spike 6; rank 2 lists grad_spike 8.",

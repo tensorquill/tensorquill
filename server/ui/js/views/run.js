@@ -1,13 +1,13 @@
 import { command, h, incidentHref, on, s, SHAPE_WORDS } from "../dom.js";
 import {
-  AREAS, areaEvidence, batchDisplay, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, findingLead, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
+  AREAS, areaEvidence, batchDisplay, checkedShapes, clearStanding, classOf, CLASSES, kindWords, notCheckedSections, findingLead, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, liveCoverage, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
   notchWords, runLabel, storedFact, thresholdLines, unwatchedLine, utcText, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { captureSignature, incidentSignature, incidentStepLabel } from "../logic/incidents.js";
 import { displayIncident } from "../logic/register.js";
-import { overviewFrame, overviewSignature, overviewVerdict } from "../logic/overview-report.js";
-import { enterOverview, leaveOverview, recentView, refreshReadings, reportView } from "./overview.js";
+import { batchDisclosure, incidentNorm, observationNotes, overviewFrame, overviewSignature, overviewVerdict } from "../logic/overview-report.js";
+import { enterOverview, leaveOverview, recentCharts, recentView, refreshReadings, reportView } from "./overview.js";
 import { serviceHealth, serviceSignature } from "../logic/service-health.js";
 import { table } from "./local.js";
 import { registerView } from "./register.js";
@@ -260,7 +260,7 @@ export function draw(target, data, route, stale, restored, saved, returned) {
   /** @type {Set<string | null>} */
   const expanded = new Set(restored);
   let focusedReason;
-  for (const fold of /** @type {NodeListOf<HTMLDetailsElement>} */ (target.querySelectorAll("details.related"))) {
+  for (const fold of /** @type {NodeListOf<HTMLDetailsElement>} */ (target.querySelectorAll("details[data-fold]"))) {
     if (fold.open) expanded.add(fold.getAttribute("data-fold"));
     if (fold.classList.contains("coverage-reason") && fold.contains(document.activeElement)) focusedReason = fold.getAttribute("data-fold");
   }
@@ -369,8 +369,13 @@ function build(target, data, route, live, known, expanded, catalog, model, train
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
   const verdict = overviewVerdict(report, { incidents: data.incidents, noSteps: data.noSteps, parts, first: data.first, last: data.last, ranks: judgedRanks(data.ranks, data.reports),
     status: data.status, notRead: data.notRead, omitted: data.summary.ranks_omitted, reading: data.reading, old: data.old, pending });
+  const studio = route.view === "run" || route.view === "curves";
+  if (studio) {
+    const heading = h("h1", { class: "headline" }, route.view === "run" ? "Overview" : AREAS.curves);
+    out[0] = h("div", { class: "run-heading" }, heading, out[0]);
+  }
   if (route.view && route.view !== "run") {
-    out.push(h("h1", { class: "headline" }, AREAS[route.view]));
+    if (!studio) out.push(h("h1", { class: "headline" }, AREAS[route.view]));
     out.push(h("p", { class: "run-verdict" }, known.lead(verdict.lead)));
   } else {
     const item = report?.leadIndex == null ? undefined : data.incidents[report.leadIndex];
@@ -378,43 +383,58 @@ function build(target, data, route, live, known, expanded, catalog, model, train
       const href = LIVENESS_KINDS.includes(item.kind) ? routeHash({ view: "ranks", run: route.run }) : incidentHref(route.run, incidentKey(item));
       out.push(h("a", { class: "finding-lead", href }, markShape(known, classOf(item), null), report?.leadLabel, known.lead(findingLead(displayIncident(item)))));
     }
-    out.push(h("h1", { class: "verdict" }, known.lead(verdict.lead)));
+    out.push(h(studio ? "p" : "h1", { class: "verdict" }, known.lead(verdict.lead)));
   }
   if (verdict.second) out.push(h("p", { class: "verdict-next" }, verdict.second));
+  const status = { status: data.status, ranks: data.ranks, shown: [verdict.lead, verdict.second], stopped: Boolean(verdict.standing.stopped),
+    old: data.old, notRead: data.notRead };
+  const extra = studio && data.incidents.length ? observationNotes(status) : [];
+  if (extra.length) out.push(h("details", { class: "observation-notes", "data-fold": "observation-notes", open: expanded.has("observation-notes") },
+    h("summary", null, "Observation details"), extra.map(note => h("p", null, note))));
+  if (studio) out.push(h("div", { class: "run-finding" }, out.splice(1)));
   const hint = judgeHint(data.ranks, data.progress);
   if (hint && hint.command) out.push(h("div", { class: "commands" }, command(hint.text, "python -m tensorquill serve --ui <this server's flags>")));
   else if (hint) out.push(h("p", { class: "under-verdict small" }, hint.text));
-  const notes = [...serverLines({ status: data.status, ranks: data.ranks, shown: [verdict.lead, verdict.second], stopped: Boolean(verdict.standing.stopped),
-    old: data.old, notRead: data.notRead }),
+  const notes = [...serverLines(status).filter(note => !extra.includes(note)),
     ...raisedLines(data.status), ...notStoredLines(data.status)].filter(Boolean);
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
+  const confirmed = report ? new Map(report.confirmed.map(i => [data.incidents[i], report.preClip.has(i)])) : undefined;
+  const areas = areaParts({ ...data, pending }, route, known, expanded, parts, confirmed);
+  if (report) {
+    const checks = h("a", { class: "overview-coverage", href: routeHash({ view: "incidents", run: route.run }) },
+      "Detector kinds checked", h("strong", null, report.checked ?? "—", h("span", null, " / ", report.total)),
+      h("span", null, capital(report.state), " report"));
+    out.push(h("div", { class: "overview-strip" }, recentView(target, data, known.stale), checks));
+    out.push(...recentCharts(target));
+    out.push(...areas.splice(0, 1));
+  }
+  if (catalog) out.push(catalog.grid.element);
   if (data.progress !== null) out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));
   if (model) out.push(model.parameters.element, model.probes.element, model.experts.element);
   if (trainingView) out.push(trainingView.element);
   if (checkpoints) out.push(checkpoints);
-  if (catalog) out.push(catalog.grid.element, catalog.catalog.element);
+  if (catalog) out.push(catalog.catalog.element);
   if (state) {
     const details = h("div", null);
     checkNotes(details, parts, data, known);
     out.push(registerView(route.run, register, state.filter, details));
-  } else if (report) {
-    out.push(recentView(target, data, known.stale), reportView(target, route.run, report));
   }
+  if (report) out.push(reportView(target, route.run, report));
   if (service) out.push(...service);
-  out.push(...areaParts({ ...data, pending }, route, known, expanded, parts));
+  out.push(...areas);
   return out;
 }
 
 
 
-/** @param {RunData} data @param {AreaRoute} route @param {Known} known @param {Set<string | null>} expanded @param {CheckParts} parts */
-function areaParts(data, route, known, expanded, parts) {
+/** @param {RunData} data @param {AreaRoute} route @param {Known} known @param {Set<string | null>} expanded @param {CheckParts} parts @param {Map<Incident, boolean>} [confirmed] */
+function areaParts(data, route, known, expanded, parts, confirmed) {
   const area = areaEvidence(route.view, data, parts);
   const out = [];
   if (area.scope) out.push(h("a", { class: "all-incidents", href: routeHash({ view: "incidents", run: route.run }) },
     data.progress === null ? "View all findings" : "View all findings on this timeline"));
-  out.push(incidentsPart(data, route, known, expanded, area));
+  out.push(incidentsPart(data, route, known, expanded, area, confirmed));
   if (route.view === "data") {
     const resumes = resumeNotches(data.attempts);
     if (resumes.length) out.push(h("section", { class: "part" }, h("h2", null, "Attempt changes"),
@@ -441,8 +461,8 @@ export function ribbonCaption(target, data, known) {
   return caption;
 }
 
-/** @param {RunData} data @param {AreaRoute} route @param {Known} known @param {Set<string | null>} expanded @param {ReturnType<typeof areaEvidence>} area */
-function incidentsPart(data, route, known, expanded, area) {
+/** @param {RunData} data @param {AreaRoute} route @param {Known} known @param {Set<string | null>} expanded @param {ReturnType<typeof areaEvidence>} area @param {Map<Incident, boolean>} [confirmed] */
+function incidentsPart(data, route, known, expanded, area, confirmed) {
   const section = h("section", { class: "part", "aria-labelledby": "incidents-head" },
     h("h2", { id: "incidents-head" }, area.scope || (route.view === "incidents" ? "Server incidents listed across all detectors" : "Incidents"), h("span", { class: "count" }, formatStep(area.incidents.length))));
   const note = known.fact(area.scope ? area.note : incidentsNote({ noSteps: data.noSteps, ranks: judgedRanks(data.ranks, data.reports), count: data.incidents.length, omitted: data.summary.ranks_omitted, pending: data.pending }));
@@ -458,7 +478,7 @@ function incidentsPart(data, route, known, expanded, area) {
   /** @param {typeof rows[number]} row */
   const append = (row) => {
     /** @param {Incident} item */
-    const member = (item) => incidentRow(item, incidentKey(item), key, known, data.ranks);
+    const member = (item) => incidentRow(item, incidentKey(item), key, known, data.ranks, confirmed?.has(item) ? expanded : undefined, confirmed?.get(item));
     const lead = member(row.members[0]);
     if (row.label) {
       const details = h("details", { class: "related", "data-fold": row.key }, h("summary", null, row.label),
@@ -486,22 +506,40 @@ function incidentsPart(data, route, known, expanded, area) {
   return section;
 }
 
-/** @param {Incident} original @param {string | null} key @param {string} run @param {Known} known @param {RunData["ranks"]} ranks */
-function incidentRow(original, key, run, known, ranks) {
-  const { text } = batchDisplay(original, ranks);
+/** @param {Incident} original @param {string | null} key @param {string} run @param {Known} known @param {RunData["ranks"]} ranks @param {Set<string | null>} [expanded] @param {boolean} [preClip] */
+function incidentRow(original, key, run, known, ranks, expanded, preClip) {
+  const batch = batchDisplay(original, ranks);
+  const { text } = batch;
+  const fold = expanded && key && batchDisclosure(batch, ranks, original);
   const incident = displayIncident(original);
   const cls = classOf(incident);
   const span = incidentSpan(incident);
   const where = locate(incident);
   const proven = provenLabel(incident);
   const href = LIVENESS_KINDS.includes(incident.kind) ? routeHash({ view: "ranks", run }) : incidentHref(run, key);
+  if (expanded && key && !LIVENESS_KINDS.includes(incident.kind)) {
+    const norm = preClip && incidentNorm(incident.grad_norm);
+    const disclosure = h("details", { class: fold ? "batch-evidence" : "incident-evidence", "data-fold": href },
+      h("summary", null, fold || "Evidence"),
+      h("p", { class: "sentence" }, breakable(incidentSentence(incident))),
+      proven && h("p", { class: "proven-label" }, proven), fold && h("p", null, text));
+    disclosure.open = expanded.has(href);
+    return h("li", { class: "incident-brief" }, h("a", { class: "incident-row", href },
+      h("span", { class: "incident-class" }, markShape(known, cls, null), SHAPE_WORDS[cls]),
+      h("strong", null, kindWords(incident.kind)),
+      h("span", { class: "where" }, where && [h("span", { class: "where-label" }, "Affected "), h("span", { class: "code" }, breakable(locationText(where)))],
+        norm && ["Pre-clip norm ", h("b", null, norm)]),
+      h("span", { class: "steps num" }, capital(incidentStepLabel(incident, span?.first, span?.last))),
+      h("span", { class: "rank" }, rankText(incident))), disclosure,
+      text && !fold && h("p", { class: "incident-limit" }, text));
+  }
   return h("li", null, h("a", { class: "incident-row", href },
     markShape(known, cls, SHAPE_WORDS[cls]),
     h("span", null, h("span", { class: "sentence" }, breakable(incidentSentence(incident)),
       proven ? h("span", { class: "proven-label" }, proven) : null),
     text ? h("span", { class: "soft" }, " " + text) : null),
     h("span", { class: "steps num" }, capital(incidentStepLabel(incident, span?.first, span?.last))),
-    h("span", { class: "where code" }, where ? breakable(locationText(where)) : ""),
+    h("span", { class: "where code" }, expanded && where && h("span", { class: "where-label" }, "Affected "), where ? breakable(locationText(where)) : ""),
     h("span", { class: "rank" }, rankText(incident))));
 }
 

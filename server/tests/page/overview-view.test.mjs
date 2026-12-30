@@ -54,6 +54,7 @@ export const tests = {
     let visible = true;
     const { main, text, shell } = await page.open({ view: "run", run }, { shows: () => visible });
     assert.ok(main.querySelector(".recent-readings"), "recent measurements shown");
+    assert.equal(main.querySelector(".overview-loading")?.hidden, false);
     await shell.refresh();
     await shell.refresh();
     slow = false;
@@ -63,6 +64,10 @@ export const tests = {
     assert.match(text(".recent-readings"), /0\.125/);
     assert.match(text(".recent-readings"), /3\.375/);
     assert.doesNotMatch(text(".recent-readings"), /999/);
+    const charts = () => main.querySelector(".chart-grid");
+    assert.equal(charts().hidden, false);
+    assert.equal(main.querySelector(".overview-loading").hidden, true);
+    assert.equal(charts().querySelectorAll(".grid-panel").length, 2);
     const precision = () => main.querySelector(".recent-readings details");
     assert.ok(precision()?.querySelector("summary"), "keyboard access to unrounded readings");
     assert.match(precision().textContent, /0\.125012345/);
@@ -90,6 +95,7 @@ export const tests = {
       assert.match(held, /0\.125/);
       assert.match(held, /3\.375/);
       assert.match(held, /UTC/);
+      assert.equal(charts().hidden, true);
       assert.equal(precision().open, true);
       assert.equal(document.activeElement, precision().querySelector("summary"));
       assert.match(precision().textContent, /UTC/);
@@ -105,18 +111,27 @@ export const tests = {
       failure = "training";
       const partial = await refresh();
       assert.match(partial, /0\.125/);
+      assert.equal(charts().querySelectorAll(".grid-panel").length, 1);
       assert.doesNotMatch(partial, /3\.375/);
       time += 70000;
       failure = "";
       assert.match(await refresh(), /3\.375/);
       generation = "d".repeat(32);
+      const activePlot = charts().querySelector(".grid-plot");
+      activePlot.focus();
       failure = "conflict";
       assert.doesNotMatch(await refresh(), /3\.375|0\.125/);
+      assert.equal(document.activeElement, main.querySelector(".recent-readings"));
+      assert.ok(!charts().contains(activePlot));
       time += 70000;
       failure = "";
       assert.match(await refresh(), /3\.375/);
+      const gradient = charts().querySelectorAll(".grid-plot")[1];
+      gradient.focus();
       advance = true;
       const changed = await refresh();
+      assert.ok(!charts().contains(gradient));
+      assert.equal(document.activeElement, charts().querySelector(".grid-plot"));
       assert.doesNotMatch(changed, /0\.125/);
       assert.match(changed, /3\.375/);
       const completed = requests.length;
@@ -149,6 +164,7 @@ export const tests = {
       assert.ok(signal.aborted);
       assert.match(text(".recent-readings"), /step 8.*Loading/);
       assert.equal(precision(), null);
+      assert.equal(charts().hidden, true);
       assert.doesNotMatch(text(".recent-readings"), /3\.375|0\.125/);
       assert.ok(document.activeElement === main.querySelector(".recent-readings"));
       const old = release;
@@ -263,13 +279,54 @@ export const tests = {
       rank.report.threshold_group = 0;
     }
     const pending = { kind: "non_finite", rank: 0, attempt: 11, step: 12 };
-    const current = { kind: "grad_spike", rank: 1, attempt: 12, step: 20 };
+    const current = { kind: "grad_spike", rank: 1, attempt: 12, step: 20,
+      batch: { rank: 1, attempt: 12, step: 20, step_skipped: false, microbatches: 1, train_batches: null,
+        batch_hash: null, references: [], incomplete: ["no_batch_notes", "hash_unavailable", "references_unavailable"] } };
     data.incidents = [pending, current];
     data.reports[1].incidents = [current];
     const render = stale => draw(target, data, { view: "run", run: "two" }, stale);
     render(null);
     assert.match(target.querySelector(".finding-lead").textContent, /20/);
     assert.match(target.querySelector(".verdict").textContent, /Observations only.*step 20/);
+    const fold = () => target.querySelector(".batch-evidence");
+    assert.ok(fold()?.querySelector("summary"));
+    assert.equal(target.querySelectorAll(".incident-brief").length, 1);
+    assert.ok(fold().querySelector(".sentence"));
+    assert.equal(target.querySelector(".incident-row details"), null);
+    fold().open = true;
+    render(null);
+    assert.ok(fold().open);
+    render({ lastGood: Date.now(), failing: true });
+    assert.equal(fold(), null);
+    const originalBatch = current.batch;
+    const supplied = { ...originalBatch, train_batches: 1, batch_hash: "v2:f68fa927b529f60f",
+      incomplete: [], references: [{ mb: 0, ref: { ids: ["example-private-sample"] } }] };
+    current.grad_norm = 4.9731;
+    current.class = "observation";
+    data.reports[1].gradient_trend = { series: "clip_grad_norm" };
+    const other = { ...current, kind: "activation_spike", class: "anomaly", batch: supplied };
+    const grouped = () => target.querySelector("details.related");
+    current.batch = supplied;
+    data.incidents = data.reports[1].incidents = [other, current];
+    render(null);
+    assert.equal(target.querySelectorAll(".incident-brief").length, 2);
+    const member = grouped().querySelector(".incident-row");
+    assert.ok(member.querySelector(".incident-class"));
+    assert.equal(member.querySelector(".where b").textContent, "4.97");
+    assert.equal(member.querySelector("details"), null);
+    assert.ok(grouped().querySelector(".batch-evidence"));
+    assert.ok(!target.textContent.includes("example-private-sample"));
+    data.incidents = data.reports[1].incidents = [current];
+    for (const patch of [{ step_skipped: true }, { references: [{ mb: 0, ref: { indices: [2 ** 54] } }] }, { batch_hash: null }]) {
+      current.batch = { ...supplied, ...patch };
+      render(null);
+      assert.ok(target.querySelector(".incident-class"));
+      assert.equal(target.querySelector(".where b").textContent, "4.97");
+      assert.ok(target.querySelector(".incident-limit"));
+      assert.equal(fold(), null);
+    }
+    current.batch = originalBatch;
+    data.incidents = [pending, current];
     data.status.summary = "stalled";
     render(null);
     assert.match(target.querySelector(".verdict").textContent, /Stalled/);

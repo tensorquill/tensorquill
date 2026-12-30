@@ -490,7 +490,7 @@ export const tests = {
     const target = element("div");
     await runView.render(target, { view: "run", run: "r" }, ctx, false);
     // Drawn before every report was read: the view did not wait for them all.
-    const lead = () => target.querySelector("h1").textContent;
+    const lead = () => target.querySelector(".verdict").textContent;
     check(/read so far\.$/.test(lead()), lead());
     await until(() => lead().startsWith("Nothing fired"), "the whole verdict, drawn by the reader's pages");
     check(target.querySelector(".reports-read") === null, "no note once every report is read");
@@ -538,7 +538,7 @@ export const tests = {
     try {
       const token = await shell.show({ view: "run", run: "r" });
       const target = token.target;
-      const lead = () => target.querySelector("h1").textContent;
+      const lead = () => target.querySelector(".verdict").textContent;
       check(/read so far\.$/.test(lead()), "drawn before every report was read: " + lead());
       const failure = new Error("cannot draw");
       const drawn = target.replaceChildren;

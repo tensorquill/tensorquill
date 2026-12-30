@@ -4,26 +4,28 @@
 /** @import { CatalogPage, CatalogQuery, ChartSlot, GridTraining, Measurement, PanelItem, PanelPage, PanelReading, ReadableEntry } from "../../../types/measurements" */
 /** @import { InspectionPoint, LoadPoint, Selection, StepRange } from "../../../types/selection" */
 
+/** @typedef {(key: "loss" | "gradient", page: PanelPage | null) => void} SeriesListener */
+
 /** @typedef {ReturnType<typeof createPanel> & {
  *   parent: HTMLElement, mount(): () => void, visible?: boolean, focus?: string | null,
  *   refresh?: (() => void) | null, range?: StepRange | null
  * }} Panel */
 
 import { apiPath, queryPath, read, ReadFailure } from "../api.js";
-import { h, on } from "../dom.js";
+import { h, on, s } from "../dom.js";
 import { rankStart } from "../run-data.js";
 import { metricReader } from "../catalog-data.js";
 import { drawTrace, pointerStep, rankPlot, drawLocal, drawExperts } from "../grid.js";
 import { adjacentTraining } from "../selection.js";
 import { chartQueue, visiblePanels } from "../grid-data.js";
 import {
-  catalogFailure, stepInput, sampleRows, sampleSelection, sampleQuery,
-  chartGroups, chartMatches, chartQuery, expertColumns, gridSource, gridSpans, panelNote,
+  catalogFailure, routeHash, stepInput, sampleRows, sampleSelection, sampleQuery,
+  chartMatches, chartQuery, expertColumns, gridSource, gridSpans, panelNote,
   panelReading, panelValue, plotExtent, rankDots, traceMarks, zoomRange,
 } from "../logic.js";
 import { displacedBasis, matchesSample, sameObservation } from "../logic/selection.js";
 import {
-  compactNumber, selectedAmount, gridCoordinate, gridLabel, gridTraining, gridTrainingRow, gridTarget,
+  compactNumber, selectedAmount, gridCaption, gridPage, gridCoordinate, gridLabel, gridTraining, gridTrainingRow, gridTarget,
   expertScale, refusalSources, refusalCoverage, refusalResult,
 } from "../logic/grid.js";
 
@@ -32,8 +34,23 @@ function button(id, cls, label, apply) {
   return on(h("button", { type: "button", class: cls, id }, label), "click", apply);
 }
 
-/** @param {string} run @param {WorkspaceContext} ctx */
-export function chartGrid(run, ctx) {
+/** @param {string} path */
+function icon(path) {
+  return s("svg", { width: 16, height: 16, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor",
+    "stroke-linecap": "round", "stroke-linejoin": "round", "stroke-width": 1.65, "aria-hidden": "true" },
+    s("path", { d: path }));
+}
+
+/** @param {HTMLButtonElement} action @param {string} path @param {string} label */
+function iconLabel(action, path, label) {
+  action.title = label;
+  action.setAttribute("aria-label", label);
+  action.replaceChildren(icon(path));
+  return action;
+}
+
+/** @param {string} run @param {WorkspaceContext} ctx @param {boolean} [overview] @param {SeriesListener} [onSeries] */
+export function chartGrid(run, ctx, overview = false, onSeries) {
   /** @type {GridState} */
   const state = ctx.place.grid ??= { open: new Set(["Training"]), wide: new Set(), choices: new Map(), tables: new Map() };
   const content = h("div");
@@ -45,10 +62,13 @@ export function chartGrid(run, ctx) {
     for (const toggle of groups) toggle(false);
   });
   expand.disabled = collapse.disabled = true;
-  const catalog = button("grid-catalog", "grid-catalog", "Find a measurement", () => document.getElementById("metric-search")?.focus());
+  const catalog = button("grid-catalog", "grid-catalog", "", () => document.getElementById("metric-search")?.focus());
+  catalog.replaceChildren(icon("M14 8.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 1 1 11 0M13 13l4 4"), "Find a measurement");
   const controls = trainingControls(run, ctx);
   const element = h("section", { class: "chart-grid", "aria-label": "Charts" },
-    h("div", { class: "grid-bar" }, h("h2", null, "Charts"), catalog, expand, collapse), controls.element, note, content);
+    h("div", { class: "grid-tools" }, overview && h("h2", null, "Training curves"), controls.element,
+      overview ? h("a", { class: "all-curves", href: routeHash({ view: "curves", run }) }, "Explore all curves")
+        : h("div", { class: "grid-discovery" }, catalog, expand, collapse)), note, content);
   const request = chartQueue();
   /** @type {((open: boolean) => void)[]} */
   const groups = [];
@@ -87,6 +107,7 @@ export function chartGrid(run, ctx) {
     request.clear();
     panels.clear();
     groups.length = 0;
+    content.replaceChildren();
   }
   function visibility() {
     if (!document.hidden) return;
@@ -128,18 +149,19 @@ export function chartGrid(run, ctx) {
         prefetch(page, query);
       });
     }
-    note.textContent = [query.q || query.rank || query.attempt || query.page_token ? "Filtered measurements" : "",
-      page.next_page_token && "More measurements in the catalog", !page.scan_complete && "Partial scan"].filter(Boolean).join(" · ");
-    content.replaceChildren();
-    for (const { title, slots } of chartGroups(page.items)) {
+    const display = gridPage(page, query, overview);
+    note.textContent = display.notice;
+    for (const { title, slots, outside } of display.groups) {
       const id = "grid-" + title;
       const list = h("div", { class: "grid-list", id });
       const control = button(id + "-button", "grid-toggle", title, () => toggle(!!list.hidden));
       control.setAttribute("aria-controls", id);
       /** @param {boolean} open */
       function toggle(open) {
-        if (open) state.open.add(title);
-        else state.open.delete(title);
+        if (!overview) {
+          if (open) state.open.add(title);
+          else state.open.delete(title);
+        }
         control.setAttribute("aria-expanded", String(open));
         list.hidden = !open;
         if (!open && adjacent?.group === list) stopPrefetch();
@@ -171,7 +193,7 @@ export function chartGrid(run, ctx) {
         /** @type {Panel} */
         const panel = {
           ...createPanel(slot, state), parent: list,
-          mount: () => mount(panel, { run, ctx, request, latest: () => data, page, query }),
+          mount: () => mount(panel, { run, ctx, request, latest: () => data, page, query, onSeries }),
         };
         if (focused?.startsWith(panel.id + "-")) panel.focus = focused;
         panels.set(panel.element, panel);
@@ -180,9 +202,10 @@ export function chartGrid(run, ctx) {
         });
         list.append(panel.element);
       }
+      if (outside.length) missing.push(h("li", null, "Absent from these results · ", outside.map((slot) => slot.name).join(", ")));
       if (missing.length) list.append(h("ul", { class: "grid-needs" }, missing));
-      content.append(h("section", null, h("h3", null, control), list));
-      toggle(state.open.has(title));
+      content.append(overview ? list : h("section", null, h("h3", null, control), list));
+      toggle(overview || state.open.has(title));
     }
     expand.disabled = collapse.disabled = false;
   }
@@ -192,7 +215,7 @@ export function chartGrid(run, ctx) {
     controls.update(data);
     for (const panel of panels.values()) panel.refresh?.();
   }
-  return { element, request, accept, update };
+  return { element, request, accept, update, release };
 }
 
 /** @param {string} run @param {WorkspaceContext} ctx */
@@ -362,33 +385,35 @@ function createPanel(slot, state) {
   const id = "series-" + slot.key;
   const enlarge = button(id + "-size", "grid-enlarge", "", () => resize(!state.wide.has(slot.key)));
   const heading = h("h4", { id }, slot.name);
-  const output = h("strong", { class: "grid-value", id: id + "-result" });
+  const actions = h("div", { class: "grid-actions" });
+  const output = h("strong", { class: "grid-value", id: id + "-result", "aria-live": "polite" });
   const scope = h("div", { class: "grid-scope" });
   const plot = h("div", { class: "grid-plot", id: id + "-plot", "aria-labelledby": id,
     "aria-describedby": id + "-result", tabindex: "0", role: "group" });
   const status = h("div", { class: "grid-status" });
   const exact = h("div", { class: "grid-controls" });
   const element = h("section", { class: "grid-panel", "aria-labelledby": id, "data-series": slot.key },
-    h("div", { class: "grid-bar" }, heading, output, enlarge), scope, plot, status, exact);
+    h("div", { class: "grid-bar" }, heading, output, actions, enlarge), scope, plot,
+    h("div", { class: "grid-footer" }, status, exact));
   /** @param {boolean} wide */
   function resize(wide) {
     if (wide) state.wide.add(slot.key);
     else state.wide.delete(slot.key);
     element.classList.toggle("grid-wide", wide);
-    enlarge.textContent = wide ? "Restore" : "Enlarge";
-    enlarge.setAttribute("aria-label", enlarge.textContent + " " + slot.name);
+    iconLabel(enlarge, wide ? "M3 8h5V3m4 14v-5h5" : "M3 8V3h5m4 14h5v-5M3 3l5 5m4 4 5 5",
+      (wide ? "Restore " : "Enlarge ") + slot.name);
   }
   resize(state.wide.has(slot.key));
-  return { id, slot, state, scope, plot, status, output, exact, element };
+  return { id, slot, state, scope, plot, status, output, actions, exact, element };
 }
 
 /**
  * @param {Panel} panel
  * @param {{run: string, ctx: WorkspaceContext, request: ReturnType<typeof chartQueue>,
- *   latest(): RunData, page: CatalogPage, query: CatalogQuery}} options
+ *   latest(): RunData, page: CatalogPage, query: CatalogQuery, onSeries?: SeriesListener}} options
  */
-function mount(panel, { run, ctx, request, latest, page, query }) {
-  const { slot, id, state, plot, scope, exact, output, status } = panel;
+function mount(panel, { run, ctx, request, latest, page, query, onSeries }) {
+  const { slot, id, state, plot, scope, exact, output, actions, status } = panel;
   const reader = metricReader(run, request, chartMatches);
   const rows = metricReader(run, request, chartMatches);
   const inspect = ctx.inspect;
@@ -407,14 +432,25 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
       /** @type {AbortController | null} */ pending,
       /** @type {number | undefined} */ timer;
   const choices = slot.choices;
-  const titles = choices.map((e) => gridSource(e, slot));
+  const titles = choices.map((e) => gridCaption(e, slot, page.items));
   const picker = h("select", { id: id + "-source", "aria-label": slot.name + " source" },
     choices.map((e, i) => h("option", { value: e.item.id, title: e.identity }, titles.indexOf(titles[i]) !== titles.lastIndexOf(titles[i]) ? e.identity : titles[i])));
   const previous = state.choices.get(slot.key);
   picker.value = choices.find((choice) => choice.item.id === previous)?.item.id || choices[0].item.id;
   const description = h("span");
+  const metadata = h("div", { id: id + "-metadata", class: "grid-metadata" });
+  const info = iconLabel(button(id + "-info", "grid-info", "", () => disclose(!!metadata.hidden)),
+    "M10 2a8 8 0 1 0 0 16 8 8 0 1 0 0-16M10 9v5m0-8v.25", "Source details for " + slot.name);
+  info.setAttribute("aria-controls", id + "-metadata");
+  /** @param {boolean} open */
+  function disclose(open) {
+    metadata.hidden = !open;
+    info.setAttribute("aria-expanded", String(open));
+    if (open) state.open.add(id + "-metadata");
+    else state.open.delete(id + "-metadata");
+  }
+  disclose(state.open.has(id + "-metadata"));
   const stamp = h("span");
-  const actions = h("div", { class: "grid-actions" });
   const table = h("details", { "data-fold": id + "-table" });
   const summary = h("summary", { id: id + "-summary" }, "Exact values");
   const body = h("div");
@@ -422,10 +458,11 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
   const saved = previousTable?.id === picker.value && previousTable.attempt === query.attempt ? previousTable : null;
   let tokens = saved?.generation === generation ? saved.tokens : [];
   table.open = saved?.open || false;
-  table.append(summary, body);
-  scope.replaceChildren(choices.length > 1 ? picker : description);
+  const selectedValue = h("div", { class: "grid-exact" });
+  table.append(summary, selectedValue, body);
+  scope.replaceChildren(choices.length > 1 ? picker : description, info, metadata);
   status.replaceChildren(stamp);
-  exact.replaceChildren(actions, table);
+  exact.replaceChildren(table);
   const active = () => !closed && ctx.current();
   function restoreFocus() {
     if (!panel.focus) return;
@@ -483,6 +520,7 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
       }
       output.textContent = selected && result ? gridLabel(slot, selected, result) :
         local && sample ? "Step " + sample.step : "";
+      selectedValue.textContent = selected && result ? gridLabel(slot, selected, result, true) : "";
       mark?.(result?.item);
       return result;
     }
@@ -564,25 +602,30 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
       if (heat && heat.mode !== "tile" && !Array.isArray(heat.descriptor.shape)) throw new Error();
       const population = answer.mode === "tile" && slot.key === "imbalance" ? answer.total_experts : null;
       repaint = () => range && (heat && columns ? drawExperts(plot, /** @type {ExpertPage} */ (heat), columns, range, plot.clientWidth)
-        : drawTrace(plot, { key: slot.key, marks, spans, range, population }, plot.clientWidth));
-      /** @type {[number, string][]} */
-      const zooms = [[1, "Zoom in"], [-1, "Zoom out"], [0, "Reset"]];
-      actions.append(...zooms.map(([direction, label]) =>
-        button(id + "-zoom-" + direction, "quiet-button", label, () => zoom(direction))));
+        : drawTrace(plot, { key: slot.key, marks, spans, range, population }, plot.clientWidth, true));
+      /** @type {[number, string, string][]} */
+      const zooms = [[1, "Zoom in", "M4 10h12M10 4v12"], [-1, "Zoom out", "M4 10h12"],
+        [0, "Reset zoom", "M3 3v5h5M3 8a7 7 0 1 1 .5 5"]];
+      actions.append(...zooms.map(([direction, label, path]) =>
+        iconLabel(button(id + "-zoom-" + direction, "quiet-button", "", () => zoom(direction)), path, label)));
     } else {
       plot.textContent = range ? "No observations in this range." : "Use the exact table for these steps.";
     }
     draw();
   }
+  function clearSeries() {
+    if (current && (slot.key === "loss" || slot.key === "gradient")) onSeries?.(slot.key, null);
+  }
   async function select() {
+    clearSeries();
     cancelDetail();
     rows.cancel();
     guide = repaint = current = mark = panel.refresh = null;
     entry = choices.find((e) => e.item.id === picker.value) || choices[0];
     state.choices.set(slot.key, entry.item.id);
     slot.item = entry.item;
-    description.replaceChildren(h("bdi", null, gridSource(entry, slot)));
-    scope.title = entry.identity;
+    description.replaceChildren(h("bdi", null, gridCaption(entry, slot, page.items)));
+    metadata.replaceChildren(h("bdi", null, gridSource(entry, slot)));
     table.hidden = true;
     plot.textContent = "Loading…";
     output.textContent = "";
@@ -608,13 +651,17 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
         panel.range = remembered && extent && remembered.first >= extent.first && remembered.last <= extent.last ? remembered : null;
         range = panel.range || extent;
         show(firstPage);
+        if (slot.key === "loss" || slot.key === "gradient") onSeries?.(slot.key, firstPage);
         restoreFocus();
         if (table.open) drawTable(tokens);
       }
     } catch (error) {
       if (active()) {
         plot.textContent = catalogFailure(error instanceof ReadFailure ? error : {});
-        actions.append(button(id + "-retry", "quiet-button", "Retry", select));
+        actions.append(button(id + "-retry", "quiet-button", "Retry", () => {
+          if (actions.contains(document.activeElement)) plot.focus({ preventScroll: true });
+          select();
+        }));
       }
     }
   }
@@ -672,8 +719,19 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
   const point = (event) => local ? null : range && pointerStep(plot, event, range);
   /** @param {MouseEvent} event */
   const hover = (event) => choose("preview", point(event));
+  // Click can round a fractional pointer coordinate into the adjacent step.
+  /** @type {MouseEvent | null} */
+  let released = null;
   /** @param {MouseEvent} event */
-  const pin = (event) => choose("pin", point(event));
+  function remember(event) {
+    released = event;
+  }
+  /** @param {MouseEvent} event */
+  function pin(event) {
+    const location = released && event.detail && Math.floor(released.clientX) === event.clientX ? released : event;
+    released = null;
+    choose("pin", point(location));
+  }
   /** @param {KeyboardEvent} event */
   function key(event) {
     if (!current || !range) return;
@@ -705,6 +763,7 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
   const unsubscribe = inspect.watch(update);
   window.addEventListener("tensorquill-theme", draw);
   on(plot, "pointermove", hover);
+  on(plot, "pointerup", remember);
   on(plot, "click", pin);
   on(plot, "keydown", key);
   on(table, "toggle", () => {
@@ -716,6 +775,7 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
     state.tables.set(slot.key, { id: entry.item.id, attempt: query.attempt, range: panel.range, generation, tokens, open: table.open, y: body.querySelector(".grid-scroll")?.scrollTop || 0 });
     panel.refresh = slot.page = null;
     closed = true;
+    clearSeries();
     cancelDetail();
     reader.cancel();
     rows.cancel();
@@ -723,10 +783,12 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
     resize.disconnect();
     window.removeEventListener("tensorquill-theme", draw);
     plot.removeEventListener("pointermove", hover);
+    plot.removeEventListener("pointerup", remember);
     plot.removeEventListener("click", pin);
     plot.removeEventListener("keydown", key);
     plot.replaceChildren();
     scope.replaceChildren();
+    actions.replaceChildren();
     exact.replaceChildren();
   };
 }

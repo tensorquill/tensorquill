@@ -93,7 +93,7 @@ function drawRun(data, stale) {
   run.draw(target, data, { view: "run", run: "r" }, stale);
   return {
     target,
-    lead: target.querySelector("h1").textContent,
+    lead: target.querySelector(".verdict").textContent,
     caption: target.querySelector(".ribbon-caption").textContent,
     text: target.textContent,
     dots: target.querySelectorAll(".live-dot").length,
@@ -656,7 +656,7 @@ export const tests = {
       run.draw(target, reading, { view: "run", run: "r" }, stale);
       assertLastKnown(target, "run while reading");
       check(target.querySelector(".freshness").textContent.startsWith("Refresh failed"), target.querySelector(".freshness").textContent);
-      check(target.querySelector("h1").textContent.startsWith("Last known, read 30 s ago: "), target.querySelector("h1").textContent);
+      check(target.querySelector(".verdict").textContent.startsWith("Last known, read 30 s ago: "), target.querySelector(".verdict").textContent);
       check(/\(last known, read 30 s ago\)$/.test(target.querySelector(".reports-read").textContent), target.querySelector(".reports-read").textContent);
       const notch = target.querySelector(".notch");
       check(/\(last known, read 30 s ago\)$/.test(notch.getAttribute("aria-label")), notch.getAttribute("aria-label"));
@@ -726,7 +726,7 @@ export const tests = {
     const main = element("main");
     const shell = makeShell({ main, crumbs: element("ol"), forRoute: () => run, visible: () => false, clock: () => "8:00:00 PM" });
     const token = await shell.show({ view: "run", run: "r" });
-    const lead = () => token.target.querySelector("h1").textContent;
+    const lead = () => token.target.querySelector(".verdict").textContent;
     check(lead().startsWith("Pending confirmation · Observations only"), lead());
     server.down = true;
     await shell.refresh();
@@ -752,7 +752,7 @@ export const tests = {
     server.down = true;
     await shell.refresh();
     const link = token.target.querySelector(".incident-row");
-    const heading = token.target.querySelector("h1");
+    const heading = token.target.querySelector(".verdict");
     const caption = token.target.querySelector(".ribbon-caption");
     check(link && heading.textContent.startsWith("Last known"), "drawn as last known");
     link.focus();
@@ -762,7 +762,7 @@ export const tests = {
       token.lastGood -= 120000;
       shell.tick();
     }
-    check(token.target.querySelector(".incident-row") === link && token.target.querySelector("h1") === heading, "the elements stay");
+    check(token.target.querySelector(".incident-row") === link && token.target.querySelector(".verdict") === heading, "the elements stay");
     check(document.activeElement === link, "focus stays");
     check(heading.textContent !== before && /read \d+ min ago/.test(heading.textContent), "the age counts on: " + heading.textContent);
     check(caption.textContent === said, "the live region is not rewritten");
@@ -1012,7 +1012,7 @@ export const tests = {
     check(document.activeElement !== link && document.activeElement.getAttribute("href") === href, "focus on the same incident after the last-known rebuild");
     server.down = false;
     await shell.refresh();
-    check(token.target.querySelector("h1").textContent.startsWith("Pending confirmation · Observations only"), "drawn whole again");
+    check(token.target.querySelector(".verdict").textContent.startsWith("Pending confirmation · Observations only"), "drawn whole again");
     check(document.activeElement.getAttribute("href") === href && token.target.contains(document.activeElement), "focus on the same incident after recovery");
     // An element with no address that is gone: the focus goes to the view, never to the body.
     const button = element("button");

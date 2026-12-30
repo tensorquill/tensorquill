@@ -1,10 +1,11 @@
-/** @import { CatalogPage, SamplePage, RecordDescriptor, RowsQuery } from "../../../types/measurements" */
+/** @import { CatalogPage, SamplePage, RecordDescriptor, RowsQuery, PanelPage } from "../../../types/measurements" */
 /** @typedef {{rank:number, attempt:number, step:number}} Tip */
 /** @typedef {"backward" | "training"} Family */
 /** @typedef {{catalog:CatalogPage, page?:SamplePage, at:number, failed?:boolean} | "loading" | "failed"} Reading */
 /** @typedef {Partial<Record<Family, Reading>>} Recent */
 import { formatNumber, utcText } from "./words.js";
-import { verdictLines } from "./verdict.js";
+import { hasCurrentReport } from "./reports.js";
+import { serverLines, verdictLines } from "./verdict.js";
 import { previousRanks } from "./rank-evidence.js";
 import { measurementMatches } from "./catalog.js";
 import { count } from "./training-inputs.js";
@@ -22,9 +23,15 @@ import { comparisonReady, detectorRegister, participants } from "./register.js";
 /** @param {unknown} value */
 const number = value => isIncidentStep(value) ? value : null;
 
+/** @param {RunData["reports"][number] | undefined} report */
+function usesPreClip(report) {
+  const trend = report && "gradient_trend" in report && report.gradient_trend;
+  return !!trend && typeof trend === "object" && "series" in trend && trend.series === "clip_grad_norm";
+}
+
 /** @param {RunData} data */
 export function overviewSignature(data) {
-  return data.listed?.incidents;
+  return [data.listed?.incidents, data.reports.map(usesPreClip)];
 }
 
 /** @param {string} name @param {Cells[]} rows */
@@ -169,6 +176,12 @@ function snapshot(data, stale, local, register) {
   const state = past ? "stale" : changing || register.pending || data.reading?.pending ||
     !scope.expected.length || !scope.confirmed.length && !scope.failed.size && !data.hasJudge ? "pending" : "partial";
   const checked = past || changing ? null : register.checked;
+  const preClip = new Set(confirmed.filter(i => {
+    const item = data.incidents[i];
+    const report = scope.reports.get(item.rank ?? -1);
+    return item.kind === "grad_spike" && report && isIncidentStep(report.attempt) &&
+      ownAttempt(item) === report.attempt && usesPreClip(report);
+  }));
   const { info, blocks } = supplied(local);
   const facts = Object.freeze([
     state[0].toUpperCase() + state.slice(1) + " · Detector register " +
@@ -191,7 +204,7 @@ function snapshot(data, stale, local, register) {
     table("Rank membership", [membership]), table("Rank reports", ranks), table("Omissions", [omissions]), table("Coverage gaps", gaps.rows),
     table("Local evidence", [info]), table("Local block states", blocks), table("Registered detectors", detectors)].filter(Boolean).join("\n\n");
   return Object.freeze({ title, facts, json: JSON.stringify(doc, null, 2), markdown,
-    leadIndex, leadLabel, verdictLabel, confirmed });
+    leadIndex, leadLabel, verdictLabel, confirmed, preClip, checked, total, state });
 }
 
 /** @param {RunData} data @param {boolean} stale @param {LocalState | undefined} local @param {boolean} enabled */
@@ -304,6 +317,100 @@ export function overviewReadings(data, stale, input) {
   }
   const loss = point("backward");
   const gradient = point("training");
-  return { scope, loss: loss.shown, lossNote: loss.note, lossAge: loss.age, lossExact: loss.exact,
+  return { scope, tip, loss: loss.shown, lossSupport: loss.exact && "Recorded sums · coverage unknown", lossNote: loss.note, lossAge: loss.age, lossExact: loss.exact,
     gradient: gradient.shown, gradientAge: gradient.age, gradientExact: gradient.exact };
+}
+
+/** @param {ReturnType<typeof overviewReadings>} readings @param {Recent} input */
+export function overviewCharts(readings, input) {
+  const { tip, lossExact, lossAge, gradientExact, gradientAge } = readings;
+  if (!tip) return null;
+  const items = [];
+  let page, clip;
+  for (const { q } of overviewCatalogs(tip)) {
+    const read = input[q];
+    const verified = q === "backward" ? lossExact && !lossAge : gradientExact && !gradientAge;
+    if (!verified || typeof read !== "object") continue;
+    page = read.catalog;
+    const item = page.items.find(d => d.id === read.page?.id);
+    if (item) items.push(item);
+    if (q === "training") {
+      const matches = page.items.filter(d => d.reader === "record" && d.family === "training" && d.name === "clip_grad_norm" &&
+        d.attachment === "training" && d.source === "record" && d.kind === "scalar" && d.version === 1 && d.entity == null &&
+        count(d.count) && Number(d.count) > 0 && d.attempt === String(tip.attempt) && d.rank === tip.rank &&
+        d.status === "available" && d.complete && d.last?.step === String(tip.step));
+      if (matches.length === 1) {
+        clip = matches[0];
+        items.push(clip);
+      }
+    }
+  }
+  // The exact reading and chart both use the resolved history of this descriptor.
+  return page && items.length ? { clip, page: { ...page, items }, query: { rank: tip.rank, limit: 100 } } : null;
+}
+
+/** @param {Parameters<typeof serverLines>[0]} options */
+export function observationNotes(options) {
+  const { status } = options;
+  const reasons = status?.run_state?.reasons;
+  if (!status || !Array.isArray(reasons) || !reasons.some(reason => reason?.code === "observations")) return [];
+  const remaining = serverLines({ ...options, status: { ...status, run_state: { ...status.run_state,
+    reasons: reasons.filter(reason => reason?.code !== "observations") } } });
+  return serverLines(options).filter(note => !remaining.includes(note));
+}
+
+/** @param {ReturnType<typeof import("./incidents.js").batchDisplay>} batch @param {RunData["ranks"]} ranks
+ * @param {RunData["incidents"][number]} item */
+export function batchDisclosure(batch, ranks, item) {
+  const facts = batch.facts;
+  if (!facts || !item.batch || facts.step_skipped || item.step_skipped ||
+      typeof facts.microbatches === "string" || typeof facts.train_batches === "string") return null;
+  const refs = item.batch.references;
+  if (refs.some(({ mb, ref }) => !Number.isSafeInteger(mb) ||
+      Object.values(ref).flat().some(n => typeof n === "number" && !Number.isSafeInteger(n)))) return null;
+  const rank = ranks.find(row => row.rank === facts.rank);
+  if (!hasCurrentReport(rank) || rank.attempt !== facts.attempt ||
+      rank.report.last_step < Math.max(rank.last_step ?? 0, rank.entry?.last_step ?? 0)) return null;
+  if (facts.incomplete.length) return "Incomplete batch evidence";
+  return facts.batch_hash && refs.length && refs.length === facts.microbatches && facts.microbatches === facts.train_batches
+    ? "Batch evidence" : null;
+}
+
+/** @param {"loss" | "gradient"} key @param {PanelPage | null} page @param {Reading | undefined} read */
+export function overviewTrend(key, page, read) {
+  if (!page || typeof read !== "object" || read.failed || !read.page || !page.complete || page.status !== "available" ||
+      page.generation !== read.catalog.generation || page.generation !== read.page.generation || page.id !== read.page.id ||
+      page.history !== "resolved" || page.resolution !== "exact" || page.thinned || page.omitted || page.projection_omitted ||
+      page.next_page_token || page.page_token || page.missing_ranges?.length || page.missing_omitted || page.support_gap ||
+      (page.mode !== "rows" && page.mode !== "overview") || page.items.length < 33) return null;
+  const { descriptor } = read.page;
+  const tip = { step: Number(descriptor.last?.step), attempt: Number(descriptor.attempt), rank: descriptor.rank };
+  if (!isIncidentStep(tip.step) || !isIncidentStep(tip.attempt) || page.rank !== tip.rank ||
+      page.descriptor.id !== descriptor.id || page.descriptor.name !== descriptor.name || !page.descriptor.complete ||
+      page.descriptor.status !== "available" || metric(page.descriptor, tip) !== key || metric(descriptor, tip) !== key) return null;
+  const from = tip.step - 32;
+  const values = [];
+  for (const row of page.items.slice(-33)) {
+    const item = "min" in row ? row.min : row;
+    if ("min" in row && (row.count !== 1 || row.masked || row.nan || row.posinf || row.neginf ||
+        !row.max || row.max.displaced !== false || row.max.seq != null || row.max.ordinal != null ||
+        row.max.value !== item?.value || row.max.step !== item?.step)) return null;
+    if (page.mode === "rows" && (!("attempt" in row) || row.attempt !== descriptor.attempt || row.status !== "available" || row.projection_omitted)) return null;
+    if (!item || item.displaced !== false || item.step !== String(from + values.length) || item.ordinal != null || item.seq != null ||
+        typeof item.value !== "number" || !Number.isFinite(item.value) || item.value <= 0) return null;
+    values.push(item.value);
+  }
+  if (values[32] !== read.page.items[0]?.value) return null;
+  // The projection has no expected contribution counts for the backward sums.
+  if (key === "loss") return { from, values, change: null, join: false, label: null };
+  const change = (values[32] / values[0] - 1) * 100;
+  if (!Number.isFinite(change)) return null;
+  const amount = change && Math.abs(change) < 0.05 ? formatNumber(change) : change.toFixed(1);
+  const label = (change > 0 ? "+" : "") + amount + "% vs step " + from;
+  return { from, values, change, join: true, label };
+}
+
+/** @param {number | undefined} value */
+export function incidentNorm(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? formatNumber(Number(value.toPrecision(3))) : null;
 }

@@ -6,7 +6,7 @@ import { recoveryPanel, setupLines } from "./recovery.js";
 import { setupEvidence } from "../logic/setup.js";
 import { investigation } from "./investigation.js";
 import { inspection } from "../selection.js";
-import { h, incidentHref, on, shape } from "../dom.js";
+import { h, incidentHref, on, s, shape } from "../dom.js";
 import { inspectionLabel, AREAS, lastKnown, routeHash, setupView, workspaceFacts, ago, freshnessWords, isLastKnownText, JUDGE_WAIT_MS, judgeProgress, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
 import { oldByClock, retainLooks } from "../run-data.js";
 
@@ -213,6 +213,40 @@ export function failed(target, headline, problem) {
   );
 }
 
+const areaIcons = {
+  run: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+  curves: "M2 16h4l3-10 5 13 3-9 2 3h3",
+  incidents: "M11 4Q12 2 13 4L22 19Q23 21 20 21H4Q1 21 2 19Z M12 9v5 M12 17v.2",
+  model: "M12 2 2 7l10 5 10-5Z M2 12l10 5 10-5 M2 17l10 5 10-5",
+  data: "M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0",
+  ranks: "M9 2h6v6H9z M3 16h6v6H3z M15 16h6v6h-6z M12 8v4 M6 16v-4h12v4",
+};
+
+/** @param {string} d */
+function navigationIcon(d) {
+  return s("svg", { viewBox: "0 0 24 24", width: 18, height: 18, "aria-hidden": "true", fill: "none",
+    stroke: "currentColor", "stroke-width": 1.65, "stroke-linecap": "round", "stroke-linejoin": "round" }, s("path", { d }));
+}
+
+let expanded = true;
+
+function areaToggle() {
+  const button = h("button", { type: "button", id: "area-toggle" },
+    navigationIcon("M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M9 4v16"));
+  function update() {
+    const action = expanded ? "Collapse sidebar" : "Expand sidebar";
+    button.setAttribute("aria-expanded", String(expanded));
+    button.setAttribute("aria-label", action);
+    button.setAttribute("title", action);
+  }
+  on(button, "click", () => {
+    expanded = !expanded;
+    update();
+  });
+  update();
+  return button;
+}
+
 /** @param {RunRoute} route @param {Context} ctx @param {WorkspaceState} state */
 export function workspace(route, ctx, state) {
   const detail = route.view === "incident";
@@ -226,10 +260,15 @@ export function workspace(route, ctx, state) {
   ctx.onTeardown(() => document.removeEventListener?.("visibilitychange", pause));
   if (detail && route.key === state.selection?.key) ctx.place.selection ??= state.selection;
   const active = detail ? "incidents" : route.view;
-  const nav = h("nav", { class: "areas", "aria-label": "Investigation" },
-    Object.entries(AREAS).map(([view, label]) => h("a", { href: routeHash({ view: /** @type {Area} */ (view), run: route.run }),
-      "aria-current": view === active ? "page" : null }, label)));
+  const studio = active === "run" || active === "curves";
+  const nav = h("nav", { class: "areas", "aria-label": "Investigation" }, studio && areaToggle(),
+    Object.entries(AREAS).map(([key, label]) => {
+      const view = /** @type {Area} */ (key);
+      return h("a", { href: routeHash({ view, run: route.run }), "aria-current": view === active ? "page" : null,
+        "aria-label": studio && label }, studio ? [navigationIcon(areaIcons[view]), h("span", null, label)] : label);
+    }));
   const facts = h("div", { class: "context-facts" });
+  const scope = h("strong");
   const selection = h("div", { class: "inspection-state small" });
   const release = h("button", { type: "button", id: "release-point" }, "Clear selection");
   const selected = h("span");
@@ -281,7 +320,10 @@ export function workspace(route, ctx, state) {
     const selected = model.selection ? h("a", { class: "selected-event", href: incidentHref(route.run, model.selection.key) },
       Number.isSafeInteger(model.selection.step) && "Finding · ", model.update, model.previousRead != null ? [" · ", drawAge(h("span"), "selection", model.previousRead)] : null) : null;
     const restore = facts.contains(document.activeElement);
-    facts.replaceChildren(...[h("strong", null, model.scope), selected, h("span", null, known.fact(model.capture)),
+    const capture = h("span", { class: studio && "capture-label" },
+      studio && navigationIcon("M9 3H4v5 M15 3h5v5 M4 16v5h5 M15 21h5v-5 M4 12h5l2-4 3 8 2-4h4"), known.fact(model.capture));
+    scope.textContent = model.scope;
+    facts.replaceChildren(...[studio ? null : scope, selected, capture,
       model.training ? h("strong", { class: "exception" }, known.fact(model.training)) : null,
       h("span", null, problem?.reportChanged ? "Judgment pending" : known.fact(model.coverage))].filter((item) => item !== null));
     if (restore && selected) selected.focus({ preventScroll: true });
@@ -293,6 +335,22 @@ export function workspace(route, ctx, state) {
     if (problem) markLastKnown(facts);
     return model;
   }
-  const element = h("div", { class: "workspace" }, nav, h("div", { class: "context" }, facts, open), selection, evidence.element, dialog);
+  const context = h("div", { class: "context" });
+  if (studio) {
+    const crumbs = document.getElementById("crumbs")?.parentElement;
+    const store = document.getElementById("store");
+    const end = store?.parentElement;
+    if (crumbs && store && end) {
+      context.append(crumbs);
+      ctx.onTeardown(() => {
+        end.before(crumbs);
+        end.prepend(store);
+      });
+    }
+    context.append(facts, h("details", { class: "run-details" }, h("summary", null, "Run details"),
+      h("div", { class: "run-metadata" }, scope, store)));
+  } else context.append(facts);
+  context.append(open);
+  const element = h("div", { class: "workspace", "data-studio": studio && active }, nav, context, selection, evidence.element, dialog);
   return { element, update, stale: (/** @type {Stale} */ problem) => update(latest, problem) };
 }

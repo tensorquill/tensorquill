@@ -172,6 +172,138 @@ export const tests = {
     assert.equal(live, 0);
   },
 
+  "grid previews shorten finite measurements while retaining exact values and distinguishing unsupported gradient timing"() {
+    const at = { sample: { step: "412" } };
+    for (const [key, value, expected] of [
+      ["loss", 0.3495253026485443, 0.3495], ["lr", 0.0013452038295, 0.001345],
+      ["lr", 0.00000001234567, 1.23e-8], ["gradient", 0, 0],
+    ]) {
+      const item = { status: "available", value };
+      assert.equal(Number(grid.panelValue({ key }, { item }, false)), expected);
+      assert.equal(Number(grid.panelValue({ key }, { item })), value);
+      assert.ok(grid.gridLabel({ key }, at, { item }, true).includes(String(value)));
+    }
+    const registered = { attachment: "training", version: 1, entity: null, complete: true, count: 10 };
+    const observed = descriptor("training", "grad_norm", registered);
+    const clip = descriptor("training", "clip_grad_norm", registered);
+    assert.equal(grid.gradientTiming(clip, [observed]), "pre");
+    assert.equal(grid.gradientTiming(observed, [clip]), "default");
+    assert.equal(grid.gradientTiming({ ...observed, family: "scalar" }, [clip]), null);
+    for (const change of [{ rank: 1 }, { attempt: "8" }, { status: "unavailable" }, { family: "scalar" },
+      { source: "other" }, { attachment: "scalar" }, { version: 2 }, { entity: "other" }, { complete: false }, { count: 0 }]) {
+      assert.equal(grid.gradientTiming(observed, [{ ...clip, ...change }]), "observed");
+    }
+    const page = { items: [observed, clip], scan_complete: true };
+    const ids = overview => grid.gridPage(page, {}, overview).groups[0].slots.find(s => s.key === "gradient").choices.map(c => c.item.id);
+    assert.deepEqual(ids(true), [observed.id]);
+    assert.deepEqual(ids(false), [observed.id, clip.id]);
+  },
+
+  "filtered and incomplete catalogs keep every group but omit setup guesses for unreturned descriptors"() {
+    const logged = descriptor("scalar", "eval/accuracy");
+    const refused = descriptor("training", "grad_norm", { status: "unavailable" });
+    const page = { items: [logged, refused], scan_complete: true };
+    const groups = (query, change) => grid.gridPage({ ...page, ...change }, query).groups;
+    const full = groups({});
+    assert.ok(full[0].slots.some(slot => slot.key === "loss"));
+    for (const [query, change] of [[{ q: "accuracy" }], [{ rank: 0 }], [{ attempt: "0" }], [{ page_token: "p" }],
+      [{}, { scan_complete: false }], [{}, { next_page_token: "p" }], [{}, { missing_omitted: 1 }]]) {
+      const results = groups(query, change);
+      assert.deepEqual(results.map(group => group.title), full.map(group => group.title));
+      assert.deepEqual(results[0].slots.map(slot => slot.key), ["gradient", "logged"]);
+      assert.deepEqual(results[0].slots[0].refused, [refused]);
+      assert.equal(results[0].slots[1].choices[0].item, logged);
+      assert.ok(results[0].outside.some(slot => slot.key === "loss"));
+    }
+  },
+
+  async "overview scopes its mounted charts to the available objective and gradient and releases their generation"() {
+    const { installFakeDom } = await import("./fake-dom.mjs");
+    const { chartGrid } = await import("../../ui/js/views/grid.js");
+    installFakeDom();
+    const handlers = [];
+    const ctx = { place: {}, inspect: { current: () => ({}) }, current: () => true, onTeardown: (fn) => handlers.push(fn) };
+    const grid = chartGrid("run", ctx, true);
+    grid.update({ first: 0, last: 320, ranks: [], incidents: [] });
+    const items = [descriptor("scalar", "train/loss"), descriptor("training", "lr"), descriptor("training", "grad_norm"),
+      descriptor("layer", "mean"), descriptor("backward", "train/loss")];
+    const series = () => Array.from(grid.element.querySelectorAll("[data-series]"), node => node.getAttribute("data-series"));
+    grid.accept({ generation: "first", items }, {});
+    assert.deepEqual(series(), ["loss", "gradient"]);
+    assert.equal(grid.element.querySelector(".grid-toggle"), null);
+    assert.equal(grid.element.querySelector(".grid-list").hidden, false);
+    const previous = grid.request.generation;
+    grid.release();
+    assert.ok(previous.signal.aborted);
+    assert.deepEqual(series(), []);
+    grid.accept({ generation: "second", items: items.slice(0, 4) }, {});
+    assert.deepEqual(series(), ["gradient"]);
+    handlers.forEach((fn) => fn());
+  },
+
+  async "overview publishes the unzoomed series once and clears it before a late remount reply"() {
+    const { installFakeDom } = await import("./fake-dom.mjs");
+    const { chartGrid } = await import("../../ui/js/views/grid.js");
+    const { inspection } = await import("../../ui/js/selection.js");
+    installFakeDom();
+    const before = globalThis.IntersectionObserver;
+    const saved = globalThis.fetch;
+    const handlers = [];
+    const ctx = { place: {}, current: () => true, onTeardown: (fn) => handlers.push(fn) };
+    ctx.inspect = inspection({}, ctx);
+    const item = descriptor("training", "grad_norm", { id: "a".repeat(64), count: 2 });
+    const generation = "b".repeat(32);
+    const messages = [];
+    const values = [{ step: "0", value: 0 }, { step: "99", value: 0.3495253026485443 }].map(row => ({ ...row, attempt: "9", status: "available", seq: null, ordinal: null }));
+    const late = Promise.withResolvers();
+    let visible;
+    globalThis.IntersectionObserver = class {
+      constructor(fn) { visible = (target, isIntersecting) => fn([{ target, isIntersecting }]); }
+      observe() {}
+      disconnect() {}
+    };
+    let calls = 0;
+    globalThis.fetch = async (url) => {
+      const query = new URL(url, "http://localhost/").searchParams;
+      if (++calls === 2) await late.promise;
+      return { ok: true, json: async () => ({ id: item.id, rank: 0, generation: query.get("generation"), descriptor: item,
+        complete: true, history: "resolved", resolution: "exact", mode: "rows", status: "available", omitted: 0, items: values }) };
+    };
+    try {
+      const panel = chartGrid("run", ctx, true, (key, page) => messages.push([key, page?.items ?? null]));
+      panel.update({ first: 0, last: 99, ranks: [], incidents: [] });
+      panel.accept({ generation, scan_complete: true, items: [item] }, {});
+      const chart = panel.element.querySelector(".grid-panel");
+      visible(chart, true);
+      await new Promise(setImmediate);
+      const info = chart.querySelector(".grid-info");
+      const metadata = chart.querySelector(".grid-metadata");
+      assert.ok(metadata.hidden);
+      info.listeners.click[0]();
+      assert.equal(metadata.hidden, false);
+      assert.equal(info.getAttribute("aria-expanded"), "true");
+      ctx.inspect.choose("pin", { run: "run", rank: 0, history: "resolved", sample: { step: "99", attempt: "9" } });
+      assert.ok(chart.querySelector(".grid-value").textContent.includes("0.3495"));
+      assert.ok(chart.querySelector(".grid-exact").textContent.includes(String(values[1].value)));
+      chart.querySelector(".grid-actions button").listeners.click[0]();
+      assert.deepEqual(messages, [["gradient", values]]);
+      assert.equal(calls, 1);
+      panel.accept({ generation: "c".repeat(32), scan_complete: true, items: [item] }, {});
+      visible(panel.element.querySelector(".grid-panel"), true);
+      await new Promise(setImmediate);
+      panel.release();
+      late.resolve();
+      await new Promise(setImmediate);
+      assert.equal(calls, 2);
+      assert.deepEqual(messages, [["gradient", values], ["gradient", null]]);
+    } finally {
+      handlers.forEach(fn => fn());
+      globalThis.fetch = saved;
+      if (before) globalThis.IntersectionObserver = before;
+      else delete globalThis.IntersectionObserver;
+    }
+  },
+
   async "curves reopen in place with the enlarged slot, current descriptor and common observation"() {
     const { element, installFakeDom } = await import("./fake-dom.mjs");
     installFakeDom();
@@ -251,7 +383,10 @@ export const tests = {
       report.ranks[0].report = { behind: true, last_step: 320 };
       grid.update(report);
       assert.equal(node.querySelector(".grid-span"), null);
-      chart.listeners.click[0]({ clientX: 10 + 64 + 190.5 });
+      chart.getBoundingClientRect = () => ({ left: 10.25, width: 401 });
+      const clientX = 10.25 + 64 + 190.5;
+      for (const up of chart.listeners.pointerup || []) up({ clientX });
+      chart.listeners.click[0]({ clientX: Math.floor(clientX), detail: 1 });
       const pending = ctx.inspect.current().pin;
       assert.ok(pending.pending);
       chart.listeners.keydown[0]({ key: "Enter", preventDefault() {} });

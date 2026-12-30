@@ -297,6 +297,49 @@ export const tests = {
       }
     }
   }),
+  "run metadata retains disclosure and focus through refresh and read failure": onOpenPage(async (page) => {
+    const run = "run-metadata";
+    let fail = false;
+    const answer = runAnswers(run, { state: "finished" });
+    page.serve((path) => fail ? BUSY : answer(path));
+    const { main, shell } = await page.open({ view: "run", run }, { polls: false });
+    const details = main.querySelector(".run-details");
+    assert.ok(details);
+    details.open = true;
+    const summary = details.querySelector("summary");
+    summary.focus();
+    for (fail of [true, false]) {
+      await shell.refresh();
+      assert.ok(main.querySelector(".run-details") === details && details.open);
+      assert.ok(document.activeElement === summary);
+    }
+    await shell.show({ view: "model", run });
+    assert.equal(main.querySelector(".run-details"), null);
+  }),
+  "compact navigation retains every destination, focus and layout through area changes": onOpenPage(async (page) => {
+    const run = "navigation";
+    const reads = page.serve(runAnswers(run, { state: "finished" }));
+    const { main, shell } = await page.open({ view: "run", run }, { polls: false });
+    const toggle = () => main.querySelector(".areas button");
+    const button = toggle();
+    assert.equal(button?.getAttribute("aria-expanded"), "true");
+    button.focus();
+    const count = reads.length;
+    button.listeners.click[0]();
+    assert.equal(reads.length, count);
+    assert.ok(document.activeElement === button);
+    for (const view of ["run", "curves"]) {
+      if (view === "curves") await shell.show({ view, run });
+      assert.equal(toggle().getAttribute("aria-expanded"), "false");
+      const links = Array.from(main.querySelectorAll(".areas a"), (a) => a.getAttribute("href"));
+      assert.deepEqual(links, Object.keys(L.AREAS).map((area) => L.routeHash({ view: area, run })));
+      assert.equal(main.querySelector(".areas [aria-current]").getAttribute("href"), L.routeHash({ view, run }));
+    }
+    toggle().listeners.click[0]();
+    assert.equal(toggle().getAttribute("aria-expanded"), "true");
+    await shell.show({ view: "incidents", run });
+    assert.equal(toggle(), null);
+  }),
   "navigation retains selected occurrence and independent capture and judgment outcomes": onOpenPage(async (page) => {
     const run = "context";
     const event = { rank: 1, kind: "grad_spike", class: "observation", step: 0, attempt: 12, parameter: "proj" };

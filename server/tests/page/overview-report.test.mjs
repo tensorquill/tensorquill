@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { stepsChanged } from "../../ui/js/logic/verdict.js";
 import { snapshot, judge } from "./rank-evidence.test.mjs";
-import { overviewFrame, overviewVerdict, overviewOwner, overviewCatalogs, overviewTip, overviewQueries, overviewReadings } from "../../ui/js/logic/overview-report.js";
+import { overviewFrame, overviewVerdict, overviewOwner, overviewCatalogs, overviewTrend, overviewSignature, observationNotes, overviewCharts, overviewTip, overviewQueries, overviewReadings } from "../../ui/js/logic/overview-report.js";
 
 function live() {
   const data = snapshot();
@@ -143,6 +143,33 @@ export const tests = {
     assert.equal(waiting.scope.state, "pending");
     assert.equal(waiting.scope.checked, null);
   },
+  "an incident uses the current matching judge gradient series and refreshes when the source changes"() {
+    const data = live();
+    const spike = { kind: "grad_spike", class: "observation", rank: 1, attempt: 12, step: 52, grad_norm: 3.16 };
+    const report = data.reports[1];
+    data.incidents = [spike];
+    report.incidents = [spike];
+    report.gradient_trend = { series: "clip_grad_norm" };
+    const original = overviewSignature(data);
+    assert.deepEqual([...project(data).preClip], [0]);
+    assert.equal(project(data, true).preClip.size, 0);
+    report.gradient_trend.series = "grad_norm";
+    assert.notDeepEqual(overviewSignature(data), original);
+    assert.equal(project(data).preClip.size, 0);
+    report.gradient_trend.series = "clip_grad_norm";
+    report.incidents = [{ ...spike, grad_norm: 42 }];
+    assert.equal(project(data).preClip.size, 0);
+  },
+  "only supplemental observation notes may be folded beside a finding"() {
+    const data = live();
+    data.status.run_state = { state: "unhealthy", reasons: [
+      { code: "observations", detail: "A" }, { code: "capture_stopped", detail: "B" },
+    ] };
+    assert.deepEqual(observationNotes({status: data.status, ranks: data.ranks, shown: []}), ["A."]);
+    assert.deepEqual(observationNotes({status: data.status, ranks: data.ranks, stopped: true}), []);
+    data.status.run_state.reasons.push({ code: "unavailable", detail: "A" });
+    assert.deepEqual(observationNotes({status: data.status, ranks: data.ranks}), []);
+  },
   "recent evidence pairs the backward sum and total gradient at one rank step without borrowing a later scalar"() {
     const data = live();
     const tip = overviewTip(data);
@@ -179,6 +206,66 @@ export const tests = {
     const training = { catalog, page: pages[1], at };
     const input = { backward, training };
     const get = () => overviewReadings(data, false, input);
+    const charts = () => overviewCharts(get(), input);
+    assert.deepEqual(charts().page.items.map(d => d.id), [loss.id, grad.id]);
+    assert.deepEqual(charts().query, { rank: 1, limit: 100 });
+    assert.ok(charts().page.items.every(d => d.attempt === "12"));
+    assert.equal(charts().page.generation, generation);
+    assert.equal(overviewCharts(overviewReadings(data, true, input), input), null);
+    const clip = { ...metric("8", "training", "clip_grad_norm"), count: 0 };
+    catalog.items.push(clip);
+    assert.ok(!charts()?.clip);
+    clip.count = 1;
+    assert.deepEqual(charts().page.items, [loss, grad, clip]);
+    assert.ok(charts().clip);
+    clip.attempt = "11";
+    assert.ok(!charts()?.clip);
+    catalog.items.pop();
+    const rows = Array.from({ length: 33 }, (_, i) => ({ ...pages[1].items[0], step: String(72 + i), value: 1 + i / 8 }));
+    const series = { ...pages[1], items: rows };
+    const trend = page => overviewTrend("gradient", page, training);
+    assert.equal(trend(series).from, 72);
+    assert.equal(trend(series).change, 400);
+    assert.equal(trend(series).values.length, 33);
+    const small = trend({ ...series, items: [{ ...rows[0], value: 4.999 }, ...rows.slice(1)] });
+    assert.ok(small.change > 0 && small.change < 0.05);
+    for (const patch of [{ generation: "b" }, { rank: 0 }, { id: loss.id }, { thinned: true }, { history: "historical" },
+      { missing_ranges: [{}] }, { complete: false }, { items: rows.slice(1) }, { descriptor: { ...grad, attempt: "11" } }]) {
+      assert.equal(trend({ ...series, ...patch }), null);
+    }
+    for (const patch of [{ value: 0 }, { value: null }, { value: "inf" }, { displaced: true }, { step: "71" }, { attempt: "11" }]) {
+      assert.equal(trend({ ...series, items: [{ ...rows[0], ...patch }, ...rows.slice(1)] }), null);
+    }
+    const buckets = rows.map(({ value, step, displaced }) => {
+      const point = { value, step, displaced, seq: null, ordinal: null };
+      return { min: point, max: point, count: 1, masked: 0, nan: 0, posinf: 0, neginf: 0 };
+    });
+    const overview = { ...series, mode: "overview", items: buckets };
+    assert.deepEqual(trend(overview), trend(series));
+    for (const partial of [0, 14, 32]) {
+      const sums = rows.map((row, i) => ({ ...row, contributions: i === partial ? 1 : 2, value: i === partial ? 1 : 2 }));
+      const exact = { ...backward, page: { ...backward.page, items: [sums.at(-1)] } };
+      const individual = { ...backward.page, items: sums };
+      const singleton = { ...individual, mode: "overview", items: buckets.map((bucket, i) => {
+        const point = { ...bucket.min, value: sums[i].value };
+        return { ...bucket, min: point, max: point };
+      }) };
+      for (const page of [individual, singleton]) {
+        const recorded = overviewTrend("loss", page, exact);
+        assert.deepEqual(recorded.values, sums.map(row => row.value));
+        assert.equal(recorded.change, null);
+        assert.equal(recorded.join, false);
+      }
+    }
+    assert.equal(trend(overview).join, true);
+    buckets[0].count = 2;
+    assert.equal(trend(overview), null);
+    buckets[0].count = 1;
+    buckets[0].max = { ...buckets[0].min, value: 19 };
+    assert.equal(trend(overview), null);
+    pages[1].items[0].value = 4;
+    assert.equal(trend(series), null);
+    pages[1].items[0].value = 5;
     assert.equal(get().loss, "0");
     assert.match(get().lossNote, /1 contribution/);
     assert.match(get().gradient, /^5\b/);
@@ -189,27 +276,34 @@ export const tests = {
     assert.equal(partial.gradientExact, "");
     pages[1].items[0].value = 5.123456789;
     training.failed = true;
+    assert.equal(trend(series), null);
+    assert.deepEqual(charts().page.items, [loss]);
     assert.equal(get().gradient, "5.123");
     assert.equal(get().gradientExact, "5.123456789");
     assert.match(get().gradientAge, /2026-07-02/);
     training.failed = false;
     training.catalog = { ...catalog, generation: "b".repeat(32) };
+    assert.equal(charts(), null);
     assert.equal(get().lossExact, "");
     training.catalog = catalog;
     pages[1].items[0].value = 5;
     catalog.items.push({ ...grad, id: "4".repeat(64) });
+    assert.deepEqual(charts().page.items, [loss]);
     assert.equal(get().gradientExact, "");
     catalog.items.pop();
     pages[1].generation = "b".repeat(32);
     assert.doesNotMatch(get().gradient, /^5\b/);
     pages[1].generation = generation;
     pages[0].items[0].displaced = true;
+    assert.deepEqual(charts().page.items, [grad]);
     assert.doesNotMatch(get().loss, /^0\b/);
     pages[0].items[0].displaced = false;
     catalog.next_page_token = "private";
+    assert.equal(charts(), null);
     assert.deepEqual(overviewQueries(tip, catalog, "backward"), []);
     catalog.next_page_token = null;
     pages[0].items[0].step = "103";
+    assert.deepEqual(charts().page.items, [grad]);
     assert.doesNotMatch(get().loss, /^0\b/);
     catalog.items = [logged];
     assert.deepEqual(overviewQueries(tip, catalog, "backward"), []);

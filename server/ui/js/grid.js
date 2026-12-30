@@ -15,12 +15,13 @@ const BOTTOM = TOP + HEIGHT;
  * @param {HTMLElement} place
  * @param {Trace} trace
  * @param {number} width
+ * @param {boolean} [showStep]
  * @returns {TraceGuide}
  */
-export function drawTrace(place, { key, marks, range, spans, experts, population }, width) {
+export function drawTrace(place, { key, marks, range, spans, experts, population }, width, showStep = false) {
   marks = visibleTrace(marks, range);
   const plot = width - LEFT - RIGHT;
-  const axis = plotAxes(key, marks, range, plot, population);
+  const axis = plotAxes(key, marks, range, plot, population, showStep ? 64 : 84);
   /** @param {number | string} step */
   const x = (step) => LEFT + plot * axis.x(Number(step));
   /** @param {number} amount */
@@ -36,7 +37,9 @@ export function drawTrace(place, { key, marks, range, spans, experts, population
   for (const { first, last } of spans) {
     const a = Math.max(LEFT, x(first - 0.5));
     const b = Math.min(LEFT + plot, x(last + 0.5));
-    if (b > a) svg.append(s("rect", { class: "grid-span", x: a, y: TOP, width: Math.max(1, b - a), height: HEIGHT }));
+    if (b <= a) continue;
+    svg.append(s("rect", { class: "grid-span", x: a, y: TOP, width: Math.max(1, b - a), height: HEIGHT }));
+    if (showStep && first === last) svg.append(s("path", { class: "grid-finding", d: "M" + x(first) + " 0l4 4-4 4-4-4z" }));
   }
   if (experts) {
     svg.append(text(LEFT - 8, TOP + 8, "end", "#" + (experts.first + 1)));
@@ -45,10 +48,16 @@ export function drawTrace(place, { key, marks, range, spans, experts, population
     svg.append(text(LEFT - 8, y(level) + 4, "end", formatNumber(level)),
       s("line", { class: "grid-rule", x1: LEFT, x2: LEFT + plot, y1: y(level), y2: y(level) }));
   }
+  /** @type {{node: SVGTextElement, center: number, room: number}[]} */
+  const labels = [];
+  if (showStep && Math.max(String(range.first).length, String(range.last).length) < 6) svg.append(text(LEFT - 28, BOTTOM + 22, "end", "Step"));
   for (const tick of axis.ticks) {
     const pos = x(tick);
     const room = String(tick).length * 4 + 4;
-    svg.append(text(Math.max(room, Math.min(width - room, pos)), BOTTOM + 22, "middle", tick));
+    const center = Math.max(room, Math.min(width - room, pos));
+    const node = text(center, BOTTOM + 22, "middle", tick);
+    labels.push({ node, center, room });
+    svg.append(node);
   }
   let previous;
   for (const m of marks) {
@@ -74,8 +83,21 @@ export function drawTrace(place, { key, marks, range, spans, experts, population
   place.replaceChildren(svg);
   return (step, pin, amount) => {
     overlay.replaceChildren();
-    if (step == null || cursorCenter(step, range) == null) return;
-    const at = x(step);
+    const at = step != null && cursorCenter(step, range) != null ? x(step) : null;
+    if (showStep) {
+      const size = (step?.length ?? 0) * 8 + 16;
+      const label = Math.min(width - size / 2, Math.max(LEFT, at ?? 0));
+      for (const { node, center, room } of labels) {
+        const hidden = at != null && Math.abs(center - label) < room + size / 2;
+        node.setAttribute("visibility", hidden ? "hidden" : "visible");
+      }
+      if (at != null && step != null) {
+        const caption = text(label, BOTTOM + 22, "middle", step);
+        caption.setAttribute("class", "grid-coordinate");
+        overlay.append(s("rect", { class: "grid-step-bg", x: label - size / 2, y: BOTTOM + 6, width: size, height: 22, rx: 4 }), caption);
+      }
+    }
+    if (at == null) return;
     overlay.append(s("line", { class: "grid-guide", x1: at, x2: at, y1: TOP - 4, y2: BOTTOM + 4 }));
     if (typeof amount === "number" && Number.isFinite(amount) && amount >= axis.low && amount <= axis.high) {
       overlay.append(s("circle", { class: "grid-selected", cx: at, cy: y(amount), r: 4 }));
@@ -180,7 +202,7 @@ export function drawLocal(place, key, item, sample) {
 export function drawExperts(place, page, columns, range, width) {
   const first = page.expert_from ?? 0;
   const end = page.expert_to ?? page.descriptor.shape[0];
-  const guide = drawTrace(place, { key: "experts", marks: [], spans: [], range, experts: { first, end } }, width);
+  const guide = drawTrace(place, { key: "experts", marks: [], spans: [], range, experts: { first, end } }, width, true);
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
   const canvas = h("canvas", { class: "grid-heat", width: Math.round(width * ratio), height: 192 * ratio, "aria-hidden": "true" });
   const context = canvas.getContext?.("2d");

@@ -1,7 +1,7 @@
 /** @import { Rank, RowsPage } from "../../../types/api" */
 /** @import { RunData } from "../../../types/app" */
 /** @import { ChartKey, DisplayMark, ProbeMark, ExpertColumn, MatrixDisplay, RankDot, TraceMark } from "../../../types/chart" */
-/** @import { Bucket, CatalogQuery, ChartSlot, Count, Descriptor, DiscoveryPage, DiscoveryQuery, Extremum, GridTraining, GridTrainingResult, Measurement, MeasurementPage, MeasurementQuery, MeasurementRange, MetricEntry, PanelItem, PanelPage, PanelReading, ReadableEntry, RecordDescriptor, SamplePage, TilePage } from "../../../types/measurements" */
+/** @import { Bucket, CatalogPage, CatalogQuery, ChartSlot, Count, Descriptor, DiscoveryPage, DiscoveryQuery, Extremum, GridTraining, GridTrainingResult, Measurement, MeasurementPage, MeasurementQuery, MeasurementRange, MetricEntry, PanelItem, PanelPage, PanelReading, ReadableEntry, RecordDescriptor, SamplePage, TilePage } from "../../../types/measurements" */
 /** @import { InspectionPoint, StepRange } from "../../../types/selection" */
 /** @import { ProbeSeries } from "../../../types/probes" */
 /** @typedef {Pick<PanelItem, "value" | "mask">} DisplaySample */
@@ -17,8 +17,8 @@ import { measurementMatches, metricEntry, sampleRows } from "./catalog.js";
 /** @type {[string, [ChartKey, string, string, string, string][]][]} */
 const groups = [
   ["Training", [
-    ["gradient", "Gradient norm", "L2", "training.grad_norm training.clip_grad_norm parameter.grad_norms", "Record gradients or a pre-clip norm"],
     ["loss", "Training loss", "", "backward.*", "Record the backward objective"],
+    ["gradient", "Gradient norm", "L2", "training.grad_norm training.clip_grad_norm parameter.grad_norms", "Record gradients or a pre-clip norm"],
     ["lr", "Learning rate", "", "training.lr", "Record a learning rate by group"],
     ["throughput", "Throughput", "tokens/s", "", "Needs matching token totals and positive elapsed time"],
     ["logged", "Logged metrics", "", "scalar.* measurement.scalar", "Log a scalar"],
@@ -71,6 +71,26 @@ export function chartGroups(items) {
       return { key, name, unit, choices, refused, reason: choices.length ? "" : refusal.join(" · ") || needs };
     }),
   }));
+}
+
+/** @param {CatalogPage} page @param {CatalogQuery} query @param {boolean} [overview] */
+export function gridPage(page, query, overview = false) {
+  const filtered = query.q || query.attempt || query.rank != null;
+  const partial = !page.scan_complete || page.missing_ranges?.length || page.missing_omitted;
+  const limited = filtered || partial || query.page_token || page.next_page_token;
+  const source = overview ? page.items.filter(item => item.family === "backward" ||
+    item.family === "training" && item.name === "grad_norm") : page.items;
+  const groups = chartGroups(source).map(({ title, slots }) => {
+    const outside = !overview && limited ? slots.filter((slot) =>
+      !slot.choices.length && !slot.refused.length && !(slot.key === "progress" && query.attempt == null)) : [];
+    const shown = slots.filter((slot) => overview
+      ? (slot.key === "loss" || slot.key === "gradient") && slot.choices.length
+      : !outside.includes(slot));
+    return { title, slots: shown, outside };
+  }).filter((group) => !overview || group.slots.length);
+  const notice = join(!overview && filtered && "Filtered measurements",
+    (query.page_token || page.next_page_token) && "More measurements in the catalog", partial && "Partial scan");
+  return { groups, notice };
 }
 
 /** @param {ChartSlot} slot @param {RecordDescriptor} item */
@@ -466,8 +486,9 @@ export function visibleTrace(marks, range) {
  * @param {StepRange} range
  * @param {number} width
  * @param {number | null} [population]
+ * @param {number} [spacing]
  */
-export function plotAxes(key, marks, range, width, population) {
+export function plotAxes(key, marks, range, width, population, spacing = 84) {
   const { first, last } = range;
   const values = marks.flatMap((m) => [m.low, m.high, m.y]).filter(/** @returns {value is number} */ (value) => Number.isFinite(value));
   if (population) values.push(0, population);
@@ -486,7 +507,7 @@ export function plotAxes(key, marks, range, width, population) {
   const position = y(mid);
   // One eighth of the 144px scale leaves 18px between 12px labels.
   const levels = high === low ? [low] : Math.min(position, 1 - position) < 1 / 8 ? [low, high] : [low, mid, high];
-  const gap = Math.max(84, Math.max(String(first).length, String(last).length) * 10);
+  const gap = Math.max(spacing, Math.max(String(first).length, String(last).length) * 10);
   return { low, high, x: /** @param {number} step */ (step) => (step - first + 0.5) / (last - first + 1), y, levels,
     ticks: niceTicks(first, last, Math.max(1, Math.floor(width / gap))) };
 }
@@ -536,8 +557,9 @@ function refusalLabel(slot, row) {
  * @param {ChartSlot} slot
  * @param {PanelReading | { item: PanelItem, status?: never, refusals?: never, before?: never, after?: never }} result
  * @param {boolean} [details]
+ * @param {boolean} [full]
  */
-export function panelValue(slot, result, details = true) {
+export function panelValue(slot, result, details = true, full = details) {
   if (result.refusals) return result.refusals.map((row) => refusalLabel(slot, row)).join(" · ");
   if (result.item?.reason) return refusalLabel(slot, result.item);
   if (result.status === "bucket") return "Bucket [" + result.range.from_step + ", " + result.range.to_step + ")";
@@ -567,22 +589,22 @@ export function panelValue(slot, result, details = true) {
     return join(scope, full && peak != null && "Peak / mean " + peak, idle ? "No traffic" : !full && plural(values.length, "expert", "experts"),
       (details || values.length <= 8) && values.map((n) => n == null ? "masked" : details ? n : compactNumber(n)).join(", "), context);
   }
-  const { text: exact, flag } = reading(slot.key, item);
-  const text = details ? exact : compactNumber(exact);
+  const { text: exact, flag, y } = reading(slot.key, item);
+  const text = full ? exact : y != null && typeof item.value === "number" ? formatNumber(y) : compactNumber(exact);
   const limit = item.value && typeof item.value === "object" && !Array.isArray(item.value) ? item.value.limit : null;
   const label = slot.key === "clip" ? "Norm " + (text ?? flag) + " · limit " + (limit ?? "unknown") : null;
   const amount = text == null ? flag || value : text + (slot.unit ? " " + slot.unit : "");
   return join(label || amount, !details && text && flag, context);
 }
 
-/** @param {ChartSlot} slot @param {InspectionPoint} point @param {PanelReading} result */
-export function gridLabel(slot, point, result) {
+/** @param {ChartSlot} slot @param {InspectionPoint} point @param {PanelReading} result @param {boolean} [full] */
+export function gridLabel(slot, point, result, full = false) {
   if (result.previous && point.at != null) {
-    return join("Step " + point.sample.step, "Last known", panelValue(slot, { item: result.previous }, false), "Read " + utcText(point.at));
+    return join("Step " + point.sample.step, "Last known", panelValue(slot, { item: result.previous }, false, full), "Read " + utcText(point.at));
   }
   const { item } = result;
   return join("Step " + point.sample.step, item?.seq != null && "Seq " + item.seq,
-    item?.ordinal != null && "Ordinal " + item.ordinal, item?.displaced && "Displaced", panelValue(slot, result, false));
+    item?.ordinal != null && "Ordinal " + item.ordinal, item?.displaced && "Displaced", panelValue(slot, result, false, full));
 }
 
 /** @param {ChartSlot} slot @param {PanelPage} page */
@@ -629,6 +651,27 @@ export function gridSpans(data, item, query) {
       : [{ first: event.step, last: event.last_step ?? event.step }]);
 }
 
+/** @param {Descriptor} item @param {readonly Descriptor[]} items */
+export function gradientTiming(item, items) {
+  /** @param {Descriptor} d */
+  const total = (d) => d.reader === "record" && d.family === "training" && d.kind === "scalar" &&
+    d.attachment === "training" && d.source === "record" && d.version === 1 && d.entity == null && d.status === "available";
+  if (!total(item)) return null;
+  if (item.name === "clip_grad_norm") return "pre";
+  if (item.name !== "grad_norm") return null;
+  return item.complete && items.some(d => total(d) && d.complete && exceeds(d.count, 0) &&
+    d.name === "clip_grad_norm" && d.rank === item.rank && d.attempt === item.attempt) ? "default" : "observed";
+}
+
+/** @param {ReadableEntry} entry @param {ChartSlot} slot @param {readonly Descriptor[]} items */
+export function gridCaption(entry, slot, items) {
+  const timing = gradientTiming(entry.item, items);
+  const name = timing === "pre" ? "Pre-clip total" : timing === "default" ? "Observed total · post-clip by default" :
+    timing === "observed" ? "Observed total" : entry.name;
+  const entity = entry.entity && (slot.key === "lr" ? "Rate index " + entry.entity : entry.entity);
+  return join(name, entity, slot.unit || entry.units);
+}
+
 /** @param {MetricEntry} entry @param {ChartSlot} slot */
 export function gridSource(entry, slot) {
   const { item } = entry;
@@ -638,5 +681,6 @@ export function gridSource(entry, slot) {
   const cadence = typeof item.cadence === "string" && ["poll", "call", "flush"].includes(item.cadence) && item.cadence;
   const entity = entry.entity && (slot.key === "lr" ? "Rate index " + entry.entity : entry.entity);
   return join(entry.name, entity, "Observer " + item.rank, label, slot.key === "loss" && "Contribution counts unverified", scope, item.process != null && "Process " + item.process,
-    Array.isArray(item.group) && "Group " + item.group.join(", "), cadence, slot.unit || entry.units);
+    Array.isArray(item.group) && "Group " + item.group.join(", "), cadence, slot.unit || entry.units,
+    gradientTiming(item, []) === "observed" && "Automatic capture reads gradients before the optimizer step. Manual capture can run before clipping.");
 }

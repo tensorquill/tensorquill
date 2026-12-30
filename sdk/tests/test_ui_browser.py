@@ -240,7 +240,7 @@ def _expand_every_group(page, count: int) -> None:
     for at in range(count):
         group = groups.nth(at)
         if group.get_attribute("open") is None:
-            group.locator("summary").click()
+            group.locator(":scope > summary").click()
         expect(group).to_have_attribute("open", "")
 
 
@@ -275,7 +275,7 @@ def test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_ar
         served.wait_for(lambda: judged(store, RUN, {0: GROUPED + 5, 1: GROUPED + 5}), "rank 1's report", timeout=WAIT_S)
         page.reload()
         expect(page.locator("details.related")).to_have_count(2)
-        expect(page.locator("a.incident-row").first).to_contain_text(re.compile(f"step {GROUPED - 10}\\b"))
+        expect(page.locator("a.incident-row").first.locator(".steps")).to_have_text(f"Step {GROUPED - 10}")
 
         # Each address held from before, refreshed, still shows its own finding of rank 0 at step 40, never a neighbour.
         for href, kind in held.items():
@@ -413,11 +413,11 @@ def test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_
             page.goto(base + "#/runs/r")
             expect(page.locator("#incidents-head .count")).to_have_text("0")
             if healthy:
-                expect(page.locator("h1.verdict")).to_contain_text("Nothing fired")
+                expect(page.locator(".verdict")).to_contain_text("Nothing fired")
                 expect(page.locator(".under-verdict")).to_have_count(0)
             else:
-                expect(page.locator("h1.verdict, .under-verdict p").filter(has_text=said)).to_have_count(1)
-                expect(page.locator("h1.verdict")).not_to_contain_text("Nothing fired")
+                expect(page.locator(".verdict, .under-verdict p").filter(has_text=said)).to_have_count(1)
+                expect(page.locator(".verdict")).not_to_contain_text("Nothing fired")
             shown = page.locator("main").inner_text()
             page.goto(base + "#/runs")
             mark = page.locator(".mark-cell svg").first
@@ -431,6 +431,7 @@ def test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_
             headline = page.locator("h1.headline").inner_text()
             assert (headline == "All 2 ranks finished.") is healthy, headline
             shown += page.locator("main").inner_text()
+            page.goto("about:blank")
         assert hidden not in shown and "someone" not in shown
     assert errors == [], errors
 
@@ -482,7 +483,7 @@ def test_a_late_training_part_at_the_same_tip_withholds_the_clear_comparison_unt
             page.goto(f"{base}/{run}")
             expect(page.locator("#incidents-head .count")).to_have_text(str(len(expected)))
             if not matched:
-                expect(page.locator("h1.verdict")).not_to_contain_text("Nothing fired")
+                expect(page.locator(".verdict")).not_to_contain_text("Nothing fired")
             page.locator("#report-toggle").press("Enter")
             page.locator("#report-json").click()
             doc = json.loads(page.locator("#report-text").text_content())
