@@ -1,7 +1,7 @@
 /** @import { Context, IncidentRoute, ReadProblem, RunData, Stale } from "../../../types/app" */
 /** @import { RowsPage, SeriesPage } from "../../../types/api" */
 /** @import { ChartPoint, SeriesSpec } from "../../../types/chart" */
-/** @import { Incident, IncidentClass, JoinedRank } from "../../../types/evidence" */
+/** @import { Incident, IncidentClass, JoinedRank, Report } from "../../../types/evidence" */
 /** @import { IncidentChart, IncidentMount, PartRequest, VerifySpike, Zoom } from "../../../types/investigation" */
 /** @import { StepRange } from "../../../types/selection" */
 /** @import { LastKnown } from "../logic/freshness.js" */
@@ -27,10 +27,33 @@ import { POLL_MS } from "../shell.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
 import { rankLocator } from "../logic/routes.js";
 import { fieldRole } from "../logic/kinds.js";
+import { reportName, hasPrivateName } from "../logic/words.js";
 import { evidencePreview } from "../logic/guidance.js";
 import { detectorLabel, displayIncident, findingProof, findingSource, participants } from "../logic/register.js";
+import { devicePanel } from "./device-detail.js";
+import { modelPanel } from "./model-detail.js";
+import { skipPanel } from "./skip-history.js";
+import { relatedPanel } from "./related-detail.js";
+import { relatedLabel } from "../logic/related-label.js";
+import { relatedCoverage } from "../logic/related.js";
+import { familyDetail, seriesGap } from "../logic/families.js";
 import { detectorContext } from "./register.js";
 import { ribbonCaption, signature } from "./run.js";
+
+/** @param {string} heading @param {[string,string][]} facts */
+function factTable(heading, facts) {
+  return h("table", { class: "plain" }, h("caption", null, heading),
+    h("tbody", null, facts.map(([label, value]) => h("tr", null,
+      h("th", { scope: "row" }, label), h("td", null, value)))));
+}
+
+/** @param {NonNullable<ReturnType<typeof familyDetail>>} detail */
+function familyPart(detail) {
+  return h("section", { class: "family-detail" },
+    h("div", { class: "family-values" }, factTable(detail.heading, detail.facts)),
+    detail.note && h("p", { class: "small soft prose" }, detail.note),
+    detail.links?.map(({ label, href }) => h("a", { class: "family-link", href }, label)));
+}
 
 const LIST_CAP = 20;
 /** @type {IncidentMount | null} */
@@ -41,7 +64,10 @@ function mountFor(key, ctx) {
   if (mount && mount.key === key && mount.ctx === ctx) return mount;
   release(mount);
   /** @type {IncidentMount} */
-  const own = { key, ctx, zoom: ctx.place?.zoom || null, open: new Set(ctx.place?.disclosed), plot: null, requests: new Map(), stale: null };
+  const own = { key, ctx, zoom: ctx.place?.zoom || null, open: new Set(ctx.place?.disclosed), plot: null, requests: new Map(), stale: null,
+    async runPanel(readPanel) {
+      if (!own.stale && own.ctx.current()) await drawPart(own, "panel", readPanel);
+    } };
   const onTheme = () => {
     own.plot?.redraw();
     own.heat?.repaint();
@@ -61,9 +87,14 @@ function mountFor(key, ctx) {
 }
 
 /** @param {IncidentMount|null} own */
-function release(own) {
+function release(own, retain = false) {
   if (!own) return;
   own.stopOccurrences?.();
+  own.stopPanel?.(retain);
+  if (!retain) {
+    own.stopPanel = undefined;
+    own.panel = undefined;
+  }
   cancelParts(own);
   dropPlot(own);
   if (own.heat) {
@@ -239,6 +270,7 @@ export async function render(target, route, ctx, again) {
   }
   if (!ctx.current()) return;
   const { selection: selected, index } = ctx.workspace?.(data) ?? workspaceFacts(data, route);
+  const recovering = !!kept.stale;
   kept.stale = null;
   const live = liveCoverage(data);
   data.readsOn = data.capture.retry || readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
@@ -247,7 +279,7 @@ export async function render(target, route, ctx, again) {
   const stored = original ? storedTip(data, rank) : null;
   const extent = incidentExtent(data, stored);
   const seen = unchanged(target, "incident/" + route.run + "/" + route.key, [signature(data), stored, extent]);
-  if (again && seen && !ctx.revalidating) {
+  if (again && seen && !recovering && !ctx.revalidating) {
     const now = target.querySelector(".coverage-now");
     if (now && original && lastDrawn) {
       coveragePart(now, original, data, null);
@@ -258,11 +290,14 @@ export async function render(target, route, ctx, again) {
   }
   const key = selected?.key || route.key;
   if (kept.points && ctx.place) ctx.place.points = kept.points.scrollTop;
-  release(kept);
+  const owner = data.ranks.find((row) => row.rank === rank);
+  const basis = JSON.stringify([route.run, key, original, rank, owner?.attempt, owner?.last_step, owner?.report, stored,
+    data.summary.world_size, data.status?.world_size, data.status?.missing_ranks, data.status?.ranks.map(r => [r.rank, r.attempt])]);
+  release(kept, !!original && kept.panel?.basis === basis);
   if (!original) {
     ctx.redraw(() => target.replaceChildren(freshness(data.summary.state, live, "", null, data.readsOn),
       h("h1", { class: "headline" }, "No incident of this run has this identity now."),
-      h("p", { class: "prose soft" }, "It was ", h("span", { class: "code" }, route.local || route.legacy ? "a prior selection" : breakable(route.key)),
+      h("p", { class: "prose soft" }, "It was ", h("span", { class: "code" }, route.local || route.legacy || hasPrivateName(route.key) ? "a prior selection" : breakable(route.key)),
         ". " + unopenedAddress(data.incidents, key, data.ranks).sentence),
       h("p", { class: "prose" }, h("a", { class: "recovery-link", href: routeHash({ view: "incidents", run: route.run }) }, data.pending ? "Current findings" : "Current findings (" + plural(data.incidents.length, "incident", "incidents") + ")"))));
     ctx.read(data.readsOn, undefined, data.readAt);
@@ -275,16 +310,40 @@ export async function render(target, route, ctx, again) {
   const span = incidentSpan(incident);
   const where = locate(incident);
   const affected = [...new Set(participants(incident).filter(rankLocator))];
-  const owner = data.ranks.find((row) => row.rank === rank);
   const verified = confirmed?.key === key ? confirmed.report : undefined;
   const needsReport = incident.rank === rank && !verified && !LIVENESS_KINDS.includes(incident.kind);
   const eligible = canInspectSpike(owner, stored);
   /** @type {Parameters<typeof findingSource>[2]} */
   let revision = needsReport ? eligible ? "pending" : "unavailable" : verified?.judge_revision;
   const source = h("span", null, findingSource(incident, data, revision));
-  /** @param {ReturnType<typeof spikeReport>} state @param {number} [judge] */
-  const ownerResult = (state, judge) => {
-    revision = state === "valid" ? judge : "unavailable";
+  if (!kept.panel) {
+    const model = modelPanel(original, data, route, kept);
+    const panel = model ?? devicePanel(original, data, route, kept) ??
+      relatedPanel(incident, data, kept) ?? skipPanel(incident, route.run, kept);
+    if (panel) kept.panel = { ...panel, basis, wide: !!model };
+  }
+  const panel = kept.panel;
+  const gaps = h("div", { class: "related-coverage small soft" });
+  /** @param {Report} [report] */
+  const confirm = report => {
+    if (panel) {
+      const revision = report && JSON.stringify([report.attempt, report.last_step, report.judge_revision, report.training_parts,
+        report.rebuilds, report.steps, report.thresholds]);
+      if (report && panel.revision && revision !== panel.revision) panel.confirm();
+      panel.revision = revision;
+      panel.confirm(report);
+    }
+    if (incident.kind === "hardware_errors" && family) {
+      const current = familyDetail(incident, data, null, report);
+      if (current) family.querySelector(".family-values")?.replaceChildren(factTable(current.heading, current.facts));
+    }
+    const limits = report ? relatedCoverage(incident, data, report) : [];
+    gaps.replaceChildren(...limits.map(line => h("p", null, line)));
+  };
+  /** @param {ReturnType<typeof spikeReport>} state @param {Report} [report] */
+  const ownerResult = (state, report) => {
+    confirm(state === "valid" ? report : undefined);
+    revision = state === "valid" ? report?.judge_revision : "unavailable";
     source.textContent = findingSource(original, data, revision);
     if (state === "obsolete") {
       ctx.place.disputed = { rank, key };
@@ -302,13 +361,13 @@ export async function render(target, route, ctx, again) {
     const report = await read(apiPath("runs", route.run, "ranks", rank, "report"), { signal, inspection: true });
     if (signal.aborted || !ctx.current() || kept.stale) return null;
     const result = occurrenceReading(point, page, Date.now(), { rank: owner, incident: original, report, stored });
-    ownerResult(result.state, report?.judge_revision);
+    ownerResult(result.state, report);
     return result.state === "valid" ? result.point : null;
   };
   const plotted = span && extent && preciseExtent(extent) ? { ...data, ...extent } : null;
   kept.zoom = retainedZoom(plotted, kept.zoom);
   let spec = seriesFor(original);
-  if ("name" in spec && spec.name && evidencePreview(spec.name) !== spec.name) spec = { none: "Series label withheld." };
+  if ("name" in spec && spec.name && !reportName(spec.name)) spec = { none: "Series label withheld." };
   /** @type {(HTMLElement | false | null)[]} */
   const view = [
     freshness(data.summary.state, live, "", null, data.readsOn),
@@ -325,22 +384,27 @@ export async function render(target, route, ctx, again) {
     plotted && h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }), h("p", { class: "ribbon-caption", "aria-live": "polite" })),
   ];
   let router = plotted && routerFor(original);
-  if (router && "router" in router && evidencePreview(router.router) !== router.router) router = { none: "Router label withheld." };
+  if (router && "router" in router && !reportName(router.router)) router = { none: "Router label withheld." };
   const heatPart = router ? h("section", { class: "chart-part heatmap-part", "aria-label": "The router's experts" }) : null;
   if (heatPart && router && router.none !== undefined) heatPart.append(h("p", { class: "no-series" }, router.none));
-  if (heatPart) view.push(heatPart);
+
   const chartPart = h("div");
   const table = "none" in spec && spec.none || !plotted ? null : h("details", { class: "points", "data-fold": "points" },
     h("summary", null, "Show the points as a table"), h("div", { class: "point-values" }));
-  const plot = h("section", { class: "chart-part", "aria-label": "Finding evidence" }, chartPart, table,
+  const detail = proof.registered && familyDetail(incident, data, batchDisplay(original, data.ranks).text);
+  const family = detail && familyPart(detail);
+  const plot = h("section", { class: "chart-part", "aria-label": "Finding evidence" },
+    family, detail && gaps, panel && !panel.wide && panel.element, chartPart, table,
     h("div", { class: "finding-proof" },
-      proof.facts.length > 0 && h("table", { class: "plain" },
-        h("caption", null, proof.caption), h("tbody", null, proof.facts.map(([name, value]) => h("tr", null, h("th", { scope: "row" }, name), h("td", null, value))))),
+      proof.facts.length > 0 && (detail ? h("details", { "data-fold": "reported" },
+        h("summary", null, "More reported values"), factTable(proof.caption, proof.facts)) : factTable(proof.caption, proof.facts)),
       proof.note && h("p", { class: "small soft" }, proof.note),
       proof.next && h("p", { class: "next-check" }, h("strong", null, "Next check · "), proof.next)));
   const coverage = coveragePart(h("section", { class: "part coverage-now", "aria-labelledby": "coverage-now-head" }), incident, data, null);
   const context = detectorContext(route.run, data.incidents, data.incidents[index], coverage);
   view.push(h("div", { class: "detector-detail" }, plot, context));
+  if (panel?.wide) view.push(panel.element);
+  if (heatPart) view.push(heatPart);
   if (!proof.registered) plot.append(h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show safe fields as JSON"),
     h("pre", { class: "raw-json" }, JSON.stringify(incident, null, 2))));
   else view.push(h("div", { class: "inspection" }, guidancePart(incident, guidance),
@@ -356,15 +420,21 @@ export async function render(target, route, ctx, again) {
     }
     ribbon(kept.zoom);
   });
+  if (!needsReport || !eligible) confirm(verified);
   if (needsReport && eligible) drawPart(kept, "owner", async (current, signal) => {
     let report;
     try {
       report = await read(apiPath("runs", route.run, "ranks", rank, "report"), { signal });
     } catch (error) {
-      if (current()) ownerResult("unavailable");
+      if (current()) {
+        if (error && typeof error === "object" && partRetryDelay(error, 1, POLL_MS, 0) !== null) {
+          kept.stopPanel?.(true);
+          source.textContent = findingSource(original, data, "unavailable");
+        } else ownerResult("unavailable");
+      }
       return error;
     }
-    if (current() && !kept.stale) ownerResult(spikeReport(route.run, key, original, { rank: owner, report, stored }), report?.judge_revision);
+    if (current() && !kept.stale) ownerResult(spikeReport(route.run, key, original, { rank: owner, report, stored }), report);
   });
   if (!span || !proof.registered) {
     if (spec.none) chartPart.append(h("p", { class: "no-series" }, spec.none));
@@ -497,9 +567,9 @@ async function chart(part, state) {
     if (!current()) return;
     const points = Array.isArray(series.points) ? series.points : [];
     if (!preciseExtent(range, points)) return unavailableChart(holder);
-    if (!points.length) {
-      holder.replaceChildren(h("p", { class: "no-series" }, "The store holds no value of this series in " + stepText(range.first, range.last) + " on rank " + rank +
-        ": the capture did not record it for this run."));
+    const gap = seriesGap(incident, points, range, rank);
+    if (gap) {
+      holder.replaceChildren(h("p", { class: "no-series" }, gap));
       return;
     }
     table.hidden = false;
@@ -647,13 +717,15 @@ const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars", "guidance"]);
 /** @param {Incident} incident @param {JoinedRank[]} ranks */
 export function fieldsPart(incident, ranks) {
   const { text, facts, record: rest } = batchDisplay(incident, ranks);
-  const record = { ...displayIncident(rest), batch: facts };
+  const projected = displayIncident(rest);
+  const record = { ...projected, batch: facts };
   const list = h("dl", { class: "fields" });
   if (text) list.append(h("dt", null, "Batch"), h("dd", null, text));
   for (const [key, value] of Object.entries(record)) {
     if (key === "batch") continue;
     if (LEFT_OUT.has(key) || (key === "proven" && provenLabel(incident))) continue;
-    list.append(h("dt", null, recordLabel(incident.kind, key)), h("dd", null, valueOf(value, 0, key)));
+    const label = relatedLabel(projected, key) ?? recordLabel(projected.kind, key);
+    list.append(h("dt", null, label), h("dd", null, valueOf(value, 0, key)));
   }
   const raw = h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show safe fields as JSON"),
     h("pre", { class: "raw-json" }, JSON.stringify(record, null, 2)));
@@ -732,6 +804,12 @@ export function stale(target, info) {
   const disputed = !!mount?.ctx.place?.disputed;
   if (mount) {
     mount.stale = info;
+    target.querySelector(".related-coverage")?.replaceChildren();
+    mount.stopPanel?.(!disputed && !info.reportChanged);
+    if (disputed || info.reportChanged) {
+      mount.stopPanel = undefined;
+      mount.panel = undefined;
+    }
     // A part read still out, or made again, would draw what it reads as fresh: it is let go, and the shell's next good read draws the view whole.
     cancelParts(mount, disputed);
     if (disputed) {

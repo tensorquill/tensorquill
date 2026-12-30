@@ -221,7 +221,7 @@ export const tests = {
       { kind: "clip_grad_norm", label: "Total gradient norm before clipping", rule: { value: 1, label: "baseline" } });
     equal(L.seriesFor(clippedSpike, { step: 15, grad_norm: 100, clip_grad_norm: null }).kind, "grad_norm");
     equal(L.seriesFor({ kind: "update_spike", threshold: 0.0007, parameters: [{ name: "w" }] }),
-      { kind: "param_update", name: "w", label: "Update size (RMS) of w", rule: { value: 0.0007, label: "threshold" } });
+      { kind: "param_update", name: "w", label: "Update size (RMS) of w", rule: null });
     equal(L.seriesFor({ kind: "stalled_weights", parameters: ["a.w"] }).name, "a.w");
     equal(L.seriesFor({ kind: "replica_drift", parameters: { "0.weight": {} } }).name, "0.weight");
     equal(L.seriesFor({ kind: "moe_imbalance", router: "r", diversity: 0.25 }).name, "r.diversity");

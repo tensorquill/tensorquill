@@ -14,9 +14,9 @@
 // A character that is not printable (a control character, a mark that turns the reading direction) is given as its
 // escape. Batch reference contents and private labels remain outside the displayed record.
 
-import { capital, privateField, formatStep, moreText, plural, rankList } from "./words.js";
+import { capital, privateField, reportName, hasPrivateName, privateReportLabel, protectedNames, formatStep, moreText, plural, rankList } from "./words.js";
 import { fieldRole, numericEvidence } from "./kinds.js";
-import { withheld } from "./routes.js";
+import { rankLocator, withheld } from "./routes.js";
 import { lastKnown } from "./freshness.js";
 import { isIncidentStep, LIVENESS_KINDS } from "./incidents.js";
 import { atLastStatus, attemptWords, heardAt, neverConnected, rankStateText, unknownFreshness, unwatched, validTime } from "./ranks.js";
@@ -46,9 +46,10 @@ export function visibleText(value) {
 }
 
 const PRIVATE = "Private detail withheld.";
-/** @param {string} text @param {number} [limit] */
-export function evidencePreview(text, limit = 160) {
-  if (withheld(text) || /(?:^|[\s=('"\x60:])(?:[A-Za-z]:[\\/]|[./~]*\/[^\s]|\\\\)|:\/\/|\b(?:password|secret|token|api[_ -]?key|sample[_ -]?ids?|prompt|hostname)\s*[:=]/i.test(text)) return PRIVATE;
+/** @param {string} text @param {number} [limit] @param {string[]} [hidden] */
+export function evidencePreview(text, limit = 160, hidden = []) {
+  if (withheld(text) || hasPrivateName(text, hidden) ||
+      /\b(?:password|secret|token|api[_ -]?key|sample[_ -]?ids?|prompt|hostname)\s*[:=]/i.test(text)) return PRIVATE;
   const safe = Array.from(visibleText(text));
   return safe.length > limit ? safe.slice(0, limit - 1).join("") + "…" : safe.join("");
 }
@@ -56,23 +57,99 @@ export function evidencePreview(text, limit = 160) {
 /** @param {object} value */
 function sensitive(value) {
   return Object.entries(value).some(([key, v]) =>
-    ["name", "label", "source_field", "metric_name", "scalar_name", "metric", "scalar"].includes(key) && typeof v === "string" && privateField(v));
+    ["name", "label", "source_field", "metric_name", "scalar_name", "metric", "scalar"].includes(key) && typeof v === "string" && (privateField(v) || hasPrivateName(v)));
 }
 
 /** @param {unknown} v @returns {v is number} */
 const finite = v => typeof v === "number" && Number.isFinite(v);
 
-// Approved numeric comparison inputs, never the saved configuration object.
+// Closed settings from resume_config.FIELDS. Neither a class name nor a sidecar is a display value.
 const sizes = new Set(["grad_accum", "micro_batch_size", "process_batch_size", "data_parallel_size", "global_batch_size",
-  "tensor_parallel_size", "pipeline_parallel_size", "warmup_steps", "total_steps", "seq_length", "max_grad_norm"]);
+  "tensor_parallel_size", "pipeline_parallel_size", "warmup_steps", "total_steps", "seq_length"]);
+const choices = new Map([
+  ["precision", "fp32 bf16_mixed fp16_mixed bf16_true fp16_true fp8_mixed bf16-mixed fp16-mixed bf16-true fp16-true"],
+  ["param_dtype", "float32 bfloat16 float16 float64"],
+  ["optimizer", "adamw adamw_8bit adamw_8bit_paged adamw_paged lion adam sgd adafactor adagrad adadelta adamax nadam " +
+    "radam rmsprop rprop lbfgs asgd sparseadam lamb muon lomo adalomo galore_adamw schedule_free_adamw schedule_free_sgd apollo_adamw"],
+  ["scheduler", "linear cosine cosine_with_restarts polynomial constant constant_with_warmup inverse_sqrt " +
+    "reduce_lr_on_plateau cosine_with_min_lr cosine_warmup_with_min_lr warmup_stable_decay lambda_lr multiplicative_lr " +
+    "step_lr multi_step_lr constant_lr linear_lr exponential_lr sequential_lr polynomial_lr cosine_annealing_lr " +
+    "chained_scheduler cyclic_lr one_cycle_lr cosine_annealing_warm_restarts"],
+]);
+const settings = new Set([...sizes, ...choices.keys(), "max_grad_norm", "learning_rate", "weight_decay", "betas",
+  "eps", "momentum", "nesterov", "packing"]);
 
-/** @param {unknown} value @param {boolean} [fallback] @param {number} [depth] @returns {unknown} */
-export function evidenceFields(value, fallback = false, depth = 0) {
-  if (typeof value === "string") return evidencePreview(value);
+/** @param {string} field @param {unknown} value */
+function settingValue(field, value) {
+  if (sizes.has(field)) return isIncidentStep(value) ? value : PRIVATE;
+  const codes = choices.get(field);
+  if (codes) return typeof value === "string" && codes.split(" ").includes(value) ? value : PRIVATE;
+  if (field === "max_grad_norm") return finite(value) ? value : PRIVATE;
+  if (field === "packing") return typeof value === "boolean" ? value : PRIVATE;
+  /** @param {unknown} v */
+  const valid = v => field === "nesterov" ? typeof v === "boolean" :
+    field === "betas" ? Array.isArray(v) && v.length === 2 && v.every(finite) : finite(v);
+  return valid(value) || Array.isArray(value) && value.length > 0 && value.length <= 16 && value.every(valid) ? value : PRIVATE;
+}
+
+/** @param {string} key @param {unknown} value */
+function comparison(key, value) {
+  if (!Array.isArray(value)) return undefined;
+  if (key === "only_saved" || key === "only_current") return value.map(name => settings.has(name) ? name : PRIVATE);
+  return value.map(change => {
+    if (!isObject(change) || sensitive(change) || typeof change.field !== "string" || !settings.has(change.field)) {
+      return { field: PRIVATE, saved: PRIVATE, current: PRIVATE };
+    }
+    const { field, saved, current } = change;
+    return { field, saved: settingValue(field, saved), current: settingValue(field, current) };
+  });
+}
+
+const planKeys = ["microbatches", "rows", "examples", "updates", "tail", "scope"];
+
+/** @param {unknown} plan */
+function validPlan(plan) {
+  if (!isObject(plan) || typeof plan.microbatches === "number" && plan.microbatches > 1 && !("tail" in plan)) return false;
+  return Object.entries(plan).every(([key, value]) => planKeys.includes(key) &&
+    (key === "scope" ? value === "rank" || value === "job" : key === "tail" ? value === "drop" || value === "flush" ||
+      value === "carry" : isIncidentStep(value) && value > 0));
+}
+
+/** @param {string} key @param {unknown} value @param {unknown} ranks */
+function planComparison(key, value, ranks) {
+  if (!Array.isArray(value) || !value.length) return undefined;
+  if (key === "keys") return value.every(name => planKeys.includes(name)) ? value : undefined;
+  const listed = new Set();
+  const groups = [];
+  for (const group of value) {
+    if (!isObject(group) || !Array.isArray(group.ranks) || !group.ranks.length || !validPlan(group.plan)) return undefined;
+    for (const rank of group.ranks) {
+      if (!rankLocator(rank) || listed.has(rank)) return undefined;
+      listed.add(rank);
+    }
+    groups.push({ ranks: group.ranks, plan: group.plan });
+  }
+  return groups.length > 1 && (ranks === undefined || Array.isArray(ranks) && listed.size === ranks.length &&
+    new Set(ranks).size === ranks.length && ranks.every(rank => listed.has(rank))) ? groups : undefined;
+}
+
+/** @param {unknown} map @param {unknown} ranks */
+function planCounts(map, ranks) {
+  if (!isObject(map)) return false;
+  const keys = Object.keys(map);
+  return keys.length > 0 && keys.every(rank => rankLocator(Number(rank)) && String(Number(rank)) === rank && isIncidentStep(map[rank])) &&
+    (ranks === undefined || Array.isArray(ranks) && ranks.length === keys.length && new Set(ranks).size === keys.length &&
+      ranks.every(rank => rankLocator(rank) && Object.hasOwn(map, rank)));
+}
+
+/** @param {unknown} value @param {boolean} [fallback] @param {number} [depth]
+ * @param {"resume_incomplete" | "resume_config_mismatch" | "component"} [owner] @param {string[]} [labels] @returns {unknown} */
+export function evidenceFields(value, fallback = false, depth = 0, owner = undefined, labels = protectedNames(value)) {
+  if (typeof value === "string") return evidencePreview(value, 160, labels);
   if (!value || typeof value !== "object") return value;
   if (depth > 6) return PRIVATE;
   /** @param {unknown} v @returns {unknown} */
-  const nested = v => evidenceFields(v, false, depth + 1);
+  const nested = v => evidenceFields(v, false, depth + 1, undefined, labels);
   if (Array.isArray(value)) return value.map(nested);
   const hidden = sensitive(value);
   /** @type {Record<string, unknown>} */
@@ -93,6 +170,34 @@ export function evidenceFields(value, fallback = false, depth = 0) {
       if (key === "name") result[key] = PRIVATE;
       continue;
     }
+    if (owner === "resume_incomplete" && key === "after_step") {
+      if (typeof v === "boolean") result[key] = v;
+      continue;
+    }
+    if (role === "comparison") {
+      const safe = owner === "resume_config_mismatch" ? comparison(key, v) : undefined;
+      if (safe !== undefined) result[key] = safe;
+      continue;
+    }
+    if (role === "plan") {
+      if (depth !== 0 || !("kind" in value) || value.kind !== "batch_plan_mismatch") continue;
+      const ranks = "ranks" in value ? value.ranks : undefined;
+      if (key === "by_rank") {
+        if (planCounts(v, ranks)) result[key] = v;
+      } else if ("category" in value && value.category === "plan_inconsistent") {
+        const safe = planComparison(key, v, ranks);
+        if (safe) result[key] = safe;
+      }
+      continue;
+    }
+    if (role === "optimizerStep" || role === "schedulerStep") {
+      if (owner !== "component" || !("component" in value)) continue;
+      if (role === "schedulerStep" ? value.component !== "scheduler" : value.component !== "optimizer") continue;
+      if (key === "steps_after" || key === "checkpoint_steps") {
+        if (Array.isArray(v) && v.length && v.every(finite)) result[key] = v;
+      } else if (key === "first_loaded_at" || role === "schedulerStep" ? isIncidentStep(v) : finite(v)) result[key] = v;
+      continue;
+    }
     if (v === null) {
       result[key] = null;
       continue;
@@ -110,18 +215,15 @@ export function evidenceFields(value, fallback = false, depth = 0) {
       case "digest":
         if (typeof v === "string" && /^(?:v[23]:)?[a-f\d]{16}$/i.test(v)) result[key] = v;
         break;
-      case "differences":
-        if (Array.isArray(v)) result[key] = v.flatMap(change => {
-          if (!isObject(change)) return [];
-          const { field, saved, current } = change;
-          return typeof field === "string" && sizes.has(field) && finite(saved) && finite(current) ? [{ field, saved, current }] : [];
-        });
-        break;
       case "label": case "declaration":
-        if (typeof v === "string") result[key] = evidencePreview(v);
+        if (typeof v !== "string") break;
+        if (key === "stat" && v !== "abs_max/std" && !reportName(v)) result[key] = PRIVATE;
+        else if (["module", "parameter", "router", "block", "name"].includes(key) && privateReportLabel(v)) result[key] = PRIVATE;
+        else result[key] = evidencePreview(v, 160, ["sentence", "reason", "note", "limits"].includes(key) ? labels : []);
         break;
       case "textList":
-        if (Array.isArray(v) && v.every(item => typeof item === "string")) result[key] = v.map(nested);
+        if (Array.isArray(v) && v.every(item => typeof item === "string")) result[key] = v.map(item =>
+          key !== "reasons" && privateReportLabel(item) ? PRIVATE : nested(item));
         break;
       case "vector": case "countOrList":
         if (Array.isArray(v) && v.every(finite) || role === "countOrList" && finite(v)) result[key] = v;
@@ -135,7 +237,13 @@ export function evidenceFields(value, fallback = false, depth = 0) {
           /^\d+$/.test(rank) && (key === "step_skipped" ? typeof n === "boolean" : Number.isSafeInteger(n))));
         break;
       case "records":
-        if (Array.isArray(v)) result[key] = v.filter(item => finite(item) || isObject(item)).map(nested);
+        if (key === "changes" && depth === 0 && "kind" in value && Array.isArray(v) &&
+            (value.kind === "resume_incomplete" || value.kind === "resume_config_mismatch")) {
+          const kind = value.kind;
+          result[key] = v.filter(isObject).map(change => evidenceFields(change, false, depth + 1, kind, labels));
+        } else if (key === "findings" && owner === "resume_incomplete" && Array.isArray(v)) {
+          result[key] = v.filter(isObject).map(component => evidenceFields(component, false, depth + 1, "component", labels));
+        } else if (Array.isArray(v)) result[key] = v.filter(item => finite(item) || isObject(item)).map(nested);
         else if (key === "group" && isObject(v)) result[key] = nested(v);
         else if (key === "violations" && Number.isSafeInteger(v)) result[key] = v;
         break;
@@ -143,11 +251,13 @@ export function evidenceFields(value, fallback = false, depth = 0) {
         if (Array.isArray(v)) result[key] = v.filter(row => isObject(row) && isIncidentStep(row.step)).map(nested);
         break;
       case "namedValues": case "names":
-        if (role === "names" && Array.isArray(v)) result[key] = v.filter(item => typeof item === "string" || isObject(item)).map(nested);
+        if (role === "names" && Array.isArray(v)) result[key] = v.filter(item => typeof item === "string" || isObject(item)).map(item =>
+          typeof item === "string" && privateReportLabel(item)
+            ? PRIVATE : nested(item));
         else if (isObject(v)) {
           const named = [];
           for (const [name, entry] of Object.entries(v)) {
-            if (privateField(name) || !/^[\p{L}\p{N}_.-]{1,160}$/u.test(name)) continue;
+            if (!reportName(name)) continue;
             if (role === "namedValues") {
               if (!isIncidentStep(entry)) continue;
               if (key === "classed_at" && "step" in value && (!isIncidentStep(value.step) || entry < value.step)) continue;
@@ -240,20 +350,64 @@ function where(place) {
   return [who, attempt, step];
 }
 
-/** @param {Guidance["supporting_measurements"][number]} entry */
-function measurement(entry) {
+/** @param {unknown} data */
+function overloadRule(data) {
+  if (!isObject(data) || sensitive(data)) return undefined;
+  const { rule, threshold, chance, drop, jump } = data;
+  if ((rule === "share" || rule === "collapse") && finite(threshold)) return { rule, threshold };
+  if (rule === "traffic" && finite(threshold) && finite(chance)) return { rule, threshold, chance };
+  if (rule === "diversity_drop" && finite(drop) && finite(jump)) return { rule, drop, jump };
+  return undefined;
+}
+
+/** @param {Measurement} entry @param {Incident} incident */
+function measurement(entry, incident) {
   if (!isObject(entry)) return shown(entry);
   const at = known(entry.step) ? " at step " + formatStep(entry.step) : "";
-  if (privateField(entry.name)) return PRIVATE;
-  const value = entry.value;
-  if (entry.name === "co_occurring_at_step" && isObject(value)) {
+  const { name, value, ...metadata } = entry;
+  if (sensitive(metadata)) return PRIVATE;
+  const router = ["moe_imbalance", "starved_experts", "routing_entropy_collapse"].includes(incident.kind);
+  // These two producer fields describe router assignments, never batch sample references.
+  if (router && name === "evidence.samples marked missing" && entry.status === "present" &&
+      entry.step === null && isIncidentStep(value)) {
+    return name + " (present): " + value + ". This count does not show which router samples were retained.";
+  }
+  if (router && name === "evidence.samples at the incident's step" && entry.status === "present" &&
+      isIncidentStep(entry.step) && entry.step === incident.step) {
+    if (!isObject(value) || sensitive(value)) return PRIVATE;
+    const { counts, assignments, experts_per_token, overload_rule } = value;
+    const sample = {
+      assignments: isIncidentStep(assignments) ? assignments : undefined,
+      experts_per_token: isIncidentStep(experts_per_token) && experts_per_token > 0 ? experts_per_token : undefined,
+      overload_rule: incident.kind === "moe_imbalance" ? overloadRule(overload_rule) : undefined,
+      counts: Array.isArray(counts) && counts.every(isIncidentStep) ? counts : undefined,
+    };
+    if (Object.values(sample).every(v => v === undefined)) return PRIVATE;
+    const cut = /\bOnly (\d+) of (\d+) are listed under counts\./.exec(entry.note ?? "");
+    const limit = cut && sample.counts?.length === Number(cut[1]) && isIncidentStep(Number(cut[2])) &&
+      Number(cut[2]) > sample.counts.length ? cut[0] + " " : "";
+    return name + " (present, " + formatStep(entry.step) + "): " + limit + JSON.stringify(sample);
+  }
+  if (privateField(name) || hasPrivateName(name)) return PRIVATE;
+  const ownCheck = name === "kind_checks." + incident.kind && entry.step === null &&
+    ["activation_spike", "activation_drift", "dead_activations", "attention_collapse", "attention_uniform",
+      "attention_logit_growth", "stalled_weights"].includes(incident.kind);
+  const skips = name === "evidence.skipped_updates" && incident.kind === "loss_scale_trouble";
+  if ((ownCheck || skips) && entry.status === "present") {
+    if (!isObject(value) || sensitive(value)) return PRIVATE;
+    const keys = ownCheck ? ["records", "records_needed"] : ["caller", "scaler", "both", "optimizer", "partial"];
+    const counts = Object.fromEntries(Object.entries(value).filter(([key, n]) => keys.includes(key) && isIncidentStep(n)));
+    if (!Object.keys(counts).length) return PRIVATE;
+    return name + " (present)" + at + ": " + JSON.stringify(counts) + (entry.note ? ". " + shown(entry.note) : "");
+  }
+  if (name === "co_occurring_at_step" && isObject(value)) {
     const members = list(/** @type {GuidanceFields<typeof CO_OCCURRING>} */ (value).members).map((m) => shown(m?.kind) + (m?.category ? " " + shown(m.category) : "") +
       " (" + shown(m?.class) + ", batch " + shown(m?.microbatch_status) + ")").join("; ");
     const attempt = known(value.attempt) ? "attempt " + value.attempt : "no attempt shared by every member";
-    return shown(entry.name) + " (" + shown(entry.status) + ")" + at + ": rank " + shown(value.rank) + ", " + attempt +
+    return shown(name) + " (" + shown(entry.status) + ")" + at + ": rank " + shown(value.rank) + ", " + attempt +
       ", step " + (known(value.step) ? formatStep(value.step) : "not known") + "; also recorded on this update: " + members + ". " + shown(entry.note);
   }
-  return shown(entry.name) + " (" + shown(entry.status) + ")" + at + (value !== null && value !== undefined ? ": " + shown(value) : "") +
+  return shown(name) + " (" + shown(entry.status) + ")" + at + (value !== null && value !== undefined ? ": " + shown(value) : "") +
     (entry.note ? ". " + shown(entry.note) : "");
 }
 
@@ -299,11 +453,17 @@ function limits(c) {
   return lines;
 }
 
-/** @param {unknown} fact */
-function observedFact(fact) {
+/** @param {unknown} fact @param {Incident} incident */
+function observedFact(fact, incident) {
   if (!isObject(fact)) return shown(fact);
-  if (privateField(String(fact.source_field)) || privateField(String(fact.label))) return PRIVATE;
-  const value = fact.value == null ? "unavailable" : shown(fact.value);
+  if (typeof fact.label !== "string" || typeof fact.source_field !== "string" || sensitive(fact)) return PRIVATE;
+  const setting = /^changes\.\d+\.(differences|allowed|only_saved|only_current)$/.exec(fact.source_field);
+  const plan = fact.source_field === "plans" || fact.source_field === "keys";
+  let value;
+  if (setting) value = incident.kind === "resume_config_mismatch" ? JSON.stringify(comparison(setting[1], fact.value)) ?? PRIVATE : PRIVATE;
+  else if (plan) value = incident.kind === "batch_plan_mismatch"
+    ? JSON.stringify(planComparison(fact.source_field, fact.value, incident.ranks)) ?? PRIVATE : PRIVATE;
+  else value = fact.value == null ? "unavailable" : shown(fact.value);
   return shown(fact.label) + ": " + value + " [" + shown(fact.source_field) + "]";
 }
 
@@ -316,20 +476,26 @@ export function guidanceView(incident) {
   if (g === undefined || g === null) return { sentence: GUIDANCE_NONE, parts: [] };
   if (!readable(g)) return { sentence: GUIDANCE_UNREAD, parts: [] };
   const check = g.next_check;
+  const hidden = [
+    ...protectedNames(incident), ...protectedNames(g.location.entities),
+    ...g.observed.facts.flatMap(fact => isObject(fact) && typeof fact.source_field === "string" ?
+      protectedNames({ [fact.source_field]: fact.value }) : []),
+    ...g.coverage_limits.not_checked_reasons.flatMap(protectedNames),
+  ];
   const bodies = [
-    [shown(g.observed.summary), ...g.observed.facts.map(observedFact)],
-    g.supporting_measurements.length ? g.supporting_measurements.map(measurement) : ["none"],
+    [evidencePreview(g.observed.summary, 2048, hidden), ...g.observed.facts.map(fact => observedFact(fact, incident))],
+    g.supporting_measurements.length ? g.supporting_measurements.map(entry => measurement(entry, incident)) : ["none"],
     location(g),
     timing(g.timing),
     limits(g.coverage_limits),
     [shown(g.hypotheses.disclaimer), ...g.hypotheses.items.map((item) => shown(isObject(item) ? item.statement : item))],
-    [evidencePreview(check.action, 2048), ...(Array.isArray(check.inspect) ? ["Inspect: " + check.inspect.map(shown).join("; ")] : []),
+    [evidencePreview(check.action, 2048, hidden), ...(Array.isArray(check.inspect) ? ["Inspect: " + check.inspect.map(shown).join("; ")] : []),
       ...(typeof check.what_it_separates === "string" ? ["Separates: " + shown(check.what_it_separates)] : [])],
     g.cannot_conclude.map(shown),
     g.incomplete_evidence_notes.length ? g.incomplete_evidence_notes.map(shown) : ["nothing noted"],
   ];
   return { sentence: null, parts: GUIDANCE_HEADINGS.map((heading, i) => {
-    const lines = bodies[i].map(line => evidencePreview(line, 2048));
+    const lines = bodies[i].map(line => evidencePreview(line, 2048, hidden));
     return WHOLE.includes(heading) ? { heading, lines, more: null } : folded(heading, lines);
   }) };
 }

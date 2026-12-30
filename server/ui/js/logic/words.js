@@ -102,5 +102,95 @@ const PRIVATE_FIELD = /(?:^|[^a-z0-9])(?:ids?|indices|sample(?:s|ids?|index|indi
 
 /** @param {string} key */
 export function privateField(key) {
-  return PRIVATE_FIELD.test(key) || withheld(key) || /(?:^|[\s=])(?:[A-Za-z]:[\\/]|[./~]*\/[^\s]|\\\\)|:\/\//.test(key);
+  return PRIVATE_FIELD.test(key) || withheld(key) || privatePath(key);
+}
+
+/** @param {string} text */
+function privatePath(text) {
+  return /(?:^|[\s=('"‘“`\[{,;|:])(?:[A-Za-z]:[\\/]|[./~]*\/[^\s]|\\\\)|:\/\/|[\\/](?:Users|mnt|Volumes)[\\/]|[\\/]\.\.[\\/]/.test(text);
+}
+
+// Report names bypass the measurement catalog. Apply its display policy here
+// too, including overlapping camel-case starts and safe training token names.
+const trainingName = /^(?:(?:pad|eos|bos|unk|sep|cls|mask)_token(?:_i_?ds?)?|token_(?:i_?ds?|type_i_?ds|entropy))$/;
+const secret = /(?:^|_)(?:token|secret|password|passwd|pwd|api_?key|access_?key|private_?key|auth|authorization|bearer|cookie|credentials?|dsn|signing_?key|webhook_?url)(?:_|$)/;
+const privateWord = /^(?:sample[_-]?[iİı][_-]?d(s)?|p[_-]?[iİı][_-]?d|host[_-]?name|path|url|password|prompt|secret)/iu;
+
+/** @param {unknown} value @returns {value is string} */
+export function reportName(value) {
+  return typeof value === "string" && value !== "." && value !== ".." &&
+    /^[\p{L}\p{N}_.-]{1,160}$/u.test(value) && !privateReportLabel(value);
+}
+
+/** @param {string} value */
+function safeIdentifier(value) {
+  if (withheld(value) || /password|private_key|api_key|apikey|secret|prompt|sample_id|hostname|bearer|access_token/.test(value.toLowerCase())) return false;
+  const words = value.replace(/([A-Z])([A-Z][a-z])/g, "$1_$2").replace(/([a-z0-9])([A-Z])/g, "$1_$2");
+  for (const spelling of [value, words]) {
+    const normalized = spelling.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    if (trainingName.test(normalized)) break;
+    if (secret.test(normalized)) return false;
+  }
+  /** @param {number} i */
+  const boundary = (i) => !i || i === value.length || /[_.-]/.test(value[i - 1] + value[i]) ||
+    /[A-Z]/.test(value[i]) && (/[a-z0-9]/.test(value[i - 1]) ||
+      /[A-Z]/.test(value[i - 1]) && /[a-z]/.test(value[i + 1] ?? ""));
+  for (let i = 0; i < value.length; i++) {
+    if (!boundary(i)) continue;
+    const hit = privateWord.exec(value.slice(i));
+    if (hit && (boundary(i + hit[0].length) || hit[1] && boundary(i + hit[0].length - 1))) return false;
+  }
+  return true;
+}
+
+// Report text may contain punctuation that is not part of a series selector.
+/** @param {string} value */
+export function privateReportLabel(value) {
+  return !safeIdentifier(value) || privateField(value) && !trainingName.test(value);
+}
+
+/** @param {unknown} report */
+export function protectedNames(report) {
+  /** @type {Set<string>} */
+  const hidden = new Set();
+  /** @param {string} name */
+  function consider(name) {
+    if (name && privateReportLabel(name)) hidden.add(name);
+  }
+  /** @param {unknown} row @param {number} depth */
+  function collect(row, depth) {
+    if (!row || typeof row !== "object" || depth > 6) return;
+    if (Array.isArray(row)) {
+      for (const item of row) collect(item, depth + 1);
+      return;
+    }
+    for (const [key, value] of Object.entries(row)) {
+      if (typeof value === "string" && ["module", "router", "parameter", "block", "name"].includes(key)) consider(value);
+      if (!["modules", "routers", "experts", "parameters", "blocks", "layers", "gradients", "tensors", "classed_at", "evidence",
+        "numbers", "weight_dtypes", "not_held", "dtype_not_read", "onsets", "training_loss", "findings", "changes"].includes(key)) continue;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (typeof item === "string") consider(item);
+          else collect(item, depth + 1);
+        }
+      } else if (value && typeof value === "object") {
+        if (key === "training_loss") collect(value, depth + 1);
+        else Object.keys(value).forEach(consider);
+      }
+    }
+  }
+  collect(report, 0);
+  return [...hidden];
+}
+
+/** @param {string} text @param {string[]} [hidden] */
+export function hasPrivateName(text, hidden = []) {
+  if (privatePath(text) || hidden.some(name => text.includes(name))) return true;
+  for (const [word] of text.matchAll(/[\p{L}\p{N}\p{M}_-]+(?:\.[\p{L}\p{N}\p{M}_-]+)*/gu)) {
+    const part = word.replace(/^packed_first_token_supervised(?:\.|$)/, "");
+    if (!part || /^(?:tokens?|paths?|auth|cookie|credentials?|token_mean|experts_per_token)$/i.test(part)) continue;
+    const qualifier = part.lastIndexOf(".");
+    if (/\p{M}/u.test(part) || !safeIdentifier(part) || qualifier > 0 && privateReportLabel(part.slice(0, qualifier))) return true;
+  }
+  return false;
 }

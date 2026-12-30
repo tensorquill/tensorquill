@@ -1,4 +1,4 @@
-import { finite, formatNumber, formatStep, stepText, trimZeros } from "./words.js";
+import { reportName, finite, formatNumber, formatStep, stepText, trimZeros } from "./words.js";
 import { KIND_CLASS, kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
 import { intersects } from "./ribbon.js";
 import { locate } from "./incidents.js";
@@ -11,7 +11,7 @@ import { locate } from "./incidents.js";
 const NOT_A_SERIES = {
   attention: "The report names no attention module, so no module's series can be read.",
   liveness: "Liveness is judged from what the server receives, not from a stored series.",
-  data: "This kind compares the batches' identities and the resume's state, not a series of numbers.",
+  data: "This comparison uses the reported records. There is no corresponding curve.",
   collective: "This kind is read from PyTorch's Flight Recorder dumps or TrainCheck's results, which the server does not store.",
   probe: "This kind compares the ranks' probe outputs, which are not a series.",
   token_entropy: "The report names no router, so no router's token entropy can be read.",
@@ -60,6 +60,12 @@ function totalGradientSeries(incident, stepRow) {
  * @returns {SeriesSpec}
  */
 export function seriesFor(incident, stepRow) {
+  const spec = reportedSeries(incident, stepRow);
+  return "name" in spec && spec.name && !reportName(spec.name) ? { none: "Series label withheld." } : spec;
+}
+
+/** @param {Incident} incident @param {TrainingRow | null} [stepRow] @returns {SeriesSpec} */
+function reportedSeries(incident, stepRow) {
   const kind = incident.kind;
   if (!Object.hasOwn(KIND_CLASS, kind)) return { none: "No series is registered for this detector." };
   if (kind === "grad_spike") {
@@ -75,7 +81,7 @@ export function seriesFor(incident, stepRow) {
     const name = param(incident);
     if (name) {
       return { kind: "param_update", name, label: "Update size (RMS) of " + name,
-        rule: incident.threshold != null && finite(incident.threshold) ? { value: incident.threshold, label: "threshold" } : null };
+        rule: null };
     }
     return { none: "The report names no parameter for an update series." };
   }
@@ -94,6 +100,7 @@ export function seriesFor(incident, stepRow) {
   }
   if (kind === "activation_spike" || kind === "activation_drift") {
     const found = moduleStat(incident, "abs_max");
+    if (found?.stat === "abs_max/std") return { none: "No series is stored for this kind." };
     if (found) {
       return { kind: "layer", name: found.module + "." + found.stat, label: kindWords(found.stat) + " of " + found.module,
         rule: found.baseline != null && finite(found.baseline) ? { value: found.baseline, label: "baseline" } : null };
@@ -249,7 +256,9 @@ function readingSeries(incident) {
   }
   if (kind === "hardware_errors" && !(incident.ecc_uncorrected != null && finite(incident.ecc_uncorrected) && incident.ecc_uncorrected_at_start != null && finite(incident.ecc_uncorrected_at_start) &&
     incident.ecc_uncorrected > incident.ecc_uncorrected_at_start)) {
-    return { none: "It fired on Xid events, a list at each reading and not a series; the record below lists them." };
+    return { none: Array.isArray(incident.xid) && incident.xid.length
+      ? "Xid events are listed separately. No increase in uncorrected ECC errors is available to chart."
+      : "No increase in uncorrected ECC errors is available to chart." };
   }
   if (kind === "allocator_retries" && !(incident.alloc_retries != null && incident.alloc_retries > 0) && incident.ooms != null && incident.ooms > 0) {
     return { kind: "memory", name: "ooms", label: "Out-of-memory errors since the start", rule: null };

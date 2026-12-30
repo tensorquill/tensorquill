@@ -496,3 +496,5 @@ export function modelExperts(run, ctx, request) {
     stale() { begin(); failure({}); },
   };
 }
+
+export { detail as expertDetail };

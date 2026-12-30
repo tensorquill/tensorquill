@@ -522,3 +522,27 @@ export const tests = {
     assert.equal(row.expansion, null);
   },
 };
+
+tests["a discovery observer ignores superseded responses and preserves the queue's live cancellation signal"] = async () => {
+  const { metricReader, observeGeneration } = await import("../../ui/js/catalog-data.js");
+  for (const cancel of ["owner", "queue", "reader"]) {
+    for (const conflict of [true, false]) {
+      const owner = new AbortController();
+      const reply = Promise.withResolvers();
+      const request = () => reply.promise;
+      request.generation = new AbortController();
+      const observed = [];
+      const reader = metricReader("run", observeGeneration(request, id => observed.push(id), owner.signal));
+      request.generation = new AbortController();
+      const pending = reader.load({ limit: 1 });
+      if (cancel === "owner") owner.abort();
+      if (cancel === "queue") request.generation.abort();
+      if (cancel === "reader") reader.cancel();
+      if (conflict) reply.reject({ status: 409 });
+      else reply.resolve(result([]));
+      if (cancel === "owner" && conflict) await assert.rejects(pending, { status: 409 });
+      else await pending;
+      assert.deepEqual(observed, []);
+    }
+  }
+};

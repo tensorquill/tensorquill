@@ -1,4 +1,4 @@
-import { finite, formatStep, joinWords, plural, stepText, trimZeros } from "./words.js";
+import { reportName, finite, formatStep, joinWords, plural, stepText, trimZeros } from "./words.js";
 import { HEATMAP_CLIP, heatmapColour } from "./heatmap-colour.js";
 import { heatmapFeatured, rankedOf } from "./heatmap-layout.js";
 
@@ -26,6 +26,9 @@ function sortedUnique(numbers) {
  */
 export function routerFor(incident) {
   const kind = incident && incident.kind;
+  if ((kind === "moe_imbalance" || kind === "routing_entropy_collapse") && incident.router && !reportName(incident.router)) {
+    return { none: "Router label withheld." };
+  }
   if (kind === "moe_imbalance") {
     if (typeof incident.router !== "string" || !incident.router) return { none: "The report names no router, so no router's counts can be read." };
     const overloaded = expertNumbers(incident.overloaded);
@@ -40,6 +43,7 @@ export function routerFor(incident) {
     const entries = Array.isArray(incident.experts) ? incident.experts.filter((e) => e && typeof e === "object") : [];
     const first = entries.find(/** @returns {e is Entity & {router: string}} */ (e) => typeof e.router === "string" && !!e.router);
     if (!first) return { none: "The report names no router for its starved experts, so no router's counts can be read." };
+    if (!reportName(first.router)) return { none: "Router label withheld." };
     const here = entries.filter((e) => e.router === first.router);
     const elsewhere = entries.length - here.length;
     const byShare = here.filter(/** @returns {e is Entity & {expert: number}} */ (e) => e.expert != null && Number.isInteger(e.expert) && e.expert >= 1)
@@ -61,7 +65,7 @@ export function routerFor(incident) {
 
 /** @param {string} router */
 export function heatmapTitle(router) {
-  return "Tokens per expert of " + router;
+  return "Assignment history by expert · " + router;
 }
 
 /**

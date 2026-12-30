@@ -1,5 +1,5 @@
-//! Dated training facts independent of optimizer flags. Only typed quantities
-//! and closed vocabularies cross this projection, never example references.
+//! Dated training facts independent of optimizer flags. Only typed quantities,
+//! batch digests and closed vocabularies cross this projection, never example references.
 use aws_lc_rs::hmac;
 use serde_json::{json, Value};
 
@@ -63,7 +63,16 @@ fn packed(note: &Value) -> Value {
 }
 
 fn data(block: &Value, meta: &mut Value) -> Value {
-    let mut out = counts(block, "batches train_batches batches_counted uncounted_batches input_tokens pad_tokens non_pad_tokens loss_tokens min_loss_tokens max_loss_tokens zero_loss_batches padding_only_batches microbatches_truncated");
+    let mut out = counts(block, "epoch sampler_epoch batches train_batches batches_counted uncounted_batches input_tokens pad_tokens non_pad_tokens loss_tokens min_loss_tokens max_loss_tokens zero_loss_batches padding_only_batches microbatches_truncated");
+    if let Some(hash) = block["batch_hash"].as_str() {
+        let digits = hash
+            .strip_prefix("v2:")
+            .or_else(|| hash.strip_prefix("v3:"))
+            .unwrap_or(hash);
+        if digits.len() == 16 && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            out["batch_hash"] = json!(hash);
+        }
+    }
     if let Some(v) = block["coverage_complete"].as_bool() {
         out["coverage_complete"] = json!(v);
     }

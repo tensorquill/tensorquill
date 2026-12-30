@@ -1,4 +1,4 @@
-import { withheld } from "./routes.js";
+import { reportName } from "./words.js";
 import { replayReading } from "./local-research.js";
 import { hasCurrentReport, reportMatches, staleComparison, coversReport, coversParts } from "./reports.js";
 
@@ -119,33 +119,9 @@ export function frozenRows(row, item, data) {
 /** @param {unknown} value @returns {value is number | "nan" | "inf" | "-inf"} */
 const norm = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 ||
   value === "nan" || value === "inf" || value === "-inf";
-// Report names bypass the measurement catalog. Apply its display policy here
-// too, including overlapping camel-case starts and safe training token names.
-const trainingName = /^(?:(?:pad|eos|bos|unk|sep|cls|mask)_token(?:_i_?ds?)?|token_(?:i_?ds?|type_i_?ds|entropy))$/;
-const secret = /(?:^|_)(?:token|secret|password|passwd|pwd|api_?key|access_?key|private_?key|auth|authorization|bearer|cookie|credentials?|dsn|signing_?key|webhook_?url)(?:_|$)/;
-const privateWord = /^(?:sample[_-]?[iİı][_-]?d(s)?|p[_-]?[iİı][_-]?d|host[_-]?name|path|url|password|prompt|secret)/iu;
-
 /** @param {unknown} value */
 function label(value) {
-  if (typeof value !== "string" || !value || Array.from(value).length > 160 || value === "." || value === ".." ||
-      !/^[\p{L}\p{N}_.-]+$/u.test(value) || withheld(value) ||
-      /password|private_key|api_key|apikey|secret|prompt|sample_id|hostname|bearer|access_token/.test(value.toLowerCase())) return "Withheld";
-  const words = value.replace(/([A-Z])([A-Z][a-z])/g, "$1_$2").replace(/([a-z0-9])([A-Z])/g, "$1_$2");
-  for (const spelling of [value, words]) {
-    const normalized = spelling.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
-    if (trainingName.test(normalized)) break;
-    if (secret.test(normalized)) return "Withheld";
-  }
-  /** @param {number} i */
-  const boundary = (i) => !i || i === value.length || /[_.-]/.test(value[i - 1] + value[i]) ||
-    /[A-Z]/.test(value[i]) && (/[a-z0-9]/.test(value[i - 1]) ||
-      /[A-Z]/.test(value[i - 1]) && /[a-z]/.test(value[i + 1] ?? ""));
-  for (let i = 0; i < value.length; i++) {
-    if (!boundary(i)) continue;
-    const hit = privateWord.exec(value.slice(i));
-    if (hit && (boundary(i + hit[0].length) || hit[1] && boundary(i + hit[0].length - 1))) return "Withheld";
-  }
-  return value;
+  return reportName(value) ? value : "Withheld";
 }
 
 const refusal = new Set([

@@ -2238,11 +2238,41 @@ async fn training_boundaries_keep_scoped_launch_equality_and_only_typed_comparis
             "first_token":{"checked":0,"violations":0,"reasons":["packed_targets_missing","packed_layout_missing"]}}]}
         })).await;
     }
+    let records = [
+        (
+            json!({"epoch":0,"sampler_epoch":2,"batch_hash":"0123456789aBCDEF","sample_id":"private"}),
+            json!({"epoch":0,"sampler_epoch":2,"batch_hash":"0123456789aBCDEF"}),
+        ),
+        (
+            json!({"epoch":1,"batch_hash":"v2:0123456789abcdef","ids":["private"]}),
+            json!({"epoch":1,"batch_hash":"v2:0123456789abcdef"}),
+        ),
+        (
+            json!({"sampler_epoch":9007199254740993i64,"batch_hash":"v3:FEDCBA9876543210"}),
+            json!({"sampler_epoch":"9007199254740993","batch_hash":"v3:FEDCBA9876543210"}),
+        ),
+        (
+            json!({"epoch":-1,"sampler_epoch":true,"batch_hash":"v4:0123456789abcdef"}),
+            json!({}),
+        ),
+        (
+            json!({"epoch":1.5,"sampler_epoch":"2","batch_hash":"v2:0123456789abcdeg"}),
+            json!({}),
+        ),
+    ];
+    for (index, (data, _)) in records.iter().enumerate() {
+        extra(&store, 7, 4 + index as i64, json!({"data":data})).await;
+    }
     let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
     let page = request(address, "training=true", 200).await;
     let rows = read(address, &format!("{}&mode=rows", selector(&page, "boundary")), 200).await;
     let values = &rows["items"];
     let item = &values[0]["value"];
+    assert!(item["data"].get("batch_hash").is_none());
+    assert!(item["data"].get("epoch").is_none());
+    for (index, (_, expected)) in records.iter().enumerate() {
+        assert_eq!(&values[3 + index]["value"]["data"], expected);
+    }
     assert_eq!(item["phase"], "train");
     let comparison = &item["data"]["packed"][0];
     assert_eq!(comparison["position"]["reasons"], json!(["packed_positions_missing"]));

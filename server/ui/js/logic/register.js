@@ -5,11 +5,12 @@
 /** @import { Replica, Report, KindCheck, CheckParts, Incident } from "../../../types/evidence.js" */
 /** @typedef {ReturnType<typeof checkFacts>} Facts */
 /** @typedef {ReturnType<typeof reportScope>} Scope */
-import { capital, formatStep, rankList, utcText } from "./words.js";
+import { capital, formatStep, rankList, utcText, hasPrivateName } from "./words.js";
 import { checkFacts, judgedRanks } from "./checked.js";
 import { evidenceFields, evidencePreview as preview } from "./guidance.js";
 import { detectorIdentity, ownAttempt, isIncidentStep, LIVENESS_KINDS, rankText, sameFinding } from "./incidents.js";
 import { classOf, fieldLabel, fieldRole, numericEvidence, KIND_CLASS, kindWords, PLAN_KIND } from "./kinds.js";
+import { relatedLabel } from "./related-label.js";
 import { runLabel } from "./runs.js";
 import { checksEveryAttempt, serverKind } from "./local-report.js";
 import { unreadLiveness } from "./status-read.js";
@@ -46,7 +47,7 @@ const rankKinds = registered.filter(serverKind);
 
 /** @param {Pick<Incident, "kind">} item */
 export function detectorLabel(item) {
-  return Object.hasOwn(KIND_CLASS, item.kind) ? item.kind : runLabel(item.kind);
+  return Object.hasOwn(KIND_CLASS, item.kind) ? item.kind : typeof item.kind === "string" && hasPrivateName(item.kind) ? "Label withheld" : runLabel(item.kind);
 }
 
 /** @param {Incident} item */
@@ -553,7 +554,8 @@ export function findingProof(original, supplied) {
   for (const [field, value] of Object.entries(item)) {
     const role = fieldRole(field);
     if (numericEvidence(role) && typeof value === "number" && Number.isFinite(value) || role === "declaration" && typeof value === "string") {
-      facts.push([field === "train_mb" ? "Training microbatch" : fieldLabel(field), String(value)]);
+      const label = relatedLabel(item, field) ?? (field === "train_mb" ? "Training microbatch" : fieldLabel(field));
+      facts.push([label, String(value)]);
     }
   }
   const caption = isIncidentStep(item.step) ? "Reported evidence at step " + formatStep(item.step) : "Reported evidence";

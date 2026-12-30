@@ -424,3 +424,5 @@ export function modelProbes(run, ctx, request) {
     },
   };
 }
+
+export { details as probeDetails };

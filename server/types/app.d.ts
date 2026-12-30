@@ -112,6 +112,7 @@ export interface WorkspaceState {
 }
 
 export interface Place {
+  modelFinding?: import("../ui/js/views/model-detail.js").ModelPlace;
   recovery?: boolean;
   detectors?: import("./register").DetectorFilter;
   disputed?: { rank: number; key: string };

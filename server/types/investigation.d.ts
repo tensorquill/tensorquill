@@ -1,7 +1,7 @@
 import type { RowsPage, TrainingRow } from "./api";
 import type { Context, IncidentRoute, Place, RunData, Stale, WorkspaceContext } from "./app";
 import type { SeriesSpec } from "./chart";
-import type { Incident } from "./evidence";
+import type { Incident, Report } from "./evidence";
 import type { Count } from "./measurements";
 import type { InspectionPoint, StepRange } from "./selection";
 
@@ -73,6 +73,15 @@ export interface IncidentMount {
   points?: HTMLElement | null;
   unlink?: (() => void) | null;
   stopOccurrences?: () => void;
+  panel?: {
+    basis: string;
+    revision?: string;
+    wide: boolean;
+    element: HTMLElement;
+    confirm: (report?: Report) => void;
+  };
+  stopPanel?: (retain: boolean) => void;
+  runPanel: (read: (current: () => boolean, signal: AbortSignal) => Promise<unknown>) => Promise<void>;
 }
 
 export interface IncidentChart {

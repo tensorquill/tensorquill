@@ -5,11 +5,21 @@
 .rank-row[aria-current] { background: var(--selected); }
 .rank-row[aria-current] > :first-child { font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
 
-.finding-proof { margin-block: 12px; overflow-wrap: anywhere; }
-.finding-proof .plain { width: 100%; max-width: none; font-variant-numeric: tabular-nums; }
-.finding-proof .plain th { text-align: left; width: 35%; color: var(--secondary); }
-.finding-proof caption { text-align: left; font-weight: 600; font-size: 1rem; color: var(--ink); margin-bottom: 8px; }
-.finding-proof p { margin-top: 12px; }
+:is(.finding-proof, .family-detail, .related-detail) { margin-block: 12px; overflow-wrap: anywhere; }
+:is(.finding-proof, .family-detail, .related-detail) .plain { width: 100%; max-width: none; font-variant-numeric: tabular-nums; }
+:is(.finding-proof, .family-detail, .related-detail) .plain th { text-align: left; width: 35%; color: var(--secondary); }
+:is(.finding-proof, .family-detail, .related-detail) caption { text-align: left; font-weight: 600; font-size: 1rem; color: var(--ink); margin-bottom: 8px; }
+:is(.finding-proof, .family-detail, .related-detail) p { margin-top: 12px; }
+
+.family-detail a { display: inline-flex; align-items: center; min-height: 40px; margin-inline-end: 16px; text-decoration: underline; }
+.family-detail td, .related-detail td { font-weight: 600; }
+.skip-history .points-table { position: relative; max-height: 420px; }
+.skip-history caption { text-align: left; color: var(--ink); padding-block: 8px; font-weight: 600; }
+.skip-history .plain { width: 100%; font-variant-numeric: tabular-nums; }
+.skip-history .plain tbody th { position: static; }
+.skip-history tr[aria-current] > * { font-weight: 600; color: var(--ink); background: var(--selected); }
+.skip-history tr[aria-current] th { text-decoration: underline; }
+.detector-detail .chart:has(> .no-series, > .error) { min-height: 0; }
 
 .spike-steps {
   display: flex;

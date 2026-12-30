@@ -524,7 +524,13 @@ export function recorded(state, observations, incidents) {
       const incident = hits.get(id + "/reply_terminator_masked/");
       const peers = [...batches].map(native);
       for (const mb of batches) masks.push({target:native(mb),incident,cells:[id,mb,scope]});
-      endings.push({target:peers.length > 1 ? undefined : peers[0] ?? target,peers,incident,cells:[id,amount(r.masked),amount(r.eligible),
+      endings.push({target:peers.length > 1 ? undefined : peers[0] ?? target,peers,incident,
+        support:incident ? {type:"reply", first:amount(r.first_masked_mb), batches:[...batches], shift, scope,
+          policy:word(r.policy,"require observe"), boundary:word(r.boundary,"reply_mask reply_start sequence_end"),
+          eligible:amount(r.eligible), masked:amount(r.masked), supervised:amount(r.supervised), excluded:amount(r.excluded),
+          truncated:amount(r.truncated), padding:amount(r.pad_only), missing:amount(r.missing), unread:amount(r.unread),
+          empty:amount(r.empty_batch), unknown:amount(r.unknown), absent:amount(r.rows_without_reply)} : undefined,
+        cells:[id,amount(r.masked),amount(r.eligible),
         valid ? percent(masked,eligible) : "—",shift,word(r.policy,"require observe"),word(r.boundary,"reply_mask reply_start sequence_end"),
         [...batches].join(", ") || "—",
         ...[r.supervised,r.counted,r.unread,r.missing,r.excluded,r.truncated,r.unknown,r.pad_only,r.empty_batch,r.rows_without_reply].map(amount),
@@ -545,7 +551,11 @@ export function recorded(state, observations, incidents) {
           continue;
         }
         if (measure.reasons.length) missing(state,"Packed capture gaps",measure.reasons.length);
-        packed.push({target:native(note.mb),incident:hits.get(id + "/" + kind + "/" + note.train_mb),
+        const incident = hits.get(id + "/" + kind + "/" + note.train_mb);
+        packed.push({target:native(note.mb),incident,
+          support:incident ? {type:"packed", mb:amount(note.mb), training:amount(note.train_mb), policy, alignment,
+            source:word(note.source,"lengths offsets both"), padding:word(note.padding_side,"left right none"),
+            checked:amount(measure.checked), violations:amount(measure.violations), gaps:measure.reasons.join(", ")} : undefined,
           cells:[id,amount(note.mb),amount(note.train_mb),policy,alignment,check.replace("_"," "),
             amount(measure.checked),amount(measure.violations),String(measure.reasons.length),measure.reasons.join(", ") || "—"]});
       }

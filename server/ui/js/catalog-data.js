@@ -4,6 +4,26 @@
 import { apiPath, queryPath, read, ReadFailure } from "./api.js";
 import { measurementMatches } from "./logic.js";
 
+// Notify before discovery can restart a changed view. An empty generation invalidates prior evidence.
+/** @param {MeasurementRequest} request @param {(generation:string)=>void} observed
+ * @param {AbortSignal} [signal] @returns {MeasurementRequest} */
+export function observeGeneration(request, observed, signal) {
+  /** @type {MeasurementRequest} */
+  const checked = async (path, options) => {
+    const active = () => !options.signal.aborted && !signal?.aborted;
+    let page;
+    try {
+      page = await request(path, options);
+    } catch (error) {
+      if (active() && error && typeof error === "object" && "status" in error && error.status === 409) observed("");
+      throw error;
+    }
+    if (active() && page) observed(page.generation);
+    return page;
+  };
+  return Object.defineProperty(checked, "generation", { get: () => request.generation });
+}
+
 // A scan token advances the bounded index build. Sorted result pages are user-driven.
 /**
  * @param {string} run

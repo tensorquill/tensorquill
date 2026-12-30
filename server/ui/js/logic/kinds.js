@@ -167,7 +167,10 @@ const roles = {
     "category unit name module router parameter method block stat state desc display_name trigger reduction basis finding " +
     "score_note shift convention component source tail proven note limits from effective_batch severity relation_type type",
   digest: "resumed_hash expected_hash batch_hash",
-  differences: "differences",
+  comparison: "differences allowed only_saved only_current",
+  plan: "by_rank keys plans",
+  optimizerStep: "step_after checkpoint_step step_then step_now first_loaded_at steps_after checkpoint_steps",
+  schedulerStep: "saved_last_epoch resumes_at",
   flag: "since_start lower_bound flat_history coverage_complete all_microbatches_empty entire_update_empty norm_changed " +
     "equals_first_lr non_finite shuffle inside all_ranks_entered incomplete_dumps",
   identity: "launch collective layer",

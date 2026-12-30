@@ -3,7 +3,7 @@
 
 /** @typedef {{key: string | null, members: Incident[], label: string | null}} IncidentRow */
 
-import { formatNumber, formatStep, privateField, joinWords, plural, stepText } from "./words.js";
+import { formatNumber, formatStep, privateField, hasPrivateName, protectedNames, privateReportLabel, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
 import { comparisonRanks, currentPlan, currentWeighting, firstStepRank, partsChanged, reportMatchesAttempt, staleComparison } from "./reports.js";
 import { attemptWords, neverConnected, stateWords } from "./ranks.js";
@@ -61,6 +61,7 @@ export function locate(incident) {
 /** @param {{name: string, more: number} | null} where */
 export function locationText(where) {
   if (!where) return "";
+  if (privateReportLabel(where.name) || hasPrivateName(where.name)) return "Private detail withheld.";
   return where.more > 0 ? where.name + " and " + plural(where.more, "more", "more") : where.name;
 }
 
@@ -79,26 +80,37 @@ function incidentStepText(incident) {
 
 /** @param {Incident} incident */
 export function incidentSentence(incident) {
+  const sentence = describeIncident(incident);
+  return hasPrivateName(sentence, protectedNames(incident)) ? "Private detail withheld." : capSentence(sentence);
+}
+
+/** @param {Incident} incident */
+function describeIncident(incident) {
+  if (incident.kind === "allocator_retries" && (!isIncidentStep(incident.alloc_retries) || !isIncidentStep(incident.ooms))) {
+    const retries = isIncidentStep(incident.alloc_retries) ? incident.alloc_retries : "unavailable";
+    const ooms = isIncidentStep(incident.ooms) ? incident.ooms : "unavailable";
+    return "Allocator counters at step " + incidentStepText(incident) + " · retries " + retries + " · out-of-memory events " + ooms;
+  }
   if (typeof incident.sentence === "string" && incident.sentence.trim()) {
     const sentence = incident.sentence.trim().replace(/\bstep (\d+)\b/g,
       (text, step) => Number(step) === incident.step ? "step " + incidentStepText(incident) : text);
-    return capSentence(sentence);
+    return sentence;
   }
   if (PACKED_KINDS.includes(incident.kind)) {
-    return capSentence(kindWords(incident.kind) + " on rank " + incident.rank + ", " + attemptWords(incident.attempt) +
-      ", step " + incidentStepText(incident) + ", training microbatch " + incident.train_mb + ". " + (incident.reason || ""));
+    return kindWords(incident.kind) + " on rank " + incident.rank + ", " + attemptWords(incident.attempt) +
+      ", step " + incidentStepText(incident) + ", training microbatch " + incident.train_mb + ". " + (incident.reason || "");
   }
   if (incident.kind === "loss_weighting_mismatch") {
     if (incident.observed == null || incident.expected == null || incident.tolerance == null || !incident.objective || !incident.name)
       return "Loss weighting mismatch at step " + incidentStepText(incident) + ".";
-    return capSentence(incident.objective + " at step " + incidentStepText(incident) + " used " + incident.observed +
-      ", expected " + incident.expected + " with tolerance " + incident.tolerance + " for " + incident.name);
+    return incident.objective + " at step " + incidentStepText(incident) + " used " + incident.observed +
+      ", expected " + incident.expected + " with tolerance " + incident.tolerance + " for " + incident.name;
   }
-  if (incident.kind === PLAN_KIND) return capSentence(planSentence(incident));
+  if (incident.kind === PLAN_KIND) return planSentence(incident);
   if (incident.kind === "non_finite" && incident.training_loss) {
     const loss = incident.training_loss;
-    return capSentence("Non-finite training loss " + loss.name + " = " + loss.value + " at step " + incidentStepText(incident) +
-      (incident.step_skipped ? " (update skipped)" : ""));
+    return "Non-finite training loss " + loss.name + " = " + loss.value + " at step " + incidentStepText(incident) +
+      (incident.step_skipped ? " (update skipped)" : "");
   }
   if (LIVENESS_KINDS.includes(incident.kind)) {
     const stops = [stoppedRanks(incident), neverConnected(incident).words].filter(Boolean).join("; ");
@@ -180,7 +192,7 @@ function scalarText(value) {
 /** @param {NonNullable<TrainingRow["scalars"]>} logged @param {IncidentScalars} reported */
 export function scalarRows(logged, reported) {
   return [...new Set([...Object.keys(logged), ...Object.keys(reported)])].sort().map((name) => {
-    if (privateField(name)) return { name: "Private scalar", value: "Withheld", before: "" };
+    if (privateField(name) || hasPrivateName(name)) return { name: "Private scalar", value: "Withheld", before: "" };
     const { value, median_before: before } = reported[name] || {};
     const shown = logged[name] ?? value;
     return { name, value: shown === undefined ? "" : shown === null ? "not finite" : scalarText(shown),

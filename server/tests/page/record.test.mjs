@@ -1,6 +1,7 @@
 // The incident's record as the incident view draws it: nothing of it is left out without a word, an attempt is not rounded and a
 // parameter keeps the name the model gives it. The raw record under it holds the same as JSON.
 
+import { findingProof } from "../../ui/js/logic/register.js";
 import { installFakeDom } from "./fake-dom.mjs";
 
 installFakeDom();
@@ -21,7 +22,40 @@ const field = (incident, label) => {
 
 const texts = (node, selector) => Array.from(node.querySelectorAll(selector), (each) => each.textContent);
 
+function reportedCounts(item) {
+  const entries = Array.from(fieldsPart(item, []).querySelector(".fields").children, node => node.textContent);
+  const fields = {};
+  for (let i = 0; i < entries.length; i += 2) fields[entries[i]] = entries[i + 1];
+  return [Object.fromEntries(findingProof(item, false).facts), fields];
+}
+
 export const tests = {
+  "reported counts and the record reserve step totals for complete target coverage"() {
+    for (const [complete, counted] of [[false, 1], [true, 1], [undefined, 2], [true, 2]]) {
+      const item = { kind: "loss_mask_empty", scope: "microbatch", batches: 2, batches_counted: counted, coverage_complete: complete,
+        step_input_tokens: 32, step_pad_tokens: 8, step_non_pad_tokens: 24, step_loss_tokens: 0, zero_loss_batches: 1 };
+      for (const fields of reportedCounts(item)) {
+        const whole = complete && counted === 2;
+        for (const [label, value] of [["input tokens", "32"], ["padding tokens", "8"], ["non-padding tokens", "24"], ["loss tokens", "0"]]) {
+          equal(fields[(whole ? "Step " : "Counted ") + label], value, label);
+          equal(fields[(whole ? "Counted " : "Step ") + label], undefined);
+        }
+        equal(fields["Empty batches"], "1");
+      }
+    }
+  },
+
+  "reported plan counts and the record distinguish launches from rank updates"() {
+    for (const [category, ranks, launch] of [["plan_inconsistent", [0, 1], true], ["plan_inconsistent", undefined, false],
+      ["grouping", [0, 1], false]]) {
+      const item = { kind: "batch_plan_mismatch", category, ranks, affected_updates: 1 };
+      for (const fields of reportedCounts(item)) {
+        equal(fields["Affected launches"], launch ? "1" : undefined);
+        equal(fields["Affected updates"], launch ? undefined : "1");
+      }
+    }
+  },
+
   "a table of the incident's record shows every field of its rows, and says how many it leaves out"() {
     // An entry of `changes` as the judge writes it for a resume.
     const change = { step: 10, rank: 0, attempt: 2, basis: "same_step", finding: "differs", resumed_hash: "276d1aaf6474f8f8",
