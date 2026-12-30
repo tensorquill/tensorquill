@@ -5,13 +5,12 @@
 /** @import { Replica, Report, KindCheck, CheckParts, Incident } from "../../../types/evidence.js" */
 /** @typedef {ReturnType<typeof checkFacts>} Facts */
 /** @typedef {ReturnType<typeof reportScope>} Scope */
-import { capital, rankList, utcText } from "./words.js";
+import { capital, formatStep, rankList, utcText } from "./words.js";
 import { checkFacts, judgedRanks } from "./checked.js";
-import { visibleText } from "./guidance.js";
-import { isIncidentStep, LIVENESS_KINDS, rankText, sameFinding } from "./incidents.js";
-import { classOf, KIND_CLASS, kindWords, PLAN_KIND } from "./kinds.js";
+import { evidenceFields, evidencePreview as preview } from "./guidance.js";
+import { detectorIdentity, ownAttempt, isIncidentStep, LIVENESS_KINDS, rankText, sameFinding } from "./incidents.js";
+import { classOf, fieldLabel, fieldRole, numericEvidence, KIND_CLASS, kindWords, PLAN_KIND } from "./kinds.js";
 import { runLabel } from "./runs.js";
-import { withheld } from "./routes.js";
 import { checksEveryAttempt, serverKind } from "./local-report.js";
 import { unreadLiveness } from "./status-read.js";
 import { comparisonRanks, OTHER_THRESHOLDS, partsChanged, READS_PENDING, reportMatches, reportMatchesAttempt, upToDate } from "./reports.js";
@@ -57,9 +56,13 @@ export function detectorStep(item) {
 
 /** @param {Incident} item @returns {Incident} */
 export function displayIncident(item) {
-  const kind = detectorLabel(item);
-  if (kind === item.kind) return item;
-  return { kind, class: classOf(item), step: detectorStep(item), rank: item.rank, attempt: item.attempt };
+  const registered = Object.hasOwn(KIND_CLASS, item.kind);
+  const fields = /** @type {Incident} */ (evidenceFields(item, !registered));
+  if (!registered) return { ...fields, kind: detectorLabel(item), class: classOf(item), step: detectorStep(item),
+    rank: isIncidentStep(item.rank) ? item.rank : undefined, attempt: isIncidentStep(item.attempt) ? item.attempt : undefined };
+  const attempt = ownAttempt(item);
+  if (attempt != null) fields.attempt = attempt;
+  return fields;
 }
 
 /** @param {Incident} item */
@@ -421,53 +424,8 @@ function replicaCoverage(row, replica, counts) {
   row.state = row.reasons.length ? "partial" : "checked";
 }
 
-// Same grouping fields as evidence_all_ranks._incident_identity. Rank and attempt
-// identify members. Measurements and scalar context do not split the group.
 /** @param {Incident} item */
-function identity(item) {
-  const params = Array.isArray(item.parameters) ? item.parameters : Object.keys(item.parameters ?? {});
-  const modules = Array.isArray(item.modules) ? item.modules : [];
-  switch (item.kind) {
-    case "moe_imbalance": return [item.layer, item.router,
-      Array.isArray(item.overloaded) ? [...item.overloaded].sort() : [], Array.isArray(item.dead) ? [...item.dead].sort() : [],
-      ...(item.since_start ? [item.reportable_step] : [])];
-    case "starved_experts": return Array.isArray(item.experts)
-      ? item.experts.map(e => JSON.stringify([e?.layer, e?.router, e?.expert])).sort() : [];
-    case "grad_spike": case "update_spike":
-      return params.map(p => typeof p === "string" ? p : p?.name).sort();
-    case "stalled_weights": return [...params].sort();
-    case "frozen_weights_changed": return [item.since_step, [...params].sort()];
-    case "activation_spike": case "activation_drift": case "dead_activations":
-      return modules.map(m => typeof m === "string" ? m : [m?.module, m?.stat]);
-    case "attention_collapse": case "attention_uniform": case "attention_logit_growth":
-      return [item.confirmed_step, modules.map(m => typeof m === "string" ? m : m?.module)];
-    case "routing_entropy_collapse": return [item.confirmed_step,
-      Array.isArray(item.routers) ? item.routers.map(r => typeof r === "string" ? r : r?.router) : []];
-    case "loss_weighting_mismatch": return [item.name, item.objective, item.rank_reduction];
-    case "batch_plan_mismatch": return [item.category, item.unit];
-    case "non_finite": return [Array.isArray(item.layers) ? item.layers : Object.keys(item.layers ?? {}),
-      Array.isArray(item.gradients) ? item.gradients : Object.keys(item.gradients ?? {}), item.training_loss?.name];
-    case "loss_scale_trouble": return [item.reason];
-    case "replica_drift": return item.source == null ? [...params].sort() : [[...params].sort(), item.source, item.launch, item.group];
-    case "data_stalled": {
-      const { no_batch, same_batch } = item.by_reason ?? {};
-      return [item.reason, Number.isInteger(no_batch) && Number.isInteger(same_batch) &&
-        no_batch && same_batch && no_batch > 0 && same_batch > 0 && no_batch + same_batch === 3 ? "mixed" : null];
-    }
-    case "epoch_order_repeated": return [item.epoch];
-    case "loss_mask_empty": return [item.scope, item.label_convention];
-    case "reply_terminator_masked": return [item.policy, item.boundary];
-    case "packed_position_mismatch": return [item.position_policy];
-    case "packed_first_token_supervised": case "packed_padding_supervised": return [item.alignment];
-    case "hardware_errors": return Array.isArray(item.xid) ? [...item.xid].sort() : [];
-    case "gpu_throttled": return Array.isArray(item.reasons) ? [...item.reasons].sort() : [];
-    case "input_starvation": return [item.rule];
-    default: return [];
-  }
-}
-
-/** @param {Incident} item */
-function participants(item) {
+export function participants(item) {
   if (item.kind === "replica_activation_mismatch") return probePeers(item);
   const members = Array.isArray(item.ranks) ? item.ranks : Array.isArray(item.group) ? item.group : [];
   const missing = LIVENESS_KINDS.includes(item.kind) && Array.isArray(item.missing_ranks) ? item.missing_ranks : [];
@@ -532,7 +490,7 @@ function countGroups(row, scope, ready, data, stale) {
   const groups = new Map();
   for (const item of row.findings) {
     const key = serverKind(item.kind) && Number.isSafeInteger(item.rank) && isIncidentStep(item.step)
-      ? JSON.stringify([item.step, identity(item)]) : item;
+      ? JSON.stringify([item.step, detectorIdentity(item)]) : item;
     const occurrences = groups.get(key) ?? new Set();
     const { steps, note } = occurrenceFacts(item);
     for (const step of steps) occurrences.add(step);
@@ -558,11 +516,52 @@ function countGroups(row, scope, ready, data, stale) {
   row.occurrences = count;
 }
 
-/** @param {string} text */
-function preview(text) {
-  if (withheld(text) || /(?:^|[\s=(])(?:[A-Za-z]:[\\/]|[./~]*\/[^\s]|\\\\)|:\/\//.test(text)) return "Private detail withheld.";
-  const safe = Array.from(visibleText(text));
-  return safe.length > 160 ? safe.slice(0, 159).join("") + "…" : safe.join("");
+/** @param {string} kind */
+function nextCheck(kind) {
+  if (!Object.hasOwn(KIND_CLASS, kind)) return "Check the original report for the detector definition and inputs.";
+  if (kind.startsWith("resume_")) return "Compare the selected save, load and missing components.";
+  if (kind.startsWith("replica_")) return "Verify group membership, peer coverage and the first comparable difference.";
+  if (LIVENESS_KINDS.includes(kind) || ["collective_hang", "collective_desync", "traincheck_violation"].includes(kind))
+    return "Check the last observed phase, source scope and missing participants.";
+  if (/^(memory_|gpu_|allocator_|hardware_|input_)/.test(kind)) return "Check device events, sample ages and waits during the affected phase.";
+  if (/^(moe_|starved_|routing_|activation_|dead_|attention_)/.test(kind)) return "Verify probe inputs, masks and expert population before comparing neighbors.";
+  if (/^(grad_|update_|stalled_|frozen_|loss_scale_|non_finite)/.test(kind)) return "Compare the named tensor, objective and skipped updates around the first affected step.";
+  return "Inspect the exact microbatch, batch plan and counted targets.";
+}
+
+/** @param {Incident} item @param {RunData} data @param {number | "pending" | "unavailable"} [verifiedRevision] */
+export function findingSource(item, data, verifiedRevision) {
+  if (LIVENESS_KINDS.includes(item.kind)) return "Watcher";
+  const rank = data.ranks.find(row => row.rank === item.rank);
+  const revision = item.rank != null ? verifiedRevision ?? rank?.report?.judge_revision : data.status?.replica?.made_with?.judge_revision;
+  const source = item.rank != null ? "Rank report" : "Run status";
+  if (revision === "pending" || revision === "unavailable") return source + " · Revision " + revision;
+  return source + (isIncidentStep(revision) ? " · Judge revision " + revision : " · Revision not supplied");
+}
+
+/** @param {Incident} original @param {boolean} supplied */
+export function findingProof(original, supplied) {
+  const item = displayIncident(original);
+  const registered = Object.hasOwn(KIND_CLASS, original.kind);
+  const attempt = ownAttempt(item);
+  /** @type {[string, string][]} */
+  const facts = [];
+  if (item.kind === "hardware_errors" && Array.isArray(item.xid) && item.xid.length)
+    facts.push(["Xid", item.xid.filter(isIncidentStep).join(", ") || "Unavailable"]);
+  const loss = item.training_loss;
+  if (loss) facts.push(["Backward objective", runLabel(loss.name) + " · " + preview(String(loss.value))]);
+  for (const [field, value] of Object.entries(item)) {
+    const role = fieldRole(field);
+    if (numericEvidence(role) && typeof value === "number" && Number.isFinite(value) || role === "declaration" && typeof value === "string") {
+      facts.push([field === "train_mb" ? "Training microbatch" : fieldLabel(field), String(value)]);
+    }
+  }
+  const caption = isIncidentStep(item.step) ? "Reported evidence at step " + formatStep(item.step) : "Reported evidence";
+  if (attempt != null) facts.push(["Attempt", String(attempt)]);
+  const { steps, note } = occurrenceFacts(item);
+  if (steps.size > 1) facts.push(["Listed steps", [...steps].sort((a, b) => a - b).map(n => formatStep(n)).join(", ")]);
+  return { item, caption, facts, note: registered ? note : "Unregistered detector. Only recognized numeric fields are shown.",
+    next: supplied ? null : nextCheck(item.kind), registered };
 }
 
 // Local identity relates two explicitly selected reports. It does not verify the live server.
@@ -732,7 +731,7 @@ export function detectorRegister(data, stale = false, local) {
       row.state = "stale";
       row.reasons.unshift("Last read " + utcText(data.readAt));
     }
-    row.reasons = [...new Set(row.reasons.map(preview))];
+    row.reasons = [...new Set(row.reasons.map(text => preview(text)))];
     rows.push(row);
   }
   rows.sort((a, b) => Number(hasFindings(b)) - Number(hasFindings(a)));

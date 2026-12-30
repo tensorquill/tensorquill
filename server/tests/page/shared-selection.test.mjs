@@ -391,14 +391,14 @@ export const tests = {
   "keyboard finds the first verified training update across a real storage hole in either direction": onOpenPage(async (page) => {
     const run = "hole";
     const incident = { kind: "grad_spike", step: 190, rank: 0, attempt: 1 };
-    const answer = runAnswers(run, { state: "finished", last: 320, incidents: [incident] });
+    const answer = runAnswers(run, { state: "finished", last: 320, incidents: [incident], report: { run_id: run } });
     page.serve((url) => {
       if (url.includes("/series?")) return { points: [[190, 14], [286, 9.5]], downsampled: true, of: 3 };
       if (!url.includes("/rows?") || !url.includes("from_step")) return answer(url);
       const p = new URL(url, "http://localhost").searchParams;
       const rows = [190, 256, 286].filter((step) => step >= Number(p.get("from_step")) && step < Number(p.get("to_step")))
         .map((step) => ({ run_id: run, rank: 0, attempt: 1, step, grad_norm: 0 }));
-      return { rows };
+      return { rows, stored_through: { attempt: 1, step: 320 } };
     });
     const { main, shell } = await page.open({ view: "incident", run, key: incidentKey(incident) }, { polls: false });
     const key = (key) => main.querySelector(".inspect-series").listeners.keydown[0]({ key, preventDefault() {} });
@@ -525,9 +525,9 @@ export const tests = {
     const generation = "c".repeat(32);
     const descriptor = { id: "b".repeat(64), rank: 0, attempt: "1", kind: "scalar", attachment: "training",
       family: "parameter", source: "record", status: "available" };
-    const answer = runAnswers(run, { state: "finished", incidents: [incident] });
+    const answer = runAnswers(run, { state: "finished", incidents: [incident], report: { run_id: run } });
     const requests = page.serve((url) => {
-      if (url.includes("/rows?columns")) return { rows: [{ run_id: run, rank: 0, step: 4, attempt: 1, grad_norm: 3 }] };
+      if (url.includes("/rows?columns")) return { stored_through: { attempt: 1, step: 9 }, rows: [{ run_id: run, rank: 0, step: 4, attempt: 1, grad_norm: 3 }] };
       if (!url.includes("/measurements/read")) return answer(url);
       const mode = new URL(url, "http://localhost").searchParams.get("mode");
       return { id: descriptor.id, rank: 0, descriptor, generation, history: "resolved", resolution: "exact",
@@ -775,14 +775,14 @@ export const tests = {
   "a catalog pin must verify the incident winner before marking a cached same-step row": onOpenPage(async (page) => {
     const run = "cache";
     const incident = { kind: "grad_spike", step: 190, rank: 0, attempt: 1 };
-    const answer = runAnswers(run, { state: "finished", last: 320, incidents: [incident] });
+    const answer = runAnswers(run, { state: "finished", last: 320, incidents: [incident], report: { run_id: run } });
     let owner = 1;
     let reads = 0;
     page.serve((url) => {
       if (url.includes("/series?")) return { points: [[190, 18]], downsampled: false };
       if (url.includes("/rows?columns")) {
         reads++;
-        return { rows: [{ run_id: run, rank: 0, step: 190, attempt: owner, grad_norm: 0 }] };
+        return { stored_through: { attempt: 1, step: 320 }, rows: [{ run_id: run, rank: 0, step: 190, attempt: owner, grad_norm: 0 }] };
       }
       return answer(url);
     });

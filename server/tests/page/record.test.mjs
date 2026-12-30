@@ -29,7 +29,10 @@ export const tests = {
     const changes = field({ kind: "resume_data_mismatch", changes: [change] }, "Changes");
     equal(texts(changes, "th").slice(7), ["Matched step", "Batches apart", "Previous attempt"], "the columns from the eighth on");
     equal(texts(changes, ".list-more"), []);
-    const wide = Object.fromEntries(Array.from({ length: 23 }, (_, n) => ["field_" + n, n]));
+    const measurements = ["step", "rank", "attempt", "previous_attempt", "matched_step", "batches_apart", "after_step",
+      "loss_sum", "target_count", "contributions", "observed", "expected", "tolerance", "baseline", "threshold", "change",
+      "grad_norm", "update_rms", "previous", "grad_rise", "previous_epoch", "fields_compared", "differences_count"];
+    const wide = Object.fromEntries(measurements.map((key, n) => [key, n]));
     const cut = field({ kind: "resume_data_mismatch", changes: Array(22).fill(wide) }, "Changes");
     equal([texts(cut, "th").length, texts(cut, "tr").length - 1], [20, 20], "columns and rows drawn");
     equal(texts(cut, ".list-more"), ["and 2 more rows", "and 3 more columns"]);
@@ -63,15 +66,58 @@ export const tests = {
 
   "a parameter, a module and a number type that are keys of the incident's record keep their names"() {
     const name = "model.layers.0.self_attn.q_proj.weight";
-    for (const [key, label] of [["evidence", "Evidence"], ["parameters", "Parameters"], ["classed_at", "Classed at"]]) {
+    for (const [key, label] of [["evidence", "Evidence"], ["parameters", "Parameters"]]) {
       for (const own of [name, "lm_head"]) {
         const inner = field({ kind: "frozen_weights_changed", [key]: { [own]: { max_abs_diff: 0.5 } } }, label).children[0];
         equal(inner.children[0].textContent, own, key);
         equal(inner.children[1].textContent, "Max abs diff0.5", "the fields of " + key);
       }
     }
+    for (const own of [name, "lm_head"]) {
+      const classified = field({ kind: "stalled_weights", step: 12, classed_at: { [own]: 13 } }, "Classed at").children[0];
+      equal(texts(classified, "dt"), [own]);
+      equal(texts(classified, "dd"), ["13"]);
+    }
     equal(field({ kind: "stalled_weights", weight_dtypes: { bfloat16: 2 } }, "Weight dtypes").textContent, "bfloat162");
     equal(field({ kind: "replica_activation_mismatch", numbers: { "blocks.mlp_out": { 0: { abs_max: 2 } } } }, "Numbers").children[0].children[0].textContent, "blocks.mlp_out");
     equal(field({ kind: "stalled_weights", optimizer: { held_count: 3 } }, "Optimizer").textContent, "Held count3", "an object of fields");
+  },
+
+  "late parameter classification keeps its own step beside the original stall and each onset"() {
+    const first = { step: 12, parameters: ["a", "lm_head"], stalled: 2, trained_before: 0, classed_at: { a: 13, lm_head: 14 } };
+    const next = { step: 18, parameters: ["model.blocks.0.weight"], stalled: 1, trained_before: 1,
+      classed_at: { "model.blocks.0.weight": 19 } };
+    const incident = { kind: "stalled_weights", step: first.step, parameters: first.parameters, classed_at: first.classed_at,
+      weight_dtypes: { float32: 2 }, onsets: [first, next], onsets_omitted: 0 };
+    const section = fieldsPart(incident, []);
+    const parsed = JSON.parse(section.querySelector(".raw-json").textContent);
+    equal(parsed, incident);
+    equal(field(incident, "Step").textContent, "12");
+    equal(field(incident, "Classed at").textContent, "a13lm_head14");
+    const onsets = field(incident, "Onsets");
+    equal(texts(onsets, "th").includes("Classed at"), true);
+    equal(Array.from(onsets.querySelectorAll("tbody tr"), row => texts(row, "td").at(-1)), ["a 13, lm_head 14", "model.blocks.0.weight 19"]);
+    const unresolved = { kind: "stalled_weights", step: 12, parameters: ["a"], dtype_not_read: ["a"] };
+    equal(JSON.parse(fieldsPart(unresolved, []).querySelector(".raw-json").textContent), unresolved);
+  },
+
+  "named steps and counts reject invalid values, private keys and record-shaped substitutes"() {
+    const damaged = { early: 11, negative: -1, rounded: 2 ** 53, fractional: 12.5, text: "13", blank: null,
+      flag: true, array: [13], record: { max_abs_diff: 1 }, "/private/name": 13, "<redacted:credential>": 14, sample_id: 9912345 };
+    const incident = { kind: "stalled_weights", step: 12, classed_at: { attempt: 1234567890123, ...damaged },
+      onsets: [{ step: 12, classed_at: { a: 13, ...damaged } }, { step: -1, classed_at: { x: 13 } }],
+      weight_dtypes: { bfloat16: 2, negative: -1, both: { value: 1 } } };
+    const section = fieldsPart(incident, []);
+    const parsed = JSON.parse(section.querySelector(".raw-json").textContent);
+    equal(parsed.classed_at, { attempt: 1234567890123 });
+    equal(parsed.onsets, [{ step: 12, classed_at: { a: 13 } }]);
+    equal(parsed.weight_dtypes, { bfloat16: 2 });
+    equal(field(incident, "Classed at").textContent.replaceAll(",", ""), "attempt1234567890123");
+    const zero = { kind: "stalled_weights", step: 0, classed_at: { a: 0 } };
+    equal(field(zero, "Classed at").textContent, "a0");
+    const peer = fieldsPart({ kind: "replica_activation_mismatch", numbers: { "blocks.0": { 0: { std: 0.5, abs_max: 1, nonfinite: 0 },
+      1: 9912345 }, wrong: { 0: "private" } } }, []);
+    equal(JSON.parse(peer.querySelector(".raw-json").textContent).numbers["blocks.0"], { 0: { std: 0.5, abs_max: 1, nonfinite: 0 } });
+    equal(/private|9912345/.test(peer.textContent), false);
   },
 };

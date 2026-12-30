@@ -45,6 +45,7 @@ async function show() {
 
 history.scrollRestoration = "manual";
 window.addEventListener("hashchange", show);
+window.addEventListener("popstate", show);
 document.addEventListener("visibilitychange", () => shell.seen());
 
 setInterval(() => shell.tick(), 1000);

@@ -33,6 +33,9 @@ export interface InspectionPoint {
   revision?: number;
   history?: History;
   occurrence?: string;
+  neighborOf?: string;
+  finding?: true;
+  removed?: true;
   id?: string;
   entity?: string | null;
   source?: string | null;

@@ -339,13 +339,19 @@ def test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_p
         section = page.locator("section.guidance")
         expect(section.locator("h3")).to_have_count(9)
         expect(section).to_contain_text(SHOWN)
-        tags, names = section.evaluate("(part) => [[...part.querySelectorAll('*')].map((n) => n.tagName),"
-                                       " [...part.querySelectorAll('*')].flatMap((n) => n.getAttributeNames())]")
-        assert set(tags) <= OWN_TAGS, tags
-        assert set(names) <= OWN_ATTRIBUTES, names
+        nodes = section.evaluate("(part) => [...part.querySelectorAll('*')].map((n) => "
+                                 "[n.tagName, n.className, n.getAttributeNames(), n.getAttribute('data-fold')])")
+        for tag, css, names, fold in nodes:
+            assert tag in OWN_TAGS, tag
+            if fold is not None:
+                assert (tag, css) == ("DETAILS", "guidance-line")
+                assert re.fullmatch(r"qualification-[0-8]-(0|[1-9][0-9]*)", fold), fold
+                names.remove("data-fold")
+            assert set(names) <= OWN_ATTRIBUTES, names
         assert page.locator("main img").count() == 0
         raw = page.locator("details.raw pre").text_content()
-        assert "guidance" not in raw and json.loads(raw)["training_loss"]["name"] == HOSTILE
+        assert "guidance" not in raw and json.loads(raw)["training_loss"]["name"] == SHOWN
+        assert not re.search(r'"(?:references|indices|ref|ids)"\s*:', raw)
         assert page.evaluate("window.__violations") == [] and page.evaluate("window.__ran") is None
         # The check can fail: a handler put on the page by hand is refused, reported, and does not run.
         page.evaluate("() => { const image = document.createElement('img'); image.setAttribute('onerror', 'window.__ran = 1');"

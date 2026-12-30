@@ -110,7 +110,7 @@ function fakeServer(options) {
       server.perRank.set(rank, server.perRank.get(rank) - 1);
     }
     const answer = (status, body) => ({ ok: status === 200, status, json: async () => body });
-    if (parts.length === 3) return answer(200, { run_id: "r", state: "finished", last_step: 9, ranks: options.ranks(), world_size: null });
+    if (parts.length === 3) return answer(200, { run_id: parts[2], state: "finished", last_step: 9, ranks: options.ranks(), world_size: null });
     if (parts[3] === "status") {
       const ranks = options.ranks();
       const covers = Object.fromEntries(ranks.map(({ rank, report }) => [rank, [report.attempt, report.last_step]]));

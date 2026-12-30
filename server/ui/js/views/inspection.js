@@ -12,7 +12,7 @@ import { metricReader } from "../catalog-data.js";
 import { cursorCenter, timingNote, stepReading, comparisonPoints, comparisonSeries, compatiblePeer, metricEntry, sampleQuery, sampleSelection } from "../logic.js";
 import { apiPath, queryPath, read } from "../api.js";
 import { h, on } from "../dom.js";
-import { incidentReading, secondarySpike } from "../logic/selection.js";
+import { incidentPoint, incidentReading, secondarySpike } from "../logic/selection.js";
 import { formatNumber, inspectionZoom, adjacentUpdate, inspectedHere, ownAttempt, seriesQuery, seriesReadout, stepInput } from "../logic.js";
 
 /**
@@ -30,20 +30,23 @@ export function inspectSeries({ route, data, incident, rank, spec, kept, ctx, ve
   const extent = { first: data.first, last: data.last };
   const rankData = data.ranks.find((row) => row.rank === rank);
   const attempt = ownAttempt(incident) ?? rankData?.attempt;
+  const keyForFinding = ctx.place?.selection?.key ?? route.key;
   const source = JSON.stringify([spec.kind, spec.name]);
-  /** @param {string} step @returns {InspectionPoint} */
-  const target = (step) => {
-    const resolveAttempt = secondarySpike(incident, step);
-    return { run: route.run, rank, launch: incident.launch, group: Array.isArray(incident.group) ? JSON.stringify(incident.group) : undefined,
-      occurrence: resolveAttempt || String(incident.step) === step ? route.key : undefined, resolveAttempt,
-      series: source, sample: { step, attempt: resolveAttempt || attempt == null ? null : String(attempt) } };
-  };
+  /** @param {string} step @param {InspectionPoint | null} [from] @returns {InspectionPoint} */
+  function target(step, from) {
+    const point = incidentPoint(incident, route.run, rank, keyForFinding, step, attempt);
+    if (!point.occurrence && from && !from.stale && !from.pending &&
+        (from.occurrence === keyForFinding || from.neighborOf === keyForFinding)) {
+      return { ...point, series: source, neighborOf: keyForFinding, sample: { step, attempt: from.sample.attempt } };
+    }
+    return { ...point, series: source };
+  }
   const updates = series.points.map(([step]) => target(String(step)));
   const scope = target(String(incident.step));
   /** @param {Selection} state */
   function selectedHere(state) {
     const point = state.preview ?? state.pin;
-    const member = point?.occurrence === route.key && secondarySpike(incident, point.sample.step);
+    const member = point?.neighborOf === keyForFinding || point?.occurrence === keyForFinding && secondarySpike(incident, point.sample.step);
     return inspectedHere(state, member ? { ...scope, sample: point.sample } : scope);
   }
   const input = h("input", { class: "inspect-step", id: "inspect-step", type: "text", inputmode: "numeric", autocomplete: "off" });
@@ -74,7 +77,7 @@ export function inspectSeries({ route, data, incident, rank, spec, kept, ctx, ve
     }
     /** @type {RowsPage} */
     const page = await read(queryPath(rows, columns + "page_size=1&from_step=" + selected + "&to_step=" + end), { signal, inspection: true });
-    if (point.occurrence === route.key && incident.kind === "grad_spike" && incident.spike_steps?.length &&
+    if (point.occurrence === keyForFinding && (incident.kind === "grad_spike" || incident.kind === "update_spike") &&
         !await verifySpike(point, page, signal)) {
       if (!signal.aborted && ctx.current()) message.textContent = "Step " + selected + " unavailable for this finding.";
       return null;
@@ -86,7 +89,7 @@ export function inspectSeries({ route, data, incident, rank, spec, kept, ctx, ve
   function choose(action, step) {
     if (kept.stale || !ctx.current()) return;
     message.textContent = "";
-    const point = target(step);
+    const point = target(step, selectedHere(control.current()));
     if (action === "preview") return control.hover(point, lookup);
     return control.choose(action, point, lookup);
   }
@@ -112,7 +115,7 @@ export function inspectSeries({ route, data, incident, rank, spec, kept, ctx, ve
     if (next && Number(next.sample.step) === step) return choose("move", next.sample.step);
     return control.seek(async (signal) => {
       const found = await adjacentTraining(point, direction, extent, signal);
-      return found == null ? null : target(found);
+      return found == null ? null : target(found, point);
     }, lookup);
   }
 

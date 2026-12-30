@@ -89,3 +89,18 @@ function utcText(ms) {
 }
 
 export { capital, finite, rankList, trimZeros, utcText };
+
+// Older stores can include IDs or display labels that today's manifest cleaner withholds.
+const TOKEN = /(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|(?:hf_|sk-)[A-Za-z0-9_-]{17,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|xox[baprs]-|glpat-|wandb_[A-Za-z0-9_-]{20,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/;
+
+/** @param {string} value */
+export function withheld(value) {
+  return TOKEN.test(value) || /\b(?:basic|bearer)\s+\S+/i.test(value);
+}
+
+const PRIVATE_FIELD = /(?:^|[^a-z0-9])(?:ids?|indices|sample(?:s|ids?|index|indices)?|references?|ref|shard|tokens?|prompt|password|secret|credentials?|api[_ -]?key|host(?:name)?|environment|env|paths?|url|stack|trace|dump|config)(?:$|[^a-z0-9])/i;
+
+/** @param {string} key */
+export function privateField(key) {
+  return PRIVATE_FIELD.test(key) || withheld(key) || /(?:^|[\s=])(?:[A-Za-z]:[\\/]|[./~]*\/[^\s]|\\\\)|:\/\//.test(key);
+}

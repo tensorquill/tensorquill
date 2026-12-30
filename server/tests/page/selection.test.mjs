@@ -53,6 +53,15 @@ function draw(target, items) {
 }
 
 export const tests = {
+  "duplicate exact finding addresses cannot select either record by order"() {
+    const a = spike("grad_spike", 1);
+    const b = { ...a, spike_steps: [STEP, STEP + 2] };
+    const key = L.incidentKey(a);
+    for (const list of [[a, b], [b, a]]) {
+      assert.equal(opened(list, key), null);
+      assert.equal(L.unopenedAddress(list, key).reason, "ambiguous");
+    }
+  },
   "a held address keeps its resolved attempt and clock after another finding and a rollback": onOpenPage(async (page) => {
     for (const legacy of [true, false]) {
       const run = "held-" + legacy;

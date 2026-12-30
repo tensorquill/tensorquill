@@ -4,19 +4,21 @@
 
 // The guidance a judge's report stores with an incident, laid out for the incident page: its nine parts in the order
 // the guidance gives them, each a heading and lines of text, or one sentence that says why none is shown. Every line is
-// the stored text, or a stored value under the label the command's `--guidance` gives it; the page makes no guidance of
+// approved text, or a safe value under the label the command's `--guidance` gives it; the page makes no guidance of
 // its own, and a value the guidance does not give reads as not known, never as another step's, attempt's or rank's.
-// A part longer than GUIDANCE_SHOWN lines shows that many, and the rest under a fold, no line left out; the parts that
-// limit what may be concluded (coverage limits, what cannot be concluded, incomplete evidence) are never folded.
+// Keep each coverage and warning line present. Other sections fold after GUIDANCE_SHOWN lines.
+// The reader bounds sanitized text before the view offers expansion of a long line.
 // The guidance is shown only when every element the page reads is of the type the judge writes, at every depth:
 // otherwise none of it is, so that a guidance cut or bent by another writer never reads as whole. A key the page does
 // not read is left alone.
 // A character that is not printable (a control character, a mark that turns the reading direction) is given as its
-// escape, as the judge already gives it in what it stores; text that is already printable is shown as stored.
+// escape. Batch reference contents and private labels remain outside the displayed record.
 
-import { capital, formatStep, moreText, plural, rankList } from "./words.js";
+import { capital, privateField, formatStep, moreText, plural, rankList } from "./words.js";
+import { fieldRole, numericEvidence } from "./kinds.js";
+import { withheld } from "./routes.js";
 import { lastKnown } from "./freshness.js";
-import { LIVENESS_KINDS } from "./incidents.js";
+import { isIncidentStep, LIVENESS_KINDS } from "./incidents.js";
 import { atLastStatus, attemptWords, heardAt, neverConnected, rankStateText, unknownFreshness, unwatched, validTime } from "./ranks.js";
 import { PARTS_CHANGED, partsChanged, READS_PENDING, reportMatchesAttempt } from "./reports.js";
 
@@ -43,9 +45,130 @@ export function visibleText(value) {
   });
 }
 
+const PRIVATE = "Private detail withheld.";
+/** @param {string} text @param {number} [limit] */
+export function evidencePreview(text, limit = 160) {
+  if (withheld(text) || /(?:^|[\s=('"\x60:])(?:[A-Za-z]:[\\/]|[./~]*\/[^\s]|\\\\)|:\/\/|\b(?:password|secret|token|api[_ -]?key|sample[_ -]?ids?|prompt|hostname)\s*[:=]/i.test(text)) return PRIVATE;
+  const safe = Array.from(visibleText(text));
+  return safe.length > limit ? safe.slice(0, limit - 1).join("") + "…" : safe.join("");
+}
+
+/** @param {object} value */
+function sensitive(value) {
+  return Object.entries(value).some(([key, v]) =>
+    ["name", "label", "source_field", "metric_name", "scalar_name", "metric", "scalar"].includes(key) && typeof v === "string" && privateField(v));
+}
+
+/** @param {unknown} v @returns {v is number} */
+const finite = v => typeof v === "number" && Number.isFinite(v);
+
+// Approved numeric comparison inputs, never the saved configuration object.
+const sizes = new Set(["grad_accum", "micro_batch_size", "process_batch_size", "data_parallel_size", "global_batch_size",
+  "tensor_parallel_size", "pipeline_parallel_size", "warmup_steps", "total_steps", "seq_length", "max_grad_norm"]);
+
+/** @param {unknown} value @param {boolean} [fallback] @param {number} [depth] @returns {unknown} */
+export function evidenceFields(value, fallback = false, depth = 0) {
+  if (typeof value === "string") return evidencePreview(value);
+  if (!value || typeof value !== "object") return value;
+  if (depth > 6) return PRIVATE;
+  /** @param {unknown} v @returns {unknown} */
+  const nested = v => evidenceFields(v, false, depth + 1);
+  if (Array.isArray(value)) return value.map(nested);
+  const hidden = sensitive(value);
+  /** @type {Record<string, unknown>} */
+  const result = {};
+  for (const [key, v] of Object.entries(value)) {
+    const role = fieldRole(key);
+    if (!role || fallback && role !== "observation" && role !== "threshold") continue;
+    if (numericEvidence(role)) {
+      const marker = key === "value" && typeof v === "string" && /^(?:nan|[+-]?inf(?:inity)?)$/i.test(v);
+      if (marker && !fallback) result[key] = v;
+      else if (hidden && role !== "threshold") continue;
+      else if (v === null && !fallback) result[key] = null;
+      else if (finite(v) && (!fallback || Math.abs(v) <= Number.MAX_SAFE_INTEGER) &&
+          (role !== "count" || Number.isSafeInteger(v) && v >= 0)) result[key] = v;
+      continue;
+    }
+    if (hidden && role !== "scope" && key !== "kind" && key !== "class") {
+      if (key === "name") result[key] = PRIVATE;
+      continue;
+    }
+    if (v === null) {
+      result[key] = null;
+      continue;
+    }
+    switch (role) {
+      case "scope":
+        if (Number.isSafeInteger(v)) result[key] = v;
+        break;
+      case "flag":
+        if (typeof v === "boolean") result[key] = v;
+        break;
+      case "identity":
+        if (Number.isSafeInteger(v) || typeof v === "string") result[key] = nested(v);
+        break;
+      case "digest":
+        if (typeof v === "string" && /^(?:v[23]:)?[a-f\d]{16}$/i.test(v)) result[key] = v;
+        break;
+      case "differences":
+        if (Array.isArray(v)) result[key] = v.flatMap(change => {
+          if (!isObject(change)) return [];
+          const { field, saved, current } = change;
+          return typeof field === "string" && sizes.has(field) && finite(saved) && finite(current) ? [{ field, saved, current }] : [];
+        });
+        break;
+      case "label": case "declaration":
+        if (typeof v === "string") result[key] = evidencePreview(v);
+        break;
+      case "textList":
+        if (Array.isArray(v) && v.every(item => typeof item === "string")) result[key] = v.map(nested);
+        break;
+      case "vector": case "countOrList":
+        if (Array.isArray(v) && v.every(finite) || role === "countOrList" && finite(v)) result[key] = v;
+        break;
+      case "container":
+        if (isObject(v)) result[key] = nested(v);
+        break;
+      case "ranked":
+        if (key === "step_skipped" && typeof v === "boolean") result[key] = v;
+        if (isObject(v)) result[key] = Object.fromEntries(Object.entries(v).filter(([rank, n]) =>
+          /^\d+$/.test(rank) && (key === "step_skipped" ? typeof n === "boolean" : Number.isSafeInteger(n))));
+        break;
+      case "records":
+        if (Array.isArray(v)) result[key] = v.filter(item => finite(item) || isObject(item)).map(nested);
+        else if (key === "group" && isObject(v)) result[key] = nested(v);
+        else if (key === "violations" && Number.isSafeInteger(v)) result[key] = v;
+        break;
+      case "onsets":
+        if (Array.isArray(v)) result[key] = v.filter(row => isObject(row) && isIncidentStep(row.step)).map(nested);
+        break;
+      case "namedValues": case "names":
+        if (role === "names" && Array.isArray(v)) result[key] = v.filter(item => typeof item === "string" || isObject(item)).map(nested);
+        else if (isObject(v)) {
+          const named = [];
+          for (const [name, entry] of Object.entries(v)) {
+            if (privateField(name) || !/^[\p{L}\p{N}_.-]{1,160}$/u.test(name)) continue;
+            if (role === "namedValues") {
+              if (!isIncidentStep(entry)) continue;
+              if (key === "classed_at" && "step" in value && (!isIncidentStep(value.step) || entry < value.step)) continue;
+              named.push([name, entry]);
+            } else if (key === "numbers" && isObject(entry)) {
+              const ranks = Object.entries(entry).filter(([rank, facts]) => /^\d+$/.test(rank) && isObject(facts));
+              if (ranks.length) named.push([name, Object.fromEntries(ranks.map(([rank, facts]) => [rank, nested(facts)]))]);
+            } else if (isObject(entry)) named.push([name, nested(entry)]);
+          }
+          result[key] = Object.fromEntries(named);
+        }
+        break;
+    }
+  }
+  return result;
+}
+
 /** @param {unknown} value */
 function shown(value) {
-  return visibleText(typeof value === "string" ? value : JSON.stringify(value) ?? "null");
+  if (typeof value === "string") return evidencePreview(value, 2048);
+  return visibleText(JSON.stringify(evidenceFields(value)) ?? "null");
 }
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
@@ -121,6 +244,7 @@ function where(place) {
 function measurement(entry) {
   if (!isObject(entry)) return shown(entry);
   const at = known(entry.step) ? " at step " + formatStep(entry.step) : "";
+  if (privateField(entry.name)) return PRIVATE;
   const value = entry.value;
   if (entry.name === "co_occurring_at_step" && isObject(value)) {
     const members = list(/** @type {GuidanceFields<typeof CO_OCCURRING>} */ (value).members).map((m) => shown(m?.kind) + (m?.category ? " " + shown(m.category) : "") +
@@ -143,9 +267,10 @@ function location(g) {
     lines.push("Batch: " + shown(batch.status) + (batch.batch_hash ? "; hash " + shown(batch.batch_hash) : "") + noted +
       (batch.step_skipped ? "; update skipped" : "") +
       (list(batch.incomplete_reasons).length ? "; incomplete (" + list(batch.incomplete_reasons).map(shown).join(", ") + ")" : ""));
-    if (list(batch.references).length) lines.push("References: " + shown(batch.references));
+    const count = list(batch.references).length;
+    if (count) lines.push(plural(count, "batch reference", "batch references") + " withheld.");
   }
-  const named = Object.entries(isObject(place.entities) ? place.entities : {}).filter(([, found]) => found && (!Array.isArray(found) || found.length));
+  const named = Object.entries(evidenceFields(place.entities) ?? {}).filter(([, found]) => found && (!Array.isArray(found) || found.length));
   if (named.length) lines.push("Entities: " + named.map(([name, found]) => shown(name) + " " + shown(found)).join("; "));
   return lines;
 }
@@ -174,27 +299,39 @@ function limits(c) {
   return lines;
 }
 
+/** @param {unknown} fact */
+function observedFact(fact) {
+  if (!isObject(fact)) return shown(fact);
+  if (privateField(String(fact.source_field)) || privateField(String(fact.label))) return PRIVATE;
+  const value = fact.value == null ? "unavailable" : shown(fact.value);
+  return shown(fact.label) + ": " + value + " [" + shown(fact.source_field) + "]";
+}
+
 // What the incident page shows of an incident's stored guidance: `{ sentence }` where none is shown, else `{ parts }`,
 // each `{ heading, lines, more }` in the order of GUIDANCE_HEADINGS, `more` being `{ summary, lines }` or null.
 /** @param {Incident} incident */
 export function guidanceView(incident) {
   const g = incident?.guidance;
+  if (g != null && sensitive(incident)) return { sentence: PRIVATE, parts: [] };
   if (g === undefined || g === null) return { sentence: GUIDANCE_NONE, parts: [] };
   if (!readable(g)) return { sentence: GUIDANCE_UNREAD, parts: [] };
   const check = g.next_check;
   const bodies = [
-    [shown(g.observed.summary), ...g.observed.facts.map((f) => (isObject(f) ? shown(f.label) + ": " + (f.value == null ? "unavailable" : shown(f.value)) + " [" + shown(f.source_field) + "]" : shown(f)))],
+    [shown(g.observed.summary), ...g.observed.facts.map(observedFact)],
     g.supporting_measurements.length ? g.supporting_measurements.map(measurement) : ["none"],
     location(g),
     timing(g.timing),
     limits(g.coverage_limits),
     [shown(g.hypotheses.disclaimer), ...g.hypotheses.items.map((item) => shown(isObject(item) ? item.statement : item))],
-    [shown(check.action), ...(Array.isArray(check.inspect) ? ["Inspect: " + check.inspect.map(shown).join("; ")] : []),
+    [evidencePreview(check.action, 2048), ...(Array.isArray(check.inspect) ? ["Inspect: " + check.inspect.map(shown).join("; ")] : []),
       ...(typeof check.what_it_separates === "string" ? ["Separates: " + shown(check.what_it_separates)] : [])],
     g.cannot_conclude.map(shown),
     g.incomplete_evidence_notes.length ? g.incomplete_evidence_notes.map(shown) : ["nothing noted"],
   ];
-  return { sentence: null, parts: GUIDANCE_HEADINGS.map((heading, i) => (WHOLE.includes(heading) ? { heading, lines: bodies[i], more: null } : folded(heading, bodies[i]))) };
+  return { sentence: null, parts: GUIDANCE_HEADINGS.map((heading, i) => {
+    const lines = bodies[i].map(line => evidencePreview(line, 2048));
+    return WHOLE.includes(heading) ? { heading, lines, more: null } : folded(heading, lines);
+  }) };
 }
 
 // What the server's status and the run's summary, as last read, give now of the ranks an incident rests on, for the part

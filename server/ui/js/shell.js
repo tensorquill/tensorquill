@@ -258,9 +258,9 @@ export function makeShell(options) {
       leave(shown);
     }
     if (selections.size === 64) retainClocks(selections);
-    const address = JSON.stringify([route.view, route.run, route.key]);
+    const address = JSON.stringify([route.view, route.run, route.view === "ranks" ? route.rank : route.key]);
     const place = revisit(places, address);
-    if (shown?.route.view === "ranks" && route.view === "ranks" && shown.route.run === route.run) place.ranks = 0;
+    if (shown?.route.view === "ranks" && route.view === "ranks" && shown.route.run === route.run && shown.route.rank === route.rank) place.ranks = 0;
     const view = forRoute(route);
     /** @type {Page} */
     const token = { route, view, place, live: false, drawn: false, failures: 0, drawFailures: 0, lastGood: null, alive: true, reading: false, timer: null,

@@ -197,7 +197,7 @@ async function readDetails(runs, again, current, slow, signal, random) {
 /** @param {RunListing} run @param {AbortSignal} signal @returns {Promise<ListDetail>} */
 async function readRun(run, signal) {
   const id = run.run_id;
-  const [full, answered, listed] = await readRunHead(id, signal);
+  const [full, answered, listed, , foreign] = await readRunHead(id, signal);
   const { manifest, ...summary } = full;
   const { status, notRead } = displayStatus(answered);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
@@ -206,7 +206,7 @@ async function readRun(run, signal) {
   const starts = run.last_step == null ? [] : await firstRows(id, summary.ranks, incidents, null, signal);
   const ranks = joinRanks(summary.ranks, status);
   const kept = {
-    stepsChanged: stepsChanged(summary, status, ranks, run),
+    stepsChanged: foreign || stepsChanged(summary, status, ranks, run),
     written: run.status_written_ms,
     last: run.last_step,
     counts: run.incidents,
@@ -225,7 +225,7 @@ async function readRun(run, signal) {
   let pending = kept.stepsChanged || comparisonChanged(summary, status, ranks);
   for (const rank of reportsAsked(run, kept)) {
     const report = await read(apiPath("runs", id, "ranks", rank, "report"), { signal });
-    if (!reportMatches(report, summaries.get(rank), rank)) {
+    if (report.run_id != null && report.run_id !== id || !reportMatches(report, summaries.get(rank), rank)) {
       pending = true;
       break;
     }

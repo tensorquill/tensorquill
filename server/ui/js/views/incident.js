@@ -12,12 +12,12 @@
 import { apiPath, queryPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  incidentRow, incidentKey, ownAttempt, batchDisplay, coverageNow, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, workspaceFacts, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, liveCoverage, locate,
+  LIVENESS_KINDS, incidentRow, incidentKey, ownAttempt, batchDisplay, coverageNow, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, workspaceFacts, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, liveCoverage, locate,
   locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText, unopenedAddress,
 } from "../logic.js";
 import { spikeOccurrences, occurrenceReading, canInspectSpike, spikeReport, incidentExtent, preciseExtent, retainedZoom } from "../logic/investigation.js";
 import { incidentMarks } from "../logic/series.js";
-import { storedTip } from "../logic/selection.js";
+import { incidentPoint, storedTip } from "../logic/selection.js";
 import { inspectSeries } from "./inspection.js";
 import { drawChart } from "../chart.js";
 import { routerHeatmap } from "../heatmap.js";
@@ -25,7 +25,10 @@ import { drawRibbon } from "../ribbon.js";
 import { loadRun } from "../run-data.js";
 import { POLL_MS } from "../shell.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
-import { detectorLabel, displayIncident } from "../logic/register.js";
+import { rankLocator } from "../logic/routes.js";
+import { fieldRole } from "../logic/kinds.js";
+import { evidencePreview } from "../logic/guidance.js";
+import { detectorLabel, displayIncident, findingProof, findingSource, participants } from "../logic/register.js";
 import { detectorContext } from "./register.js";
 import { ribbonCaption, signature } from "./run.js";
 
@@ -138,44 +141,58 @@ function occurrenceLinks(incident, route, kept, eligible, verifySpike) {
   const { inspect } = ctx;
   if (!steps.length || !inspect || !Number.isSafeInteger(attempt) || typeof incident.rank !== "number") return null;
   const rankNumber = incident.rank;
+  const key = incidentKey(incident);
+  if (!key) return null;
   const prefix = apiPath("runs", route.run, "ranks", incident.rank, "rows");
   const unavailable = !eligible || inspect.ready === false;
   const message = h("span", { class: "small", role: "status" });
   if (unavailable) message.textContent = "Waiting for a current report.";
+  const mounted = new AbortController();
+  /** @param {string} step */
+  const jump = async (step) => {
+    if (!step || !eligible || kept.stale || mounted.signal.aborted || !ctx.current() || inspect.ready === false) return;
+    const point = incidentPoint(incident, route.run, rankNumber, key, step, attempt);
+    const signal = AbortSignal.any([inspect.begin(() => true), ctx.signal, mounted.signal]);
+    signal.addEventListener("abort", () => { message.textContent = ""; }, { once: true });
+    message.textContent = "Checking step " + step + "…";
+    try {
+      /** @type {RowsPage} */
+      const page = await read(queryPath(prefix, "page_size=1&from_step=" + step + "&to_step=" + (Number(step) + 1)), { signal, inspection: true });
+      if (signal.aborted) return;
+      const selected = await verifySpike(point, page, signal);
+      if (signal.aborted || !ctx.current() || kept.stale) return;
+      if (selected) {
+        message.textContent = "";
+        inspect.choose("pin", selected);
+        return;
+      }
+    } catch {
+      if (signal.aborted || !ctx.current()) return;
+    }
+    inspect.cancel();
+    message.textContent = "Step " + step + " unavailable for this finding.";
+  };
   const buttons = steps.map((step, i) => {
     const button = h("button", { type: "button", id: "spike-" + step }, (i ? "Step " : "Lead · Step ") + step);
     button.disabled = unavailable;
-    return on(button, "click", async () => {
-      if (button.disabled || kept.stale || !ctx.current() || inspect.ready === false) return;
-      const point = { run: route.run, rank: rankNumber, launch: incident.launch, occurrence: route.key,
-        group: Array.isArray(incident.group) ? JSON.stringify(incident.group) : undefined,
-        sample: { attempt: i ? null : String(attempt), step } };
-      const signal = AbortSignal.any([inspect.begin(() => true), ctx.signal]);
-      signal.addEventListener("abort", () => { message.textContent = ""; }, { once: true });
-      message.textContent = "Checking step " + step + "…";
-      try {
-        /** @type {RowsPage} */
-        const page = await read(queryPath(prefix, "page_size=1&from_step=" + step + "&to_step=" + (Number(step) + 1)), { signal, inspection: true });
-        const selected = await verifySpike(point, page, signal);
-        if (signal.aborted || !ctx.current() || kept.stale || !button.isConnected) return;
-        if (selected) {
-          message.textContent = "";
-          inspect.choose("pin", selected);
-          return;
-        }
-      } catch {
-        if (signal.aborted || !ctx.current()) return;
-      }
-      inspect.cancel();
-      message.textContent = "Step " + step + " unavailable for this finding.";
-    });
+    return on(button, "click", () => jump(step));
   });
-  kept.stopOccurrences = inspect.watch(({ pin }) => {
-    const selected = pin?.rank === rankNumber && !pin.stale && pin.history !== "historical" &&
-      (pin.occurrence === route.key || pin.sample.attempt === String(attempt)) && pin.sample.step;
+  let active = 0;
+  const previous = on(h("button", { type: "button", id: "previous-spike" }, "Previous"), "click", () => jump(steps[active - 1]));
+  const next = on(h("button", { type: "button", id: "next-spike" }, "Next"), "click", () => jump(steps[active + 1]));
+  const stop = inspect.watch(({ pin }) => {
+    const selected = pin?.rank === rankNumber && !pin.stale && !pin.pending && pin.history !== "historical" &&
+      pin.finding && pin.occurrence === key && pin.sample.step;
+    active = selected ? steps.indexOf(selected) : 0;
     buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(selected === steps[i])));
+    const focused = document.activeElement;
+    previous.disabled = unavailable || active <= 0;
+    next.disabled = unavailable || active < 0 || active >= steps.length - 1;
+    if (selected && (focused === previous && previous.disabled || focused === next && next.disabled)) buttons[active]?.focus();
   });
-  return h("div", { class: "spike-steps", role: "group", "aria-label": "Spike occurrences" }, "Inspect spike", buttons, message);
+  kept.stopOccurrences = () => { mounted.abort(); stop(); };
+  return h("div", { class: "spike-steps", role: "group", "aria-label": "Spike occurrences" }, "Inspect spike", buttons,
+    steps.length > 1 && [previous, next], message);
 }
 
 /** @param {HTMLElement} target @param {IncidentRoute} route @param {Context} ctx @param {boolean} again */
@@ -186,20 +203,32 @@ export async function render(target, route, ctx, again) {
   if (!again && !target.childElementCount) loading(target, "Reading the incident of run " + route.run + " ...");
   let data;
   let refused;
+  let confirmed;
   const signal = ctx.signal;
   try {
     data = await loadRun(route.run, { reports: false, incident: ctx.place?.selection?.key ?? route.key, signal, current: ctx.current });
     if (signal?.aborted || !ctx.current() || !data) return;
     refused = data.starts.find((row) => row?.failed)?.failed;
     if (again && refused) throw refused;
-    if (ctx.place?.disputed) {
-      const { rank, key } = ctx.place.disputed;
+    const removed = ctx.place?.removedByOwner;
+    const recheck = ctx.place?.disputed ?? (removed && data.incidents.some(i => incidentKey(i) === removed.key) ? removed : null);
+    if (recheck) {
+      const { rank, key } = recheck;
       const report = await read(apiPath("runs", route.run, "ranks", rank, "report"), { signal });
       if (signal.aborted || !ctx.current()) return;
       const incident = data.incidents.find((i) => incidentKey(i) === key);
       const owner = data.ranks.find((row) => row.rank === rank);
       const proof = { rank: owner, stored: storedTip(data, rank), report };
-      if (spikeReport(route.run, key, incident, proof) !== "valid") return ctx.reportChanged();
+      const outcome = spikeReport(route.run, key, incident, proof);
+      if (outcome === "valid") {
+        confirmed = { key, report };
+        ctx.place.removedByOwner = undefined;
+      } else if (incident && spikeReport(route.run, key, undefined, proof) === "valid") {
+        // A current owner confirms removal even while the list still carries the old identity.
+        ctx.place.removedByOwner = recheck;
+        data.incidents = data.incidents.filter(i => incidentKey(i) !== key);
+        data.pending = true;
+      } else return ctx.reportChanged();
       ctx.place.disputed = undefined;
     }
   } catch (error) {
@@ -213,15 +242,15 @@ export async function render(target, route, ctx, again) {
   kept.stale = null;
   const live = liveCoverage(data);
   data.readsOn = data.capture.retry || readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
-  const incident = index >= 0 ? displayIncident(data.incidents[index]) : null;
-  const rank = incident ? (typeof incident.rank === "number" ? incident.rank : firstRank(incident, data)) : 0;
-  const stored = incident ? storedTip(data, rank) : null;
+  const original = index >= 0 ? data.incidents[index] : null;
+  const rank = original ? (typeof original.rank === "number" && rankLocator(original.rank) ? original.rank : firstRank(original, data)) : 0;
+  const stored = original ? storedTip(data, rank) : null;
   const extent = incidentExtent(data, stored);
   const seen = unchanged(target, "incident/" + route.run + "/" + route.key, [signature(data), stored, extent]);
   if (again && seen && !ctx.revalidating) {
     const now = target.querySelector(".coverage-now");
-    if (now && incident && lastDrawn) {
-      coveragePart(now, incident, data, null);
+    if (now && original && lastDrawn) {
+      coveragePart(now, original, data, null);
       lastDrawn.data = { ...lastDrawn.data, status: data.status, ranks: data.ranks, readAt: data.readAt };
     }
     ctx.read(data.readsOn, undefined, data.readAt);
@@ -230,71 +259,115 @@ export async function render(target, route, ctx, again) {
   const key = selected?.key || route.key;
   if (kept.points && ctx.place) ctx.place.points = kept.points.scrollTop;
   release(kept);
-  if (!incident) {
+  if (!original) {
     ctx.redraw(() => target.replaceChildren(freshness(data.summary.state, live, "", null, data.readsOn),
       h("h1", { class: "headline" }, "No incident of this run has this identity now."),
       h("p", { class: "prose soft" }, "It was ", h("span", { class: "code" }, route.local || route.legacy ? "a prior selection" : breakable(route.key)),
         ". " + unopenedAddress(data.incidents, key, data.ranks).sentence),
-      h("p", { class: "prose" }, h("a", { class: "recovery-link", href: routeHash({ view: "run", run: route.run }) }, "The run's incidents (" + plural(data.incidents.length, "incident", "incidents") + ")"))));
+      h("p", { class: "prose" }, h("a", { class: "recovery-link", href: routeHash({ view: "incidents", run: route.run }) }, data.pending ? "Current findings" : "Current findings (" + plural(data.incidents.length, "incident", "incidents") + ")"))));
     ctx.read(data.readsOn, undefined, data.readAt);
     return;
   }
+  const guidance = guidanceView(original);
+  const proof = findingProof(original, !!guidance.parts.length);
+  const incident = proof.item;
   const cls = classOf(incident);
   const span = incidentSpan(incident);
   const where = locate(incident);
+  const affected = [...new Set(participants(incident).filter(rankLocator))];
   const owner = data.ranks.find((row) => row.rank === rank);
-  /** @type {VerifySpike} */
-  const verifySpike = async (point, page, signal) => {
-    const report = await read(apiPath("runs", route.run, "ranks", rank, "report"), { signal, inspection: true });
-    if (signal.aborted || !ctx.current() || kept.stale) return null;
-    const result = occurrenceReading(point, page, Date.now(), { rank: owner, incident, report, stored });
-    if (result.state === "obsolete") {
+  const verified = confirmed?.key === key ? confirmed.report : undefined;
+  const needsReport = incident.rank === rank && !verified && !LIVENESS_KINDS.includes(incident.kind);
+  const eligible = canInspectSpike(owner, stored);
+  /** @type {Parameters<typeof findingSource>[2]} */
+  let revision = needsReport ? eligible ? "pending" : "unavailable" : verified?.judge_revision;
+  const source = h("span", null, findingSource(incident, data, revision));
+  /** @param {ReturnType<typeof spikeReport>} state @param {number} [judge] */
+  const ownerResult = (state, judge) => {
+    revision = state === "valid" ? judge : "unavailable";
+    source.textContent = findingSource(original, data, revision);
+    if (state === "obsolete") {
       ctx.place.disputed = { rank, key };
       ctx.reportChanged();
     }
+  };
+  /** @type {VerifySpike} */
+  const verifySpike = async (point, page, signal) => {
+    if (signal.aborted || !ctx.current() || kept.stale) return null;
+    kept.requests.get("owner")?.controller.abort();
+    if (revision === "pending") {
+      revision = "unavailable";
+      source.textContent = findingSource(incident, data, revision);
+    }
+    const report = await read(apiPath("runs", route.run, "ranks", rank, "report"), { signal, inspection: true });
+    if (signal.aborted || !ctx.current() || kept.stale) return null;
+    const result = occurrenceReading(point, page, Date.now(), { rank: owner, incident: original, report, stored });
+    ownerResult(result.state, report?.judge_revision);
     return result.state === "valid" ? result.point : null;
   };
   const plotted = span && extent && preciseExtent(extent) ? { ...data, ...extent } : null;
   kept.zoom = retainedZoom(plotted, kept.zoom);
-  let spec = seriesFor(incident);
+  let spec = seriesFor(original);
+  if ("name" in spec && spec.name && evidencePreview(spec.name) !== spec.name) spec = { none: "Series label withheld." };
   /** @type {(HTMLElement | false | null)[]} */
   const view = [
     freshness(data.summary.state, live, "", null, data.readsOn),
     route.local ? h("p", { class: "small soft" }, "This selection is available only in this page.") : null,
     kicker(data.incidents[index], cls, lastKnown(null, 0)),
-    h("h1", { class: "headline" }, breakable(incidentSentence(incident))),
+    h("h1", { class: "headline" }, incident.kind === "loss_weighting_mismatch" ? incidentSentence(incident) : breakable(incidentSentence(incident))),
     h("p", { class: "incident-meta" },
       h("span", null, capital(stepText(span?.first, span?.last))),
-      rankText(incident) ? h("span", null, capital(rankText(incident))) : null,
+      source,
+      affected.length ? affected.map(rank => h("a", { class: "affected-rank", href: routeHash({ view: "ranks", run: route.run, rank }) }, "Rank " + rank))
+        : rankText(incident) ? h("span", null, capital(rankText(incident))) : null,
       where ? h("span", { class: "code" }, breakable(locationText(where))) : null),
-    span && occurrenceLinks(incident, route, kept, canInspectSpike(owner, stored), verifySpike),
+    span && occurrenceLinks(original, route, kept, eligible, verifySpike),
     plotted && h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }), h("p", { class: "ribbon-caption", "aria-live": "polite" })),
   ];
-  const router = plotted && routerFor(incident);
+  let router = plotted && routerFor(original);
+  if (router && "router" in router && evidencePreview(router.router) !== router.router) router = { none: "Router label withheld." };
   const heatPart = router ? h("section", { class: "chart-part heatmap-part", "aria-label": "The router's experts" }) : null;
   if (heatPart && router && router.none !== undefined) heatPart.append(h("p", { class: "no-series" }, router.none));
   if (heatPart) view.push(heatPart);
   const chartPart = h("div");
   const table = "none" in spec && spec.none || !plotted ? null : h("details", { class: "points", "data-fold": "points" },
     h("summary", null, "Show the points as a table"), h("div", { class: "point-values" }));
-  const plot = span && h("section", { class: "chart-part", "aria-label": "The series" }, chartPart, table);
+  const plot = h("section", { class: "chart-part", "aria-label": "Finding evidence" }, chartPart, table,
+    h("div", { class: "finding-proof" },
+      proof.facts.length > 0 && h("table", { class: "plain" },
+        h("caption", null, proof.caption), h("tbody", null, proof.facts.map(([name, value]) => h("tr", null, h("th", { scope: "row" }, name), h("td", null, value))))),
+      proof.note && h("p", { class: "small soft" }, proof.note),
+      proof.next && h("p", { class: "next-check" }, h("strong", null, "Next check · "), proof.next)));
   const coverage = coveragePart(h("section", { class: "part coverage-now", "aria-labelledby": "coverage-now-head" }), incident, data, null);
   const context = detectorContext(route.run, data.incidents, data.incidents[index], coverage);
-  view.push(plot ? h("div", { class: "detector-detail" }, plot, context) : context);
-  view.push(h("div", { class: "inspection" }, guidancePart(incident),
-    h("div", { class: "observation-facts" }, span && atStep(incident), fieldsPart(incident, data.ranks))));
+  view.push(h("div", { class: "detector-detail" }, plot, context));
+  if (!proof.registered) plot.append(h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show safe fields as JSON"),
+    h("pre", { class: "raw-json" }, JSON.stringify(incident, null, 2))));
+  else view.push(h("div", { class: "inspection" }, guidancePart(incident, guidance),
+    h("div", { class: "observation-facts" }, span && atStep(incident), fieldsPart(original, data.ranks))));
   lastDrawn = { data: plotted ?? data, incident: data.incidents[index] };
   /** @param {Zoom} zoom */
   const ribbon = (zoom) => { if (plotted) incidentRibbon(target, plotted, index, zoom); };
   ctx.redraw(() => {
     target.replaceChildren(...view.filter((item) => !!item));
+    for (const fold of /** @type {NodeListOf<HTMLDetailsElement>} */ (target.querySelectorAll("details[data-fold]"))) {
+      if (kept.open.has(fold.getAttribute("data-fold"))) fold.open = true;
+      on(fold, "toggle", () => (fold.open ? kept.open.add(fold.getAttribute("data-fold")) : kept.open.delete(fold.getAttribute("data-fold"))));
+    }
     ribbon(kept.zoom);
   });
-  for (const fold of /** @type {NodeListOf<HTMLDetailsElement>} */ (target.querySelectorAll("details[data-fold]"))) {
-    if (kept.open.has(fold.getAttribute("data-fold"))) fold.open = true;
-    on(fold, "toggle", () => (fold.open ? kept.open.add(fold.getAttribute("data-fold")) : kept.open.delete(fold.getAttribute("data-fold"))));
-  }
-  if (!span) {
+  if (needsReport && eligible) drawPart(kept, "owner", async (current, signal) => {
+    let report;
+    try {
+      report = await read(apiPath("runs", route.run, "ranks", rank, "report"), { signal });
+    } catch (error) {
+      if (current()) ownerResult("unavailable");
+      return error;
+    }
+    if (current() && !kept.stale) ownerResult(spikeReport(route.run, key, original, { rank: owner, report, stored }), report?.judge_revision);
+  });
+  if (!span || !proof.registered) {
+    if (spec.none) chartPart.append(h("p", { class: "no-series" }, spec.none));
     ctx.read(data.readsOn, undefined, data.readAt);
     if (refused) ctx.failedRead(refused);
     return;
@@ -302,12 +375,12 @@ export async function render(target, route, ctx, again) {
   const needsGradientRow = incident.kind === "grad_spike" && spec.kind === "grad_norm";
   let charted = false;
   const drawSeries = () => plotted && chart(chartPart, { route, table, data: plotted,
-    incident: /** @type {IncidentChart["incident"]} */ (incident), cls, span, spec, rank, ribbon, ctx, kept, verifySpike });
+    incident: /** @type {IncidentChart["incident"]} */ (original), cls, span, spec, rank, ribbon, ctx, kept, verifySpike });
   const stepRead = drawPart(kept, "scalars", async (current, signal) => {
-    const { row, failure } = await fillScalars(target, route.run, rank, incident, span.first, needsGradientRow, current, signal);
+    const { row, failure } = await fillScalars(target, route.run, rank, original, span.first, needsGradientRow, current, signal);
     if (needsGradientRow && row) {
       const drawn = spec.kind;
-      spec = seriesFor(incident, row);
+      spec = seriesFor(original, row);
       if (charted && spec.kind !== drawn) await drawSeries();
     }
     return failure;
@@ -370,7 +443,7 @@ function unavailableChart(part) {
 async function chart(part, state) {
   const { route, table, data, incident, cls, span, spec, rank, ribbon, ctx, kept } = state;
   if (spec.none !== undefined) {
-    part.replaceChildren(h("p", { class: "no-series" }, "No series is stored for this kind. ", spec.none));
+    part.replaceChildren(h("p", { class: "no-series" }, spec.none));
     if (kept.heat) {
       await drawHeat(kept, kept.zoom);
     }
@@ -538,19 +611,28 @@ async function fillScalars(target, run, rank, incident, step, needsGradientRow, 
   place.replaceChildren(h("table", { class: "plain" },
     h("thead", null, h("tr", null, h("th", { scope: "col" }, "Scalar"), h("th", { scope: "col", class: "num-cell" }, "At step " + formatStep(step)),
       medians ? h("th", { scope: "col", class: "num-cell" }, "Median before") : null)),
-    h("tbody", null, scalars.map((scalar) => h("tr", null, h("td", { class: "code" }, scalar.name), h("td", { class: "num-cell" }, scalar.value),
+    h("tbody", null, scalars.map((scalar) => h("tr", null, h("td", { class: "code" }, evidencePreview(scalar.name)), h("td", { class: "num-cell" }, scalar.value),
       medians ? h("td", { class: "num-cell" }, scalar.before) : null)))));
   return { row, failure };
 }
 
+/** @param {string} line @param {number} section @param {number} at */
+function guidanceLine(line, section, at) {
+  const text = Array.from(line);
+  if (text.length <= 160) return h("li", null, line);
+  const preview = text.slice(0, 160).join("");
+  const space = preview.lastIndexOf(" ");
+  const head = space > 100 ? preview.slice(0, space) : preview;
+  return h("li", null, h("details", { class: "guidance-line", "data-fold": "qualification-" + section + "-" + at }, h("summary", null, head), line.slice(head.length)));
+}
+
 /** @param {Incident} incident */
-export function guidancePart(incident) {
-  const { sentence, parts } = guidanceView(incident);
-  return h("section", { class: "part guidance", "aria-labelledby": "guidance-head" }, h("h2", { id: "guidance-head" }, "Guidance"),
+export function guidancePart(incident, { sentence, parts } = guidanceView(incident)) {
+  return h("section", { class: "part guidance", "aria-labelledby": "guidance-head" }, h("h2", { id: "guidance-head" }, "Guidance from the report"),
     sentence ? h("p", { class: "soft prose" }, sentence) : null,
-    parts.map(({ heading, lines, more }) => [h("h3", null, heading), h("ul", { class: "guidance-lines" }, lines.map((line) => h("li", null, line))),
+    parts.map(({ heading, lines, more }, section) => [h("h3", null, heading), h("ul", { class: "guidance-lines" }, lines.map((line, at) => guidanceLine(line, section, at))),
       more ? h("details", { class: "guidance-more", "data-fold": "guidance " + heading }, h("summary", null, more.summary),
-        h("ul", { class: "guidance-lines" }, more.lines.map((line) => h("li", null, line)))) : null]));
+        h("ul", { class: "guidance-lines" }, more.lines.map((line, at) => guidanceLine(line, section, lines.length + at)))) : null]));
 }
 
 /** @param {Element} section @param {Incident} incident @param {RunData} data @param {Stale|null} stale */
@@ -564,17 +646,17 @@ const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars", "guidance"]);
 
 /** @param {Incident} incident @param {JoinedRank[]} ranks */
 export function fieldsPart(incident, ranks) {
-  const { text, references, record } = batchDisplay(incident, ranks);
+  const { text, facts, record: rest } = batchDisplay(incident, ranks);
+  const record = { ...displayIncident(rest), batch: facts };
   const list = h("dl", { class: "fields" });
-  if (text) list.append(h("dt", null, "Batch"), h("dd", null, text,
-    references ? h("pre", { class: "raw-json" }, references) : null));
+  if (text) list.append(h("dt", null, "Batch"), h("dd", null, text));
   for (const [key, value] of Object.entries(record)) {
-    if (key === "batch" && text) continue;
+    if (key === "batch") continue;
     if (LEFT_OUT.has(key) || (key === "proven" && provenLabel(incident))) continue;
     list.append(h("dt", null, recordLabel(incident.kind, key)), h("dd", null, valueOf(value, 0, key)));
   }
-  const raw = h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show the raw record"),
-    h("pre", { class: "raw-json" }, JSON.stringify(Object.fromEntries(Object.entries(record).filter(([key]) => key !== "guidance")), null, 2)));
+  const raw = h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show safe fields as JSON"),
+    h("pre", { class: "raw-json" }, JSON.stringify(record, null, 2)));
   return h("section", { class: "part", "aria-labelledby": "record-head" }, h("h2", { id: "record-head" }, "The record"), list, raw);
 }
 
@@ -597,8 +679,8 @@ function valueOf(value, depth, field) {
     const inner = h("dl", { class: "fields" });
     const entries = Object.entries(value);
     for (const [key, item] of entries.slice(0, LIST_CAP)) {
-      // The value under a rank's number is of what the object holds for each rank.
-      inner.append(h("dt", null, breakable(entryLabel(field, key))), h("dd", null, valueOf(item, depth + 1, /^\d+$/.test(key) ? field : key)));
+      const valueField = /^\d+$/.test(key) || fieldRole(field) === "namedValues" ? field : key;
+      inner.append(h("dt", null, breakable(entryLabel(field, key))), h("dd", null, valueOf(item, depth + 1, valueField)));
     }
     return [inner, leftOut(moreText(entries.length, LIST_CAP, "more", "more"))];
   }
@@ -618,6 +700,9 @@ function objectTable(rows) {
   const cell = (value, column) => {
     if (typeof value === "number") return h("td", { class: "num-cell" }, recordNumber(column, value));
     if (value === null || value === undefined) return h("td", null, "");
+    if (typeof value === "object" && fieldRole(column) === "namedValues") {
+      return h("td", { class: "code" }, Object.entries(value).map(([name, n]) => name + " " + n).join(", "));
+    }
     if (typeof value === "object") return h("td", { class: "code" }, JSON.stringify(value));
     return h("td", { class: "code" }, String(value));
   };

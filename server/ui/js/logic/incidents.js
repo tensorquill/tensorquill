@@ -3,9 +3,9 @@
 
 /** @typedef {{key: string | null, members: Incident[], label: string | null}} IncidentRow */
 
-import { formatNumber, formatStep, joinWords, plural, stepText } from "./words.js";
+import { formatNumber, formatStep, privateField, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
-import { currentPlan, currentWeighting, firstStepRank, partsChanged, reportMatchesAttempt, staleComparison } from "./reports.js";
+import { comparisonRanks, currentPlan, currentWeighting, firstStepRank, partsChanged, reportMatchesAttempt, staleComparison } from "./reports.js";
 import { attemptWords, neverConnected, stateWords } from "./ranks.js";
 
 /** @param {unknown} step @returns {step is number} */
@@ -89,6 +89,8 @@ export function incidentSentence(incident) {
       ", step " + incidentStepText(incident) + ", training microbatch " + incident.train_mb + ". " + (incident.reason || ""));
   }
   if (incident.kind === "loss_weighting_mismatch") {
+    if (incident.observed == null || incident.expected == null || incident.tolerance == null || !incident.objective || !incident.name)
+      return "Loss weighting mismatch at step " + incidentStepText(incident) + ".";
     return capSentence(incident.objective + " at step " + incidentStepText(incident) + " used " + incident.observed +
       ", expected " + incident.expected + " with tolerance " + incident.tolerance + " for " + incident.name);
   }
@@ -170,7 +172,7 @@ export function stoppedRanks(incident) {
 function scalarText(value) {
   if (typeof value === "number") return formatNumber(value);
   if (value === "nan") return "NaN";
-  return typeof value === "string" ? value : JSON.stringify(value);
+  return typeof value === "boolean" || value === "inf" || value === "-inf" ? String(value) : "Value withheld";
 }
 
 // The scalars of an incident's step: the training row's value, where one that is not finite is a text ("nan", "inf", "-inf"),
@@ -178,6 +180,7 @@ function scalarText(value) {
 /** @param {NonNullable<TrainingRow["scalars"]>} logged @param {IncidentScalars} reported */
 export function scalarRows(logged, reported) {
   return [...new Set([...Object.keys(logged), ...Object.keys(reported)])].sort().map((name) => {
+    if (privateField(name)) return { name: "Private scalar", value: "Withheld", before: "" };
     const { value, median_before: before } = reported[name] || {};
     const shown = logged[name] ?? value;
     return { name, value: shown === undefined ? "" : shown === null ? "not finite" : scalarText(shown),
@@ -206,7 +209,7 @@ function ownsBatch(incident) {
 function impreciseKey(incident) {
   /** @param {unknown} value */
   const unsafe = (value) => typeof value === "number" && !Number.isSafeInteger(value);
-  if (unsafe(incident.rank) || unsafe(incident.step)) return true;
+  if (unsafe(incident.rank) || unsafe(incident.step) || unsafe(incident.train_mb)) return true;
   if (ownsBatch(incident) ? impreciseBatchKey(incident) : unsafe(incident.attempt)) return true;
   if (LIVENESS_KINDS.includes(incident.kind)) {
     return incident.ranks != null && (!Array.isArray(incident.ranks) || incident.ranks.some((entry) =>
@@ -279,7 +282,8 @@ function displayableBatch(b) {
 // The rows fetched for charts may now describe a different attempt.
 /** @param {Incident} incident @param {JoinedRank[]} [ranks] */
 export function batchDisplay(incident, ranks) {
-  if (!BATCH_KINDS.includes(incident.kind)) return { record: incident, text: null };
+  const { batch: b, ...rest } = incident;
+  if (!BATCH_KINDS.includes(incident.kind)) return { record: rest, text: null };
   const rank = ranks?.find((r) => r.rank === incident.rank);
   const stop = rank?.entry?.capture_stopped;
   let coverage = "";
@@ -289,10 +293,11 @@ export function batchDisplay(incident, ranks) {
   if (stop) {
     const at = Number.isSafeInteger(stop.step) ? " after step " + stop.step : "";
     const attempt = Number.isSafeInteger(rank.entry?.attempt) ? " in " + attemptWords(rank.entry?.attempt) : "";
-    coverage += " Rank " + rank.rank + " capture stopped" + attempt + at + (stop.reason ? " (" + stop.reason + ")" : "") +
+    const reason = stop.reason && (["sink_error", "writer_behind", "close_timeout", "flush_error", "capture_error", "unknown"].includes(stop.reason)
+      ? stop.reason : "reason withheld");
+    coverage += " Rank " + rank.rank + " capture stopped" + attempt + at + (reason ? " (" + reason + ")" : "") +
       ". Later updates are unknown.";
   }
-  const { batch: b, ...rest } = incident;
   if (impreciseBatchKey(incident)) {
     return { record: rest, text: "Batch attribution unavailable because of numeric precision." + coverage };
   }
@@ -319,8 +324,9 @@ export function batchDisplay(incident, ranks) {
   if (batch.incomplete.length) text += " Incomplete (" + batch.incomplete.join(", ") + ").";
   else if (!batch.batch_hash || !n || n !== total || total !== batch.train_batches || precision) text += " Incomplete.";
   if (precision) text += " Some values are unavailable because of numeric precision.";
-  return { record: precision ? { ...rest, batch } : incident, text: text + coverage,
-    references: n ? JSON.stringify(batch.references) : null };
+  const { references, ...facts } = batch;
+  if (n) text += " Sample identifiers withheld.";
+  return { record: rest, facts, text: text + coverage };
 }
 
 /** @param {Incident} incident */
@@ -367,9 +373,11 @@ export function sameFinding(listed, reported) {
  * @param {Report[]} reports
  */
 export function incidentEvidence(listed, summary, status, reports) {
-  const rows = Array.isArray(listed?.incidents) ? listed.incidents.filter(row => typeof row?.kind === "string") : [];
   const run = summary.run_id ?? listed?.run_id ?? status?.run_id;
   const foreign = [listed?.run_id, status?.run_id].some(name => name != null && name !== run);
+  if (status?.run_id != null && status.run_id !== run) status = null;
+  const rows = (listed?.run_id == null || listed.run_id === run) && Array.isArray(listed?.incidents)
+    ? listed.incidents.filter(row => typeof row?.kind === "string") : [];
   /** @param {number} rank @param {Incident} item */
   const key = (rank, { kind, category }) => rank + ":" + kind + (kind === PLAN_KIND && category ? ":" + category : "");
   const byKind = new Map(rows.map((row) => [key(row.rank, row), row]));
@@ -390,7 +398,7 @@ export function incidentEvidence(listed, summary, status, reports) {
     if (report && (!Array.isArray(report.incidents) || !report.incidents.some(item => item?.kind === row.kind && sameFinding(row, item)))) disputed.add(row.rank);
   }
   for (const report of reports) {
-    if (foreign || report.run_id != null && run != null && report.run_id !== run) {
+    if (report.run_id != null && run != null && report.run_id !== run) {
       disputed.add(report.rank);
       continue;
     }
@@ -440,7 +448,7 @@ export function mergeIncidents(rankIncidents, status, reports) {
   };
   if (status && typeof status === "object") {
     const replica = status.replica;
-    const stale = staleComparison(replica, reports);
+    const stale = reports ? !comparisonRanks(replica, reports) : staleComparison(replica, reports);
     const stream = status.incidents;
     more(stale && Array.isArray(stream) ? stream.filter((entry) => entry?.kind !== "duplicate_batches") : stream, "incident");
     if (!stale && replica && typeof replica === "object") {
@@ -527,12 +535,73 @@ function episode(incident) {
   return [...new Set(/** @type {IncidentRank[]} */ (incident.ranks || []).map(({ rank, attempt }) => rank + "@" + attempt))].sort();
 }
 
+// Same grouping fields as evidence_all_ranks._incident_identity. Rank and attempt
+// identify members. Measurements and scalar context do not split the group.
+/** @param {Incident} item */
+export function detectorIdentity(item) {
+  const params = Array.isArray(item.parameters) ? item.parameters : Object.keys(item.parameters ?? {});
+  const modules = Array.isArray(item.modules) ? item.modules : [];
+  switch (item.kind) {
+    case "moe_imbalance": return [item.layer, item.router,
+      Array.isArray(item.overloaded) ? [...item.overloaded].sort() : [], Array.isArray(item.dead) ? [...item.dead].sort() : [],
+      ...(item.since_start ? [item.reportable_step] : [])];
+    case "starved_experts": return Array.isArray(item.experts)
+      ? item.experts.map(e => JSON.stringify([e?.layer, e?.router, e?.expert])).sort() : [];
+    case "grad_spike": case "update_spike":
+      return params.map(p => typeof p === "string" ? p : p?.name).sort();
+    case "stalled_weights": return [...params].sort();
+    case "frozen_weights_changed": return [item.since_step, [...params].sort()];
+    case "activation_spike": case "activation_drift": case "dead_activations":
+      return modules.map(m => typeof m === "string" ? m : [m?.module, m?.stat]);
+    case "attention_collapse": case "attention_uniform": case "attention_logit_growth":
+      return [item.confirmed_step, modules.map(m => typeof m === "string" ? m : m?.module)];
+    case "routing_entropy_collapse": return [item.confirmed_step,
+      Array.isArray(item.routers) ? item.routers.map(r => typeof r === "string" ? r : r?.router) : []];
+    case "loss_weighting_mismatch": return [item.name, item.objective, item.rank_reduction];
+    case "batch_plan_mismatch": return [item.category, item.unit];
+    case "non_finite": return [Array.isArray(item.layers) ? item.layers : Object.keys(item.layers ?? {}),
+      Array.isArray(item.gradients) ? item.gradients : Object.keys(item.gradients ?? {}), item.training_loss?.name];
+    case "loss_scale_trouble": return [item.reason];
+    case "replica_drift": return item.source == null ? [...params].sort() : [[...params].sort(), item.source, item.launch, item.group];
+    case "data_stalled": {
+      const { no_batch, same_batch } = item.by_reason ?? {};
+      return [item.reason, Number.isInteger(no_batch) && Number.isInteger(same_batch) &&
+        no_batch && same_batch && no_batch > 0 && same_batch > 0 && no_batch + same_batch === 3 ? "mixed" : null];
+    }
+    case "epoch_order_repeated": return [item.epoch];
+    case "loss_mask_empty": return [item.scope, item.label_convention];
+    case "reply_terminator_masked": return [item.policy, item.boundary];
+    case "packed_position_mismatch": return [item.position_policy];
+    case "packed_first_token_supervised": case "packed_padding_supervised": return [item.alignment];
+    // The producer records an empty array for ECC alone. Missing Xid data cannot name that event.
+    case "hardware_errors": return Array.isArray(item.xid) ? [...item.xid].sort() : [null];
+    case "gpu_throttled": return Array.isArray(item.reasons) ? [...item.reasons].sort() : [];
+    case "input_starvation": return [item.rule];
+    default: return [];
+  }
+}
+
 /** @param {Incident} incident */
-function ownParts(incident) {
+function ownParts(incident, legacy = false) {
   const parts = [];
   if (ownAttempt(incident) !== null) parts.push("attempt=" + ownAttempt(incident));
+  if (!legacy) {
+    const identity = detectorIdentity(incident);
+    const singleName = ["grad_spike", "update_spike", "stalled_weights"].includes(incident.kind) &&
+      identity.length === 1 && typeof identity[0] === "string" && !/[:~]/.test(identity[0]);
+    const namedRouter = incident.kind === "moe_imbalance" && !incident.overloaded?.length && !incident.dead?.length && !incident.since_start;
+    const namedExpert = incident.kind === "starved_experts" && Array.isArray(incident.experts) &&
+      incident.experts.length === 1 && incident.experts[0]?.layer == null;
+    const empty = identity.flat().every(part => part == null);
+    if (!singleName && !namedRouter && !namedExpert && (!empty || ["hardware_errors", "gpu_throttled"].includes(incident.kind))) {
+      parts.push("event=" + JSON.stringify(identity));
+    }
+  }
+  if (!legacy && isIncidentStep(incident.train_mb)) parts.push("train_mb=" + incident.train_mb);
+  if (!legacy && typeof incident.window_id === "string") parts.push("window=" + JSON.stringify(incident.window_id));
+  if (!legacy && typeof incident.training_loss?.name === "string") parts.push("loss=" + JSON.stringify(incident.training_loss.name));
   for (const key of /** @type {const} */ (["collective", "launch", "source"])) {
-    if (typeof incident[key] === "number" || typeof incident[key] === "string") parts.push(key + "=" + incident[key]);
+    if (typeof incident[key] === "number" || typeof incident[key] === "string") parts.push(key + "=" + (legacy ? incident[key] : JSON.stringify([incident[key]])));
   }
   const group = incident.group;
   if (Array.isArray(group)) parts.push("group=" + rankNumbers(group).join(","));
@@ -583,7 +652,9 @@ function legacyMatches(incidents, key) {
   incidents.forEach((incident, at) => {
     if (impreciseKey(incident)) return;
     const dated = !ownsBatch(incident) && ownAttempt(incident) !== null;
-    if (!ownsBatch(incident) && (addressKey(incident) === key || (dated && incidentKey({ ...incident, attempt: undefined }) === key))) named.push(at);
+    const parts = ownParts(incident, true).join(":");
+    if (parts && !LIVENESS_KINDS.includes(incident.kind) && addressKey(incident) + "~" + parts === key ||
+        !ownsBatch(incident) && (addressKey(incident) === key || (dated && incidentKey({ ...incident, attempt: undefined }) === key))) named.push(at);
   });
   return named;
 }
@@ -594,7 +665,12 @@ function legacyMatches(incidents, key) {
 /** @param {Incident[]} incidents @param {string | null | undefined} key */
 export function findIncident(incidents, key, allowLegacy = true) {
   if (!key) return -1;
-  const exact = incidents.findIndex((incident) => incidentKey(incident) === key);
+  let exact = -1;
+  for (const [index, incident] of incidents.entries()) {
+    if (incidentKey(incident) !== key) continue;
+    if (exact < 0) exact = index;
+    else if (!sameFinding(incidents[exact], incident)) return -1;
+  }
   if (exact >= 0 || /~\d+$/.test(key)) return exact;
   const episodes = episodesNamed(incidents, key);
   if (episodes.length) return episodes.length === 1 ? episodes[0] : -1;
@@ -609,6 +685,9 @@ export function findIncident(incidents, key, allowLegacy = true) {
 /** @param {Incident[]} incidents @param {string} key @param {JoinedRank[]} [ranks] */
 export function unopenedAddress(incidents, key, ranks) {
   const none = " This page shows no other incident in its place.";
+  if (incidents.filter(item => incidentKey(item) === key).length > 1) {
+    return { reason: "ambiguous", sentence: "More than one finding has this identity." + none };
+  }
   if (/~\d+$/.test(key)) {
     return { reason: "ambiguous", sentence: "The address ends in a place in an earlier list of incidents, not in an incident's identity, so it names none of them." + none };
   }

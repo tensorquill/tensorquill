@@ -914,7 +914,10 @@ export const tests = {
       written++;
       await shell.refresh();
       assert.equal(live(), true, view);
-      if (view === "incident") assert.equal(asked.filter((path) => path.endsWith("/report")).length, 0);
+      if (view === "incident") {
+        const owner = "./v1/runs/" + id + "/ranks/0/report";
+        assert.deepEqual(asked.filter((path) => path.endsWith("/report")), [owner, owner]);
+      }
     }
   }),
 

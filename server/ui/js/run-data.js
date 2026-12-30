@@ -70,7 +70,14 @@ export async function readRunHead(runId, owner) {
       }),
       read(apiPath("runs", runId, "incidents"), { signal }),
     ]);
-    return /** @type {const} */ ([summary, status, incidents, statusMissing]);
+    const wrongSummary = summary.run_id != null && summary.run_id !== runId;
+    const wrongStatus = !!status && typeof status === "object" && "run_id" in status && status.run_id != null && status.run_id !== runId;
+    const wrongList = incidents?.run_id != null && incidents.run_id !== runId;
+    /** @type {import("../../types/api").RunSummary} */
+    const owned = wrongSummary ? { run_id: runId, run_id_source: null, name: null, project: null, manifest: null, state: null, ranks: [],
+      world_size: null, last_step: null, status_written_ms: null, incidents: {}, kind_checks: {}, first_incident: null } : summary;
+    return /** @type {const} */ ([owned, wrongStatus ? null : status, wrongList ? { run_id: runId, incidents: [] } : incidents,
+      statusMissing, wrongSummary || wrongStatus || wrongList]);
   } catch (error) {
     snapshot.abort();
     throw error;
@@ -83,13 +90,13 @@ export async function loadRun(runId, options) {
   const current = () => !signal?.aborted && (options?.current?.() ?? true);
   const withReports = !options || options.reports !== false;
   const withAttempts = Boolean(options && options.attempts);
-  const [summary, answered, listed, statusMissing] = await readRunHead(runId, signal);
+  const [summary, answered, listed, statusMissing, foreign] = await readRunHead(runId, signal);
   if (!current()) return null;
   const { status, notRead } = displayStatus(answered);
   const old = statusOld(runId, status, summary.state);
   const held = Array.isArray(summary.ranks) ? summary.ranks : [];
   const joined = joinRanks(held, status);
-  const changed = stepsChanged(summary, status, joined);
+  const changed = foreign || stepsChanged(summary, status, joined);
   const ranks = withReports ? joined : summaryRanks(joined, changed || omittedRanks(summary, status));
   const judgedRanks = ranks.filter(hasCurrentReport);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,

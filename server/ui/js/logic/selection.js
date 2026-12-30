@@ -1,9 +1,11 @@
+/** @import { Incident } from "../../../types/evidence" */
 /** @import { RunBase, SavedFinding } from "../../../types/app" */
 /** @import { AllAttemptsSeriesPage, Rank, RowsPage } from "../../../types/api" */
 /** @import { Descriptor, Measurement, SamplePage } from "../../../types/measurements" */
 /** @import { InspectionBasis, InspectionPoint, Peer, Sample, Selection, SelectionAction, StepRange, StepReading } from "../../../types/selection" */
 /** @import { ChartPoint, SeriesSpec } from "../../../types/chart" */
 
+import { findIncident, isIncidentStep } from "./incidents.js";
 import { partsChanged } from "./reports.js";
 import { utcText } from "./words.js";
 
@@ -56,7 +58,7 @@ export function inspectionLabel({ pin, preview, following }) {
   if (!point) return "";
   const when = point.stale && point.at != null ? " · Read " + utcText(point.at) : "";
   const where = point.sample.seq == null ? "" : " · Seq " + point.sample.seq;
-  const state = point.pending ? "Checking" : point.stale ? "Previous selection" : point.displaced ? "Displaced" : following ? "Following" : "Pinned";
+  const state = point.removed ? "Occurrence unavailable" : point.pending ? "Checking" : point.stale ? "Previous selection" : point.displaced ? "Displaced" : following ? "Following" : "Pinned";
   const scope = point.members ? "Ranks " + point.members.map((item) => item.rank).join(", ") + " · Attempts " : "Rank " + point.rank + " · Attempt ";
   return state + " · " + scope + point.sample.attempt + " · Step " + point.sample.step + where + when;
 }
@@ -66,6 +68,13 @@ export function matchesFinding(point, finding) {
   return !!point?.occurrence && !!finding && !finding.lost &&
     (finding.rank == null || point.rank === finding.rank) &&
     (point.occurrence === finding.key || point.occurrence === finding.address);
+}
+
+/** @param {InspectionPoint | null | undefined} point @param {Incident[] | undefined} incidents */
+export function removedOccurrence(point, incidents) {
+  if (!point?.finding || !point.occurrence || !incidents) return false;
+  const item = incidents[findIncident(incidents, point.occurrence, false)];
+  return !item || String(item.step) !== point.sample.step && !secondarySpike(item, point.sample.step);
 }
 
 // A finding address and a zoom range belong to the view. Inspection belongs to the run.
@@ -143,14 +152,26 @@ function sameScope(a, b) {
   return (/** @type {const} */ (["run", "rank", "launch", "group", "generation", "revision"])).every((key) => a[key] === b[key]);
 }
 
-/**
- * Only the exact resolved row may identify a grouped spike after the lead step.
- * @param {{kind: string, step: number, spike_steps?: number[]}} incident
- * @param {string} step
- */
+/** @param {Incident} incident */
+export function spikeOccurrences(incident) {
+  if (!["grad_spike", "update_spike"].includes(incident.kind) || !isIncidentStep(incident.rank) ||
+      !isIncidentStep(incident.step) || !Number.isSafeInteger(incident.step + 1)) return [];
+  const steps = Array.isArray(incident.spike_steps) ? incident.spike_steps : [];
+  return [...new Set([incident.step, ...steps.filter(n => isIncidentStep(n) && Number.isSafeInteger(n + 1))])].map(String);
+}
+
+/** @param {Incident} incident @param {string} step */
 export function secondarySpike(incident, step) {
-  return incident.kind === "grad_spike" && String(incident.step) !== step && Array.isArray(incident.spike_steps) &&
-    incident.spike_steps.some((n) => Number.isSafeInteger(n) && String(n) === step);
+  return String(incident.step) !== step && spikeOccurrences(incident).includes(step);
+}
+
+/** @param {Incident} incident @param {string} run @param {number} rank @param {string} key
+ * @param {string} step @param {number|null|undefined} attempt @returns {InspectionPoint} */
+export function incidentPoint(incident, run, rank, key, step, attempt) {
+  const resolveAttempt = secondarySpike(incident, step);
+  return { run, rank, launch: incident.launch, group: Array.isArray(incident.group) ? JSON.stringify(incident.group) : undefined,
+    ...(resolveAttempt || String(incident.step) === step ? { occurrence: key, finding: true } : {}), resolveAttempt,
+    sample: { step, attempt: resolveAttempt || attempt == null ? null : String(attempt) } };
 }
 
 /** @param {InspectionPoint} a @param {InspectionPoint} b */

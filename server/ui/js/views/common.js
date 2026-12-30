@@ -233,9 +233,11 @@ export function workspace(route, ctx, state) {
   const selection = h("div", { class: "inspection-state small" });
   const release = h("button", { type: "button", id: "release-point" }, "Clear selection");
   const selected = h("span");
-  selection.append(selected, release);
+  const findings = h("a", { href: routeHash({ view: "incidents", run: route.run }) }, "Current findings");
+  selection.append(selected, findings, release);
   inspect.watch((value) => {
     selected.textContent = inspectionLabel(value);
+    findings.hidden = !value.pin?.removed;
     selection.hidden = !selected.textContent;
     selection.setAttribute("data-step", value.pin?.sample.step ?? "");
     selection.setAttribute("data-stale", String(Boolean(value.pin?.stale)));

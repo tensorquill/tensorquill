@@ -1,5 +1,5 @@
 import { finite, formatNumber, formatStep, stepText, trimZeros } from "./words.js";
-import { kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
+import { KIND_CLASS, kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
 import { intersects } from "./ribbon.js";
 import { locate } from "./incidents.js";
 
@@ -61,6 +61,7 @@ function totalGradientSeries(incident, stepRow) {
  */
 export function seriesFor(incident, stepRow) {
   const kind = incident.kind;
+  if (!Object.hasOwn(KIND_CLASS, kind)) return { none: "No series is registered for this detector." };
   if (kind === "grad_spike") {
     const first = Array.isArray(incident.parameters) ? incident.parameters.find(
       /** @returns {p is Entity & {name: string}} */ (p) => !!p && typeof p === "object" && typeof p.name === "string") : null;
@@ -76,7 +77,7 @@ export function seriesFor(incident, stepRow) {
       return { kind: "param_update", name, label: "Update size (RMS) of " + name,
         rule: incident.threshold != null && finite(incident.threshold) ? { value: incident.threshold, label: "threshold" } : null };
     }
-    return { kind: "grad_norm", label: "Total gradient norm", rule: null };
+    return { none: "The report names no parameter for an update series." };
   }
   if (kind === "stalled_weights" || kind === "replica_drift") {
     const name = param(incident);
@@ -112,7 +113,7 @@ export function seriesFor(incident, stepRow) {
     const layer = Array.isArray(incident.layers) && typeof incident.layers[0] === "string" ? incident.layers[0] : null;
     if (layer) return { kind: "layer", name: layer + ".abs_max", label: "Largest activation of " + layer, rule: null };
     if (incident.training_loss) return { none: "The identified backward loss is separate from logged scalar series." };
-    return { kind: "grad_norm", label: "Total gradient norm", rule: null };
+    return { kind: "grad_norm", label: "Context only · Total gradient norm", rule: null };
   }
   if (kind === "loss_scale_trouble") return { kind: "grad_scale", label: "Loss scale", rule: null };
   if (kind === "data_stalled" || kind === "input_starvation") return { kind: "data_wait", label: "Time waiting for data (s)", rule: null };

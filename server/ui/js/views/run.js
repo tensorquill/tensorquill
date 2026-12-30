@@ -370,7 +370,7 @@ function incidentsPart(data, route, known, expanded, area) {
   /** @param {typeof rows[number]} row */
   const append = (row) => {
     /** @param {Incident} item */
-    const member = (item) => incidentRow(displayIncident(item), incidentKey(item), key, known, data.ranks);
+    const member = (item) => incidentRow(item, incidentKey(item), key, known, data.ranks);
     const lead = member(row.members[0]);
     if (row.label) {
       const details = h("details", { class: "related", "data-fold": row.key }, h("summary", null, row.label),
@@ -398,9 +398,10 @@ function incidentsPart(data, route, known, expanded, area) {
   return section;
 }
 
-/** @param {Incident} incident @param {string | null} key @param {string} run @param {Known} known @param {RunData["ranks"]} ranks */
-function incidentRow(incident, key, run, known, ranks) {
-  const { text } = batchDisplay(incident, ranks);
+/** @param {Incident} original @param {string | null} key @param {string} run @param {Known} known @param {RunData["ranks"]} ranks */
+function incidentRow(original, key, run, known, ranks) {
+  const { text } = batchDisplay(original, ranks);
+  const incident = displayIncident(original);
   const cls = classOf(incident);
   const span = incidentSpan(incident);
   const where = locate(incident);

@@ -4,7 +4,7 @@
 /** @typedef {(state: Selection) => void} Listener */
 
 import { apiPath, queryPath, read } from "./api.js";
-import { answersObservation, matchesFinding, storedTip, trainingRow, displacedBasis, inspectionBasis, sameObservation, selectUpdate } from "./logic/selection.js";
+import { answersObservation, matchesFinding, removedOccurrence, storedTip, trainingRow, displacedBasis, inspectionBasis, sameObservation, selectUpdate } from "./logic/selection.js";
 
 // The run retains its selection. Only the mounted view owns work and subscriptions.
 /**
@@ -114,6 +114,11 @@ export function inspection(owner, ctx, clock = globalThis) {
     uncertain = !!failed || data.old || "stepsChanged" in data && data.stepsChanged ||
       data.status === null && "statusMissing" in data &&
       (!data.statusMissing || data.ranks.some((rank) => rank.attempt !== null || rank.last_step !== null));
+    const retained = current().previous ?? pin;
+    if (retained && !retained.removed && removedOccurrence(retained, data.incidents)) {
+      cancel(false);
+      return publish({ pin: { ...retained, removed: true, pending: false, stale: true }, preview: null, following: false });
+    }
     if (uncertain || !watching && (current().following || checkingLive) || stale(pin) || stale(preview) || stale(checking)) {
       if (!historical(pin) && !historical(preview)) return choose("invalidate");
       cancel(false);

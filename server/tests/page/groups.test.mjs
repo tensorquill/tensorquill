@@ -154,7 +154,8 @@ export const tests = {
         const route = openRoute(link.getAttribute("href"));
         assert.equal(route.key, "rank0:" + expected[i] + ":10~attempt=101");
         const item = items[L.findIncident(items, route.key)];
-        assert.deepEqual(JSON.parse(detail.fieldsPart(item, []).querySelector(".raw pre").textContent), items[i]);
+        const { references, ...coverage } = items[i].batch;
+        assert.deepEqual(JSON.parse(detail.fieldsPart(item, []).querySelector(".raw pre").textContent), { ...items[i], batch: coverage });
       }
     }
     const many = Array.from({ length: 11 }, (_, step) => ({ step: step < 9 ? step : step + 2, rank: 0, kind: "hardware_errors" }));

@@ -2,7 +2,8 @@ import { deviceScope } from "../logic/device-view.js";
 import { devicePanel } from "./devices.js";
 import { hostScope } from "../logic/host-view.js";
 import { hostPanel } from "./host.js";
-import { apiPath, queryPath, read } from "../api.js";
+import { rankDestination } from "../logic/ranks.js";
+import { apiPath, queryPath, read, ReadFailure } from "../api.js";
 import { h, on } from "../dom.js";
 import {
   atLastStatus, attemptText, attemptTitle, formatStep, heardAt, hostAliases, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
@@ -27,17 +28,20 @@ async function readRanks(run, ctx) {
   /** @type {Pick<RanksData, 'ranks' | 'token'>} */
   const listed = { ranks: [], token: null };
   do {
-    /** @type {RanksPage} */
-    const page = await read(ranksPath(run, listed.token), { signal: ctx.signal });
+    const page = await readPage(run, listed.token, ctx.signal);
     listed.ranks = listed.ranks.concat(Array.isArray(page.ranks) ? page.ranks : []);
     listed.token = page.next_page_token || null;
   } while (listed.token && ctx.current() && listed.ranks.length < (ctx.place?.ranks ?? 0));
   return listed;
 }
 
-/** @param {string} run @param {string | null} token */
-function ranksPath(run, token) {
-  return queryPath(apiPath("runs", run, "ranks"), "limit=" + PAGE + (token ? "&page_token=" + encodeURIComponent(token) : ""));
+/** @param {string} run @param {string | null} token @param {AbortSignal} [signal] */
+async function readPage(run, token, signal) {
+  const path = queryPath(apiPath("runs", run, "ranks"), "limit=" + PAGE + (token ? "&page_token=" + encodeURIComponent(token) : ""));
+  /** @type {RanksPage} */
+  const page = await read(path, { signal });
+  if (page.run_id != null && page.run_id !== run) throw new ReadFailure(path, 0);
+  return page;
 }
 
 /** @param {HTMLElement} target @param {AreaRoute} route @param {Context} ctx @param {boolean} again */
@@ -59,9 +63,10 @@ export async function render(target, route, ctx, again) {
       read(apiPath("runs", route.run, "status"), { missing: true, signal: ctx.signal }),
     ]);
     ({ status, notRead } = readStatus(answered));
+    if (status?.run_id != null && status.run_id !== route.run) status = null;
     if (ctx.current() && needsRunState(status)) {
-      const { state, status_written_ms } = await read(apiPath("runs", route.run), { signal: ctx.signal });
-      source = { state, status_written_ms };
+      const summary = await read(apiPath("runs", route.run), { signal: ctx.signal });
+      if (summary.run_id == null || summary.run_id === route.run) source = { state: summary.state, status_written_ms: summary.status_written_ms };
     }
   } catch (error) {
     if (ctx.current() && !again) failed(target, "The ranks of run " + route.run + " could not be read.", error);
@@ -93,6 +98,11 @@ export async function render(target, route, ctx, again) {
     return;
   }
   ctx.redraw(() => draw(target, model, route, null, ctx));
+  if (!again && route.rank != null && !ctx.place?.focus && document.activeElement === document.body) {
+    const selected = /** @type {HTMLElement | null} */ (target.querySelector(".rank-row[aria-current]"));
+    selected?.focus({ preventScroll: true });
+    selected?.scrollIntoView?.({ block: "center" });
+  }
   ctx.read(goesOn(model, observed));
 }
 
@@ -121,6 +131,7 @@ export function draw(target, model, route, stale, ctx) {
   const headline = h("h1", { class: "headline" });
   const list = h("div", { class: "rank-list", role: "table", "aria-label": "Ranks" });
   const hostNote = h("p", { class: "soft small host-note" });
+  const destination = h("p", { class: "rank-destination", role: "status" });
   /** @param {ReturnType<typeof rankReading>} current */
   const drawList = (current) => {
     const { ranks, status } = current;
@@ -131,9 +142,12 @@ export function draw(target, model, route, stale, ctx) {
     const hosts = heads.includes("Host") ? hostAliases(ranks) : null;
     list.classList.toggle("no-host", !hosts);
     hostNote.textContent = hosts ? "" : "Host not given by any rank.";
+    const selected = rankDestination(ranks, route.rank, model.token);
+    destination.textContent = selected?.text ?? "";
+    destination.hidden = !selected;
     list.replaceChildren(
       h("div", { class: "rank-row rank-head", role: "row" }, heads.map((text) => h("span", { role: "columnheader" }, text))),
-      ...ranks.map((rank) => row(rank, statusRanks.get(rank.rank), furthest, status, hosts, known, past)));
+      ...ranks.map((rank) => row(rank, statusRanks.get(rank.rank), furthest, status, hosts, known, past, rank === selected?.item)));
   };
   drawList(observed);
   /** @type {(HTMLElement | null)[]} */
@@ -143,37 +157,54 @@ export function draw(target, model, route, stale, ctx) {
     statusNotReadSentence(model.notRead) ? h("p", { class: "prose" }, statusNotReadSentence(model.notRead)) : null,
     unwatched(status, old) ? h("p", { class: "prose" }, unwatchedLine(status, old)) : null,
     h("p", { class: "prose soft small rank-note" }, "States are the server's, from what it receives: active, starting, paused, silent, unresponsive, reconnecting, lost, finished and capture stopped."),
+    destination,
     list,
     hostNote,
   ];
   if (model.token && !known.stale) {
     const more = h("button", { type: "button", id: "more-ranks", class: "more" }, "Show more ranks");
     on(more, "click", async () => {
+      const restore = document.activeElement === more;
+      const start = model.ranks.length;
       more.disabled = true;
       more.textContent = "Reading more ranks ...";
       try {
-        /** @type {RanksPage} */
-        const next = await read(ranksPath(route.run, model.token), { signal: ctx?.signal });
+        const next = await readPage(route.run, model.token, ctx?.signal);
         if (!target.contains(more) || (ctx && !ctx.current())) return;
         model.ranks = model.ranks.concat(Array.isArray(next.ranks) ? next.ranks : []);
         model.token = next.next_page_token || null;
         if (ctx?.place) ctx.place.ranks = model.ranks.length;
         ctx?.workspace?.(model);
+        const retained = restore && (document.activeElement === more || document.activeElement === document.body);
+        const restoreFocus = () => {
+          if (!retained) return;
+          const currentList = target.querySelector(".rank-list");
+          const reached = Array.isArray(next.ranks) && next.ranks.some(rank => rank.rank === route.rank);
+          const nextRow = /** @type {HTMLElement | null} */ (reached ? currentList?.querySelector(".rank-row[aria-current]") :
+            model.token ? target.querySelector(".more") : currentList?.children[start + 1] ?? target.querySelector("h1"));
+          if (!nextRow) return;
+          if (nextRow.tagName !== "BUTTON") nextRow.setAttribute("tabindex", "-1");
+          nextRow.focus();
+        };
         const expanded = rankReading(model);
         devices.get(target)?.refresh(...deviceScope(model, goesOn(model, expanded), expanded));
         hostPanels.get(target)?.refresh(hostScope(model, goesOn(model, expanded), expanded));
         if (ctx && (expanded.conflict !== conflict || goesOn(model, expanded) !== goesOn(model, observed))) {
           ctx.redraw(() => draw(target, model, route, stale, ctx));
+          restoreFocus();
           ctx.read(goesOn(model, expanded));
           return;
         }
         drawList(expanded);
         if (!model.token) more.remove();
+        more.disabled = false;
+        restoreFocus();
         more.textContent = "Show more ranks";
       } catch (error) {
         more.textContent = moreFailedText("ranks", /** @type {Parameters<typeof moreFailedText>[1]} */ (error));
+        more.disabled = false;
+        if (restore && more.isConnected && document.activeElement === document.body) more.focus();
       }
-      more.disabled = false;
     });
     view.push(more);
   }
@@ -199,15 +230,16 @@ function mark(state, known, past) {
   return markShape(known, kind, null);
 }
 
-/** @param {Rank} rank @param {StatusRank | undefined} watched @param {number} furthest @param {RunStatus | null} status @param {ReadonlyMap<string | null, string> | null} hosts @param {Known} known @param {boolean} past */
-function row(rank, watched, furthest, status, hosts, known, past) {
+/** @param {Rank} rank @param {StatusRank | undefined} watched @param {number} furthest @param {RunStatus | null} status @param {ReadonlyMap<string | null, string> | null} hosts @param {Known} known @param {boolean} past @param {boolean} selected */
+function row(rank, watched, furthest, status, hosts, known, past, selected) {
   const state = (watched && watched.state) || rank.state;
   const last = typeof rank.last_step === "number" ? rank.last_step : null;
   const share = last !== null && furthest > 0 ? Math.max(0.004, last / furthest) : last === 0 ? 0.004 : 0;
   const fill = h("span", { class: "bar-fill" + (state === "lost" ? " lost" : isLive(state) && last !== null && last < furthest ? " behind" : "") });
   fill.style.width = (share * 100).toFixed(2) + "%";
   const notes = rankNotes(watched, rank.rank, status);
-  return h("div", { class: "rank-row", role: "row" },
+  return h("div", { class: "rank-row", role: "row", id: "rank-" + rank.rank,
+    "aria-current": selected ? "true" : null, tabindex: selected ? "-1" : null },
     h("span", { role: "cell", class: "num" }, "rank " + rank.rank),
     h("span", { role: "cell", class: "rank-state" }, mark(state, known, past), h("span", null, known.fact(rankStateText(state, notes, past)))),
     h("span", { role: "cell", class: "step-bar" }, h("span", { class: "bar-track", "aria-hidden": "true" }, fill),

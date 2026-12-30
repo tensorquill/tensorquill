@@ -5,7 +5,7 @@ export {
   CLASS_HEADINGS, CLASS_WORDS, CLASSES, classOf, classWords, countsByClass, entryLabel, fieldLabel, KIND_CLASS, KIND_WORDS,
   kindWords, PROVEN_LABELS, provenLabel, recordLabel, recordNumber,
 } from "./logic/kinds.js";
-export { AREAS, areaEvidence, parseRoute, publicIncident, routeHash, runLocator } from "./logic/routes.js";
+export { AREAS, areaEvidence, eventAddress, eventLocator, parseRoute, publicIncident, routeHash, runLocator } from "./logic/routes.js";
 export { findingLead, storeLabel, themeButton, workspaceFacts } from "./logic/top-bar.js";
 export {
   atLastStatus, captureOutcome, heardAt, hostAliases, isLive, knownRanks, leftOut, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankCount, rankMark, rankNotes, ranksHeadline,

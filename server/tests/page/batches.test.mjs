@@ -24,6 +24,23 @@ function data(entry = {}) {
 }
 
 export const tests = {
+  "private scalar labels suppress both the observation and median and stop reasons stay bounded"() {
+    const scalars = L.scalarRows({ sample_id: 9912345, "batch/sample_ids": 9912346, "user.token": 7932145, loss: 1.125 },
+      { sample_id: { value: 9912347, median_before: 9912348 }, indices: { value: 9912349, median_before: 9912340 },
+        "/private/name": { value: 9912345, median_before: 9912348 }, loss: { value: 4, median_before: 1.5 } });
+    assert.doesNotMatch(JSON.stringify(scalars).replaceAll(",", ""), /991234|7932145|private\/name/);
+    assert.deepEqual(scalars.find(row => row.name === "loss"), { name: "loss", value: "1.125", before: "1.5" });
+    for (const reason of ["sink_error", "/private/user/path", "Bearer never-show", "sample_id=9912345"]) {
+      const current = data({ state: "capture_stopped", capture_stopped: { reason, step: 12 } });
+      const target = element("div");
+      run.draw(target, current, { view: "run", run: "r" }, null);
+      for (const text of [target.textContent, detail.fieldsPart(incident, current.ranks).textContent]) {
+        assert.doesNotMatch(text, /never-show|private\/user|9912345/);
+        assert.match(text, reason === "sink_error" ? /sink_error/ : /capture stopped/i);
+      }
+    }
+  },
+
   "a stopped rank keeps the report from its own attempt"() {
     const target = element("div");
     const stopped = { state: "capture_stopped", capture_stopped: { step: 12, reason: "sink_error" } };
@@ -98,7 +115,7 @@ export const tests = {
     assert.match(batchText(incident, data({ last_step: 15, capture_stopped: { step: 15 } }).ranks), /earlier report/);
   },
 
-  "the incident list and record show the same partial batch and sample IDs are only text"() {
+  "the incident list and record preserve partial batch coverage and withhold sample identifiers"() {
     const target = element("div");
     const current = data();
     run.draw(target, current, { view: "run", run: "r" }, null);
@@ -109,7 +126,8 @@ export const tests = {
         assert.ok(text.includes(fact), fact);
       }
     }
-    assert.ok(record.querySelector(".fields").textContent.includes("<img src=x"));
+    assert.doesNotMatch(record.textContent, /<img src=x|onerror|"ids"|"indices"|"references"/);
+    assert.doesNotMatch(JSON.stringify(L.batchDisplay(incident, current.ranks)), /<img src=x|"ids"|"indices"/);
     assert.ok(!line.includes("onerror"));
     for (const tag of ["a", "img", "script", "[onerror]"]) assert.equal(record.querySelectorAll(tag).length, 0);
   },

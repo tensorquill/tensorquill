@@ -1,4 +1,4 @@
-import { parseRoute, publicIncident, routeHash, runLocator } from "./logic.js";
+import { eventAddress, eventLocator, parseRoute, publicIncident, routeHash, runLocator } from "./logic.js";
 
 // Event keys may contain labels. Only this document can resolve their local references.
 /** @type {Map<string, string>} */
@@ -9,7 +9,8 @@ const events = new Map();
 /** @param {string} run @param {string | null | undefined} key */
 export function incidentHref(run, key) {
   if (!key) return routeHash({ view: "local", run, pointer: "unavailable" });
-  if (publicIncident(key)) return routeHash({ view: "incident", run, key });
+  const locator = publicIncident(key) ? key : eventLocator(key);
+  if (locator) return routeHash({ view: "incident", run, key: locator });
   const id = JSON.stringify([run, key]);
   let pointer = pointers.get(id);
   if (!pointer) {
@@ -36,6 +37,8 @@ export function openRoute(hash) {
     return event?.run === route.run ? { view: "incident", ...event, local: true } : { view: "unavailable", run: route.run };
   }
   if (route.view === "incident" && !publicIncident(route.key)) {
+    const key = eventAddress(route.key);
+    if (key) return { ...route, key };
     if (route.key.length > 1024 || !/^(rank\d+|run):[a-z_]+:[a-zA-Z0-9_.:=~, @#-]+$/.test(route.key)) return { view: "unavailable", run: route.run };
     route.legacy = true;
   }

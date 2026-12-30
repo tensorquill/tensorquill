@@ -5,6 +5,7 @@
 
 import { readFileSync } from "node:fs";
 
+import { onOpenPage, runAnswers } from "./open-page.mjs";
 import { installFakeDom } from "./fake-dom.mjs";
 import * as L from "../../ui/js/logic.js";
 
@@ -43,6 +44,55 @@ function walk(node, seen) {
 }
 
 export const tests = {
+  "a long qualification keeps its own keyboard disclosure through a new snapshot and Back": onOpenPage(async page => {
+    const run = "qualification";
+    const guidance = copy(STORED.limits);
+    const sentence = "Training norm before clipping. ".repeat(9);
+    guidance.timing.lag_basis = sentence;
+    guidance.coverage_limits.scope_limit = sentence;
+    guidance.cannot_conclude = Array(2).fill(sentence);
+    const incident = { kind: "hardware_errors", step: 4, attempt: 1, rank: 0, xid: [79], guidance };
+    let last = 9;
+    page.serve(path => runAnswers(run, { last, incidents: [incident], report: { run_id: run, judge_revision: 8 } })(path));
+    const route = { view: "incident", run, key: L.incidentKey(incident), local: true };
+    const { main, shell } = await page.open(route, { polls: false });
+    const lines = () => Array.from(main.querySelectorAll(".guidance-line"));
+    const previous = lines().at(-1);
+    const keys = lines().map(line => line.getAttribute("data-fold"));
+    check(keys.length >= 4 && keys.every(key => key && !/Training/.test(key)) && new Set(keys).size === keys.length, "unique private-safe keys");
+    previous.open = true;
+    previous.listeners.toggle[0]();
+    previous.querySelector("summary").focus();
+    last++;
+    await shell.refresh();
+    check(lines().at(-1) !== previous, "advanced snapshot");
+    const restored = () => {
+      const line = lines().at(-1);
+      check(line.open && line.querySelector("summary") === document.activeElement, "open and focused");
+      check(!lines().at(-2).open, "no spill to another qualification");
+    };
+    restored();
+    await shell.show({ view: "ranks", run });
+    await shell.show(route);
+    restored();
+  }),
+
+  "long report qualifications expand from a bounded safe preview with no private suffix"() {
+    const stored = copy(STORED.limits);
+    const intro = "Recorded total norm. ".repeat(10);
+    stored.timing.lag_basis = intro + "Before clipping.";
+    stored.coverage_limits.scope_limit = intro + "Counts only total-norm spikes.";
+    stored.cannot_conclude = [intro + "No cause established.", intro + "/private/user/filename"];
+    stored.incomplete_evidence_notes = [intro + "sample_id=9912345", "x".repeat(6000) + "beyond-cap"];
+    const section = guidancePart(loss(stored));
+    const lines = Array.from(section.querySelectorAll(".guidance-line"));
+    for (const suffix of ["Before clipping.", "Counts only total-norm spikes.", "No cause established."]) {
+      const line = lines.find(n => n.textContent.includes(suffix));
+      check(line && !line.open && line.querySelector("summary").textContent.length <= 160, suffix);
+    }
+    check(!/private\/user|9912345|beyond-cap/.test(section.textContent), "private suffix or excess content");
+  },
+
   "missing measurements remain distinct from a recorded zero"() {
     const stored = copy(STORED.identical[0]);
     stored.observed.facts = [null, 0].map((value) => ({ label: "Reading", source_field: "ecc", value }));
@@ -154,7 +204,7 @@ export const tests = {
       const whole = view.parts.find((p) => p.heading === heading);
       equal([whole.more, whole.lines.length], [null, 1000], heading);
     }
-    equal(guidancePart(loss(stored)).querySelectorAll("details").length, 0, "no fold drawn");
+    equal(guidancePart(loss(stored)).querySelectorAll(".guidance-more").length, 0, "all warnings present");
   },
 
   "the lines that limit a conclusion are drawn word for word from the stored guidance, its run text as text"() {
@@ -165,14 +215,27 @@ export const tests = {
       JSON.stringify(["p." + STORED_TEXT]), "Missing ranks: 1, 2", "Stopped ranks: 3"]) check(coverage.includes(line), "coverage limits: " + line);
     const place = part(view, "Location and batch");
     for (const line of ["Batch: partial; hash v2:000000000000101b; 2 of 2 microbatches noted; incomplete (references_partial)",
-      "References: " + JSON.stringify([{ mb: 0, ref: { ids: [STORED_TEXT] } }]), "Entities: layers " + JSON.stringify([STORED_TEXT])]) {
+      "1 batch reference withheld.", "Entities: layers " + JSON.stringify([STORED_TEXT])]) {
       check(place.includes(line), "location and batch: " + line);
     }
     const section = guidancePart({ kind: "non_finite", class: "invariant", rank: 0, step: 27, guidance: copy(stored) });
     const nodes = [];
     walk(section, nodes);
-    equal([...new Set(nodes.map((n) => n.tagName))].filter((t) => !["SECTION", "H2", "H3", "UL", "LI"].includes(t)), [], "elements");
+    equal([...new Set(nodes.map((n) => n.tagName))].filter((t) => !["SECTION", "H2", "H3", "UL", "LI", "SUMMARY", "DETAILS"].includes(t)), [], "elements");
     check(Array.from(section.querySelectorAll("li"), (n) => n.textContent).filter((t) => t.includes(HOSTILE)).length >= 4, "the run text in its lines, as text");
+  },
+
+  "guidance withholds sample references, private fields and unsafe labels across evidence types"() {
+    const stored = copy(STORED.limits);
+    stored.location.microbatch.references = [{ mb: 0, ref: { ids: ["never-show"] } }];
+    stored.location.entities = { sample_ids: [9912345], parameters: ["/private/user/param"] };
+    stored.observed.facts = [{ label: "sample_id", value: 9912345, source_field: "sample_id" }];
+    stored.supporting_measurements = [{ name: "sample_id", value: 9912345, note: "9912345", status: "available", step: 27 },
+      { name: "scalars", status: "available", step: 27, note: null, value: [{ name: "sample_id", value: 9912345, median_before: 9912345 }] },
+      { name: "training_loss", status: "available", step: 27, note: null,
+      value: { name: "/private/user/objective", value: 10, prompt: "never-show" } }];
+    const text = guidancePart(loss(stored)).textContent;
+    check(!/never-show|9912345|private\/user/.test(text) && text.includes("withheld"), "redacted guidance");
   },
 
   "every guidance object the catalog makes is read whole, in its nine parts"() {
@@ -272,7 +335,7 @@ export const tests = {
     const tags = new Set(nodes.map((n) => n.tagName));
     const names = new Set(nodes.flatMap((n) => n.getAttributeNames()));
     equal([...tags].filter((t) => !["SECTION", "H2", "H3", "P", "UL", "LI", "DETAILS", "SUMMARY"].includes(t)), [], "elements not of the section's own");
-    equal([...names].filter((n) => !["class", "id", "aria-labelledby"].includes(n)), [], "attributes not of the section's own");
+    equal([...names].filter((n) => !["class", "id", "aria-labelledby", "data-fold"].includes(n)), [], "attributes not of the section's own");
     const none = guidancePart({ kind: "job_stalled", step: 5 });
     equal([none.querySelectorAll("h3").length, none.querySelector("p").textContent], [0, L.GUIDANCE_NONE], "the sentence in place of the parts");
   },

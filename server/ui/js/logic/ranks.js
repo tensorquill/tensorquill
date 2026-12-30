@@ -1,6 +1,15 @@
 import { capital, formatStep, joinWords, plural, rankList, utcText } from "./words.js";
 
 /** @import { Rank, RunStatus, RunSummary, StatusClock, StatusRank } from "../../../types/api" */
+/** @param {Rank[]} rows @param {number | undefined} rank @param {string | null} token */
+export function rankDestination(rows, rank, token) {
+  if (rank == null) return null;
+  const matches = rows.filter(row => row.rank === rank);
+  const item = matches.length === 1 ? matches[0] : null;
+  return { item, text: "Rank " + rank + (item ? " selected" :
+    !matches.length && token ? " not loaded. Show more ranks to continue." : " unavailable in this list.") };
+}
+
 /** @typedef {string | null | undefined} State */
 /** @typedef {Pick<StatusRank, "rank" | "last_step" | "severity" | "stopped_as" | "capture_stopped"> & { state?: State }} Progress */
 /** @typedef {NonNullable<StatusRank["ended"]>} End */

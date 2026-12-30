@@ -4,7 +4,7 @@ import type { CatalogQuery, RecordDescriptor } from "./measurements";
 import type { Inspection, Peer, Selection, StepRange } from "./selection";
 
 export type Area = keyof typeof import("../ui/js/logic/routes.js").AREAS;
-export type AreaRoute = { view: Area; run: string; key?: never };
+export type AreaRoute = { view: Area; run: string; key?: never; rank?: number };
 export type IncidentRoute = { view: "incident"; run: string; key: string; local?: true; legacy?: true };
 export type RunRoute = AreaRoute | IncidentRoute;
 export type Route = RunRoute
@@ -115,6 +115,7 @@ export interface Place {
   recovery?: boolean;
   detectors?: import("./register").DetectorFilter;
   disputed?: { rank: number; key: string };
+  removedByOwner?: { rank: number; key: string };
   y?: number;
   disclosed?: Set<string>;
   focus?: FocusMark | null;

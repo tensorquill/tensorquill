@@ -1,7 +1,11 @@
 /** @import { Area, ParsedRoute, RunData } from "../../../types/app" */
 /** @import { CheckParts } from "../../../types/evidence" */
+import { incidentKey } from "./incidents.js";
 import { seriesFor } from "./series.js";
+import { withheld } from "./words.js";
 import { KIND_CLASS } from "./kinds.js";
+
+export { withheld };
 
 export const AREAS = {
   run: "Overview & Report",
@@ -12,14 +16,6 @@ export const AREAS = {
   ranks: "Distributed & Performance",
 };
 
-// Older stores can include IDs or display labels that today's manifest cleaner withholds.
-const TOKEN = /(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|(?:hf_|sk-)[A-Za-z0-9_-]{17,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|xox[baprs]-|glpat-|wandb_[A-Za-z0-9_-]{20,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/;
-
-/** @param {string} value */
-export function withheld(value) {
-  return TOKEN.test(value) || /\b(?:basic|bearer)\s+\S+/i.test(value);
-}
-
 /** @param {unknown} run */
 export function runLocator(run) {
   return typeof run === "string" && run !== "." && run !== ".." && /^[a-zA-Z0-9_.-]{1,255}$/.test(run) && !withheld(run);
@@ -29,6 +25,47 @@ export function runLocator(run) {
 export function publicIncident(key) {
   const match = /^(?:rank\d+|run):([a-z_]+):\d+(?:~attempt=\d+)?$/.exec(key);
   return Boolean(match && Object.hasOwn(KIND_CLASS, match[1]));
+}
+
+// Stable public codes, in order from 1. Other objective names stay in this document.
+const objectives = ["objective", "loss", "train/loss", "nll"];
+
+/** @param {string} locator */
+export function eventAddress(locator) {
+  if (locator.length > 256) return null;
+  const match = /^rank(\d+):(hardware_errors|non_finite):(\d+)!(ecc|xid=[\d,]+|loss=\d)~attempt=(\d+)$/.exec(locator);
+  if (!match) return null;
+  const [, rank, kind, step, event, attempt] = match;
+  const scope = { rank: Number(rank), kind, step: Number(step), attempt: Number(attempt) };
+  if (!rankLocator(scope.rank) || !Number.isSafeInteger(scope.step) || !Number.isSafeInteger(scope.attempt) ||
+      locator !== "rank" + scope.rank + ":" + kind + ":" + scope.step + "!" + event + "~attempt=" + scope.attempt) return null;
+  if (kind === "non_finite") {
+    const name = objectives[Number(event.slice(5)) - 1];
+    return event.startsWith("loss=") && name ? incidentKey({ ...scope, training_loss: { name, value: "nan" } }) : null;
+  }
+  if (event === "ecc") return incidentKey({ ...scope, xid: [] });
+  const xid = event.slice(4).split(",").map(Number).sort();
+  if (xid.length > 16 || xid.some(code => code > 4294967295) || event !== "xid=" + xid.join(",")) return null;
+  return incidentKey({ ...scope, xid });
+}
+
+// Publish only a reversible address. Any other identity component requires a private pointer.
+/** @param {string} key */
+export function eventLocator(key) {
+  if (key.length > 256) return null;
+  const match = /^(rank\d+:(hardware_errors|non_finite):\d+)(~attempt=\d+):event=(.+)$/.exec(key);
+  if (!match) return null;
+  const [, address, kind, attempt, identity] = match;
+  const event = kind === "hardware_errors"
+    ? identity === "[]" ? "ecc" : "xid=" + identity.slice(1, -1)
+    : "loss=" + (objectives.findIndex(name => identity.endsWith(':loss="' + name + '"')) + 1);
+  const locator = address + "!" + event + attempt;
+  return eventAddress(locator) === key ? locator : null;
+}
+
+/** @param {number} rank */
+export function rankLocator(rank) {
+  return Number.isInteger(rank) && rank >= 0 && rank <= 2147483647;
 }
 
 /** @param {string} hash @returns {ParsedRoute} */
@@ -46,6 +83,10 @@ export function parseRoute(hash) {
   const run = names[1];
   if (names.length === 2) return { view: "run", run };
   if (names.length === 3 && Object.hasOwn(AREAS, names[2]) && names[2] !== "run" && !path.endsWith("/")) return { view: /** @type {Area} */ (names[2]), run };
+  if (names.length === 4 && names[2] === "ranks" && !path.endsWith("/")) {
+    const rank = Number(parts[3]);
+    if (rankLocator(rank) && String(rank) === parts[3]) return { view: "ranks", run, rank };
+  }
   if (names.length === 4 && names[2] === "local") return { view: "local", run, pointer: names[3] };
   if (names.length === 4 && names[2] === "incidents" && names[3]) {
     return { view: "incident", run, key: names[3] };
@@ -57,6 +98,7 @@ export function parseRoute(hash) {
 export function routeHash(route) {
   if (route.run && withheld(route.run)) return "#/runs";
   const run = route.run === undefined ? "" : encodeURIComponent(route.run);
+  if (route.view === "ranks" && route.rank != null && rankLocator(route.rank)) return ["#", "runs", run, "ranks", route.rank].join("/");
   if (route.view === "run") return ["#", "runs", run].join("/");
   if (Object.hasOwn(AREAS, route.view)) return ["#", "runs", run, route.view].join("/");
   if (route.view === "local") return ["#", "runs", run, "local", route.pointer].join("/");

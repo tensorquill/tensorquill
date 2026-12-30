@@ -395,7 +395,7 @@ export const tests = {
     assert.deepEqual([detectors.detectorStep({step:0}),detectors.detectorStep({step: 5.2}),detectors.detectorStep({step: 2**54})], [0,null,null]);
     assert.equal(detectors.detectorLabel({kind: "Bearer private-value"}), "Label withheld");
     assert.equal(detectors.detectorLabel(first), "grad_spike");
-    assert.equal(detectors.displayIncident(first), first);
+    assert.deepEqual(detectors.displayIncident(first), first);
     const raw = { kind:"Bearer private-value", rank:0, attempt:2, step:0, sentence:"Bearer private-value" };
     assert.deepEqual(detectors.displayIncident(raw), { kind:"Label withheld", rank:0, attempt:2, step:0, class:"unknown" });
   },

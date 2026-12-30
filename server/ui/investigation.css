@@ -1,3 +1,16 @@
+.incident-meta { align-items: center; }
+.affected-rank, .inspection-state a { min-height: 40px; display: inline-flex; align-items: center; text-decoration: underline; }
+.inspection-state a[hidden] { display: none; }
+.rank-destination { font-weight: 600; margin-block: 8px; }
+.rank-row[aria-current] { background: var(--selected); }
+.rank-row[aria-current] > :first-child { font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+
+.finding-proof { margin-block: 12px; overflow-wrap: anywhere; }
+.finding-proof .plain { width: 100%; max-width: none; font-variant-numeric: tabular-nums; }
+.finding-proof .plain th { text-align: left; width: 35%; color: var(--secondary); }
+.finding-proof caption { text-align: left; font-weight: 600; font-size: 1rem; color: var(--ink); margin-bottom: 8px; }
+.finding-proof p { margin-top: 12px; }
+
 .spike-steps {
   display: flex;
   flex-wrap: wrap;
@@ -6,6 +19,8 @@
   margin: 12px 0;
   color: var(--secondary);
 }
+
+.spike-steps #previous-spike { margin-inline-start: 8px; }
 
 .spike-steps button:disabled {
   border-style: dashed;

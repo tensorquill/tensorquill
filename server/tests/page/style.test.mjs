@@ -260,7 +260,7 @@ export const tests = {
     const plain = code.replace(/getElementById\("\w+"\)/g, "getElementById()");
     const allowed = new Set(["./api.js", "./dom.js", "./logic.js", "./shell.js", "./views/index.js", "tensorquill-theme", "theme", "dark", "light",
       "(prefers-color-scheme: dark)", "data-theme", "aria-pressed", "aria-label", "click", "change", "status", "title",
-      "manual", "visible", "hashchange", "visibilitychange", "#/runs", ""]);
+      "manual", "visible", "hashchange", "popstate", "visibilitychange", "#/runs", ""]);
     const words = [...plain.matchAll(/"([^"\\]*)"/g)].map((m) => m[1]).filter((text) => !allowed.has(text));
     check(!words.length, "words written in main.js, not in logic.js: " + words.join(" | "));
     check(!/'[^']*[a-z]{3}[^']*'|`[^`]*[a-z]{3}/i.test(code.replace(/"[^"]*"/g, "")), "no other quotes in main.js");

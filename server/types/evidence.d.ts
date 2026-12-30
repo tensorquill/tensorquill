@@ -81,6 +81,8 @@ export interface WatchdogIncident {
 }
 
 export interface Incident extends WatchdogIncident {
+  value?: number;
+  window_id?: string;
   proven?: "gpu" | "cpu" | "untested";
   last_step?: number;
   confirmed_step?: number;

@@ -6,9 +6,9 @@
 /** @import { InspectionPoint, StepRange } from "../../../types/selection" */
 import { optimizerOutcome } from "./optimizer-outcome.js";
 export { optimizerOutcome };
-import { incidentKey } from "./incidents.js";
+import { incidentKey, sameFinding } from "./incidents.js";
 import { hasCurrentReport, partsChanged, reportMatches } from "./reports.js";
-import { trainingRow } from "./selection.js";
+import { trainingRow, spikeOccurrences } from "./selection.js";
 
 // Match evidence_clipping._torch_factors. The producer does not identify the
 // arithmetic backend. A calculation must agree across its possible roundings.
@@ -177,12 +177,7 @@ export function deviceSamples(pages) {
   return [...samples.values()];
 }
 
-/** @param {Incident} incident */
-export function spikeOccurrences(incident) {
-  if (incident.kind !== "grad_spike" || !Number.isSafeInteger(incident.rank)) return [];
-  const steps = Array.isArray(incident.spike_steps) ? incident.spike_steps : [];
-  return [...new Set([incident.step, ...steps].filter((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && Number.isSafeInteger(n + 1)))].map(String);
-}
+export { spikeOccurrences };
 
 /** @typedef {ReturnType<typeof import("./selection.js").storedTip>} StoredTip */
 /** @typedef {{rank?:JoinedRank, stored?:StoredTip, report:Report & {run_id:string}}} SpikeProof */
@@ -211,11 +206,10 @@ export function spikeReport(run, key, incident, { rank, stored, report }) {
   }
   if (!canInspectSpike(rank, stored) || !reportMatches(report, summary, rank.rank, stored?.step ?? rank.last_step) ||
       !Array.isArray(report.incidents)) return "unavailable";
-  const found = report.incidents.find((i) => incidentKey({ rank: report.rank, ...i }) === key);
-  if (!incident || !found) return incident || found ? "obsolete" : "valid";
-  const group = spikeOccurrences({ rank: report.rank, ...found });
-  const shown = spikeOccurrences(incident);
-  return shown.length === group.length && shown.every((step, i) => step === group[i]) ? "valid" : "obsolete";
+  const matches = report.incidents.filter(i => i && incidentKey({ rank: report.rank, ...i }) === key);
+  if (!incident) return matches.length ? "obsolete" : "valid";
+  if (matches.length > 1) return "unavailable";
+  return matches.length && sameFinding(incident, matches[0]) ? "valid" : "obsolete";
 }
 
 /**
