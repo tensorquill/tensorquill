@@ -1897,37 +1897,38 @@ def test_a_gathered_spread_remains_a_rank_alert_without_a_launch_comparison(tmp_
 
 @pytest.mark.parametrize("change", ["missing", "older_added", "late_part", "malformed", "gone", "callback"])
 def test_a_stored_launch_cannot_claim_writers_from_an_inconsistent_listing(tmp_path, monkeypatch, change):
-    from pathlib import Path
-
-    from tensorquill import evidence_watch, judge
+    from tensorquill import evidence_records, evidence_watch, judge
     from tensorquill.trigger import DeliveryHistory, Trigger
     from test_judged_training_parts import _comparison_store
 
     monkeypatch.setattr(judge, "_read_footer", lambda _: None)
     store, _, _ = _comparison_store(tmp_path, monkeypatch, True)
     peer = store.run / "rank=1"
-    original = Path.glob
+    original = evidence_records._part_names
+    injected = False
 
-    def insert_earlier():
-        earlier = peer / "attempt=0"
-        earlier.mkdir(exist_ok=True)
-        (earlier / "part-00000000-00000000.parquet").touch()
+    def change_listing(*_):
+        nonlocal injected
+        injected = True
+        if change == "missing":
+            raise FileNotFoundError
+        if change in ("older_added", "callback"):
+            earlier = peer / "attempt=0"
+            earlier.mkdir(exist_ok=True)
+            (earlier / "part-00000000-00000000.parquet").touch()
+        elif change == "late_part":
+            (peer / "attempt=1" / "part-00000000-00000001.parquet").touch()
+        elif change == "malformed":
+            (peer / "attempt=1" / "part-unknown.parquet").touch()
+        elif change == "gone":
+            (peer / "attempt=2").rename(tmp_path / "unavailable")
 
-    def listing(path, pattern, **kwargs):
-        if path == peer and pattern == "part-*.parquet":
-            if change == "missing":
-                raise FileNotFoundError
-            if change == "older_added":
-                insert_earlier()
-            if change == "late_part":
-                (peer / "attempt=1" / "part-00000000-00000001.parquet").touch()
-            if change == "malformed":
-                (peer / "attempt=1" / "part-unknown.parquet").touch()
-            if change == "gone":
-                (peer / "attempt=2").rename(tmp_path / "unavailable")
-        return original(path, pattern, **kwargs)
+    def listing(folder, rank, **kwargs):
+        if folder == peer and rank == 1 and change != "callback":
+            change_listing()
+        return original(folder, rank, **kwargs)
 
-    monkeypatch.setattr(Path, "glob", listing)
+    monkeypatch.setattr(evidence_records, "_part_names", listing)
     replies = [204] * 3
     _owner(tmp_path, monkeypatch, replies)
     watcher = Trigger(webhook="https://private.invalid/token",
@@ -1936,7 +1937,8 @@ def test_a_stored_launch_cannot_claim_writers_from_an_inconsistent_listing(tmp_p
                       history=DeliveryHistory("r", 2, 1, launch="launch-A", webhook_alias=7,
                                               attempts_by_rank={0: 1, 1: 1}))
     evidence_watch.watch_all_ranks(store.run, tmp_path / "view.json", polls=1, interval=0, trigger=watcher,
-                                   on_update=(lambda *_: insert_earlier()) if change == "callback" else None)
+                                   on_update=change_listing if change == "callback" else None)
+    assert injected
     history = json.loads(watcher.history_bytes())
     assert not replies
     seen = {e["kind"] for e in history["events"] if e["stage"] == "matched"}
