@@ -17,13 +17,13 @@ import { drawTrace, pointerStep, rankPlot, drawLocal, drawExperts } from "../gri
 import { adjacentTraining } from "../selection.js";
 import { chartQueue, visiblePanels } from "../grid-data.js";
 import {
-  catalogFailure, inspectedHere, stepInput, sampleRows, sampleSelection, sampleQuery,
+  catalogFailure, stepInput, sampleRows, sampleSelection, sampleQuery,
   chartGroups, chartMatches, chartQuery, expertColumns, gridSource, gridSpans, panelNote,
   panelReading, panelValue, plotExtent, rankDots, traceMarks, zoomRange,
 } from "../logic.js";
-import { displacedBasis, matchesSample } from "../logic/selection.js";
+import { displacedBasis, matchesSample, sameObservation } from "../logic/selection.js";
 import {
-  compactNumber, selectedAmount, gridLabel, gridTraining, gridTrainingRow, gridTarget,
+  compactNumber, selectedAmount, gridCoordinate, gridLabel, gridTraining, gridTrainingRow, gridTarget,
   expertScale, refusalSources, refusalCoverage, refusalResult,
 } from "../logic/grid.js";
 
@@ -208,14 +208,23 @@ function trainingControls(run, ctx) {
       /** @type {RunData} */ data,
       /** @type {CatalogQuery | undefined} */ query,
       /** @type {string} */ choices,
-      /** @type {GridTraining | null} */ resolving;
+      /** @type {(GridTraining & {step: string}) | null} */ resolving;
+  let draft = false;
+  function waiting() {
+    const selected = inspect.current().pin;
+    const step = resolving?.step ?? (selected?.pending ? gridCoordinate(run, scope, selected) : "");
+    return !!scope && !!step && stepInput(input.value, scope) === step;
+  }
+  function updatePin() {
+    const blocked = !scope || waiting();
+    pin.disabled = blocked && document.activeElement !== pin;
+    pin.setAttribute("aria-disabled", String(blocked));
+  }
   /** @param {Selection} state */
-  function reflect({ pin, preview, following }) {
-    live.setAttribute("aria-pressed", String(!!following));
-    const selected = preview || pin;
-    if (!scope || resolving || document.activeElement === input || selected?.pending || selected?.stale) return;
-    if (!selected) input.value = "";
-    else if (inspectedHere({ pin: selected }, scope.target(""))) input.value = selected.sample.step;
+  function reflect(state) {
+    live.setAttribute("aria-pressed", String(!!state.following));
+    if (!draft && !resolving) input.value = gridCoordinate(run, scope, state.preview || state.pin);
+    updatePin();
   }
   const watch = inspect.watch?.(reflect);
   if (watch) ctx.onTeardown(watch);
@@ -243,7 +252,7 @@ function trainingControls(run, ctx) {
     }
   }
   async function commit() {
-    if (!scope || inspect.ready === false) return;
+    if (!scope || waiting() || inspect.ready === false) return;
     const value = input.value;
     if (resolving) inspect.cancel();
     const { preview, following } = inspect.current();
@@ -255,10 +264,13 @@ function trainingControls(run, ctx) {
     if (step == null) return;
     const point = scope.coordinate(step);
     const signal = inspect.begin(() => !!resolving);
-    resolving = scope;
+    draft = false;
+    resolving = { ...scope, step };
+    updatePin();
     message.textContent = "Checking step " + step + "…";
     signal.addEventListener("abort", () => {
       resolving = null;
+      updatePin();
       message.textContent = "";
     }, { once: true });
     const result = await lookup(point, signal).catch(() => null);
@@ -276,6 +288,7 @@ function trainingControls(run, ctx) {
   /** @param {"live" | "follow"} action */
   function resume(action) {
     if (scope?.latest == null) return;
+    if (action === "live") draft = false;
     message.textContent = "";
     // A latest read cannot return a history continuation or a missing-coordinate result.
     inspect.choose(action, { ...scope.target(String(scope.latest)), latest: true }, /** @type {LoadPoint} */ (lookup));
@@ -308,13 +321,21 @@ function trainingControls(run, ctx) {
       if (scope && (scope.rank !== resolving.rank || scope.attempt !== resolving.attempt)) inspect.cancel();
       else if (!scope || displacedBasis(resolving.basis, scope.basis)) inspect.choose("invalidate");
     }
-    input.disabled = pin.disabled = !scope;
+    input.disabled = !scope;
+    reflect(inspect.current());
     live.disabled = scope?.latest == null || inspect.canFollow === false;
   }
   on(ranks, "change", select);
-  on(input, "keydown", (event) => {
-    if (event.key === "Enter") commit();
-    if (event.key === "Escape") inspect.choose("escape");
+  on(input, "input", () => {
+    draft = true;
+    reflect(inspect.current());
+  });
+  for (const control of [input, pin]) on(control, "keydown", (event) => {
+    if (control === input && event.key === "Enter") commit();
+    if (event.key === "Escape") {
+      draft = false;
+      inspect.choose("escape");
+    }
   });
   /** @param {RunData} next @param {CatalogQuery} [filter] */
   function update(next, filter = query) {
@@ -330,7 +351,6 @@ function trainingControls(run, ctx) {
     }
     element.hidden = !ids.length;
     select();
-    if (filter && (pin || preview)) reflect(inspect.current());
     if (!resolving && following && scope?.latest != null && preview?.rank === Number(ranks.value) &&
         preview.sample.attempt === scope.target("").sample.attempt && Number(preview.sample.step) < scope.latest) resume("follow");
   }
@@ -417,7 +437,7 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
     panel.focus = null;
     if (!current || current === document.body || current.tagName === "MAIN") next.focus();
   }
-  /** @param {string} step @param {Measurement | false} [sample] */
+  /** @param {string} step @param {Measurement | InspectionPoint} [sample] */
   function target(step, sample) {
     if (!current) throw new Error();
     return gridTarget(run, current, step, sample);
@@ -432,10 +452,12 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
         answer.descriptor.entity !== point.entity) return;
     return { ...point, ...sampleSelection(answer, point.sample, answer.readAt ?? Date.now()) };
   }
-  /** @param {"pin" | "preview"} action @param {string | null} step @param {Measurement | false} [sample] */
+  /** @param {"pin" | "preview"} action @param {string | null} step @param {Measurement | InspectionPoint} [sample] */
   function choose(action, step, sample) {
     if (!active() || !current || step == null) return;
     const point = target(step, sample);
+    const activePin = inspect.current().pin;
+    if (action === "pin" && activePin?.pending && sameObservation(activePin, point)) return;
     if (action === "preview") inspect.hover(point, lookup);
     else inspect.choose(action, point, lookup);
   }
@@ -668,7 +690,7 @@ function mount(panel, { run, ctx, request, latest, page, query }) {
     const direction = event.key === "ArrowLeft" ? -1 : 1;
     const step = origin?.sample.step ?? String(direction < 0 ? range.last + 1 : range.first - 1);
     if (event.key === "Escape") inspect.choose("escape");
-    else if (event.key === "Enter" && origin) choose("pin", step, origin.id === current.id && origin.item);
+    else if (event.key === "Enter" && origin) choose("pin", step, origin);
     else if (["ArrowLeft", "ArrowRight"].includes(event.key)) {
       const bounds = range;
       inspect.seek(async (signal) => {

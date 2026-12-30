@@ -207,9 +207,14 @@ export const tests = {
     const handlers = [];
     const ctx = { place: {}, current: () => true, onTeardown: (fn) => handlers.push(fn) };
     ctx.inspect = inspection({}, ctx);
-    const item = descriptor("training", "grad_norm", { id: "a".repeat(64), count: 2, omitted: 0 });
+    const item = descriptor("training", "grad_norm", { id: "a".repeat(64), count: 4, omitted: 0 });
     const generation = "b".repeat(32);
-    const rows = ["190", "286"].map((step, i) => ({ step, seq: null, ordinal: null, value: i ? 0 : 14.7, attempt: "9", status: "available" }));
+    const rows = [
+      { step: "190", seq: null, ordinal: null, value: 14.7 },
+      { step: "286", seq: "20", ordinal: "1", value: 0 },
+      { step: "286", seq: "20", ordinal: "2", value: 1 },
+      { step: "286", seq: "21", ordinal: "2", value: 2 },
+    ].map((row) => ({ ...row, attempt: "9", status: "available" }));
     let visible;
     globalThis.IntersectionObserver = class {
       constructor(fn) { visible = (target, isIntersecting) => fn([{ target, isIntersecting }]); }
@@ -224,7 +229,7 @@ export const tests = {
       ] }) };
       return { ok: true, json: async () => ({ id: item.id, rank: 0, generation, descriptor: item, complete: true,
         history: "resolved", resolution: "exact", mode: q.get("mode"), status: "available", omitted: 0,
-        items: q.has("step") ? rows.filter((r) => r.step === q.get("step")) : rows }) };
+        items: rows.filter((r) => ["step", "seq", "ordinal"].every((k) => !q.has(k) || r[k] === q.get(k))) }) };
     };
     try {
       const grid = chartGrid("run", ctx);
@@ -247,14 +252,32 @@ export const tests = {
       grid.update(report);
       assert.equal(node.querySelector(".grid-span"), null);
       chart.listeners.click[0]({ clientX: 10 + 64 + 190.5 });
+      const pending = ctx.inspect.current().pin;
+      assert.ok(pending.pending);
+      chart.listeners.keydown[0]({ key: "Enter", preventDefault() {} });
+      assert.equal(ctx.inspect.current().pin, pending);
       await new Promise(setImmediate);
       assert.equal(ctx.inspect.current().pin.sample.step, "190");
       assert.equal(node.querySelector(".grid-value").textContent.includes("14.7"), true);
       const table = node.querySelector("details");
       table.open = true;
       table.listeners.toggle[0]();
-      node.querySelectorAll(".grid-pick")[1].listeners.click[0]();
+      const picks = node.querySelectorAll(".grid-pick");
+      const confirm = () => chart.listeners.keydown[0]({ key: "Enter", preventDefault() {} });
+      for (const index of [3, 2, 1]) {
+        picks[index].listeners.click[0]();
+        const exact = ctx.inspect.current().pin;
+        assert.ok(exact.pending);
+        assert.equal(exact.sample.seq, rows[index].seq);
+        assert.equal(exact.sample.ordinal, rows[index].ordinal);
+        confirm();
+        assert.equal(ctx.inspect.current().pin, exact);
+      }
       await new Promise(setImmediate);
+      assert.equal(ctx.inspect.current().pin.item.value, 0);
+      confirm();
+      await new Promise(setImmediate);
+      assert.equal(ctx.inspect.current().pin.item.value, 0);
       assert.equal(ctx.inspect.current().pin.sample.step, "286");
       assert.ok(node.querySelector(".grid-pin"));
       const rowId = node.querySelectorAll(".grid-pick")[1].getAttribute("id");
@@ -475,6 +498,9 @@ export const tests = {
     assert.equal(grid.panelReading(page, point).status, "unknown");
     const explicit = grid.gridTarget("run", page, "255", row);
     assert.equal(grid.panelReading(page, explicit).item, row);
+    assert.deepEqual(grid.gridTarget("run", page, "255", point).sample, point.sample);
+    assert.deepEqual(grid.gridTarget("run", page, "255", explicit).sample, explicit.sample);
+    assert.deepEqual(grid.gridTarget("run", page, "255", { ...explicit, id: "peer" }).sample, point.sample);
     const range = { from_step: "255", to_step: "257" };
     const summary = { ...page, mode: "overview", items: [{ count: 2, range }] };
     for (const status of ["ambiguous", "no_sample"]) {
@@ -578,6 +604,106 @@ export const tests = {
     assert.match(text(point), /0 %.*1104.*1.25 s.*window unknown/);
   },
 
+  async "a held chart pin replaces incidental hover without consuming an edited step"() {
+    const { installFakeDom } = await import("./fake-dom.mjs");
+    const { chartGrid } = await import("../../ui/js/views/grid.js");
+    const { inspection } = await import("../../ui/js/selection.js");
+    installFakeDom();
+    const saved = globalThis.fetch;
+    const handlers = [];
+    const ctx = { place: {}, current: () => true, onTeardown: (fn) => handlers.push(fn) };
+    const inspect = ctx.inspect = inspection({}, ctx);
+    const reads = [];
+    const point = (step) => ({ run: "run", rank: 0, id: "gradient", history: "resolved", sample: { attempt: "9", step } });
+    const data = { summary: {}, first: 1, last: 329, ranks: [{ rank: 0, attempt: 9, last_step: 329 }], incidents: [] };
+    const wait = Promise.withResolvers();
+    globalThis.fetch = async (url) => {
+      const step = new URL(url, "http://localhost/").searchParams.get("from_step");
+      reads.push(step);
+      await wait.promise;
+      return { ok: true, json: async () => ({ rows: [{ run_id: "run", rank: 0, attempt: 9, step: Number(step) }],
+        stored_through: { attempt: 9, step: 329 } }) };
+    };
+    try {
+      const grid = chartGrid("run", ctx);
+      inspect.observe(data);
+      grid.update(data);
+      grid.accept({ generation: "g", scan_complete: true, items: [] }, {});
+      const field = grid.element.querySelector(".inspect-step");
+      const pin = grid.element.querySelector(".pin-step");
+      const key = (key) => field.listeners.keydown[0]({ key });
+      inspect.choose("preview", { ...point("73"), launch: 4, group: "worker" });
+      assert.equal(field.value, "");
+      inspect.choose("preview", point("73"));
+      assert.equal(field.value, "73");
+      const held = Promise.withResolvers();
+      const pending = inspect.choose("pin", point("260"), () => held.promise);
+      grid.update(data);
+      assert.equal(field.value, "260");
+      assert.equal(pin.disabled, true);
+      key("Enter");
+      assert.deepEqual(reads, []);
+      held.resolve({ ...point("260"), at: 100 });
+      await pending;
+      assert.equal(inspect.current().pin.id, "gradient");
+      assert.equal(field.value, "260");
+      key("Escape");
+      assert.equal(field.value, "");
+      const late = Promise.withResolvers();
+      const released = inspect.choose("pin", point("260"), () => late.promise);
+      key("Escape");
+      late.resolve(point("260"));
+      await released;
+      assert.equal(field.value, "");
+      assert.equal(inspect.current().pin, null);
+      field.value = "120";
+      field.listeners.input[0]();
+      pin.focus();
+      pin.listeners.click[0]();
+      pin.listeners.keydown[0]({ key: "Escape" });
+      assert.equal(document.activeElement, pin);
+      assert.equal(pin.getAttribute("aria-disabled"), "false");
+      assert.equal(field.value, "");
+      field.focus();
+      const canceled = Promise.withResolvers();
+      const older = inspect.choose("pin", point("189"), () => canceled.promise);
+      grid.accept({ generation: "h", scan_complete: true, items: [] }, { attempt: "9" });
+      field.value = "189";
+      field.listeners.input[0]();
+      assert.equal(pin.disabled, false);
+      grid.accept({ generation: "g", scan_complete: true, items: [] }, {});
+      field.value = "123";
+      field.listeners.input[0]();
+      grid.update(data);
+      assert.equal(field.value, "123");
+      assert.equal(pin.disabled, false);
+      pin.focus();
+      pin.listeners.click[0]();
+      assert.equal(pin.disabled, false);
+      assert.equal(pin.getAttribute("aria-disabled"), "true");
+      pin.listeners.click[0]();
+      key("Enter");
+      canceled.resolve(point("189"));
+      await older;
+      assert.deepEqual(reads, ["120", "123"]);
+      field.focus();
+      wait.resolve();
+      await new Promise(setImmediate);
+      assert.equal(document.activeElement, field);
+      assert.equal(pin.getAttribute("aria-disabled"), "false");
+      assert.deepEqual(inspect.current().pin.sample, { attempt: "9", step: "123" });
+      inspect.choose("dismiss");
+      inspect.choose("preview", point("73"));
+      await inspect.choose("pin", point("260"), async () => null);
+      assert.ok(inspect.current().pin.stale);
+      assert.equal(field.value, "");
+    } finally {
+      wait.resolve();
+      handlers.forEach((fn) => fn());
+      globalThis.fetch = saved;
+    }
+  },
+
   async "curves accept exact training steps and follow only the verified live update"() {
     const { installFakeDom } = await import("./fake-dom.mjs");
     const { chartGrid } = await import("../../ui/js/views/grid.js");
@@ -628,6 +754,7 @@ export const tests = {
       await new Promise(setImmediate);
       const selected = ctx.inspect.current().pin;
       assert.equal(selected.history, "historical");
+      assert.equal(input.value, "11");
       assert.deepEqual(selected.sample, { step: "11", attempt: "99" });
       assert.ok(Number.isFinite(selected.at));
       input.value = "12";
@@ -800,6 +927,7 @@ export const tests = {
       await enter(9);
       assert.deepEqual(pin().sample, { step: "9", attempt: "99" });
       assert.equal(pin().basis.attempt, 7);
+      assert.equal(input.value, "9");
       assert.ok(!pin().stale && Number.isFinite(pin().at));
       await enter(10);
       assert.deepEqual(pin().sample, { step: "10", attempt: "7" });

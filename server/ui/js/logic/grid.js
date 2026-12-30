@@ -341,6 +341,15 @@ export function gridTraining(run, data, query, rank) {
     coordinate: (step) => historical ? { ...target(step), basis } : { run, rank, history: "resolved", sample: { step }, basis } };
 }
 
+// A resolved coordinate spans attempts, including a retained prefix after a restart.
+/** @param {string} run @param {GridTraining | null} scope @param {InspectionPoint | null | undefined} point */
+export function gridCoordinate(run, scope, point) {
+  if (!scope || !point || point.stale || point.run !== run || point.rank !== scope.rank ||
+      point.launch != null || point.group != null || point.sample.attempt == null) return "";
+  const attempt = point.history === "historical" ? point.sample.attempt : undefined;
+  return attempt === scope.attempt ? point.sample.step : "";
+}
+
 // The historical page alone cannot establish which attempt currently wins.
 /**
  * @param {RowsPage} page
@@ -376,12 +385,15 @@ export function gridTrainingRow(page, point, at, resolved) {
   return selected;
 }
 
-/** @param {string} run @param {MeasurementPage} page @param {string} step @param {Measurement | false} [row] */
-export function gridTarget(run, page, step, row) {
+/** @param {string} run @param {MeasurementPage} page @param {string} step @param {Measurement | InspectionPoint} [origin] */
+export function gridTarget(run, page, step, origin) {
   const { id, rank, generation, history, descriptor } = page;
   /** @type {InspectionPoint["sample"] & { attempt: string }} */
   const sample = { step, attempt: descriptor.attempt };
-  if (row) Object.assign(sample, { seq: row.seq, ordinal: row.ordinal, occurrence: true });
+  const row = origin && "sample" in origin ? origin.id === id && (origin.item ?? origin.sample) : origin;
+  if (row && ("status" in row || row.occurrence || row.seq != null || row.ordinal != null)) {
+    Object.assign(sample, { seq: row.seq, ordinal: row.ordinal, occurrence: true });
+  }
   return { run, rank, id, entity: descriptor.entity, generation, history, sample };
 }
 
