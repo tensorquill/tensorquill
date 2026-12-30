@@ -762,6 +762,35 @@ def _ordered_records(path: Path, rank: int | None, selection=None, *, scalars: b
             if (rank is None or r.get("rank", 0) == rank) and (scalars or not is_scalar_record(r))]
 
 
+def _part_object(name: str) -> bool:
+    return name.endswith(".parquet") and name.startswith(("part-", "scalars-"))
+
+
+def _part_names(folder: Path, rank: int | None, *, scalars: bool = False, strict: bool = False) -> Iterable[str]:
+    """Relative names for the reader and judge. A part is a leaf even if damaged into a directory."""
+    stack: list[tuple[str, str]] = [(os.fspath(folder), "")]
+    while stack:
+        directory, prefix = stack.pop()
+        try:
+            with os.scandir(directory) as entries:
+                listed = list(entries)
+        except OSError:
+            if strict or (not prefix and rank is not None):
+                raise
+            continue
+        for entry in listed:
+            if _part_object(entry.name):
+                if scalars or entry.name.startswith("part-"):
+                    yield prefix + entry.name
+                continue
+            try:
+                inside = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                inside = False
+            if inside and (prefix or rank is None or not _other_rank_folder(entry, rank)):
+                stack.append((entry.path, prefix + entry.name + "/"))
+
+
 def _parquet_parts(directory: Path, rank: int | None = None, *, scalars: bool = False, selection: _Selection | None = None) -> list[Path]:
     """The server's part files under `directory`, ordered by rank, attempt and first step.
 
@@ -801,17 +830,7 @@ def _parquet_parts(directory: Path, rank: int | None = None, *, scalars: bool = 
         first = int(match.group(1)) if match else (2**63 if family else 0)
         return numbers["rank"], place, family, first, path.name
 
-    patterns = ("part-*.parquet", "scalars-*.parquet") if scalars else ("part-*.parquet",)
-    found: list[Path] = []
-    for pattern in patterns:
-        if rank is None:
-            found.extend(directory.rglob(pattern))
-        else:
-            found.extend(directory.glob(pattern))
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    if entry.is_dir(follow_symlinks=False) and not _other_rank_folder(entry, rank):
-                        found.extend((directory / entry.name).rglob(pattern))
+    found = [directory / name for name in _part_names(directory, rank, scalars=scalars)]
     if selection:
         selection.check(sum(p.name.startswith("part-") for p in found) if scalars else len(found))
         orders[directory] = selection.order[0]
@@ -1385,20 +1404,27 @@ def _store_directory(source: Path) -> Path:
     if ".." in path.parts:
         parent = next(p for p in (path, *path.parents) if p.name == "..")
         path = parent.resolve(strict=True) / path.relative_to(parent)
-    if rank_number(path.name) is None:
-        target = path.resolve()
-        if rank_number(target.name) is not None:
-            return target
+    target = path.resolve()
+    # A link can hide the attempt name, the part name, or both.
+    named_part = _part_object(path.name) and (path.parent.name.startswith("attempt=")
+                                               or path.parent.resolve().name.startswith("attempt="))
+    if named_part or (_part_object(target.name) and target.parent.name.startswith("attempt=")):
+        raise _PartNotRead(path)
+    if rank_number(path.name) is None and rank_number(target.name) is not None:
+        return target
     return path
+
+
+def _directory_entry(entry: os.DirEntry[str]) -> bool:
+    # Path.is_dir treats a looping link as no directory.
+    return Path(entry.path).is_dir() if entry.is_symlink() else entry.is_dir()
 
 
 def _listed_rank(entry: os.DirEntry[str]) -> int | None:
     number = rank_number(entry.name)
     if number is None:
         return None
-    # Path.is_dir treats a looping link as no directory.
-    directory = Path(entry.path).is_dir() if entry.is_symlink() else entry.is_dir()
-    return number if directory else None
+    return number if _directory_entry(entry) else None
 
 
 def _listed_ranks(source: Path) -> dict[int, Path]:
@@ -1424,11 +1450,10 @@ def _rank_dirs(source: Path) -> list[Path]:
 
 
 def _has_training(folder: Path) -> bool:
-    def failed(error):
+    try:
+        return any(_part_names(folder, None, strict=True))
+    except OSError as error:
         raise _SelectionChanged(f"{folder}: the training parts could not be listed ({error})") from None
-
-    return any(name.startswith("part-") and name.endswith(".parquet")
-               for _, _, files in os.walk(folder, onerror=failed) for name in files)
 
 
 def _rank_folder(source: Path, rank: int | None, dirs: list[Path] | None = None) -> Path | None:
@@ -1467,7 +1492,7 @@ def _training_parts(
     newest_key: tuple[tuple[int, int], int] | None = None
     newest_path: str | None = None
     unknown = 0
-    count = total = 0
+    count = total = directories = 0
     complete = True
     pending = [(str(folder), 0, "")]
     while pending:
@@ -1486,7 +1511,12 @@ def _training_parts(
                     identity = _attempt_number(directory_name.partition("=")[2])
                     if identity is not None and identity not in order:
                         setup_parts["setup_unlisted"] = True
-                if name.startswith("part-") and name.endswith(".parquet"):
+                if _part_object(name):
+                    if name.startswith("scalars-"):
+                        continue
+                    if _directory_entry(entry):
+                        directories += 1
+                        continue
                     match = _PART_NAME.search(name)
                     key, _, attempt = directory_name.partition("=")
                     number = _attempt_number(attempt)
@@ -1501,10 +1531,13 @@ def _training_parts(
                         ranked = (place, at[1])
                         if newest_key is None or ranked > newest_key:
                             newest, newest_key, newest_path = at, ranked, entry.path
+                    continue
                 if entry.is_dir(follow_symlinks=False):
                     pending.append((entry.path, depth + 1, name))
-    return (newest, Path(newest_path) if newest_path is not None else None, unknown,
-            count if complete else None, total if complete and not unknown else None)
+    # A named directory invalidates the report, but its name still belongs to the selection
+    # so the row reader can refuse it at its position without reading inside it.
+    return (newest, Path(newest_path) if newest_path is not None else None, unknown + directories,
+            count if complete and not directories else None, total + directories if complete and not unknown else None)
 
 
 def _whole_attempt(value: Any) -> int | None:

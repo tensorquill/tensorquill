@@ -22523,7 +22523,8 @@
       "tests/test_operations_history.py::test_unusable_participation_never_promotes_a_delivery_or_poisons_the_next_one[None-15]",
       "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Try a single CPU update:1]",
       "tests/test_capture_tensors.py::test_gradient_norms_never_wait_for_a_device_on_the_cpu",
-      "tests/test_capture_tensors.py::test_uncoalesced_device_gradients_and_weights_are_refused_before_reduction"
+      "tests/test_capture_tensors.py::test_uncoalesced_device_gradients_and_weights_are_refused_before_reduction",
+      "tests/test_part_column_of_another_type.py::test_a_directory_in_place_of_a_part_ends_grace_for_an_unmarked_report"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

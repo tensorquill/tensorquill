@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import bisect
 import copy
-import fnmatch
 import hashlib
 import http.client
 import json
@@ -1593,27 +1592,7 @@ def _part_listing(folder: Path, rank: int) -> set[str]:
     Before Dec 11, 2026 each look ordered every part of every rank, finished or not, reading each rank's
     `attempts.json`: an idle look over 200 finished runs of 2 ranks and 3 parts each took 140 ms, and over 20 runs of
     2 ranks and 1,000 parts each 2.6 s, over the 2 s between looks (Apple M1 Pro, Python 3.12.3)."""
-    found: set[str] = set()
-    stack: list[tuple[str, str]] = [(os.fspath(folder), "")]
-    while stack:
-        directory, prefix = stack.pop()
-        try:
-            with os.scandir(directory) as entries:
-                listed = list(entries)
-        except OSError:
-            if not prefix:
-                raise
-            continue
-        for entry in listed:
-            if fnmatch.fnmatch(entry.name, "part-*.parquet"):
-                found.add(prefix + entry.name)
-            try:
-                inside = entry.is_dir(follow_symlinks=False)
-            except OSError:
-                inside = False
-            if inside and (prefix or _ev_records.rank_number(entry.name) in (None, rank)):
-                stack.append((entry.path, prefix + entry.name + "/"))
-    return found
+    return set(_ev_records._part_names(folder, rank))
 
 
 def _in_part_order(folder: Path, found: list[tuple[Path, str]]) -> list[tuple[Path, str]]:

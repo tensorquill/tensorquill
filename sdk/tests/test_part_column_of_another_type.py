@@ -229,7 +229,10 @@ def test_the_mcp_tools_that_read_parts_answer_such_a_part_with_the_refusal(tmp_p
 
 
 @pytest.mark.parametrize("populated", [False, True], ids=["empty", "with-parquet"])
-def test_a_directory_named_as_a_part_is_refused_without_reading_a_dataset(tmp_path, populated):
+def test_a_directory_named_as_a_part_is_refused_without_reading_a_dataset(tmp_path, populated, monkeypatch):
+    import os
+    from tensorquill import runs
+
     folder = tmp_path / "store" / "runs" / "r"
     attempt = folder / "rank=0" / "attempt=1"
     write_part(attempt, range(3))
@@ -238,10 +241,60 @@ def test_a_directory_named_as_a_part_is_refused_without_reading_a_dataset(tmp_pa
     if populated:
         write_part(bad, range(3, 6))
     out = tmp_path / "out.json"
-    done = subprocess.run([sys.executable, "-m", "tensorquill", str(folder), "--rank", "0", "-o", str(out)],
-                          capture_output=True, text=True, timeout=120, cwd=tmp_path)
-    assert (done.returncode, done.stderr) == (2, f"tensorquill: error: {refusal(bad)}\n")
+    for source in ([str(folder), "--rank", "0"], [str(bad)]):
+        done = subprocess.run([sys.executable, "-m", "tensorquill", *source, "-o", str(out)],
+                              capture_output=True, text=True, timeout=120, cwd=tmp_path)
+        assert (done.returncode, done.stderr) == (2, f"tensorquill: error: {refusal(bad)}\n")
+        assert not out.exists()
+    latest = tmp_path / "latest"
+    latest.symlink_to(attempt, target_is_directory=True)
+    shortcut = tmp_path / "shortcut"
+    shortcut.symlink_to(bad, target_is_directory=True)
+    scan = os.scandir
+    terminal = bad.resolve()
+
+    def outside(path):
+        if isinstance(path, (str, Path)):
+            assert Path(path).resolve() != terminal
+        return scan(path)
+
+    monkeypatch.setattr(os, "scandir", outside)
+    for source in (bad, latest / bad.name, shortcut):
+        for read in (evidence.load_records, evidence.build_evidence, runs.list_runs):
+            with pytest.raises(MalformedRecordError) as refused:
+                read(source)
+            assert str(refused.value) == refusal(source)
+    assert runs.records_folder_runs(attempt) is None
+    for read in (lambda: evidence.load_records(folder, rank=0),
+                 lambda: evidence.build_evidence(folder, rank=0),
+                 lambda: evidence.watch(attempt.parent, out, polls=1)):
+        with pytest.raises(MalformedRecordError) as refused:
+            read()
+        assert str(refused.value) == refusal(bad)
     assert not out.exists()
+
+
+def test_a_directory_in_place_of_a_part_ends_grace_for_an_unmarked_report(tmp_path):
+    from tensorquill import judge
+
+    rank = tmp_path / "runs" / "r" / "rank=0"
+    attempt = rank / "attempt=1"
+    write_part(attempt, range(3))
+    report = rank / "incidents.json"
+    report.write_text(json.dumps(judge.report_from_evidence(
+        evidence.build_evidence(rank), attempt=1, last_step=2, steps=3)))
+    bad = attempt / "part-00000003-00000005.parquet"
+    seen = []
+
+    def grow(found, written):
+        seen.append(found)
+        if len(seen) == 1:
+            report.unlink()
+            write_part(bad, range(3, 6))
+
     with pytest.raises(MalformedRecordError) as refused:
-        evidence.load_records(folder, rank=0)
+        evidence.watch(rank, tmp_path / "out.json", interval=0, polls=2, report_grace=3600, on_update=grow)
     assert str(refused.value) == refusal(bad)
+    assert seen[0]["detection"]["state"] == "current"
+    assert seen[-1]["run_state"]["state"] == "degraded"
+    assert any(item["check"] == "records" for item in seen[-1]["not_checked"])

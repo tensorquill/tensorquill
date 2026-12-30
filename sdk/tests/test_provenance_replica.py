@@ -29,6 +29,8 @@ def _store(source, records, through=9):
     settings = {"settings": {_FLAG: {"value": False}}}
     (folder / "run.json").write_text(json.dumps({"schema_version": 1, "run_id": run, "world_size": 3,
                                                 "numerical_settings": settings}))
+    tol = _CASES["tolerance"]
+    made_with = judge.Judge.made_with(SimpleNamespace(tolerance=tol))
     for rank in _RANKS:
         rows = [dict(schema_version=1, run_id=run, rank=rank, attempt=1, step=i, ts=float(i)) for i in range(10)]
         for row in records:
@@ -37,13 +39,15 @@ def _store(source, records, through=9):
         part = next((folder / f"rank={rank}/attempt=1").glob("*.parquet"))
         pq.write_table(pa.Table.from_batches([records_to_batch(rows)]), part)
         report = part.parent.parent / "incidents.json"
-        report.write_text(json.dumps({**json.loads(report.read_text()), "training_parts": 1}))
+        data = json.loads(report.read_text())
+        data.update(training_parts=1, judge_revision=made_with["judge_revision"])
+        data["thresholds"]["drift_tolerance"] = tol
+        report.write_text(json.dumps(data))
     status = folder / "watchdog.json"
     watch = json.loads(status.read_text())
-    tol = _CASES["tolerance"]
     said = evidence.compare_replicas([r for r in records if r["step"] <= through], tolerance=tol)
     watch["replica"] = dict(evidence._replica_object(said, tol), covers={str(n): [1, through] for n in _RANKS},
-                            training_parts={str(n): 1 for n in _RANKS}, made_with=judge.Judge.made_with(SimpleNamespace(tolerance=tol)))
+                            training_parts={str(n): 1 for n in _RANKS}, made_with=made_with)
     status.write_text(json.dumps(watch))
     return status
 

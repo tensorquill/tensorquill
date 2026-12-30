@@ -509,6 +509,8 @@ def read_server_report(
 
     if _setup_parts is not None:
         _setup_parts["order_unreadable"] = unreadable
+        if unknown:
+            _setup_parts["unknown_parts"] = True
         _setup_parts["selection"] = _ev_records._Selection(folder, (order, attempt_order, unreadable), total)
     revision: str | None = None
     found: list[list[Any]] = []
@@ -598,7 +600,7 @@ def _changed_parts(look: Mapping[str, Any]) -> bool:
 
 def _cached_parts_changed(folder: Path, look: Mapping[str, Any], previous: Mapping[str, Any] | None) -> bool:
     """The report held during grace may itself predate the one now behind."""
-    if _changed_parts(look) or look["selection"].training is None:
+    if _changed_parts(look) or look.get("unknown_parts") or look["selection"].training is None:
         return True
     if not previous or look["state"] not in ("behind", "missing", "unreadable"):
         return False

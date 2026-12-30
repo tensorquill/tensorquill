@@ -68,7 +68,8 @@ def _folder_entries(folder: Path, unavailable, *, standalone=False):
     try:
         if not folder.is_dir():
             return []
-        if standalone and ((folder / "runs").is_dir() or _ev_records._own_rank(folder) is not None):
+        directory = _ev_records._store_directory(folder)
+        if standalone and ((folder / "runs").is_dir() or _ev_records.rank_number(directory.name) is not None):
             return None
         if (folder / _manifest.STORE_MANIFEST).is_file() or (folder / "watchdog.json").is_file():
             return None
@@ -103,7 +104,13 @@ def _folder_entries(folder: Path, unavailable, *, standalone=False):
 
 
 def _is_run_folder(folder: Path) -> bool:
-    return _folder_entries(folder, {}) is None
+    from . import evidence_records as _ev_records
+
+    try:
+        return _folder_entries(folder, {}) is None
+    except _ev_records._PartNotRead:
+        # A child part belongs to the enclosing reader, never to run discovery.
+        return False
 
 
 def _store_runs(runs_folder: Path, entries=None) -> list[dict[str, Any]]:
@@ -112,9 +119,10 @@ def _store_runs(runs_folder: Path, entries=None) -> list[dict[str, Any]]:
     found = []
     if entries is None:
         try:
+            _ev_records._store_directory(runs_folder)
             with os.scandir(runs_folder) as listed:
                 entries = list(listed)
-        except OSError:
+        except (OSError, _ev_records._PartNotRead):
             return []
     for entry in sorted(entries, key=lambda entry: entry.name):
         folder = Path(entry.path)

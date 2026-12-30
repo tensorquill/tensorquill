@@ -320,6 +320,8 @@ def _records_folder_rank(
 
     try:
         runs, unread = _report_runs._reader_runs(source, newest=True)
+    except _ev_records._PartNotRead:
+        raise
     except ValueError as error:
         parser.error(str(error))
     if not runs:
