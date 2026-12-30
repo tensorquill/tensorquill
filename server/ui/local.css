@@ -31,14 +31,17 @@
 }
 .local-panel details > button { margin-bottom: 12px; }
 
-.evaluations { border-top: 1px solid var(--rule); padding-block: 16px; font-variant-numeric: tabular-nums; }
-.evaluations h3 { margin: 0; font-size: var(--s-sub); }
-.evaluations select { max-width: 100%; min-width: 0; min-height: 40px; }
-.evaluations .local-facts { color: var(--ink); }
-.evaluations .local-scroll { scroll-padding-top: 3rem; }
-.evaluations :is(th, td) { white-space: nowrap; text-align: right; }
-.evaluations :is(th, td):first-child { text-align: left; }
-.evaluations tr:hover { background: var(--hover); }
+:is(.evaluations, .supplied-findings) { border-top: 1px solid var(--rule); padding-block: 16px; font-variant-numeric: tabular-nums; }
+:is(.evaluations, .supplied-findings) h3 { margin: 0; font-size: var(--s-sub); }
+:is(.evaluations, .supplied-findings) select { max-width: 100%; min-width: 0; min-height: 40px; }
+:is(.evaluations, .supplied-findings) .local-facts { color: var(--ink); }
+:is(.evaluations, .supplied-findings) .local-scroll { scroll-padding-top: 3rem; }
+.supplied-findings table { max-width: 54rem; }
+.supplied-findings :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
+.evaluations :is(th, td) { white-space: nowrap; }
+:is(.evaluations, .supplied-findings) :is(th, td) { text-align: right; }
+:is(.evaluations, .supplied-findings) :is(th, td):first-child { text-align: left; }
+:is(.evaluations, .supplied-findings) tr:hover { background: var(--hover); }
 .evaluations tr[aria-current] { background: var(--selected); font-weight: 600; }
 .aligned-plot { margin-block: 16px; }
 .aligned-plot .local-actions { justify-content: space-between; }
@@ -54,7 +57,7 @@
 .evaluations tr[data-pinned] td:first-child { text-decoration: underline double; text-underline-offset: 3px; }
 .aligned-viewport { overflow: hidden; padding: 4px; }
 .aligned-actions [role=status] { font-weight: 600; }
-.evaluations .local-facts strong { font-weight: 600; }
+:is(.evaluations, .supplied-findings) .local-facts strong { font-weight: 600; }
 
 .service-health { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .service-health ul { margin: 0 0 12px; padding: 0; list-style: none; color: var(--secondary); }

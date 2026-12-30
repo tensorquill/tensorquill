@@ -391,6 +391,18 @@ export const tests = {
     assert.match(rankHeadline(model), /unverified/i);
   },
 
+  "rank progress distinguishes the first observed job step from a startup placeholder"() {
+    const model = snapshot([null]);
+    model.status.missing_ranks = [1];
+    model.status.incidents = [{ kind: "rank_silent", step: 0, newest_step: 0, ranks: [], missing_ranks: [1] }];
+    const notes = () => rankEvidence(model).notes.join(" ");
+    assert.doesNotMatch(notes(), /step 0/i);
+    model.status.ranks[0].last_step = 0;
+    assert.match(notes(), /job step 0/i);
+    model.status.ranks[0].attempt_without_steps = true;
+    assert.doesNotMatch(notes(), /step 0/i);
+  },
+
   "watchdog thresholds are per rank and custom phase names never become display text"() {
     const model = snapshot();
     const names = ["host=worker-7", "data/train.jsonl"];

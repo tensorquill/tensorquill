@@ -150,6 +150,7 @@ pub static FILES: &[File] = &[
     file!("js/views/run.js", JS),
     file!("js/logic/register.js", JS),
     file!("js/logic/families.js", JS),
+    file!("js/logic/distributed-detail.js", JS),
     file!("js/logic/skip-history.js", JS),
     file!("js/views/skip-history.js", JS),
     file!("js/logic/model-detail.js", JS),

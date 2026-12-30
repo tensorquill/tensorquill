@@ -3,9 +3,9 @@
 
 /** @typedef {{key: string | null, members: Incident[], label: string | null}} IncidentRow */
 
-import { formatNumber, formatStep, privateField, hasPrivateName, protectedNames, privateReportLabel, joinWords, plural, stepText } from "./words.js";
+import { capital, formatNumber, formatStep, privateField, hasPrivateName, protectedNames, privateReportLabel, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
-import { comparisonRanks, currentPlan, currentWeighting, firstStepRank, partsChanged, reportMatchesAttempt, staleComparison } from "./reports.js";
+import { comparisonRanks, comparisonSettings, comparisonReports, needsPeerReports, currentPlan, currentWeighting, firstStepRank, partsChanged, reportMatchesAttempt, staleComparison } from "./reports.js";
 import { attemptWords, neverConnected, stateWords } from "./ranks.js";
 
 /** @param {unknown} step @returns {step is number} */
@@ -40,6 +40,14 @@ function firstName(value) {
   return null;
 }
 
+/** @param {Partial<Incident>} item */
+export function probeBlockCount(item) {
+  const named = Array.isArray(item.blocks) ? item.blocks.filter(name => typeof name === "string").length : 0;
+  const total = item.kind === "replica_activation_mismatch" && isIncidentStep(item.blocks_total) && item.blocks_total >= named
+    ? item.blocks_total : named;
+  return { named, total };
+}
+
 /** @param {Partial<Incident>} incident */
 export function locate(incident) {
   for (const key of /** @type {const} */ (["router", "module", "parameter"])) {
@@ -49,6 +57,8 @@ export function locate(incident) {
     const value = incident[key];
     if (Array.isArray(value) && value.length) {
       const names = [...new Set(value.map(firstName).filter((name) => name !== null))];
+      if (names.length && key === "blocks" && incident.kind === "replica_activation_mismatch")
+        return { name: names[0], more: Math.max(names.length, probeBlockCount(incident).total) - 1 };
       if (names.length) return { name: names[0], more: names.length - 1 };
     } else if (value && typeof value === "object" && !Array.isArray(value)) {
       const names = Object.keys(value);
@@ -113,7 +123,10 @@ function describeIncident(incident) {
       (incident.step_skipped ? " (update skipped)" : "");
   }
   if (LIVENESS_KINDS.includes(incident.kind)) {
-    const stops = [stoppedRanks(incident), neverConnected(incident).words].filter(Boolean).join("; ");
+    const never = neverConnected(incident);
+    if (missingOnly(incident))
+      return capital(never.words) + (isIncidentStep(incident.step) ? ". Job step " + incidentStepText(incident) : "") + ".";
+    const stops = [stoppedRanks(incident), never.words].filter(Boolean).join("; ");
     if (stops) return kindWords(incident.kind) + " at step " + incidentStepText(incident) + ": " + stops + ".";
   }
   const span = incidentSpan(incident);
@@ -217,13 +230,43 @@ function ownsBatch(incident) {
   return BATCH_KINDS.includes(incident.kind) && !!b && b.rank === incident.rank && b.step === incident.step;
 }
 
+/** @param {Incident} item @param {number | null} [first] @param {number | null} [last] */
+export function incidentStepLabel(item, first, last) {
+  if (missingOnly(item)) return isIncidentStep(first) ? "job " + stepText(first, last) : "no observed step";
+  return stepText(first, last);
+}
+
+/** @param {WatchdogIncident} item */
+export function missingOnly(item) {
+  return LIVENESS_KINDS.includes(item.kind) && Array.isArray(item.ranks) && !item.ranks.length &&
+    !!(item.missing_ranks?.length || item.missing_ranks_omitted);
+}
+
+/** @param {WatchdogIncident} entry @param {RunStatus} status */
+export function watchdogObservation(entry, status) {
+  if (!missingOnly(entry)) return entry;
+  const peers = (status.ranks ?? []).flatMap(r => r.rank == null ? [] : [{ rank: r.rank, attempt: r.attempt,
+    last_step: r.attempt_without_steps ? null : r.last_step, state: r.state }]);
+  const undated = entry.step === 0 && !peers.some(r => r.last_step === 0);
+  return { ...entry, other_ranks: peers, ...(undated ? { step: null, newest_step: null } : {}) };
+}
+
 /** @param {Incident} incident */
 function impreciseKey(incident) {
   /** @param {unknown} value */
   const unsafe = (value) => typeof value === "number" && !Number.isSafeInteger(value);
   if (unsafe(incident.rank) || unsafe(incident.step) || unsafe(incident.train_mb)) return true;
   if (ownsBatch(incident) ? impreciseBatchKey(incident) : unsafe(incident.attempt)) return true;
+  if (incident.kind === "duplicate_batches") return !Array.isArray(incident.ranks) || incident.ranks.length < 2 ||
+    !incident.ranks.every(isIncidentStep) || new Set(incident.ranks).size !== incident.ranks.length;
   if (LIVENESS_KINDS.includes(incident.kind)) {
+    if (missingOnly(incident)) {
+      const peers = incident.other_ranks;
+      const absent = incident.missing_ranks;
+      return !!incident.missing_ranks_omitted || !Array.isArray(absent) || !absent.every(isIncidentStep) ||
+        !Array.isArray(peers) || !peers.length || new Set(peers.map(p => p?.rank)).size !== peers.length ||
+        peers.some(p => !isIncidentStep(p?.rank) || !Number.isSafeInteger(p.attempt) || absent.includes(p.rank));
+    }
     return incident.ranks != null && (!Array.isArray(incident.ranks) || incident.ranks.some((entry) =>
       typeof entry === "number" || !Number.isSafeInteger(entry?.rank) || !Number.isSafeInteger(entry?.attempt)));
   }
@@ -383,8 +426,9 @@ export function sameFinding(listed, reported) {
  * @param {Pick<RunSummary, "first_incident" | "incidents" | "ranks" | "run_id">} summary
  * @param {RunStatus | null} status
  * @param {Report[]} reports
+ * @param {import("../../../types/evidence").Reading | "listing"} [reading]
  */
-export function incidentEvidence(listed, summary, status, reports) {
+export function incidentEvidence(listed, summary, status, reports, reading) {
   const run = summary.run_id ?? listed?.run_id ?? status?.run_id;
   const foreign = [listed?.run_id, status?.run_id].some(name => name != null && name !== run);
   if (status?.run_id != null && status.run_id !== run) status = null;
@@ -429,13 +473,19 @@ export function incidentEvidence(listed, summary, status, reports) {
   }
   if (disputed.size) pending = true;
   const held = (summary.ranks || []).map(({ rank, report }) => ({ ...report, rank }));
-  const incidents = mergeIncidents(rows, status, held);
+  const verify = needsPeerReports(status);
+  const deferred = verify && reading === "listing";
+  const ready = !verify || reading !== "listing" && !foreign && !reading?.pending && !reading?.failed?.length && !reading?.earlier?.length &&
+    status?.replica && comparisonReports(status.replica, reports);
+  if (!ready && !deferred) pending = true;
+  const incidents = mergeIncidents(rows, status, held, !!ready);
   const reasons = status?.run_state?.reasons;
   if (!pending && Array.isArray(reasons) && reasons.length) {
     // The status can name a kind without a rank or step, including a last known incident.
     const seen = new Set(incidents.map(({ kind }) => kind));
     pending = reasons.some((reason) => ["incidents", "observations", "reports_unavailable"].includes(reason?.code ?? "") &&
-      Array.isArray(reason.kinds) && reason.kinds.some((kind) => typeof kind === "string" && !seen.has(kind)));
+      Array.isArray(reason.kinds) && reason.kinds.some((kind) => typeof kind === "string" && !seen.has(kind) &&
+        !(deferred && ["duplicate_batches", "replica_drift", "replica_activation_mismatch"].includes(kind))));
   }
   return { incidents, pending, disputed: [...disputed] };
 }
@@ -444,9 +494,10 @@ export function incidentEvidence(listed, summary, status, reports) {
  * @param {Incident[]} rankIncidents
  * @param {RunStatus | null} status
  * @param {ComparisonInput[]} [reports]
+ * @param {boolean} [verified]
  * @returns {Incident[]}
  */
-export function mergeIncidents(rankIncidents, status, reports) {
+export function mergeIncidents(rankIncidents, status, reports, verified = true) {
   /** @type {Incident[]} */
   const all = [];
   for (const incident of rankIncidents || []) if (incident && typeof incident === "object") all.push(incident);
@@ -455,19 +506,25 @@ export function mergeIncidents(rankIncidents, status, reports) {
     if (!Array.isArray(list)) return;
     for (const entry of list) {
       if (!entry || typeof entry !== "object" || typeof entry.step !== "number") continue;
-      all.push(/** @type {Incident} */ (entry.kind ? entry : Object.assign({ kind }, entry)));
+      const item = entry.kind ? entry : Object.assign({ kind }, entry);
+      all.push(status ? watchdogObservation(item, status) : item);
     }
   };
   if (status && typeof status === "object") {
     const replica = status.replica;
     const stale = reports ? !comparisonRanks(replica, reports) : staleComparison(replica, reports);
+    const versioned = replica?.training_parts !== undefined && (replica.v !== undefined || replica.made_with !== undefined);
+    const conflict = new Set(reports?.map(r => r.threshold_group)).size > 1;
+    const peers = verified && !stale && !status.cross_rank_unread && !conflict && (!versioned || comparisonSettings(replica));
     const stream = status.incidents;
-    more(stale && Array.isArray(stream) ? stream.filter((entry) => entry?.kind !== "duplicate_batches") : stream, "incident");
+    more(!peers && Array.isArray(stream) ? stream.filter((entry) => entry?.kind !== "duplicate_batches") : stream, "incident");
     if (!stale && replica && typeof replica === "object") {
       more(currentWeighting(status, reports)?.incidents, "loss_weighting_mismatch");
       more(currentPlan(status, reports)?.incidents, PLAN_KIND);
-      more(replica.replica_drift, "replica_drift");
-      if (replica.probe && typeof replica.probe === "object") more(replica.probe.incidents, "replica_activation_mismatch");
+      if (peers) {
+        more(replica.replica_drift, "replica_drift");
+        if (replica.probe && typeof replica.probe === "object") more(replica.probe.incidents, "replica_activation_mismatch");
+      }
     }
   }
   return all
@@ -544,6 +601,10 @@ function withAttempt(incident, attempt) {
 // A stall or a silence is an episode of the ranks it names, each in its attempt: a rank that starts again is in another one.
 /** @param {Incident} incident */
 function episode(incident) {
+  if (missingOnly(incident)) return [
+    "missing=" + [...(incident.missing_ranks ?? [])].sort((a, b) => a - b).join("+"),
+    ...(incident.other_ranks ?? []).map(r => "peer=" + r.rank + "@" + r.attempt).sort(),
+  ];
   return [...new Set(/** @type {IncidentRank[]} */ (incident.ranks || []).map(({ rank, attempt }) => rank + "@" + attempt))].sort();
 }
 
@@ -562,6 +623,7 @@ export function detectorIdentity(item) {
     case "grad_spike": case "update_spike":
       return params.map(p => typeof p === "string" ? p : p?.name).sort();
     case "stalled_weights": return [...params].sort();
+    case "duplicate_batches": return rankNumbers(item.ranks).sort((a, b) => a - b);
     case "frozen_weights_changed": return [item.since_step, [...params].sort()];
     case "activation_spike": case "activation_drift": case "dead_activations":
       return modules.map(m => typeof m === "string" ? m : [m?.module, m?.stat]);
@@ -638,6 +700,7 @@ export function incidentKey(incident) {
 function sameEpisode(incident, key) {
   const lead = addressKey(incident) + "~ranks=";
   if (!LIVENESS_KINDS.includes(incident.kind) || impreciseKey(incident) || !key.startsWith(lead)) return false;
+  if (missingOnly(incident)) return false;
   const now = new Set(episode(incident));
   return key.slice(lead.length).split(",").every((pair) => now.has(pair));
 }
@@ -834,10 +897,27 @@ export function incidentRows(run, incidents, visible = incidents) {
   return visible.map((item) => grouped.has(item) ? grouped.get(item) : { key: null, members: [item], label: null }).filter((item) => item != null);
 }
 
+/** @param {unknown} value */
+export function members(value) {
+  return Array.isArray(value) && value.every(isIncidentStep) && new Set(value).size === value.length ? value : [];
+}
+
+/** @param {Incident} item */
+export function probeParticipants(item) {
+  if (!item.numbers || typeof item.numbers !== "object" || Array.isArray(item.numbers)) return [];
+  const group = members(item.group);
+  const observed = Object.values(item.numbers).flatMap(block => {
+    if (!block || typeof block !== "object" || Array.isArray(block)) return [];
+    return group.filter(rank => block[rank] && typeof block[rank] === "object");
+  });
+  return [...new Set(observed)].sort((a, b) => a - b);
+}
+
 /** @param {Incident} incident */
 export function rankText(incident) {
   if (typeof incident.rank === "number") return "rank " + incident.rank;
-  const ranks = rankNumbers(incident.group).length ? rankNumbers(incident.group) : rankNumbers(incident.ranks);
+  const ranks = incident.kind === "replica_activation_mismatch" ? probeParticipants(incident) :
+    rankNumbers(incident.group).length ? rankNumbers(incident.group) : rankNumbers(incident.ranks);
   if (ranks.length) return (ranks.length === 1 ? "rank " : "ranks ") + ranks.join(", ");
   return "";
 }

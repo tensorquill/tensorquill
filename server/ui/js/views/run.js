@@ -2,9 +2,9 @@ import { command, h, incidentHref, on, s, SHAPE_WORDS } from "../dom.js";
 import {
   AREAS, areaEvidence, batchDisplay, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, findingLead, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, liveCoverage, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
-  notchWords, runLabel, stepText, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
+  notchWords, runLabel, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
-import { captureSignature, incidentSignature } from "../logic/incidents.js";
+import { captureSignature, incidentSignature, incidentStepLabel } from "../logic/incidents.js";
 import { detectorRegister, displayIncident } from "../logic/register.js";
 import { serviceHealth, serviceSignature } from "../logic/service-health.js";
 import { table } from "./local.js";
@@ -480,7 +480,7 @@ function incidentRow(original, key, run, known, ranks) {
     h("span", null, h("span", { class: "sentence" }, breakable(incidentSentence(incident)),
       proven ? h("span", { class: "proven-label" }, proven) : null),
     text ? h("span", { class: "soft" }, " " + text) : null),
-    h("span", { class: "steps num" }, capital(stepText(span?.first, span?.last))),
+    h("span", { class: "steps num" }, capital(incidentStepLabel(incident, span?.first, span?.last))),
     h("span", { class: "where code" }, where ? breakable(locationText(where)) : ""),
     h("span", { class: "rank" }, rankText(incident))));
 }

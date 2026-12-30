@@ -4,9 +4,10 @@
 /**
  * @typedef {{ signal?: AbortSignal, current?(): boolean, selectedRank?: number, reports?: boolean, attempts?: boolean, incident?: string, wait?: number }} LoadOptions
  * @typedef {{ starts: number[], ends: number[] }} Hints
- * @typedef {{ starts?: (FirstRow | null)[], signal?: AbortSignal, disputed: number[], reports: boolean, attempts: boolean, wait: number }} Wanted
+ * @typedef {{ starts?: (FirstRow | null)[], signal?: AbortSignal, disputed: number[], reports: boolean, attempts: boolean, wait: number | null, comparison?: string }} Wanted
  * @typedef {{ rank: number, key: string }} AttemptRequest
- * @typedef {AttemptRequest & { attempt: number | null, summary: ReportSummary, storedStep: number | null, disputed: boolean }} ReportRequest
+ * @typedef {AttemptRequest & { attempt: number | null, summary: ReportSummary, storedStep: number | null, pending: boolean }} ReportRequest
+ * @typedef {{ proof: string, groups: string, reports: ReportRequest[], signal?: AbortSignal }} Validation
  * @typedef {{ key: string, at: number, tries: number, failed: unknown }} ReadRecord
  * @typedef {{ current: true, report: Report, failed: null, unmatched: false }
  *   | { current: false, report: Report | null, failed: unknown, unmatched: boolean }} ReportResult
@@ -17,6 +18,7 @@
  * @typedef {ReturnType<typeof rowsProbe>} Probe
  */
 import { apiPath, queryPath, decodedCache, limited, read, ReadFailure } from "./api.js";
+import { needsPeerReports } from "./logic/reports.js";
 import { reporter } from "./dom.js";
 import {
   comparisonChanged, failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedRanks, judgedThrough, mergeIncidents, omittedRanks, displayStatus, reportMatches,
@@ -88,11 +90,16 @@ export async function readRunHead(runId, owner) {
 export async function loadRun(runId, options) {
   const signal = options?.signal;
   const current = () => !signal?.aborted && (options?.current?.() ?? true);
-  const withReports = !options || options.reports !== false;
   const withAttempts = Boolean(options && options.attempts);
   const [summary, answered, listed, statusMissing, foreign] = await readRunHead(runId, signal);
   if (!current()) return null;
   const { status, notRead } = displayStatus(answered);
+  const direct = options?.reports === false && needsPeerReports(status) && !!options.incident;
+  const replica = status?.replica;
+  const comparison = replica?.training_parts !== undefined && replica.made_with !== undefined ?
+    JSON.stringify([replica.v, replica.made_with, replica.tolerance, replica.covers, replica.training_parts,
+      replica.not_made, replica.waiting, replica.remake_pending]) : undefined;
+  const withReports = options?.reports !== false || direct;
   const old = statusOld(runId, status, summary.state);
   const held = Array.isArray(summary.ranks) ? summary.ranks : [];
   const joined = joinRanks(held, status);
@@ -135,8 +142,16 @@ export async function loadRun(runId, options) {
     const seen = withReports ? reader.reportsNow(ranks).reports : [];
     const disputed = thresholdsChanged(ranks, seen) ? seen.map((report) => report.rank)
       : withReports ? incidentEvidence(listed, summary, status, seen).disputed : [];
-    await reader.want(ranks, { signal, reports: withReports, attempts: withAttempts, starts, disputed, wait: options && typeof options.wait === "number" ? options.wait : WAIT_MS });
-    return current() ? withReads(base, reader) : null;
+    await reader.want(ranks, { signal, reports: withReports, attempts: withAttempts, starts, disputed, comparison,
+      wait: direct ? null : options?.wait ?? WAIT_MS });
+    if (!current()) return null;
+    const result = withReads(base, reader);
+    if (direct && shown && result.pending && findIncident(result.incidents, options.incident) < 0) {
+      result.comparisonPending = true;
+      const problem = reader.reportOutage(result.reading);
+      if (problem) result.comparisonFailure = { item: shown, problem };
+    }
+    return result;
   }
   return withReads(base);
 }
@@ -188,7 +203,7 @@ export function withReads(data, given) {
   // Before the run's first status the page says what its lowest rank stores, not what the run does.
   const known = typeof data.summary.last_step === "number";
   const first = data.last === null ? null : Math.min(data.last, known ? firstStored(data.starts, attempts.attempts) : firstStored(data.starts.slice(0, 1), []));
-  const evidence = incidentEvidence(data.listed, data.summary, data.status, reports.reports);
+  const evidence = incidentEvidence(data.listed, data.summary, data.status, reports.reports, reports.reading);
   return Object.assign({}, data, {
     incidents: evidence.incidents,
     pending: data.stepsChanged || evidence.pending || reports.unmatched === true || comparisonChanged(data.summary, data.status, data.ranks) ||
@@ -205,10 +220,26 @@ export function withReads(data, given) {
 
 /** @param {string} runId @param {() => void} listener @param {(error: unknown) => void} [failed] */
 export function listenReads(runId, listener, failed) {
-  // A read still draining after the last listener left belongs to the old view.
+  return mountedReader(runId).listen(listener, failed);
+}
+
+// A read still draining after its last owner left belongs to the old view.
+/** @param {string} runId */
+function mountedReader(runId) {
   const old = readers.get(runId);
-  if (old && !old.listeners.size && old.pass) readers.delete(runId);
-  return readerFor(runId).listen(listener, failed);
+  if (old && !old.listeners.size && !old.owners && old.pass) readers.delete(runId);
+  return readerFor(runId);
+}
+
+// A direct detail waits for its own reads. The shell polls, with no second retry timer.
+/** @param {string} runId */
+export function retainReads(runId) {
+  const reader = mountedReader(runId);
+  reader.owners++;
+  return () => {
+    reader.owners--;
+    reader.release();
+  };
 }
 
 /** @type {Map<string, RunReader>} */
@@ -245,10 +276,17 @@ function attemptKey(rank, revision) {
   return [revision, rank.attempt, entry.attempt, entry.attempt_without_steps === true, typeof rank.last_step === "number"].join("|");
 }
 
-/** @param {ReadRecord | undefined} held @param {AttemptRequest} want */
-function retryAt(held, want) {
-  return held?.key === want.key && held.failed && held.tries <= RETRIES ?
-    held.at + Math.max(RETRY_MS, /** @type {{retryAfter?: number}} */ (held.failed).retryAfter || 0) : Infinity;
+/** @param {ReadRecord} held */
+function retryAdvice(held) {
+  return /** @type {{retryAfter?: number} | null} */ (held.failed)?.retryAfter || 0;
+}
+
+/** @param {ReadRecord | undefined} held @param {AttemptRequest} want @param {boolean} [revalidate] */
+function retryAt(held, want, revalidate = false) {
+  if (!held) return Infinity;
+  // Retry-After belongs to the endpoint even when the next summary names a new report.
+  if (held.key !== want.key) return retryAdvice(held) ? held.at + retryAdvice(held) : 0;
+  return held.failed && (revalidate || held.tries <= RETRIES) ? held.at + Math.max(RETRY_MS, retryAdvice(held)) : Infinity;
 }
 
 class RunReader {
@@ -258,6 +296,10 @@ class RunReader {
     this.read = readFn;
     /** @type {Map<number, ReportRecord>} */
     this.reports = new Map();
+    /** @type {Map<number, number>} */
+    this.retryAfter = new Map();
+    /** @type {Validation} */
+    this.validation = { groups: "", proof: "", reports: [] };
     /** @type {ReturnType<typeof decodedCache<number, [Report, FirstThreshold | null | undefined]>>} */
     this.saved = decodedCache();
     /** @type {Map<number, FirstThreshold | null>} */
@@ -266,8 +308,8 @@ class RunReader {
     this.attempts = new Map();
     /** @type {Map<number, History>} */
     this.histories = new Map();
-    /** @type {{ reports: ReportRequest[], attempts: AttemptRequest[] }} */
-    this.wanted = { reports: [], attempts: [] };
+    /** @type {AttemptRequest[]} */
+    this.attemptRequests = [];
     this.pass = null;
     /** @type {Map<() => void, ((error: unknown) => void) | null>} */
     this.listeners = new Map();
@@ -276,6 +318,7 @@ class RunReader {
     this.hints = { starts: [], ends: [] };
     this.timer = null;
     this.waiting = 0;
+    this.owners = 0;
   }
 
   /** @param {() => void} listener @param {(error: unknown) => void} [failed] */
@@ -290,12 +333,13 @@ class RunReader {
   stop() {
     this.listeners.clear();
     this.saved.clear();
+    this.retryAfter.clear();
     clearTimeout(this.timer ?? undefined);
     this.timer = null;
   }
 
   release() {
-    if (this.listeners.size || this.waiting || this.pass) return;
+    if (this.owners || this.listeners.size || this.waiting || this.pass) return;
     this.stop();
     if (readers.get(this.runId) === this) readers.delete(this.runId);
   }
@@ -310,21 +354,27 @@ class RunReader {
         this.timer = null;
       }, { once: true });
     }
-    // A changed group can mean the representative's report changed while its own group
-    // number, attempt and step stayed the same. Retire the whole comparison together.
-    if (options.reports) {
-      const groups = JSON.stringify(ranks.map(({ rank, report }) => [rank, report?.threshold_group]));
-      if (groups !== this.groups) {
-        /** @type {string | undefined} */
-        this.groups = groups;
-        this.reports = new Map();
+    const requests = options.reports ? ranks.filter(hasCurrentReport).map(rank => ({
+      rank: rank.rank, key: reportKey(rank), attempt: reportAttempt(rank), summary: rank.report, storedStep: rank.last_step,
+      pending: false,
+    })) : [];
+    const groups = JSON.stringify(ranks.map(({ rank, report }) => [rank, report?.threshold_group]));
+    const proof = JSON.stringify([options.comparison, groups, requests.map(({ rank, key }) => [rank, key])]);
+    // Join just the unfinished report work. Attempts can outlive an entire comparison.
+    const owner = this.validation;
+    if (owner.proof !== proof || owner.signal?.aborted || !owner.reports.some(r => r.pending)) {
+      const now = Date.now();
+      const verify = options.comparison !== undefined;
+      if (groups !== owner.groups) this.reports.clear();
+      for (const request of requests) {
+        const held = this.reports.get(request.rank);
+        if (verify && held?.current) this.reports.delete(request.rank);
+        request.pending = !held || held.key !== request.key || now >= retryAt(held, request, verify) ||
+          held.current && (verify || options.disputed.includes(request.rank));
       }
+      this.validation = { groups, proof, signal: options.signal, reports: requests };
     }
-    this.wanted.reports = options.reports
-      ? ranks.filter(hasCurrentReport).map((rank) => ({ rank: rank.rank, key: reportKey(rank), attempt: reportAttempt(rank), summary: rank.report, storedStep: rank.last_step,
-        disputed: options.disputed.includes(rank.rank) }))
-      : [];
-    this.wanted.attempts = options.attempts ? ranks.map((rank) => {
+    this.attemptRequests = options.attempts ? ranks.map((rank) => {
       // Re-read the intervals after an earlier part arrives, without probing on each forward step.
       const previous = this.histories.get(rank.rank);
       const step = rank.report?.last_step;
@@ -347,7 +397,7 @@ class RunReader {
     /** @type {number | null} */
     let timer = null;
     const waited = new Promise((resolve) => {
-      timer = setTimeout(resolve, options.wait || 0);
+      if (options.wait !== null) timer = setTimeout(resolve, options.wait || 0);
     });
     return Promise.race([pass, waited]).then(() => {
       clearTimeout(timer ?? undefined);
@@ -401,25 +451,30 @@ class RunReader {
     this.timer = null;
     if (!this.listeners.size || this.signal?.aborted) return;
     let due = Infinity;
-    for (const want of this.wanted.reports) due = Math.min(due, retryAt(this.reports.get(want.rank), want));
-    for (const want of this.wanted.attempts) due = Math.min(due, retryAt(this.attempts.get(want.rank), want));
+    for (const want of this.validation.reports) due = Math.min(due, this.reportAt(want));
+    for (const want of this.attemptRequests) due = Math.min(due, retryAt(this.attempts.get(want.rank), want));
     if (Number.isFinite(due)) this.timer = setTimeout(() => this.start(), Math.max(0, due - Date.now()));
+  }
+
+  /** @param {ReportRequest} want */
+  reportAt(want) {
+    const due = want.pending ? 0 : retryAt(this.reports.get(want.rank), want);
+    return Math.max(due, this.retryAfter.get(want.rank) ?? 0);
   }
 
   /** @param {number} now */
   page(now) {
     const { signal } = this;
     /** @param {ReadRecord | undefined} held @param {AttemptRequest} want */
-    const pending = (held, want) => !held || held.key !== want.key || now >= retryAt(held, want);
+    const pending = (held, want) => !held || now >= retryAt(held, want);
     const reports = [];
-    const cache = this.reports;
-    for (const want of this.wanted.reports) {
+    const owner = this.validation;
+    for (const want of owner.reports) {
       if (reports.length >= PAGE_RANKS) break;
-      const held = this.reports.get(want.rank);
-      if (pending(held, want) || (want.disputed && held?.current)) reports.push(() => this.readReport(want, held, cache, signal));
+      if (now >= this.reportAt(want)) reports.push(() => this.readReport(want, owner, signal));
     }
     const attempts = [];
-    for (const want of this.wanted.attempts) {
+    for (const want of this.attemptRequests) {
       if (attempts.length >= PAGE_RANKS) break;
       const held = this.attempts.get(want.rank);
       if (pending(held, want)) attempts.push(() => this.readAttempts(want, held, signal));
@@ -430,16 +485,16 @@ class RunReader {
 
   /**
    * @param {ReportRequest} want
-   * @param {ReportRecord | undefined} held
-   * @param {Map<number, ReportRecord>} cache
+   * @param {Validation} owner
    * @param {AbortSignal} [signal]
    */
-  async readReport(want, held, cache, signal) {
-    if (cache !== this.reports || signal?.aborted) return;
-    // A report that was read and is asked for again (`disputed`) is asked for once, and a failure of that read is its first.
+  async readReport(want, owner, signal) {
+    if (owner !== this.validation || signal?.aborted) return;
+    want.pending = true;
+    const held = this.reports.get(want.rank);
     const tries = held && held.key === want.key && !held.current ? held.tries + 1 : 1;
     const kept = held && held.report && held.attempt === want.attempt ? held.report : null;
-    want.disputed = false;
+    this.retryAfter.delete(want.rank);
     /** @type {ReportResult} */
     let entry;
     try {
@@ -450,17 +505,21 @@ class RunReader {
         ? { report: { rank: want.rank, .../** @type {Omit<Report, "rank">} */ (report) }, current: true, failed: null, unmatched: false }
         : { report: kept, current: false, failed: new Error("the report read is not the one the run's summary names"), unmatched: true };
       // The thresholds of the first report of each rank read while the reader lives, never replaced by a newer report's.
-      if (cache === this.reports && entry.current && !this.firsts.has(want.rank)) this.firsts.set(want.rank, { thresholds: report.thresholds, at: Date.now() });
+      if (owner === this.validation && entry.current && !this.firsts.has(want.rank)) this.firsts.set(want.rank, { thresholds: report.thresholds, at: Date.now() });
     } catch (error) {
       entry = { report: kept, current: false, failed: error, unmatched: false };
     }
     if (signal?.aborted) return;
     const at = Date.now();
     const successfulAt = entry.current ? at : kept && held ? held.successfulAt : null;
-    if (cache !== this.reports) return;
+    // A late reply cannot verify new inputs. Its endpoint can still request a delay.
+    const delay = /** @type {{ retryAfter?: number } | null} */ (entry.failed)?.retryAfter;
+    if (delay) this.retryAfter.set(want.rank, at + delay);
+    if (owner !== this.validation) return;
+    want.pending = false;
     /** @type {ReportRecord} */
     const record = { key: want.key, attempt: want.attempt, tries, at, successfulAt, ...entry };
-    cache.set(want.rank, record);
+    this.reports.set(want.rank, record);
     if (record.report) {
       this.saved.set(want.rank, [record.report, this.firsts.get(want.rank)], () => {
         record.report = null;
@@ -492,6 +551,22 @@ class RunReader {
       if (signal?.aborted) return;
       this.attempts.set(want.rank, { key: want.key, segments: null, failed: error, tries, at: Date.now() });
     }
+  }
+
+  /** @param {Reading} reading */
+  reportOutage(reading) {
+    if (reading.pending || reading.earlier?.length || reading.limited?.length) return null;
+    /** @type {import("../../types/app").ReadProblem | null} */
+    let problem = null;
+    for (const rank of reading.failed) {
+      const entry = this.reports.get(rank);
+      if (!entry || entry.unmatched || !(entry.failed instanceof ReadFailure)) return null;
+      const error = /** @type {import("../../types/app").ReadProblem} */ (entry.failed);
+      if (error.status !== 0 && error.status !== 429 && !(error.status && error.status >= 500)) return null;
+      const retryAfter = Math.max(0, entry.at + retryAdvice(entry) - Date.now());
+      if (!problem || retryAfter > (problem.retryAfter || 0)) problem = { ...error, retryAfter };
+    }
+    return problem;
   }
 
   firstThresholds() {

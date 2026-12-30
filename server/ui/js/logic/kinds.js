@@ -151,7 +151,7 @@ const roles = {
     "recent scale expected_scale ignore_index silent_floor_seconds critical_seconds",
   count: "train_mb consecutive_skips first_step allocated_first allocated reserved total readings alloc_retries ooms " +
     "ecc_uncorrected ecc_uncorrected_at_start window n_experts routed_tokens routers_total consecutive affected changed " +
-    "positions_compared elements_watched stalled with_gradients planned affected_updates affected_steps duplicated_steps " +
+    "positions_compared blocks_total elements_watched stalled with_gradients planned affected_updates affected_steps duplicated_steps " +
     "stalled_steps repeated resumes baseline_probes heads target_count contributions world_size affected_probes probes " +
     "baseline_records batches_compared previous_epoch sampler_epoch previous_sampler_epoch steps_affected batches " +
     "batches_counted zero_loss_batches total_empty_microbatches step_input_tokens step_loss_tokens step_pad_tokens " +

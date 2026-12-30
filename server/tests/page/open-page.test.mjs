@@ -442,7 +442,7 @@ export const tests = {
       summary: { state: "degraded", world_size: 4 } });
     page.serve(answers("missing", [1, 3]));
     const { text } = await page.open({ view: "run", run: "missing" }, { polls: false });
-    equal(text(".incident-row .sentence"), "Rank silent at step 9: ranks 1, 3 never connected.");
+    equal(text(".incident-row .sentence"), "Ranks 1, 3 never connected. Job step 9.");
     // The open ranks view says it too, though nothing of the ranks it lists changes.
     page.serve(answers("missing", []));
     const ranks = await page.open({ view: "ranks", run: "missing" }, { polls: false });

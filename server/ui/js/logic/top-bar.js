@@ -2,7 +2,7 @@
 /** @import { Incident, JoinedRank } from "../../../types/evidence" */
 import { attemptWords, captureOutcome, neverConnected, unwatched } from "./ranks.js";
 import { kindWords } from "./kinds.js";
-import { findIncident, incidentKey, isIncidentStep, ownAttempt, rankText } from "./incidents.js";
+import { missingOnly, findIncident, incidentKey, isIncidentStep, ownAttempt, rankText } from "./incidents.js";
 import { completeCoverage, judgedRanks } from "./checked.js";
 import { captureReading, rankReading } from "./freshness.js";
 import { READS_PENDING, thresholdIssue } from "./reports.js";
@@ -64,7 +64,7 @@ export function workspaceFacts(data, route, previous) {
   const attempt = selection ? selection.attempt : ranks.find((r) => r.rank === rank)?.attempt;
   const scope = Number.isSafeInteger(rank) ? "Rank " + rank + " · " + attemptWords(attempt) :
     selection ? "Run finding" : plural(ranks.length, "rank", "ranks") + (summary?.ranks_omitted || data.token ? " loaded" : "");
-  const update = selection ? (isIncidentStep(selection.step) ? "Step " + formatStep(selection.step) : "Selected finding") +
+  const update = selection ? (isIncidentStep(selection.step) ? (event && missingOnly(event) ? "Job step " : "Step ") + formatStep(selection.step) : "Selected finding") +
     (selection.lost ? " · unavailable" : "") : null;
   return { capture, complete, training: outcome.raised ? "Training exception" : null, coverage, scope, selection, index, update, previousRead: selection && !event ? selection.at : null };
 }
@@ -75,6 +75,6 @@ export function findingLead(item) {
   const name = kindWords(item.kind);
   const xid = item.kind === "hardware_errors" && Array.isArray(item.xid) && item.xid.every(Number.isSafeInteger) ? item.xid.slice(0, 3) : [];
   const where = rankText(item);
-  const step = isIncidentStep(item.step) ? "Step " + formatStep(item.step) : "";
+  const step = isIncidentStep(item.step) ? (missingOnly(item) ? "Job step " : "Step ") + formatStep(item.step) : "";
   return [name, xid.length ? "Xid " + xid.join(", ") : "", step, where].filter(Boolean).join(" · ");
 }

@@ -22,13 +22,14 @@ import { inspectSeries } from "./inspection.js";
 import { drawChart } from "../chart.js";
 import { routerHeatmap } from "../heatmap.js";
 import { drawRibbon } from "../ribbon.js";
-import { loadRun } from "../run-data.js";
+import { loadRun, retainReads } from "../run-data.js";
 import { POLL_MS } from "../shell.js";
 import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
 import { rankLocator } from "../logic/routes.js";
 import { fieldRole } from "../logic/kinds.js";
 import { reportName, hasPrivateName } from "../logic/words.js";
 import { evidencePreview } from "../logic/guidance.js";
+import { incidentStepLabel } from "../logic/incidents.js";
 import { detectorLabel, displayIncident, findingProof, findingSource, participants } from "../logic/register.js";
 import { devicePanel } from "./device-detail.js";
 import { modelPanel } from "./model-detail.js";
@@ -36,6 +37,7 @@ import { skipPanel } from "./skip-history.js";
 import { relatedPanel } from "./related-detail.js";
 import { relatedLabel } from "../logic/related-label.js";
 import { relatedCoverage } from "../logic/related.js";
+import { comparisonNotice, comparisonUnavailable, distributedGroup } from "../logic/distributed-detail.js";
 import { familyDetail, seriesGap } from "../logic/families.js";
 import { detectorContext } from "./register.js";
 import { ribbonCaption, signature } from "./run.js";
@@ -55,14 +57,23 @@ function familyPart(detail) {
     detail.links?.map(({ label, href }) => h("a", { class: "family-link", href }, label)));
 }
 
+/** @param {HTMLElement} target @param {Incident} original @param {RunData} data */
+function refreshWatcher(target, original, data) {
+  if (LIVENESS_KINDS.includes(original.kind)) {
+    const detail = familyDetail(displayIncident(original), data);
+    if (detail) target.querySelector(".family-values")?.replaceChildren(factTable(detail.heading, detail.facts));
+  }
+}
+
 const LIST_CAP = 20;
 /** @type {IncidentMount | null} */
 let mount = null;
 
-/** @param {string} key @param {Context} ctx */
-function mountFor(key, ctx) {
+/** @param {string} run @param {string} key @param {Context} ctx */
+function mountFor(run, key, ctx) {
   if (mount && mount.key === key && mount.ctx === ctx) return mount;
   release(mount);
+  ctx.onTeardown(retainReads(run));
   /** @type {IncidentMount} */
   const own = { key, ctx, zoom: ctx.place?.zoom || null, open: new Set(ctx.place?.disclosed), plot: null, requests: new Map(), stale: null,
     async runPanel(readPanel) {
@@ -228,7 +239,7 @@ function occurrenceLinks(incident, route, kept, eligible, verifySpike) {
 
 /** @param {HTMLElement} target @param {IncidentRoute} route @param {Context} ctx @param {boolean} again */
 export async function render(target, route, ctx, again) {
-  const kept = mountFor(route.key, ctx);
+  const kept = mountFor(route.run, route.key, ctx);
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, href: routeHash({ view: "run", run: route.run }), title: route.run },
     { text: "Incident" }]);
   if (!again && !target.childElementCount) loading(target, "Reading the incident of run " + route.run + " ...");
@@ -237,8 +248,11 @@ export async function render(target, route, ctx, again) {
   let confirmed;
   const signal = ctx.signal;
   try {
-    data = await loadRun(route.run, { reports: false, incident: ctx.place?.selection?.key ?? route.key, signal, current: ctx.current });
+    const incident = ctx.place?.selection?.key ?? route.key;
+    data = await loadRun(route.run, { reports: false, incident, signal, current: ctx.current });
     if (signal?.aborted || !ctx.current() || !data) return;
+    const unavailable = comparisonUnavailable(data, kept.lastDrawn?.data, incident);
+    if (unavailable) return ctx.failedRead(unavailable);
     refused = data.starts.find((row) => row?.failed)?.failed;
     if (again && refused) throw refused;
     const removed = ctx.place?.removedByOwner;
@@ -278,11 +292,14 @@ export async function render(target, route, ctx, again) {
   const rank = original ? (typeof original.rank === "number" && rankLocator(original.rank) ? original.rank : firstRank(original, data)) : 0;
   const stored = original ? storedTip(data, rank) : null;
   const extent = incidentExtent(data, stored);
-  const seen = unchanged(target, "incident/" + route.run + "/" + route.key, [signature(data), stored, extent]);
+  const pending = comparisonNotice(data);
+  const seen = unchanged(target, "incident/" + route.run + "/" + route.key, [signature(data), stored, extent, pending]);
   if (again && seen && !recovering && !ctx.revalidating) {
     const now = target.querySelector(".coverage-now");
+    const { lastDrawn } = kept;
     if (now && original && lastDrawn) {
       coveragePart(now, original, data, null);
+      refreshWatcher(target, original, data);
       lastDrawn.data = { ...lastDrawn.data, status: data.status, ranks: data.ranks, readAt: data.readAt };
     }
     ctx.read(data.readsOn, undefined, data.readAt);
@@ -295,9 +312,10 @@ export async function render(target, route, ctx, again) {
     data.summary.world_size, data.status?.world_size, data.status?.missing_ranks, data.status?.ranks.map(r => [r.rank, r.attempt])]);
   release(kept, !!original && kept.panel?.basis === basis);
   if (!original) {
+    kept.lastDrawn = undefined;
     ctx.redraw(() => target.replaceChildren(freshness(data.summary.state, live, "", null, data.readsOn),
-      h("h1", { class: "headline" }, "No incident of this run has this identity now."),
-      h("p", { class: "prose soft" }, "It was ", h("span", { class: "code" }, route.local || route.legacy || hasPrivateName(route.key) ? "a prior selection" : breakable(route.key)),
+      h("h1", { class: "headline" }, pending ?? "No incident of this run has this identity now."),
+      pending ? "" : h("p", { class: "prose soft" }, "It was ", h("span", { class: "code" }, route.local || route.legacy || hasPrivateName(route.key) ? "a prior selection" : breakable(route.key)),
         ". " + unopenedAddress(data.incidents, key, data.ranks).sentence),
       h("p", { class: "prose" }, h("a", { class: "recovery-link", href: routeHash({ view: "incidents", run: route.run }) }, data.pending ? "Current findings" : "Current findings (" + plural(data.incidents.length, "incident", "incidents") + ")"))));
     ctx.read(data.readsOn, undefined, data.readAt);
@@ -311,7 +329,8 @@ export async function render(target, route, ctx, again) {
   const where = locate(incident);
   const affected = [...new Set(participants(incident).filter(rankLocator))];
   const verified = confirmed?.key === key ? confirmed.report : undefined;
-  const needsReport = incident.rank === rank && !verified && !LIVENESS_KINDS.includes(incident.kind);
+  const group = distributedGroup(incident);
+  const needsReport = incident.rank === rank && !verified && !group;
   const eligible = canInspectSpike(owner, stored);
   /** @type {Parameters<typeof findingSource>[2]} */
   let revision = needsReport ? eligible ? "pending" : "unavailable" : verified?.judge_revision;
@@ -375,7 +394,7 @@ export async function render(target, route, ctx, again) {
     kicker(data.incidents[index], cls, lastKnown(null, 0)),
     h("h1", { class: "headline" }, incident.kind === "loss_weighting_mismatch" ? incidentSentence(incident) : breakable(incidentSentence(incident))),
     h("p", { class: "incident-meta" },
-      h("span", null, capital(stepText(span?.first, span?.last))),
+      h("span", null, capital(incidentStepLabel(incident, span?.first, span?.last))),
       source,
       affected.length ? affected.map(rank => h("a", { class: "affected-rank", href: routeHash({ view: "ranks", run: route.run, rank }) }, "Rank " + rank))
         : rankText(incident) ? h("span", null, capital(rankText(incident))) : null,
@@ -408,8 +427,8 @@ export async function render(target, route, ctx, again) {
   if (!proof.registered) plot.append(h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show safe fields as JSON"),
     h("pre", { class: "raw-json" }, JSON.stringify(incident, null, 2))));
   else view.push(h("div", { class: "inspection" }, guidancePart(incident, guidance),
-    h("div", { class: "observation-facts" }, span && atStep(incident), fieldsPart(original, data.ranks))));
-  lastDrawn = { data: plotted ?? data, incident: data.incidents[index] };
+    h("div", { class: "observation-facts" }, span && !group && atStep(incident), fieldsPart(original, data.ranks))));
+  kept.lastDrawn = { data: plotted ?? data, incident: data.incidents[index] };
   /** @param {Zoom} zoom */
   const ribbon = (zoom) => { if (plotted) incidentRibbon(target, plotted, index, zoom); };
   ctx.redraw(() => {
@@ -446,7 +465,7 @@ export async function render(target, route, ctx, again) {
   let charted = false;
   const drawSeries = () => plotted && chart(chartPart, { route, table, data: plotted,
     incident: /** @type {IncidentChart["incident"]} */ (original), cls, span, spec, rank, ribbon, ctx, kept, verifySpike });
-  const stepRead = drawPart(kept, "scalars", async (current, signal) => {
+  const stepRead = !group && drawPart(kept, "scalars", async (current, signal) => {
     const { row, failure } = await fillScalars(target, route.run, rank, original, span.first, needsGradientRow, current, signal);
     if (needsGradientRow && row) {
       const drawn = spec.kind;
@@ -794,11 +813,9 @@ function incidentRibbon(target, data, index, zoom) {
     incidents: data.incidents.map(displayIncident), keys: incidentKeys(data.incidents), emphasis: index, caption: ribbonCaption(target, data), zoom });
 }
 
-/** @type {{data:RunData, incident:Incident} | null} */
-let lastDrawn = null;
-
 /** @param {HTMLElement} target @param {Stale} info */
 export function stale(target, info) {
+  const lastDrawn = mount?.lastDrawn;
   if (!lastDrawn) return;
   const known = lastKnown(info, Date.now());
   const disputed = !!mount?.ctx.place?.disputed;
@@ -822,7 +839,10 @@ export function stale(target, info) {
     if (status) status.textContent = "Waiting for a current report.";
   }
   const now = target.querySelector(".coverage-now");
-  if (now && lastDrawn.incident) coveragePart(now, lastDrawn.incident, lastDrawn.data, info);
+  if (now && lastDrawn.incident) {
+    coveragePart(now, lastDrawn.incident, lastDrawn.data, info);
+    refreshWatcher(target, lastDrawn.incident, { ...lastDrawn.data, old: true });
+  }
   if (mount && disputed && preciseExtent(lastDrawn.data)) {
     const pending = { ...lastDrawn.data, judged: null };
     incidentRibbon(target, pending, pending.incidents.indexOf(lastDrawn.incident), mount.zoom);

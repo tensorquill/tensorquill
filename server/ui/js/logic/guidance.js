@@ -551,7 +551,9 @@ function serverTime(ms) {
 /** @param {Incident} incident */
 function incidentRanks(incident) {
   if (known(incident?.rank)) return [incident.rank];
-  return [...new Set(list(incident?.ranks).map((item) => (isObject(item) ? item.rank : item)).filter(known))];
+  const group = incident.kind === "replica_drift" || incident.kind === "replica_activation_mismatch";
+  const ranks = group && Array.isArray(incident.group) ? incident.group : incident.ranks;
+  return [...new Set(list(ranks).map((item) => (isObject(item) ? item.rank : item)).filter(known))];
 }
 
 // A stall or a silence is the server's own word on a rank's liveness: said by the status's state of the rank, in the ranks

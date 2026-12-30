@@ -9,13 +9,13 @@ import { object } from "./training-inputs.js";
 import { validUnits } from "./training-batches.js";
 import { rankReading } from "./freshness.js";
 import { partsChanged, hasCurrentReport, reportMatches } from "./reports.js";
-import { comparisonReady, participants } from "./register.js";
+import { comparisonReady, participants, probeExclusions } from "./register.js";
 import { currentParameterReports, wholeSummaries } from "./parameters-reports.js";
 import { joinRanks } from "./verdict.js";
 import { judgedRanks } from "./checked.js";
 import { ranksHeadline, ranksSentence, knownRanks, rankNotes, rankStateText, heardAt, unwatched } from "./ranks.js";
 import { unreadLiveness } from "./status-read.js";
-import { isIncidentStep } from "./incidents.js";
+import { isIncidentStep, members, missingOnly, watchdogObservation } from "./incidents.js";
 import { formatNumber, plural } from "./words.js";
 import { kindWords } from "./kinds.js";
 
@@ -120,7 +120,9 @@ function watcher(view, status, notRead) {
   if (unreadLiveness(notRead, status)) return;
   for (const event of status.incidents ?? []) {
     if (event.kind !== "rank_silent" && event.kind !== "job_stalled") continue;
-    view.notes.push("Watchdog · " + kindWords(event.kind) + (isIncidentStep(event.step) ? " · Step " + event.step : ""));
+    const { step } = watchdogObservation(event, status);
+    const label = missingOnly(event) ? " · Job step " : " · Step ";
+    view.notes.push("Watchdog · " + kindWords(event.kind) + (isIncidentStep(step) ? label + step : ""));
   }
 }
 
@@ -360,25 +362,29 @@ function measuredMs(duration) {
   return typeof duration === "number" && Number.isFinite(duration * 1000) && duration >= 0 ? duration * 1000 : null;
 }
 
-/** @param {unknown} raw @returns {number[]} */
-function members(raw) {
-  return Array.isArray(raw) && raw.every(isIncidentStep) && new Set(raw).size === raw.length ? raw : [];
-}
-
-/** @param {RunStatus} status @param {Map<number,number>} through
- * @returns {RankTable} */
-function checkedPeers(status, through) {
+/** @param {RunStatus} status @param {Map<number,number>} through */
+export function duplicatePeers(status, through) {
   const { replica, duplicate_batches: duplicate } = status;
-  /** @type {(number|string)[][]} */
-  const rows = [];
   const unread = Object.values(replica?.columns_not_read ?? {});
   const covered = members(status.ranks_compared);
   const repeated = members(duplicate?.ranks);
   if (!unread.some(v => v?.data_json != null) && duplicate && isIncidentStep(duplicate.step) && isIncidentStep(duplicate.duplicated_steps) && duplicate.duplicated_steps &&
       repeated.length >= 2 && covered.join() === members(duplicate.ranks_compared).join() && covered.every(n => through.has(n)) &&
       repeated.every(n => covered.includes(n) && Number(through.get(n)) >= Number(duplicate.step))) {
-    rows.push(["Duplicate batches", duplicate.step, repeated.join(", "), "—", plural(duplicate.duplicated_steps, "step", "steps") + " · ranks compared " + covered.join(", ")]);
+    return { step:duplicate.step, count:duplicate.duplicated_steps, repeated, covered };
   }
+}
+
+/** @param {RunStatus} status @param {Map<number,number>} through
+ * @returns {RankTable} */
+function checkedPeers(status, through) {
+  const { replica } = status;
+  /** @type {(number|string)[][]} */
+  const rows = [];
+  const unread = Object.values(replica?.columns_not_read ?? {});
+  const duplicate = duplicatePeers(status, through);
+  if (duplicate) rows.push(["Duplicate batches", duplicate.step, duplicate.repeated.join(", "), "—",
+    plural(duplicate.count, "step", "steps") + " · ranks compared " + duplicate.covered.join(", ")]);
   if (Array.isArray(replica?.steps)) for (const fact of replica.steps) {
     if (!isIncidentStep(fact?.step)) continue;
     const group = members(fact.group);
@@ -392,42 +398,49 @@ function checkedPeers(status, through) {
   }
   const probe = replica?.probe;
   if (probe?.v === 2 && Array.isArray(probe.incidents)) {
-    const entries = probe.differ?.entries;
-    const count = probe.differ?.count;
-    const eligible = probe.compared?.can_raise;
-    const compared = probe.compared?.count;
-    const steps = probe.steps?.count;
     for (const hit of probe.incidents) {
-      if (hit?.kind !== "replica_activation_mismatch" || !isIncidentStep(hit.step)) continue;
-      if (!probe.differ && !probe.compared && probe.not_sent === "over_cap" && isIncidentStep(probe.incidents_total) && probe.incidents_total > 0) {
-        rows.push(["Probe mismatch", hit.step, "—", "—", "Reported · details not sent"]);
-        continue;
-      }
-      const group = members(hit.group);
-      if (!Array.isArray(entries) || !group.length || typeof hit.launch !== "string" || !hit.launch ||
-          !isIncidentStep(steps) || !isIncidentStep(compared) || !isIncidentStep(eligible) ||
-          eligible < 1 || eligible > compared || compared > steps) continue;
-      const matches = entries.filter(e => e?.launch === hit.launch && e.step === hit.step && members(e.group).join() === group.join());
-      const named = participants(hit);
-      const match = matches[0];
-      const total = probe.incidents_total ?? probe.incidents.length;
-      const omitted = !match && isIncidentStep(count) && count > entries.length && count <= compared &&
-        isIncidentStep(total) && total >= probe.incidents.length && total <= eligible && total <= count;
-      if (!omitted && (matches.length !== 1 || match.can_raise !== true || match.result !== "differ")) continue;
-      const peers = omitted ? named : members(match.compared);
-      if (match?.observed !== undefined && members(match.observed).join() !== peers.join()) continue;
-      const missing = group.filter(n => !peers.includes(n));
-      if (omitted && !peers.length) {
-        rows.push(["Probe mismatch", hit.step, "—", "—", "Reported · peer details omitted"]);
-        continue;
-      }
-      if (peers.length < 2 || peers.some(n => !group.includes(n) || !(Number(through.get(n)) >= Number(hit.step))) ||
-          named.length && named.join() !== peers.join() || !omitted && missing.join() !== members(match.missing).join()) continue;
-      rows.push(["Probe mismatch", hit.step, peers.join(", "), missing.join(", ") || "—",
-        omitted ? "Reported · comparison details omitted" : missing.length ? "Partial" : "Compared group"]);
+      const result = probePeers(hit, probe, through);
+      if (result && isIncidentStep(hit.step)) rows.push(["Probe mismatch", hit.step, result.peers.join(", ") || "—", result.missing.join(", ") || "—", result.evidence]);
     }
   }
   return { title:"Judged peer comparisons", columns:["Check", "Step", "Ranks", "Missing", "Evidence"], rows };
+}
+
+/** @param {import("../../../types/evidence").Incident} hit
+ * @param {NonNullable<import("../../../types/evidence").Replica["probe"]>} probe @param {Map<number,number>} through */
+export function probePeers(hit, probe, through) {
+  if (probe.v !== 2 || !Array.isArray(probe.incidents)) return;
+  const entries = probe.differ?.entries;
+  const count = probe.differ?.count;
+  const eligible = probe.compared?.can_raise;
+  const compared = probe.compared?.count;
+  const steps = probe.steps?.count;
+  if (hit?.kind !== "replica_activation_mismatch" || !isIncidentStep(hit.step)) return;
+  if (!probe.differ && !probe.compared && probe.not_sent === "over_cap" && isIncidentStep(probe.incidents_total) && probe.incidents_total > 0) {
+    return { peers: [], missing: [], evidence: "Reported · details not sent" };
+  }
+  const group = members(hit.group);
+  if (!Array.isArray(entries) || !group.length || typeof hit.launch !== "string" || !hit.launch ||
+      !isIncidentStep(steps) || !isIncidentStep(compared) || !isIncidentStep(eligible) ||
+      eligible < 1 || eligible > compared || compared > steps) return;
+  const matches = entries.filter(e => e?.launch === hit.launch && e.step === hit.step && members(e.group).join() === group.join());
+  const named = participants(hit);
+  const match = matches[0];
+  const total = probe.incidents_total ?? probe.incidents.length;
+  const omitted = !match && isIncidentStep(count) && count > entries.length && count <= compared &&
+    isIncidentStep(total) && total >= probe.incidents.length && total <= eligible && total <= count;
+  if (!omitted && (matches.length !== 1 || match.can_raise !== true || match.result !== "differ")) return;
+  const peers = omitted ? named : members(match.compared);
+  if (match?.observed !== undefined && members(match.observed).join() !== peers.join()) return;
+  const missing = group.filter(n => !peers.includes(n));
+  if (omitted && !peers.length) {
+    return { peers: [], missing: [], evidence: "Reported · peer details omitted" };
+  }
+  if (peers.length < 2 || peers.some(n => !group.includes(n) || !(Number(through.get(n)) >= Number(hit.step))) ||
+      named.length && named.join() !== peers.join() || !omitted && missing.join() !== members(match.missing).join()) return;
+  const excluded = match && probeExclusions(match);
+  return { peers, missing, evidence: omitted ? "Reported · comparison details omitted" :
+    excluded ? "Partial · " + excluded : missing.length ? "Partial" : "Compared group" };
 }
 
 /** @param {Observation | undefined} before @param {Observation} after */

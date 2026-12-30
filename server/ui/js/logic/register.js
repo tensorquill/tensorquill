@@ -5,16 +5,16 @@
 /** @import { Replica, Report, KindCheck, CheckParts, Incident } from "../../../types/evidence.js" */
 /** @typedef {ReturnType<typeof checkFacts>} Facts */
 /** @typedef {ReturnType<typeof reportScope>} Scope */
-import { capital, formatStep, rankList, utcText, hasPrivateName } from "./words.js";
+import { reportName, capital, formatStep, rankList, utcText, hasPrivateName } from "./words.js";
 import { checkFacts, judgedRanks } from "./checked.js";
 import { evidenceFields, evidencePreview as preview } from "./guidance.js";
-import { detectorIdentity, ownAttempt, isIncidentStep, LIVENESS_KINDS, rankText, sameFinding } from "./incidents.js";
+import { probeBlockCount, members as peers, probeParticipants, detectorIdentity, ownAttempt, isIncidentStep, LIVENESS_KINDS, rankText, sameFinding } from "./incidents.js";
 import { classOf, fieldLabel, fieldRole, numericEvidence, KIND_CLASS, kindWords, PLAN_KIND } from "./kinds.js";
 import { relatedLabel } from "./related-label.js";
 import { runLabel } from "./runs.js";
 import { checksEveryAttempt, serverKind } from "./local-report.js";
 import { unreadLiveness } from "./status-read.js";
-import { comparisonRanks, OTHER_THRESHOLDS, partsChanged, READS_PENDING, reportMatches, reportMatchesAttempt, upToDate } from "./reports.js";
+import { comparisonRanks, comparisonReports, OTHER_THRESHOLDS, partsChanged, READS_PENDING, reportMatches, reportMatchesAttempt, upToDate } from "./reports.js";
 
 /** @type {Record<DetectorState | "findings", string>} */
 export const detectorStates = {
@@ -68,8 +68,7 @@ export function displayIncident(item) {
 
 /** @param {Incident} item */
 export function detectorReach(item) {
-  const reach = rankText(item);
-  return item.kind === "replica_activation_mismatch" && Array.isArray(item.group) && reach ? "group · " + reach : reach;
+  return rankText(item);
 }
 
 /** @param {number[]} numbers */
@@ -258,16 +257,9 @@ function watcher(row, { status, notRead }, scope) {
 /** @param {Pick<RunData, "status" | "notRead">} data @param {Pick<Scope, "whole" | "confirmed">} scope */
 export function comparisonReady(data, scope) {
   const replica = data.status?.replica;
-  if (!scope.whole || !replica || data.status?.cross_rank_unread || data.notRead?.includes("cross_rank_unread") ||
-      !comparisonRanks(replica, scope.confirmed)) return false;
-  if (replica.training_parts === undefined) return true;
-  const settings = replica.made_with;
-  return replica.v === 1 && settings?.judge_revision === 9 && settings.activation_compare === 1 &&
-    settings.columns_not_read === 8 && settings.duplicate_window === 4096 && settings.numerical_settings === 2 &&
-    settings.batch_plan === 1 && settings.loss_weighting === 1 && settings.whole_norms === 1 &&
-    Object.keys(settings).length === 9 && Number.isFinite(replica.tolerance) && settings.drift_tolerance === replica.tolerance &&
-    scope.confirmed.every(r => (r.judge_revision === 9 || r.judge_revision === 10) &&
-      r.thresholds?.drift_tolerance === replica.tolerance);
+  if (!scope.whole || !replica || data.status?.cross_rank_unread || data.notRead?.includes("cross_rank_unread")) return false;
+  if (replica.training_parts === undefined) return !!comparisonRanks(replica, scope.confirmed);
+  return !!comparisonReports(replica, scope.confirmed);
 }
 
 // These are reported limitations even when the comparison itself is unavailable.
@@ -334,20 +326,19 @@ function comparison(row, data, scope, ready) {
   if (row.eligible.length) row.through = Math.min(...row.eligible.map(n => Number(scope.reports.get(n)?.last_step)));
 }
 
-/** @param {unknown} value */
-function peers(value) {
-  return Array.isArray(value) && value.every(isIncidentStep) && new Set(value).size === value.length ? value : [];
-}
-
-/** @param {Incident} item */
-function probePeers(item) {
-  if (!item.numbers || typeof item.numbers !== "object" || Array.isArray(item.numbers)) return [];
-  const group = peers(item.group);
-  const observed = Object.values(item.numbers).flatMap(block => {
-    if (!block || typeof block !== "object" || Array.isArray(block)) return [];
-    return group.filter(rank => block[rank] && typeof block[rank] === "object");
+/** @param {import("../../../types/evidence").ProbeDifference} entry */
+export function probeExclusions(entry) {
+  const blocks = entry.blocks_not_compared;
+  const rows = blocks && typeof blocks === "object" && !Array.isArray(blocks) ? Object.entries(blocks) : [];
+  const total = isIncidentStep(entry.blocks_not_compared_total) ? Math.max(entry.blocks_not_compared_total, rows.length) : rows.length;
+  if (!total) return "";
+  const shown = rows.slice(0, 3).map(([name, why]) => {
+    const safe = typeof why === "string" && (why === "shape" || why === "dtype" ||
+      why.length < 160 && /^not read on ranks? [0-9]+(, [0-9]+)*$/.test(why));
+    return (reportName(name) ? name : "Name withheld") + " · " + (safe ? why : "reason unavailable");
   });
-  return sorted(observed);
+  return total + (total === 1 ? " block" : " blocks") + " excluded" +
+    (shown.length ? " · " + shown.join(" · ") : "") + (total > shown.length ? " · " + (total - shown.length) + " more" : "");
 }
 
 /** @param {DetectorRow} row @param {Replica} replica @param {ReturnType<typeof probeLimits>} counts */
@@ -406,11 +397,14 @@ function replicaCoverage(row, replica, counts) {
       if (entry?.can_raise !== true) continue;
       const missing = peers(entry.missing);
       const observed = peers(entry.compared ?? entry.observed).filter(n => !missing.includes(n));
-      if (include(entry.launch, entry.step, entry.group, observed)) comparedPeers.set(place(entry.launch, entry.step, entry.group), observed);
-      else row.reasons.push("Probe membership unconfirmed.");
+      if (include(entry.launch, entry.step, entry.group, observed)) {
+        comparedPeers.set(place(entry.launch, entry.step, entry.group), observed);
+        const excluded = probeExclusions(entry);
+        if (excluded) row.reasons.push("Step " + entry.step + " · " + excluded);
+      } else row.reasons.push("Probe membership unconfirmed.");
     }
     for (const item of row.findings) {
-      const named = probePeers(item);
+      const named = probeParticipants(item);
       const observed = named.length ? named : comparedPeers.get(place(item.launch, item.step, item.group));
       if (observed && include(item.launch, item.step, item.group, observed)) row.affected.push(...observed);
       else row.reasons.push("Affected ranks unknown for a listed probe.");
@@ -427,7 +421,7 @@ function replicaCoverage(row, replica, counts) {
 
 /** @param {Incident} item */
 export function participants(item) {
-  if (item.kind === "replica_activation_mismatch") return probePeers(item);
+  if (item.kind === "replica_activation_mismatch") return probeParticipants(item);
   const members = Array.isArray(item.ranks) ? item.ranks : Array.isArray(item.group) ? item.group : [];
   const missing = LIVENESS_KINDS.includes(item.kind) && Array.isArray(item.missing_ranks) ? item.missing_ranks : [];
   return [item.rank, ...missing, ...members.map(r => typeof r === "number" ? r : r?.rank)]
@@ -464,6 +458,13 @@ function memberSource(item, scope, ready, data, stale) {
 }
 
 /** @param {Incident} item */
+export function probeBlockSummary(item) {
+  const { total, named } = probeBlockCount(item);
+  return total > named ?
+    total + " differing blocks · " + named + " named · " + (total - named) + " omitted" : "";
+}
+
+/** @param {Incident} item */
 function occurrenceFacts(item) {
   const probe = item.kind === "replica_activation_mismatch";
   const repeated = item.kind === "repeated_steps";
@@ -482,6 +483,8 @@ function occurrenceFacts(item) {
   const unit = item.kind === "grad_spike" ? " total-norm spike steps listed" : " steps listed";
   if (isIncidentStep(total) && (total > count || probe && total > 1)) limits.push(count + " of " + total + unit);
   if (last != null) limits.push("last step " + last);
+  const omitted = probe && probeBlockSummary(item);
+  if (omitted) limits.push(omitted);
   return { steps, note: limits.join(" · ") };
 }
 
@@ -503,7 +506,9 @@ function countGroups(row, scope, ready, data, stale) {
   row.historical = row.members.length > 0 && row.members.every(m => m.source === "historical");
   row.affected = sorted(row.findings.flatMap(participants));
   row.groups = groups.size;
-  const total = row.kind === "replica_activation_mismatch" ? data.status?.replica?.probe?.incidents_total : undefined;
+  const replica = data.status?.replica;
+  const listed = row.groups > 0 || ready || !replica?.covers && replica?.training_parts === undefined;
+  const total = row.kind === "replica_activation_mismatch" && listed ? replica?.probe?.incidents_total : undefined;
   row.groupsTotal = total === undefined ? row.groups : isIncidentStep(total) && total >= row.groups ? total : null;
   let count = 0;
   for (const seen of groups.values()) {
@@ -521,6 +526,7 @@ function countGroups(row, scope, ready, data, stale) {
 function nextCheck(kind) {
   if (!Object.hasOwn(KIND_CLASS, kind)) return "Check the original report for the detector definition and inputs.";
   if (kind.startsWith("resume_")) return "Compare the selected save, load and missing components.";
+  if (kind === "duplicate_batches") return "Compare batch hashes and data shares on the named ranks at the first duplicate step.";
   if (kind.startsWith("replica_")) return "Verify group membership, peer coverage and the first comparable difference.";
   if (LIVENESS_KINDS.includes(kind) || ["collective_hang", "collective_desync", "traincheck_violation"].includes(kind))
     return "Check the last observed phase, source scope and missing participants.";
@@ -567,10 +573,10 @@ export function findingProof(original, supplied) {
 }
 
 // Local identity relates two explicitly selected reports. It does not verify the live server.
-/** @param {DetectorRow} row @param {LocalState | undefined} local */
-function supplied(row, local) {
-  row.expected = [];
-  const { kind } = row;
+/** @param {string} kind @param {LocalState | undefined} local @param {boolean} [detail] */
+export function suppliedCoverage(kind, local, detail = false) {
+  /** @type {Pick<DetectorRow, "expected" | "state" | "reasons" | "local" | "localGroups" | "localOccurrences" | "localAffected">} */
+  const row = { expected: [], state: "unknown", reasons: [], local: [], localGroups: 0, localOccurrences: 0, localAffected: [] };
   const source = kind === "traincheck_violation" ? "traincheck" : kind === "memory_imbalance" ? null : "flight_recorder";
   const subject = local?.subject && (local.subject.summary ?? local.subject);
   const report = subject?.basis ?? subject;
@@ -579,7 +585,7 @@ function supplied(row, local) {
     row.reasons.push(row.state === "pending" ? "Reading local evidence." : row.state === "unavailable" ? "Local report unavailable." :
       source === "flight_recorder" ? "No Flight Recorder report supplied." : source ? "No TrainCheck report supplied." :
         "Requires a Python all-ranks memory comparison.");
-    return;
+    return row;
   }
   const c = report.coverage;
   const findings = report.payload.findings.filter(f => f.kind === kind);
@@ -590,9 +596,9 @@ function supplied(row, local) {
   const count = findings.reduce((n, f) => n + (f.occurrences ?? 0), 0);
   row.localOccurrences = Number.isSafeInteger(count) && findings.every(f => f.occurrences != null) ? count : null;
   row.localAffected = sorted(findings.flatMap(f => f.memory?.ranks ?? f.in_scope));
-  row.local.push("User supplied · " + report.generated_at_utc + " · " + rankList(report.scope));
-  if (local.match === "exact") row.local.push("Matches local reference only.");
-  if (check?.value === "checked") row.local.push(check.enough_history === true ? "Source check ran." :
+  if (!detail) row.local.push("User supplied · " + report.generated_at_utc + " · " + rankList(report.scope));
+  if (!detail && local.match === "exact") row.local.push("Matches local reference only.");
+  if (check?.value === "checked" && (!detail || check.enough_history !== true)) row.local.push(check.enough_history === true ? "Source check ran." :
     check.enough_history === false ? "Insufficient history." : "History not stated.");
   const disabled = check?.value === "not_configured" || external === "not_configured" || c.offline_checks && c.offline_disabled.includes(kind);
   const file = source === "flight_recorder" && c.offline_checks ? c.file_results.flight_recorder : null;
@@ -624,7 +630,7 @@ function supplied(row, local) {
       else {
         const prior = input.attempt != null && input.attempt !== selected.get(input.rank);
         earlier ||= prior;
-        row.local.push(rank + (prior ? "earlier peak" : "peak") + " · attempt " + (input.attempt ?? "unknown") +
+        if (!detail || prior) row.local.push(rank + (prior ? "earlier peak" : "peak") + " · attempt " + (input.attempt ?? "unknown") +
           " · step " + (input.step ?? "unknown"));
       }
     }
@@ -636,7 +642,7 @@ function supplied(row, local) {
     partial ||= c.stopped?.length || unread || c.world_size != null && c.world_size !== report.scope.length ||
       peaks.length > 0 && peaks.length < report.scope.length;
   }
-  for (const f of findings) {
+  if (!detail) for (const f of findings) {
     const mark = f.step == null ? "" : " · step " + f.step;
     row.local.push("Finding " + f.index + mark + (f.collective?.collective_seq_id != null ? " · sequence " + f.collective.collective_seq_id : ""));
     if (f.collective?.expected_ranks.length) row.local.push("Expected " + rankList(f.collective.expected_ranks));
@@ -654,6 +660,7 @@ function supplied(row, local) {
   else if (disabled) row.state = "not_configured";
   else row.state = "unknown";
   row.reasons.push(external === "read_error" ? "Source read failed." : "Separate from server evidence.");
+  return row;
 }
 
 /** @param {DetectorRow[]} rows @param {CheckParts} parts @param {Set<string>} qualified */
@@ -728,7 +735,7 @@ export function detectorRegister(data, stale = false, local) {
       row.reasons.push("Finding count supplied without a matching list.");
     }
     const offline = ["memory_imbalance", "traincheck_violation", "collective_hang", "collective_desync"].includes(kind);
-    if (offline) supplied(row, local);
+    if (offline) Object.assign(row, suppliedCoverage(kind, local));
     if (!offline && (stale || data.old)) {
       row.state = "stale";
       row.reasons.unshift("Last read " + utcText(data.readAt));

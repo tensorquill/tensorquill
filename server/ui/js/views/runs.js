@@ -233,7 +233,7 @@ async function readRun(run, signal) {
     if (checkedParts(reports.slice(-1), [], status).outdated) break;
   }
   const changed = thresholdsChanged(ranks, reports);
-  const evidence = incidentEvidence(listed, summary, status, reports);
+  const evidence = incidentEvidence(listed, summary, status, reports, "listing");
   const result = { ...kept, incidents: evidence.incidents, pending: pending || evidence.pending || changed,
     stepsChanged: kept.stepsChanged || changed, parts: checkedParts(reports, evidence.incidents, status) };
   if (listedEntry(run, result).conflict) result.pending = true;

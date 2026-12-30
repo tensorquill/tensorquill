@@ -3,7 +3,7 @@
 /** @import { Incident, JoinedRank } from "../../../types/evidence" */
 import { ago, formatStep, joinWords, plural } from "./words.js";
 import { coversStoredSteps } from "./checked.js";
-import { coversParts, coversReport, hasCurrentReport, partsChanged, omittedRanks, staleComparison, summaryRanks } from "./reports.js";
+import { coversParts, coversReport, needsPeerReports, hasCurrentReport, partsChanged, omittedRanks, staleComparison, summaryRanks } from "./reports.js";
 import { joinRanks, runStanding } from "./verdict.js";
 import { captureOutcome, isLive, raisedLines } from "./ranks.js";
 import { captureReading, lastKnown } from "./freshness.js";
@@ -162,9 +162,10 @@ function rowFacts(entry, old, live) {
   const first = last === null ? null : kept?.first ?? 0;
   const omitted = read ? omittedRanks(read, kept.status) : 0;
   const ranks = read ? summaryRanks(joinRanks(Array.isArray(read.ranks) ? read.ranks : [], kept.status), omitted) : [];
+  const deferred = needsPeerReports(kept?.status);
   const standing = read ? runStanding({ incidents, ranks,
-    status: kept.status, notRead: kept.notRead, first, last, omitted, parts: kept.parts, pending: kept.pending, old }) : null;
-  return { run, noSteps, attention, conflict, failure, limited: entry.limited, state, first, last, standing,
+    status: kept.status, notRead: kept.notRead, first, last, omitted, parts: kept.parts, pending: deferred || kept.pending, old }) : null;
+  return { run, noSteps, attention, conflict, failure, deferred, limited: entry.limited, state, first, last, standing,
     moved: movedAt(run, kept?.status), at: kept?.at ?? null, raised: captureOutcome(state, kept?.status).raised,
     exceptions: raisedLines(kept?.status), pending: kept?.pending, stepsChanged: kept?.stepsChanged,
     live: (live ?? isLive(state)) && coversStoredSteps(ranks, kept?.status),
@@ -208,12 +209,14 @@ function presentRow(entry, now, stale) {
       if (!standing.partial) counts = "none, as last known";
     }
   }
+  const comparison = entry.deferred ? "Open the run to verify the rank comparison." : "";
+  if (comparison && !incidents.length) counts = comparison;
   if (known.stale) {
     mark = known.mark(mark);
     if (!failed) words = known.lead(words);
     else if (look && at != null) words = lastKnown({ lastGood: at }, now).lead(words);
   }
-  return { category, look, conflict, noSteps, mark, words, counts, note, standing, failed, state, moved,
+  return { category, look, conflict, noSteps, mark, words, counts, comparison, note, standing, failed, state, moved,
     judged: first === null ? null : standing && standing.judged !== null && !entry.stepsChanged ? standing.judged : first - 1, first, last, incidents,
     live: known.live(live, failed || entry.pending) };
 }
@@ -223,6 +226,7 @@ function presentRow(entry, now, stale) {
 // one report tells it of all: such a judge first judges again each rank whose report lacks a check of its own.
 /** @param {RunListing} run @param {ListDetail} kept */
 export function reportsAsked(run, kept) {
+  if (needsPeerReports(kept.status)) return [];
   if (rowView({ run, kept, now: kept.at }).mark !== "clear" || !kept.status) return [];
   const ranks = joinRanks(kept.summary.ranks, kept.status);
   const { covers, made_with: made } = kept.status.replica || {};
@@ -300,7 +304,7 @@ export function listingModel(listing, stale, now) {
     const { state, moved, ...view } = presentRow(entry, now, stale);
     const lastGood = stale || failure ? readAt : null;
     const evidence = lastGood != null ? lastKnown({ lastGood }, now) : known;
-    return { run, state, view, readAt, lastGood, raised, findings: listedFinding(view, exceptions, evidence),
+    return { run, state, view, readAt, lastGood, raised, findings: listedFinding(view, view.comparison && view.incidents.length ? [...exceptions, view.comparison] : exceptions, evidence),
       labels: [run.project, run.name].map(runLabel).filter(Boolean).join(", "),
       category: view.category, look: view.look, live: view.live, written: run.status_written_ms,
       moved, failed: failure?.at };

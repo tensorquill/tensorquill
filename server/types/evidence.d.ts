@@ -76,6 +76,8 @@ export interface WatchdogIncident {
   ranks?: (number | IncidentRank)[];
   missing_ranks?: number[];
   missing_ranks_omitted?: number;
+  newest_step?: number | null;
+  other_ranks?: IncidentRank[];
   assessment?: string;
   sentence?: string;
 }
@@ -105,6 +107,7 @@ export interface Incident extends WatchdogIncident {
   rule?: string;
   steps?: number[] | number;
   duplicated_steps?: number;
+  ranks_compared?: number[];
   affected_steps?: number;
   stalled_steps?: number;
   numbers?: Record<string, Record<string, unknown>>;
@@ -136,6 +139,7 @@ export interface Incident extends WatchdogIncident {
   layers?: Entities;
   gradients?: Entities;
   blocks?: Entities;
+  blocks_total?: number;
   group?: (number | IncidentRank)[] | { id?: number | string; desc?: string; size?: number };
   launch?: number | string;
   collective?: number | string;
@@ -186,7 +190,7 @@ export interface JoinedRank extends Rank {
 }
 
 export type ReportedRank = JoinedRank & { report: ReportSummary & { last_step: number } };
-export type ComparisonInput = Partial<ReportFacts> & { rank: number };
+export type ComparisonInput = Partial<ReportFacts> & { rank: number; threshold_group?: number | null };
 
 export type Thresholds = Record<string, unknown> & { spike_sustain?: number };
 export type FirstThresholds = ReadonlyMap<number, { thresholds?: Thresholds; at: number } | null>;
@@ -254,9 +258,23 @@ export interface Report extends ReportFacts {
   kind_checks?: Record<string, KindCheck>;
   not_checked?: NotChecked[];
   thresholds?: Thresholds;
+  thresholds_assumed?: string[];
   batch_plan?: Pick<BatchPlan, "categories">;
   loss_weighting?: LossWeighting;
   training_loss?: { first_non_finite?: (Loss & { step: number; step_skipped?: boolean }) | null };
+}
+
+export interface ProbeDifference {
+  result?: string;
+  launch?: string | null;
+  step?: number;
+  can_raise?: boolean;
+  group?: number[];
+  observed?: number[];
+  compared?: number[];
+  missing?: number[];
+  blocks_not_compared?: Record<string, string>;
+  blocks_not_compared_total?: number;
 }
 
 export interface Replica {
@@ -280,7 +298,7 @@ export interface Replica {
     v?: number;
     incidents?: Incident[];
     incidents_total?: number;
-    differ?: { count?: number; entries?: { result?: string; launch?: string | null; step?: number; can_raise?: boolean; group?: number[]; observed?: number[]; compared?: number[]; missing?: number[] }[] };
+    differ?: { count?: number; entries?: ProbeDifference[] };
     not_checked?: NotChecked;
     not_raised_steps?: { count?: number; first?: number; last?: number };
     steps?: { count?: number };

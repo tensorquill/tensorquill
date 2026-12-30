@@ -3,13 +3,29 @@ import assert from "node:assert/strict";
 import { atFixedClock } from "./fake-dom.mjs";
 import { BUSY, NONE, onOpenPage, runAnswers } from "./open-page.mjs";
 import * as L from "../../ui/js/logic.js";
-import { listenReads, loadRun, readerFor, withReads } from "../../ui/js/run-data.js";
+import { listenReads, loadRun, readerFor, retainReads, withReads } from "../../ui/js/run-data.js";
 
 const run = { run_id: "evidence", state: "finished", last_step: 9, ranks: 2, status_written_ms: 1000, incidents: {} };
 const status = { summary: "finished", run_state: { state: "healthy" }, ranks: [0, 1].map((rank) => ({ rank, attempt: 1, last_step: 9 })) };
 const summary = (...groups) => ({ ...run, ranks: groups.map((threshold_group, rank) =>
   ({ ...status.ranks[rank], report: { attempt: 1, last_step: 9, threshold_group } })) });
 const current = (ranks) => ranks.filter(L.hasCurrentReport).map((rank) => rank.rank);
+
+function peerRun(id) {
+  const item = { kind: "duplicate_batches", step: 6, ranks: [0, 1], ranks_compared: [0, 1], duplicated_steps: 4 };
+  const made_with = { judge_revision: 9, activation_compare: 1, columns_not_read: 8, duplicate_window: 4096,
+    numerical_settings: 2, batch_plan: 1, loss_weighting: 1, whole_norms: 1, drift_tolerance: 1e-6 };
+  const replica = { v: 1, tolerance: 1e-6, made_with, covers: { 0: [1, 9], 1: [1, 9] }, training_parts: { 0: 1, 1: 1 } };
+  const thresholds = { spike_sustain: 3, drift_tolerance: 1e-6 };
+  const answers = runAnswers(id, { ranks: [0, 1], status: { replica, incidents: [item], duplicate_batches: item, ranks_compared: [0, 1] },
+    report: { judge_revision: 9, training_parts: 1, thresholds } });
+  return { item, thresholds, tolerance(value) { thresholds.drift_tolerance = replica.tolerance = made_with.drift_tolerance = value; },
+    answer(path) {
+      const answer = answers(path);
+      if (path.endsWith("/" + id)) for (const rank of answer.ranks) rank.report.training_parts = 1;
+      return answer;
+    } };
+}
 
 export const tests = {
   "either expired run read withholds a live row until the status advances": onOpenPage(async (page) => {
@@ -986,6 +1002,277 @@ export const tests = {
     detail.ranks[1].report.behind = true;
     check({ training_parts: { 0: 1, 1: 2 } }, true);
   },
+
+  "run refresh joins a slow verification until both reports arrive even across multiple polls": onOpenPage(async page => {
+    for (const mixed of [false, true]) {
+      const id = "slow-peers-" + mixed;
+      const trial = peerRun(id);
+      const delay = Promise.withResolvers();
+      const reads = [0, 0];
+      globalThis.fetch = async path => {
+        const answer = trial.answer(path);
+        if (path.endsWith("/report")) {
+          reads[answer.rank]++;
+          if (answer.rank || !mixed) await delay.promise;
+        }
+        return new Response(JSON.stringify(answer));
+      };
+      const start = Date.now();
+      const { main, shell } = await page.open({ view: "run", run: id }, { polls: false });
+      try {
+        for (const elapsed of [6500, 13000]) {
+          await atFixedClock(start + elapsed, () => shell.refresh());
+          assert.equal(main.querySelector(".incident-row"), null);
+          assert.deepEqual(reads, [1, 1]);
+        }
+        delay.resolve();
+        await readerFor(id).pass;
+        assert.deepEqual(reads, [1, 1]);
+        assert.match(main.querySelector(".incident-row").textContent, /Duplicate batches/);
+        trial.thresholds.drift_tolerance = 0.01;
+        await shell.refresh();
+        assert.deepEqual(reads, [2, 2]);
+        assert.equal(main.querySelector(".incident-row"), null);
+      } finally {
+        delay.resolve();
+        shell.leave();
+      }
+    }
+  }),
+
+  "a delayed busy reply keeps its endpoint deadline through matching and replaced comparison inputs": onOpenPage(async page => {
+    for (const changed of [false, true]) {
+      const id = "delayed-busy-" + changed;
+      page.hold();
+      const trial = peerRun(id);
+      const delay = Promise.withResolvers();
+      const reads = [0, 0];
+      globalThis.fetch = async path => {
+        const answer = trial.answer(path);
+        if (path.endsWith("/report") && ++reads[answer.rank] === 1 && answer.rank === 1) {
+          await delay.promise;
+          return new Response(JSON.stringify(BUSY.body), { status: 503, headers: { "Retry-After": "25" } });
+        }
+        return new Response(JSON.stringify(answer));
+      };
+      const off = listenReads(id, () => {});
+      const reader = readerFor(id);
+      const refresh = at => atFixedClock(at, () => loadRun(id, { wait: 1 }));
+      try {
+        await refresh(1000000);
+        if (changed) trial.tolerance(0.01);
+        const current = await refresh(1006500);
+        assert.deepEqual(current.incidents, []);
+        await atFixedClock(1008000, async () => { delay.resolve(); await reader.pass; });
+        assert.equal(reads[1], 1);
+        assert.deepEqual(withReads(current).incidents, []);
+        assert.deepEqual((await refresh(1032999)).incidents, []);
+        assert.equal(reads[1], 1);
+        const settled = await refresh(1033000);
+        assert.deepEqual(settled.incidents, [trial.item]);
+        assert.equal(reads[1], 2);
+        assert.deepEqual(settled.reports.map(r => r.thresholds.drift_tolerance), Array(2).fill(changed ? 0.01 : 1e-6));
+      } finally {
+        delay.resolve();
+        off();
+      }
+    }
+  }),
+
+  "a hidden run abandons delayed reports and can verify unchanged inputs when visible again": onOpenPage(async page => {
+    const id = "hidden-peers";
+    const trial = peerRun(id);
+    const delay = Promise.withResolvers();
+    const reads = [0, 0];
+    let visible = true;
+    globalThis.fetch = async path => {
+      const answer = trial.answer(path);
+      if (path.endsWith("/report") && ++reads[answer.rank] === 1 && answer.rank === 1) {
+        await delay.promise;
+        return new Response(JSON.stringify(BUSY.body), { status: 503, headers: { "Retry-After": "25" } });
+      }
+      return new Response(JSON.stringify(answer));
+    };
+    const { main, shell } = await page.open({ view: "run", run: id }, { shows: () => visible });
+    try {
+      assert.deepEqual(reads, [1, 1]);
+      visible = false;
+      shell.seen();
+      visible = true;
+      await shell.seen();
+      delay.resolve();
+      await readerFor(id).pass;
+      assert.deepEqual(reads, [2, 2]);
+      assert.match(main.querySelector(".incident-row").textContent, /Duplicate batches/);
+    } finally {
+      delay.resolve();
+      shell.leave();
+    }
+  }),
+
+  "one mounted detail can revalidate after exhausting automatic retries": onOpenPage(async page => {
+    const id = "retry-detail";
+    const trial = peerRun(id);
+    const timers = page.hold();
+    let reads = 0;
+    globalThis.fetch = async path => {
+      if (path.endsWith("/1/report") && ++reads > 1 && reads < 6)
+        return new Response(JSON.stringify(BUSY.body), { status: 503, headers: { "Retry-After": "25" } });
+      return new Response(JSON.stringify(trial.answer(path)));
+    };
+    let now = 1000000;
+    const { main, shell } = await atFixedClock(now, () => page.open({ view: "incident", run: id, key: L.incidentKey(trial.item) }));
+    assert.match(main.querySelector(".family-values").textContent, /Step 6/);
+    for (const wait of [5000, 25000, 25000, 25000]) {
+      assert.equal(timers.waits(), String(wait));
+      await atFixedClock(now += wait, () => timers.fire());
+      assert.match(main.querySelector(".coverage-now").textContent, /last known/i);
+    }
+    assert.equal(reads, 5);
+    assert.equal(timers.waits(), "40000");
+    await atFixedClock(now + 40000, () => timers.fire());
+    assert.equal(reads, 6);
+    assert.doesNotMatch(main.querySelector(".coverage-now").textContent, /last known/i);
+    assert.equal(timers.waits(), "5000");
+    shell.leave();
+    assert.equal(timers.waits(), "");
+  }),
+
+  "peer verification refreshes unchanged report groups without retrying failed reads early": onOpenPage(async page => {
+    const id = "same-groups";
+    const item = { kind: "duplicate_batches", step: 7, ranks: [0, 1] };
+    const made_with = { judge_revision: 9, activation_compare: 1, columns_not_read: 8, duplicate_window: 4096,
+      numerical_settings: 2, batch_plan: 1, loss_weighting: 1, whole_norms: 1, drift_tolerance: 1e-6 };
+    const replica = { v: 1, tolerance: 1e-6, made_with, covers: { 0: [1, 9], 1: [1, 9] }, training_parts: { 0: 1, 1: 1 } };
+    const thresholds = { spike_sustain: 3, drift_tolerance: 1e-6 };
+    const answers = runAnswers(id, { ranks: [0, 1], status: { replica, incidents: [item] },
+      report: { judge_revision: 9, training_parts: 1, thresholds } });
+    let busy = false;
+    const reads = page.serve(path => {
+      if (busy && path.endsWith("/1/report")) return BUSY;
+      const answer = answers(path);
+      if (path.endsWith("/" + id)) for (const rank of answer.ranks) rank.report.training_parts = 1;
+      return answer;
+    });
+    const release = listenReads(id, () => {});
+    const check = async expected => {
+      const data = await loadRun(id);
+      assert.deepEqual(data.incidents, expected);
+      assert.equal(data.pending, !expected.length);
+    };
+    try {
+      await check([item]);
+      thresholds.drift_tolerance = 0.01;
+      await check([]);
+      replica.tolerance = made_with.drift_tolerance = 0.01;
+      await check([item]);
+      busy = true;
+      await check([]);
+      reads.length = 0;
+      busy = false;
+      await check([]);
+      assert.ok(!reads.some(path => path.endsWith("/1/report")));
+      await atFixedClock(Date.now() + 11000, () => check([item]));
+    } finally {
+      release();
+    }
+  }),
+
+  "a comparison refresh retires the old generation during a delayed attempt pass and after a clean repair": onOpenPage(async page => {
+    const id = "peer-repair";
+    const item = { kind: "duplicate_batches", step: 7, ranks: [0, 1] };
+    const made_with = { judge_revision: 9, activation_compare: 1, columns_not_read: 8, duplicate_window: 4096,
+      numerical_settings: 2, batch_plan: 1, loss_weighting: 1, whole_norms: 1, drift_tolerance: 1e-6 };
+    const replica = { v: 1, tolerance: 1e-6, made_with, covers: { 0: [1, 9], 1: [1, 9] }, training_parts: { 0: 1, 1: 1 } };
+    const incidents = [item];
+    let tolerance = 1e-6;
+    const answers = runAnswers(id, { ranks: [0, 1], status: { replica, incidents },
+      report: () => ({ judge_revision: 9, training_parts: 1, thresholds: { spike_sustain: 3, drift_tolerance: tolerance } }) });
+    page.serve(path => {
+      const answer = answers(path);
+      if (path.endsWith("/" + id)) for (const rank of answer.ranks) rank.report.training_parts = 1;
+      return answer;
+    });
+    let delay = Promise.withResolvers();
+    let started = Promise.withResolvers();
+    let block = "/rows";
+    const reader = readerFor(id, async path => {
+      const answer = answers(path);
+      if (path.includes(block)) { started.resolve(); await delay.promise; }
+      return answer;
+    });
+    const release = listenReads(id, () => {});
+    try {
+      const first = await loadRun(id, { attempts: true, wait: 1 });
+      await started.promise;
+      assert.deepEqual(withReads(first).incidents, [item]);
+      tolerance = 0.01;
+      const changed = await loadRun(id, { attempts: true, wait: 1 });
+      assert.deepEqual(changed.incidents, []);
+      delay.resolve();
+      await reader.pass;
+      assert.deepEqual(withReads(changed).incidents, []);
+      tolerance = 1e-6;
+      assert.deepEqual((await loadRun(id)).incidents, [item]);
+      incidents.length = 0;
+      tolerance = replica.tolerance = made_with.drift_tolerance = 0.01;
+      const cleared = await loadRun(id);
+      assert.deepEqual(cleared.reports.map(r => r.thresholds.drift_tolerance), [0.01, 0.01]);
+      assert.deepEqual(cleared.incidents, []);
+      tolerance = replica.tolerance = made_with.drift_tolerance = 1e-6;
+      incidents.push(item);
+      delay = Promise.withResolvers();
+      started = Promise.withResolvers();
+      block = "/report";
+      const late = await loadRun(id, { wait: 1 });
+      await started.promise;
+      assert.equal(late.reading.pending, 2);
+      incidents.length = 0;
+      tolerance = replica.tolerance = made_with.drift_tolerance = 0.01;
+      const clean = await loadRun(id, { wait: 1 });
+      const observed = [];
+      const stop = reader.listen(() => observed.push(...withReads(clean).reports.map(r => r.thresholds.drift_tolerance)));
+      delay.resolve();
+      await reader.pass;
+      stop();
+      assert.deepEqual(observed, [0.01, 0.01]);
+      const repaired = withReads(clean);
+      assert.deepEqual(repaired.reports.map(r => r.thresholds.drift_tolerance), [0.01, 0.01]);
+      assert.deepEqual(repaired.incidents, []);
+      assert.equal(repaired.pending, false);
+    } finally {
+      delay.resolve();
+      await reader.pass;
+      release();
+    }
+  }),
+
+  "a changed report generation retires the evidence but still honors the endpoint retry time": onOpenPage(async page => {
+    const id = "report-advice";
+    const release = retainReads(id);
+    const timers = page.hold();
+    let reads = 0;
+    let attempt = 1;
+    globalThis.fetch = async path => {
+      if (path.endsWith("/report") && ++reads === 1)
+        return new Response(JSON.stringify(BUSY.body), { status: 503, headers: { "Retry-After": "25" } });
+      const answer = runAnswers(id, { attempt })(path);
+      return new Response(JSON.stringify(answer));
+    };
+    try {
+      const refresh = time => atFixedClock(time, () => loadRun(id));
+      const first = await refresh(1000000);
+      assert.deepEqual(first.reading.failed, [0]);
+      attempt = 2;
+      assert.deepEqual((await refresh(1005000)).reports, []);
+      assert.equal(reads, 1);
+      assert.equal(timers.waits(), "");
+      assert.equal((await refresh(1025000)).reports[0].attempt, 2);
+      assert.equal(reads, 2);
+    } finally {
+      release();
+    }
+  }),
 
   "a cached report at the same step cannot fill in for a new training history": onOpenPage(async (page) => {
     const id = "new-training-parts";

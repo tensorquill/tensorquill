@@ -7,6 +7,7 @@ import { trainingAudits } from "../logic/training.js";
 import { alignedReading, evaluationGroups, selectAligned } from "../logic/evaluation-tables.js";
 import { resourceRates } from "../logic/resource-rates.js";
 import { localFiles } from "../local.js";
+import { suppliedDetails } from "../logic/distributed-detail.js";
 import { localPanel, shareView } from "../logic/local.js";
 
 /**
@@ -225,6 +226,35 @@ function resultPanel({ groups, note }, heading, label) {
   return Object.assign(panel, { reveal: () => active?.draw(true) });
 }
 
+/** @param {LocalState} state */
+function suppliedPanel({ subject, match }) {
+  let groups = suppliedDetails(subject, match);
+  if (!groups.length) return null;
+  const select = h("select", { "aria-label": "Distributed evidence" },
+    groups.map(({ name }) => h("option", null, name)));
+  const facts = h("ul", { class: "local-facts" });
+  const tables = h("div", { class: "local-results" });
+  function show(refresh = false) {
+    const group = groups[select.selectedIndex ?? 0];
+    facts.replaceChildren(...group.facts.map((line, i) => h("li", null, i ? line : h("strong", null, line))));
+    if (!refresh) tables.replaceChildren(...group.tables.map(item => table(item, true)));
+  }
+  on(select, "change", () => show());
+  show();
+  return {
+    element: h("section", { class: "supplied-findings" },
+      groups.length > 1 ? h("div", { class: "local-actions" }, h("h3", null, "Distributed evidence"), select)
+        : h("h3", null, groups[0].name), facts, tables),
+    /** @param {LocalState["match"]} next */
+    update(next) {
+      if (match === next) return;
+      match = next;
+      groups = suppliedDetails(subject, match);
+      show(true);
+    },
+  };
+}
+
 /** @param {string} run */
 export function localEvidence(run) {
   /** @type {RunRoute} */
@@ -235,6 +265,8 @@ export function localEvidence(run) {
   let selected;
   /** @type {ReturnType<typeof evaluationPanel>} */
   let evaluations = null;
+  /** @type {ReturnType<typeof suppliedPanel>} */
+  let supplied = null;
   /** @type {string | null | undefined} */
   let fragment;
   let generation = 0;
@@ -337,15 +369,17 @@ export function localEvidence(run) {
     if (results) resources.append(results);
     else if (rates.note) resources.append(h("p", null, rates.note));
     watchResources();
-    if (selected === state.subject) return;
+    if (selected === state.subject) return supplied?.update(state.match);
     stopWidths?.();
     selected = state.subject;
     evaluations = null;
+    supplied = suppliedPanel(state);
     evidence.replaceChildren();
     if (model.preview) {
       const subject = selected;
       const audits = trainingAudits(subject);
       evidence.append(h("ul", { class: "local-facts" }, model.facts.map((fact) => h("li", null, fact))));
+      if (supplied) evidence.append(supplied.element);
       evaluations = evaluationPanel(subject);
       if (evaluations) {
         evidence.append(evaluations);
@@ -354,7 +388,7 @@ export function localEvidence(run) {
       evidence.append(
         ...audits.map(({ title, columns, rows }) =>
           table({ title, columns, rows: rows.map(({ cells }) => cells) }, false)),
-        ...model.tables.map((item, index) => table(item, !index)),
+        ...model.tables.map((item, index) => table(item, !index && !supplied)),
         h("details", null, h("summary", null, "Preview aggregate summary"), h("pre", null, model.preview),
           copy("Copy aggregate summary", () => model.preview, "local-copy", () => selected === subject)));
       const devices = !!subject && "source_kind" in subject && subject.source_kind === "devices";

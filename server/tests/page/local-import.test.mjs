@@ -30,6 +30,28 @@ function report(history = "first") {
   };
 }
 
+function memoryReport() {
+  const doc = report();
+  const peer = { ...doc.identity.ranks[0], rank: 1 };
+  doc.source_kind = "records_folder";
+  doc.identity.ranks.push(peer);
+  doc.scope.push(1);
+  for (const [k, state] of Object.entries(doc.coverage.blocks)) {
+    if (state === "not_recorded") doc.coverage.blocks[k] = "not_in_judged_evidence";
+  }
+  const peaks = { 0: "1073741824", 1: "3221225472" };
+  doc.coverage.memory_inputs = doc.scope.map((rank) => ({
+    rank, state: "checked", reason: null, attempt: "15", step: "7", peak_allocated: peaks[rank],
+  }));
+  Object.assign(doc.coverage, { offline_checks: [{ check: "memory_imbalance", value: "checked", enough_history: true }],
+    offline_waiting: [], offline_disabled: [], origins: {}, file_results: {} });
+  const memory = { ranks: [1], median_peak_allocated: 2147483648, peak_allocated: peaks };
+  const finding = { index: 1, kind: "memory_imbalance", rank: null, basis: "run", members: [], in_scope: [],
+    attempt: null, step: "7", training_rows: null, occurrences: null, memory };
+  doc.payload.findings = [finding];
+  return { doc, peaks, memory, finding };
+}
+
 function researchRow(family, data) {
   const basis = report();
   const doc = { ...basis, basis, source_kind: "research", coverage: [{ rank: 0, state: "observed", records: 1, omitted: 0 }],
@@ -563,25 +585,50 @@ export const tests = {
     await inspect(doc);
     await assert.rejects(inspect(JSON.stringify(doc).replace("10000000000000000", "10000000000000001")));
   },
-  async "a full memory comparison requires all and only peaks reaching both limits"() {
-    const doc = report();
-    const peer = { ...doc.identity.ranks[0], rank: 1 };
-    doc.source_kind = "records_folder";
-    doc.identity.ranks.push(peer);
-    doc.scope.push(1);
-    for (const [k, state] of Object.entries(doc.coverage.blocks)) {
-      if (state === "not_recorded") doc.coverage.blocks[k] = "not_in_judged_evidence";
+  async "an offline peak finding keeps its table and updates provenance when an earlier reference matches"() {
+    const { onOpenPage, runAnswers } = await import("./open-page.mjs");
+    const original = globalThis.FileReader;
+    globalThis.FileReader = class {
+      readAsArrayBuffer(file) { this.result = file.data; this.onload(); }
+      abort() {}
+    };
+    try {
+      await onOpenPage(async page => {
+        page.serve(runAnswers("trial", { last: 7 }));
+        const { main } = await page.open({ view: "run", run: "trial" }, { polls: false });
+        const choose = (role, doc) => {
+          const input = main.querySelector(".local-" + role);
+          const data = bytes(doc);
+          input.files = [{ size: data.length, data: data.buffer }];
+          input.listeners.change[0]();
+        };
+        const { doc } = memoryReport();
+        main.querySelector(".local-toggle").listeners.click[0]();
+        choose("subject", doc);
+        await page.until(() => main.querySelector(".local-copy"), () => "no local report");
+        const details = main.querySelector(".supplied-findings");
+        assert.ok(details);
+        assert.match(details.textContent, /median/i);
+        const table = details.querySelector("table");
+        assert.ok(table);
+        choose("reference", report("later"));
+        await page.until(() => main.querySelector(".local-earlier"), () => "no reference");
+        choose("earlier", doc);
+        await page.until(() => main.querySelector(".local-status").textContent.includes("Historical"), () => "no earlier match");
+        assert.ok(main.contains(table));
+        assert.match(details.textContent, /historical/i);
+        assert.doesNotMatch(details.textContent, /confirmed live/i);
+        choose("subject", report());
+        await page.until(() => main.querySelector(".local-copy"), () => "no replacement");
+        assert.ok(!main.contains(table));
+      })();
+    } finally {
+      if (original === undefined) delete globalThis.FileReader;
+      else globalThis.FileReader = original;
     }
-    const peaks = { 0: "1073741824", 1: "3221225472" };
-    doc.coverage.memory_inputs = doc.scope.map((rank) => ({
-      rank, state: "checked", reason: null, attempt: "15", step: "7", peak_allocated: peaks[rank],
-    }));
-    Object.assign(doc.coverage, { offline_checks: [{ check: "memory_imbalance", value: "checked", enough_history: true }],
-      offline_waiting: [], offline_disabled: [], origins: {}, file_results: {} });
-    const memory = { ranks: [1], median_peak_allocated: 2147483648, peak_allocated: peaks };
-    const finding = { index: 1, kind: "memory_imbalance", rank: null, basis: "run", members: [], in_scope: [],
-      attempt: null, step: "7", training_rows: null, occurrences: null, memory };
-    doc.payload.findings = [finding];
+  },
+  async "a full memory comparison requires all and only peaks reaching both limits"() {
+    const { doc, peaks, memory, finding } = memoryReport();
     const { tables } = localPanel({ subject: await inspect(doc), match: "separate" }, { run: "trial", view: "ranks" });
     assert.deepEqual(tables.find((t) => t.columns.includes("Peak allocated (GiB)")).rows, [[0,"15","7",1],[1,"15","7",3]]);
     doc.payload = { total: 0, findings: [] };

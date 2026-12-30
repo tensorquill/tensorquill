@@ -270,6 +270,29 @@ export function coversParts(replica, ranks) {
     ranks.every(({ rank, report }) => report?.training_parts === counts[rank]);
 }
 
+/** @param {Replica} replica */
+export function comparisonSettings(replica) {
+  const settings = replica.made_with;
+  return replica.v === 1 && settings?.judge_revision === 9 && settings.activation_compare === 1 &&
+    settings.columns_not_read === 8 && settings.duplicate_window === 4096 && settings.numerical_settings === 2 &&
+    settings.batch_plan === 1 && settings.loss_weighting === 1 && settings.whole_norms === 1 &&
+    Object.keys(settings).length === 9 && Number.isFinite(replica.tolerance) && settings.drift_tolerance === replica.tolerance;
+}
+
+/** @param {RunStatus | null | undefined} status */
+export function needsPeerReports(status) {
+  const replica = status?.replica;
+  return replica?.training_parts !== undefined && Boolean(status?.incidents?.some(i => i?.kind === "duplicate_batches") ||
+    replica.replica_drift?.length || replica.probe?.incidents?.length || replica.probe?.incidents_total);
+}
+
+/** @param {Replica} replica @param {Report[]} reports */
+export function comparisonReports(replica, reports) {
+  return comparisonSettings(replica) && comparisonRanks(replica, reports) && reports.every(r =>
+    (r.judge_revision === 9 || r.judge_revision === 10) && r.thresholds?.drift_tolerance === replica.tolerance &&
+    (r.thresholds_assumed == null || Array.isArray(r.thresholds_assumed) && !r.thresholds_assumed.includes("drift_tolerance")));
+}
+
 // Accept the judge's comparison only for the exact inputs shown with it.
 /** @param {Replica | undefined} replica @param {ComparisonInput[]} [reports] */
 export function comparisonRanks(replica, reports) {

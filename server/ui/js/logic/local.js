@@ -189,7 +189,7 @@ const sources = {
   rank_file: "Rank file", records_folder: "Records folder", server_store_reports: "Stored reports",
   server_store_recomputed: "Recomputed report", research: "Research", traces: "Trace windows", devices: "Device windows",
 };
-const relations = {
+export const relations = {
   separate: "Separate local observation", exact: "Matches the selected local reference",
   historical: "Historical · matches the earlier local reference", incompatible: "External origin incompatible · evidence kept separate",
 };

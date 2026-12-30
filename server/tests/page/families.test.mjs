@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readersKept } from "../../ui/js/run-data.js";
+import { openRoute } from "../../ui/js/dom.js";
 import { familyDetail } from "../../ui/js/logic/families.js";
 import { displayIncident } from "../../ui/js/logic/register.js";
 import { incidentSentence, locationText, scalarRows, incidentKey, seriesFor, heatmapTitle } from "../../ui/js/logic.js";
+import { atFixedClock } from "./fake-dom.mjs";
 import { BUSY, onOpenPage, runAnswers } from "./open-page.mjs";
 
 function examples(cases) {
@@ -14,7 +17,226 @@ function examples(cases) {
   }
 }
 
+function comparison(run) {
+  const duplicate = { step: 6, ranks: [0, 1], ranks_compared: [0, 1], duplicated_steps: 4 };
+  const item = { kind: "duplicate_batches", ...duplicate };
+  const made_with = { judge_revision: 9, activation_compare: 1, columns_not_read: 8, duplicate_window: 4096,
+    numerical_settings: 2, batch_plan: 1, loss_weighting: 1, whole_norms: 1, drift_tolerance: 1e-6 };
+  const replica = { v: 1, tolerance: 1e-6, made_with, covers: { 0: [1, 9], 1: [1, 9] }, training_parts: { 0: 1, 1: 1 } };
+  const thresholds = { drift_tolerance: 1e-6 };
+  const answers = runAnswers(run, { ranks: [0, 1], status: { ranks_compared: [0, 1], replica,
+    duplicate_batches: duplicate, incidents: [item] }, report: { run_id: run, judge_revision: 9, training_parts: 1, thresholds } });
+  function answer(path) {
+    const response = answers(path);
+    if (path.endsWith("/" + run)) for (const row of response.ranks) row.report.training_parts = 1;
+    return response;
+  }
+  return { item, answer, thresholds, replica };
+}
+
 export const tests = {
+  "a busy comparison keeps the last verified detail and obeys report retry advice between polls": onOpenPage(async page => {
+    const run = "busy-duplicate";
+    const prior = readersKept();
+    const { item, answer } = comparison(run);
+    const timers = page.hold();
+    let reads = 0;
+    globalThis.fetch = async path => {
+      if (path.endsWith("/1/report") && ++reads === 2)
+        return new Response(JSON.stringify(BUSY.body), { status: 503, headers: { "Retry-After": "25" } });
+      return new Response(JSON.stringify(answer(path)));
+    };
+    const { main, shell } = await atFixedClock(1000000, () => page.open({ view: "incident", run, key: incidentKey(item) }));
+    const first = main.querySelector(".family-values");
+    assert.match(first.textContent, /Step 6/);
+    assert.equal(timers.waits(), "5000");
+    await atFixedClock(1005000, () => timers.fire());
+    assert.ok(main.contains(first));
+    assert.match(main.querySelector(".coverage-now").textContent, /last known/i);
+    assert.match(main.querySelector(".read-trouble").textContent, /25 s/);
+    assert.equal(timers.waits(), "25000");
+    await atFixedClock(1010000, () => shell.refresh());
+    assert.equal(reads, 2);
+    assert.equal(timers.waits(), "20000");
+    assert.ok(main.contains(first));
+    await atFixedClock(1030000, () => timers.fire());
+    assert.equal(reads, 3);
+    assert.match(main.querySelector(".family-values").textContent, /Step 6/);
+    assert.doesNotMatch(main.querySelector(".coverage-now").textContent, /last known/i);
+    assert.equal(timers.waits(), "5000");
+    shell.leave();
+    assert.equal(timers.waits(), "");
+    assert.equal(readersKept(), prior);
+  }),
+
+  "an unverified comparison cannot bring back a retired selection or cross a run switch": onOpenPage(async page => {
+    const run = "retired-comparison";
+    const { item, answer, replica } = comparison(run);
+    const other = runAnswers("another-run", { incidents: [] });
+    let busy = false;
+    const started = Promise.withResolvers();
+    const late = Promise.withResolvers();
+    let hold = false;
+    page.serve(path => {
+      if (path.includes("/another-run")) return other(path);
+      if (path.endsWith("/1/report")) {
+        if (hold) {
+          started.resolve();
+          return late.promise;
+        }
+        if (busy) return BUSY;
+      }
+      return answer(path);
+    });
+    const route = { view: "incident", run, key: incidentKey(item) };
+    const { main, shell } = await page.open(route, { polls: false });
+    assert.ok(main.querySelector(".family-values"));
+    replica.training_parts[1]++;
+    busy = true;
+    await shell.refresh();
+    assert.ok(main.querySelector(".recovery-link"));
+    replica.training_parts[1]--;
+    await shell.refresh();
+    assert.ok(!main.querySelector(".family-values"));
+    assert.match(main.querySelector(".headline").textContent, /report|comparison/i);
+    await shell.show({ view: "run", run: "another-run" });
+    busy = false;
+    await shell.show(route);
+    assert.ok(main.querySelector(".family-values"));
+    hold = true;
+    const refresh = shell.refresh();
+    await started.promise;
+    await shell.show({ view: "run", run: "another-run" });
+    late.resolve(BUSY);
+    await refresh;
+    assert.ok(!main.querySelector(".family-values"));
+    assert.ok(main.querySelector(".read-trouble").hidden);
+  }),
+
+  "a partial probe names the participants in the headline and keeps exclusions in detail": onOpenPage(async page => {
+    const run = "partial-probe";
+    const group = [0, 1, 2];
+    const key = { launch: "L1", step: 7, group };
+    const hit = { ...key, kind: "replica_activation_mismatch", blocks: ["out"],
+      numbers: { out: { 0: { std: 0.5 }, 1: { std: 0.75 } } } };
+    const entry = { ...key, result: "differ", compared: [0, 1], missing: [2], can_raise: true,
+      blocks_differ: ["out"], blocks_compared: 1, blocks_not_compared: { left: "dtype", right: "shape" } };
+    const probe = { v: 2, steps: { count: 1 }, compared: { count: 1, can_raise: 1 },
+      incidents: [hit], differ: { count: 1, entries: [entry] } };
+    page.serve(runAnswers(run, { ranks: group, status: { replica: { probe, covers: { 0: [1, 9], 1: [1, 9], 2: [1, 9] } } } }));
+    const { main } = await page.open({ view: "incident", run, key: incidentKey(hit) }, { polls: false });
+    const headline = main.querySelector(".headline").textContent;
+    assert.match(headline, /ranks 0, 1/);
+    assert.doesNotMatch(headline, /0, 1, 2/);
+    assert.equal(main.querySelectorAll(".affected-rank").length, 2);
+    const facts = main.querySelector(".family-values").textContent;
+    assert.match(facts, /Missing peers2/);
+    assert.match(facts, /dtype/i);
+    assert.match(facts, /shape/i);
+  }),
+
+  "a missing peer before the first observation has no step and a new attempt retires its selection": onOpenPage(async page => {
+    const run = "missing-at-start";
+    const item = { kind: "rank_silent", step: 0, ranks: [], missing_ranks: [1], assessment: "ranks_never_connected" };
+    const peer = { rank: 0, state: "active", attempt: 8, last_step: null, attempt_without_steps: true };
+    const status = { summary: "degraded", ranks: [peer], missing_ranks: [1], incidents: [item], world_size: 2 };
+    page.serve(runAnswers(run, { status, attempt: 8, last: null, judged: null }));
+    const { main, shell } = await page.open({ view: "incidents", run }, { polls: false });
+    const link = main.querySelector(".detector-event");
+    assert.doesNotMatch(link.textContent, /step 0/i);
+    await shell.show(openRoute(link.getAttribute("href")));
+    assert.match(main.querySelector(".family-values").textContent, /Never connected/);
+    assert.doesNotMatch(main.querySelector(".headline").textContent, /step 0/i);
+    assert.ok(!main.querySelector(".ribbon-holder"));
+    peer.last_step = 0;
+    peer.attempt_without_steps = false;
+    await shell.refresh();
+    assert.match(main.querySelector(".incident-meta").textContent, /Job step 0/);
+    await shell.show({ view: "incidents", run });
+    const dated = main.querySelector(".detector-event");
+    assert.match(dated.textContent, /Job step 0/);
+    assert.match(main.querySelector(".incident-row .steps").textContent, /Job step 0/);
+    await shell.show(openRoute(dated.getAttribute("href")));
+    peer.attempt++;
+    await shell.refresh();
+    assert.ok(main.querySelector(".recovery-link"));
+  }),
+
+  "a refreshed duplicate and a return to its detail cannot switch the affected pair": onOpenPage(async page => {
+    const run = "duplicate-scope";
+    const ranks = [0, 1, 2, 3];
+    const item = { kind: "duplicate_batches", step: 6, ranks: [0, 1], ranks_compared: ranks, duplicated_steps: 1 };
+    page.serve(runAnswers(run, { ranks, status: { ranks_compared: ranks, duplicate_batches: item, incidents: [item] } }));
+    const route = { view: "incident", run, key: incidentKey(item) };
+    const { main, shell } = await page.open(route, { polls: false });
+    assert.match(main.querySelector(".family-values").textContent, /Step 6.*0, 1/);
+    item.duplicated_steps = 2;
+    await shell.refresh();
+    assert.ok(main.querySelector(".family-values"));
+    item.ranks = [2, 3];
+    await shell.refresh();
+    assert.ok(main.querySelector(".recovery-link"));
+    await shell.show({ view: "incidents", run });
+    assert.match(main.querySelector(".detector-event").textContent, /2, 3/);
+    await shell.show(route);
+    assert.ok(main.querySelector(".recovery-link"));
+  }),
+
+  "a direct comparison rechecks changed report settings even while both rank summaries stay equal": onOpenPage(async page => {
+    const run = "duplicate-settings";
+    const { item, answer, thresholds } = comparison(run);
+    page.serve(answer);
+    const { main, shell } = await page.open({ view: "incident", run, key: incidentKey(item) }, { polls: false });
+    assert.match(main.querySelector(".family-values").textContent, /Step 6/);
+    thresholds.drift_tolerance = 0.01;
+    await shell.refresh();
+    assert.ok(!main.querySelector(".family-values"));
+    assert.ok(main.querySelector(".recovery-link"));
+    thresholds.drift_tolerance = 1e-6;
+    await shell.refresh();
+    assert.match(main.querySelector(".family-values").textContent, /Step 6/);
+  }),
+
+  "a matched group finding never borrows a scalar from the first peer": onOpenPage(async page => {
+    const run = "group-duplicate";
+    const duplicate = { step: 6, ranks: [0, 1], ranks_compared: [0, 1], duplicated_steps: 4 };
+    const item = { kind: "duplicate_batches", ...duplicate };
+    const paths = page.serve(runAnswers(run, { ranks: [0, 1],
+      status: { ranks_compared: [0, 1], duplicate_batches: duplicate, incidents: [item] } }));
+    const { main } = await page.open({ view: "incident", run, key: incidentKey(item) }, { polls: false });
+    assert.match(main.querySelector(".family-values").textContent, /Step 6.*0, 1/);
+    assert.ok(!paths.some(path => path.includes("columns=scalars")));
+    assert.ok(!main.querySelector(".at-step"));
+  }),
+
+  "the watchdog link keeps its exact episode and refreshes inactivity without losing rank navigation": onOpenPage(async page => {
+    const run = "stall-episode";
+    const peer = { rank: 0, state: "silent", attempt: 5, last_step: 2, seconds_since_progress: 18,
+      silence_threshold_seconds: 12, critical_after_seconds: 90, severity: "warning" };
+    const item = { kind: "job_stalled", class: "observation", step: 2, assessment: "suspected_hang",
+      ranks: [peer], severity: "warning", written_at_ms: Date.now() };
+    const answers = runAnswers(run, { state: "stalled", attempt: 5, last: 2,
+      status: { ranks: [peer], incidents: [item], written_at_ms: item.written_at_ms } });
+    let busy = false;
+    const paths = page.serve(path => busy ? BUSY : answers(path));
+    const { main, shell } = await page.open({ view: "incidents", run }, { polls: false });
+    const destination = openRoute(main.querySelector(".detector-event").getAttribute("href"));
+    assert.equal(destination.key, incidentKey(item));
+    await shell.show(destination);
+    assert.ok(!paths.some(path => path.includes("columns=scalars")));
+    assert.ok(!main.querySelector(".at-step"));
+    const link = main.querySelector(".detector-ranks");
+    link.focus();
+    assert.match(main.querySelector(".family-values").textContent, /18 s/);
+    peer.seconds_since_progress = 23;
+    await shell.refresh();
+    assert.match(main.querySelector(".family-values").textContent, /23 s/);
+    assert.ok(main.contains(link) && document.activeElement === link);
+    busy = true;
+    await shell.refresh();
+    assert.match(main.querySelector(".family-values").textContent, /Last known.*23 s/i);
+  }),
+
   "a partial allocator report never promotes the missing counter to zero in its headline"() {
     for (const fields of [{ alloc_retries: 2, ooms: null }, { alloc_retries: null, ooms: 2 }]) {
       const item = displayIncident({ kind: "allocator_retries", step: 8, ...fields, sentence: "2 known and 0 absent" });

@@ -56,6 +56,8 @@ export interface RunBase extends StatusRead {
 }
 
 export interface RunData extends RunBase {
+  comparisonPending?: boolean;
+  comparisonFailure?: { item: Incident; problem: ReadProblem };
   first: number | null;
   pending: boolean;
   judged: number | null;

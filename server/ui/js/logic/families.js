@@ -17,6 +17,7 @@
 import { formatStep, formatNumber, stepText } from "./words.js";
 import { routeHash, rankLocator, runLocator } from "./routes.js";
 import { modelDetail } from "./model-detail.js";
+import { distributedDetail } from "./distributed-detail.js";
 import { relatedDetail } from "./related.js";
 
 const missing = "Unavailable";
@@ -181,7 +182,7 @@ export function familyDetail(item, data, batch, report) {
       note = "The curve shows wait time in seconds. Consumer wait does not identify a slow worker.";
       break;
     default:
-      return relatedDetail(item, data) ?? modelDetail(item, data);
+      return distributedDetail(item, data) ?? relatedDetail(item, data) ?? modelDetail(item, data);
   }
   const rank = item.rank;
   return { heading, facts, note, links: runLocator(run) && rank != null && rankLocator(rank)

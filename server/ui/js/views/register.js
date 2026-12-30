@@ -1,8 +1,9 @@
 /** @import { DetectorRow, DetectorRegister, DetectorFilter } from "../../../types/register" */
 /** @import { Incident } from "../../../types/evidence" */
 import { h, on, incidentHref } from "../dom.js";
-import { CLASSES, formatStep, incidentKey, LIVENESS_KINDS, plural, routeHash, stepText } from "../logic.js";
+import { CLASSES, formatStep, incidentKey, plural, routeHash } from "../logic.js";
 import { rankList } from "../logic/words.js";
+import { incidentStepLabel } from "../logic/incidents.js";
 import { detectorLabel, detectorReach, detectorStates, detectorStep, filterDetectors } from "../logic/register.js";
 import { capital } from "./common.js";
 
@@ -10,10 +11,9 @@ import { capital } from "./common.js";
 function eventLink(run, item) {
   const step = detectorStep(item);
   const key = incidentKey(item);
-  const label = [detectorReach(item), item.step == null ? null : stepText(step, step)].filter(Boolean).join(" · ");
+  const label = [detectorReach(item), item.step == null ? null : incidentStepLabel(item, step, step)].filter(Boolean).join(" · ");
   if (key == null || (item.step != null && step == null)) return h("span", null, capital(label || "Finding unavailable"));
-  const href = LIVENESS_KINDS.includes(item.kind) ? routeHash({ view: "ranks", run }) : incidentHref(run, key);
-  return h("a", { class: "detector-event", href }, capital(label || "Open finding"));
+  return h("a", { class: "detector-event", href: incidentHref(run, key) }, capital(label || "Open finding"));
 }
 
 /** @param {number} groups @param {number|null} occurrences @param {number|null} [total] */
