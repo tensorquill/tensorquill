@@ -2357,3 +2357,509 @@ async fn training_launch_membership_requires_whole_units_and_positive_groups() {
         }
     }
 }
+
+#[tokio::test]
+async fn recovery_includes_displaced_scalar_and_claim_only_attempts() {
+    let store = store();
+    store.order(&[99, 8, 6, 2]).await;
+    extra(&store, 99, 8, json!({"checkpoint":{"save":{"after_step":4}}})).await;
+    store.scalars(8, &[logged(77, 1, "loss")]).await;
+    store.part(2, &[norm(4, 10.)], false).await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "recovery=true", 200).await;
+    assert_eq!(page["run_id"], RUN);
+    assert_eq!(page["spans_omitted"], 0);
+    assert_eq!(page["setup_state"], "not_checked");
+    let spans = page["spans"].as_array().unwrap();
+    assert_eq!(spans.len(), 4);
+    assert_eq!(
+        spans[0],
+        json!({"rank":0,"attempt":"99","order":0,"order_state":"recorded",
+        "first_step":"8","last_step":"8","cutoff":"4","scalar":false})
+    );
+    assert_eq!(spans[1]["scalar"], true);
+    assert_eq!(spans[1]["attempt"], "8");
+    assert!(spans[1]["first_step"].is_null());
+    assert_eq!(spans[2]["attempt"], "6");
+    assert_eq!(spans[2]["scalar"], false);
+    assert!(spans[2]["first_step"].is_null());
+    assert_eq!(spans[3]["first_step"], "4");
+    assert!(spans[3]["cutoff"].is_null());
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["attempt"], "99");
+    let q = selector(&page, "checkpoint");
+    let row = read(address, &format!("{q}&attempt=99&mode=rows"), 200).await;
+    assert_eq!(row["items"][0]["displaced"], true);
+    request(address, "recovery=true&training=true", 400).await;
+    request(address, "recovery=true&rank=0", 400).await;
+    store.order(&[99, 2]).await;
+    read(address, &format!("{q}&attempt=99&mode=rows"), 409).await;
+    let invalid = request(address, "recovery=true", 200).await;
+    for span in invalid["spans"].as_array().unwrap() {
+        assert_eq!(span["order_state"], "unlisted");
+        assert!(span["order"].is_null() && span["cutoff"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn recovery_reads_only_sanitized_setup_from_the_selected_generation() {
+    let store = store();
+    store.order(&[99, i64::MAX]).await;
+    let origin = "1234567890abcdef1234567890abcdef";
+    let mut setup = json!({
+        "schema_version":1,"run_id":RUN,
+        "config":{"secret":"private-value"},
+        "omissions_and_redactions":{"counts":{"setup_fields_omitted":5}},
+        "numerical_settings":{"origin":origin,"origin_start":2,"starts":1,"earlier_starts":[{"starts":1,"settings":{"secret":"private-value"}}]},
+        "setup_provenance":{"v":1,"current":{"attempt":i64::MAX,"origin":origin,"origin_start":2,
+            "fields":{"dirty":true,"source_revision":"abcdef12","architecture":"decoder",
+                "seed.model":u64::MAX,"seed.other":4.0,"tie.head":"embedding","adapter.a":{"state":"refused"},
+                "capture_effective.every":8,"capture_refused.gradient":["x"],"tokenizer":"/private-value",
+                "alias.url":"private-value","reader.gradient":{"inferred":"scaled","basis":"config"},
+                "packages":{"algorithm":"sha256","digest":"a".repeat(64),"scope":"training"}}},
+            "earlier":[{"attempt":99,"origin":origin,"origin_start":1,"fields":{"dirty":false},"omitted":{"limit":3}}]}
+    });
+    let put = |doc: &Value| write_json(store._dir.path(), &format!("runs/{RUN}/run.json"), doc);
+    put(&setup);
+    extra(
+        &store,
+        99,
+        1,
+        json!({"checkpoint":{"save":{}},"resume_position":{"source":"start_step","next_step":1}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "recovery=true&limit=1", 200).await;
+    assert!(!page.to_string().contains("private-value"));
+    assert_eq!(page["setup_state"], "available");
+    let projected = &page["setup"];
+    assert_eq!(
+        projected["omissions_and_redactions"]["counts"]["setup_fields_omitted"],
+        5
+    );
+    assert_eq!(projected["numerical_settings"]["earlier_starts"], json!([{"starts":1}]));
+    let block = &projected["setup_provenance"];
+    assert_eq!(block["earlier"][0]["omitted"]["limit"], 3);
+    assert_eq!(block["current"]["attempt"], i64::MAX.to_string());
+    let fields = &block["current"]["fields"];
+    assert_eq!(fields["seed.model"], u64::MAX.to_string());
+    assert!(fields.get("seed.other").is_none());
+    assert_eq!(fields["tokenizer"]["state"], "redacted");
+    for key in [
+        "tie.head",
+        "adapter.a",
+        "reader.gradient",
+        "dirty",
+        "source_revision",
+        "architecture",
+        "capture_effective.every",
+        "capture_refused.gradient",
+        "packages",
+    ] {
+        assert_eq!(fields[key], setup["setup_provenance"]["current"]["fields"][key]);
+    }
+    let token = page["next_page_token"].as_str().unwrap();
+    let more = format!("recovery=true&limit=1&page_token={token}");
+    let next = request(address, &more, 200).await;
+    assert!(next.get("setup").is_none() && next.get("spans").is_none());
+    request(address, &format!("limit=1&page_token={token}"), 409).await;
+    setup["run_id"] = json!("another-run");
+    put(&setup);
+    request(address, &more, 409).await;
+    let fresh = request(address, "recovery=true", 200).await;
+    assert_eq!(fresh["setup_state"], "read_error");
+    assert!(fresh["setup"].is_null());
+    write_json(
+        store._dir.path(),
+        &format!("runs/{RUN}/rank=0/attempts.json"),
+        &json!({"attempts":false}),
+    );
+    let broken = request(address, "recovery=true", 200).await;
+    assert_eq!(broken["spans"][0]["order_state"], "read_error");
+    assert!(broken["spans"][0]["order"].is_null());
+}
+
+#[tokio::test]
+async fn recovery_legacy_keeps_each_position_and_counter_without_private_labels() {
+    let store = store();
+    let mut note = json!({
+        "load":{"saved_after_step":3,"folder":"/private-value","components":{"model":{"keys":["private-value"]},
+            "optimizer":{"step":5.0,"entries":4,"param_groups":1},"scaler":{"scale":512.0},"rng":{}},
+            "resume_config":{"checkpoint":{"id":"0123456789abcdef","attempt":9,"after_step":3,"rank":0,"world_size":1,"path":"/private-value"}},
+            "tensors":{"state":"unavailable","why":"folder","refused":"short_file","file":"private-value"}},
+        "optimizer":{"step_after":6.0,"entries_after":4},
+        "more_saves":[{"after_step":null,"counters":{"global_step":0}},{"after_step":3,"counters":{"step":4}}],
+        "save":{"after_step":3,"after_load":true,"counters":{"step":6,"path":"private-value"}}
+    });
+    let batch = batch(9, &[norm(20, 0.)], false);
+    let mut fields = batch.schema().fields().to_vec();
+    let mut columns = batch.columns().to_vec();
+    fields.push(Arc::new(Field::new("checkpoint_json", DataType::Utf8, false)));
+    columns.push(Arc::new(StringArray::from(vec![note.to_string()])));
+    let rows = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    store.storage.write_part(RUN, 0, 9, &[rows], 20, 20).await.unwrap();
+    note["load"]["saved_after_step"] = json!(4.0);
+    extra(
+        &store,
+        9,
+        21,
+        json!({"checkpoint":note,"resume_position":{"source":"trainer","next_step":4.0,"trainer_next_step":4}}),
+    )
+    .await;
+    extra(&store,9,22,json!({"resume_position":{"source":"trainer","next_step":i64::MAX,"trainer_next_step":i64::MAX,"reason":"private-value"}})).await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "recovery=true", 200).await;
+    assert_eq!(page["spans"][0]["order_state"], "not_checked");
+    let q = selector(&page, "checkpoint");
+    let rows = read(address, &format!("{q}&mode=rows&attempt=9"), 200).await;
+    assert!(!rows.to_string().contains("private-value"));
+    let item = &rows["items"][0];
+    assert_eq!(item["step"], "20");
+    let value = &item["value"];
+    assert_eq!(value["more_saves"], note["more_saves"]);
+    assert_eq!(value["save"]["after_step"], 3);
+    assert_eq!(value["save"]["after_load"], true);
+    assert_eq!(value["save"]["counters"]["step"], 6);
+    assert_eq!(value["load"]["saved_after_step"], 3);
+    assert_eq!(value["load"]["components"]["optimizer"]["step"], 5.0);
+    assert_eq!(value["load"]["components"]["scaler"]["scale"], 512.0);
+    assert_eq!(value["load"]["components"]["rng"], json!({}));
+    assert_eq!(value["load"]["tensors"]["refused"], "short_file");
+    assert_eq!(value["load"]["resume_config"]["checkpoint"]["id"], "0123456789abcdef");
+    assert_eq!(value["optimizer"]["step_after"], 6.0);
+    assert_eq!(rows["items"][1]["value"]["load"]["saved_after_step"], "invalid");
+    let q = selector(&page, "resume_position");
+    let rows = read(address, &format!("{q}&mode=rows&attempt=9"), 200).await;
+    assert!(!rows.to_string().contains("private-value"));
+    assert_eq!(rows["items"][0]["status"], "unreadable");
+    assert_eq!(rows["items"][1]["value"]["next_step"], i64::MAX.to_string());
+}
+
+#[tokio::test]
+async fn recovery_continuity_checks_integer_types_and_redaction_before_projection() {
+    let store = store();
+    let save = json!({"source":"continuity","name":"save","kind":"calls","version":1,"value":[{"event_id":i64::MAX,"ordinal":1,"group":3,"before_first":true}]});
+    let mut extra_fields = save.clone();
+    extra_fields["metadata"] = json!({"phase_id":1});
+    let mut rounded = save.clone();
+    rounded["value"][0]["ordinal"] = json!(1.0);
+    let cursor = json!({"source":"continuity","name":"cursor","kind":"calls","version":1,
+        "value":[{"event_id":8,"slot":1,"post_load":false},{"observed":true,"redacted":true,"next_position":42}]});
+    extra(
+        &store,
+        8,
+        2,
+        json!({"measurements":{"version":1,"entries":[save,extra_fields,rounded,cursor],"omissions":[],"overflow":0}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "recovery=true", 200).await;
+    let items = page["items"].as_array().unwrap();
+    let saves: Vec<_> = items
+        .iter()
+        .filter(|v| v["name"] == "save" && v["status"] == "available")
+        .collect();
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0]["count"], 1);
+    assert_eq!(items.iter().find(|v| v["status"] == "unreadable").unwrap()["count"], 2);
+    let q = descriptor_selector(&page, saves[0]);
+    let rows = read(address, &format!("{q}&mode=rows&attempt=8"), 200).await;
+    assert_eq!(rows["items"][0]["value"][0]["event_id"], i64::MAX.to_string());
+    let q = selector(&page, "cursor");
+    let rows = read(address, &format!("{q}&mode=rows&attempt=8"), 200).await;
+    assert_eq!(rows["items"][0]["value"][1], json!({"redacted":true}));
+}
+
+#[tokio::test]
+async fn recovery_numeric_prefix_is_not_recorded_chronology() {
+    let store = store();
+    for attempt in [9, 2] {
+        extra(&store, attempt, 5, json!({"checkpoint":{"save":{"after_step":5}}})).await;
+    }
+    write_json(
+        store._dir.path(),
+        &format!("runs/{RUN}/rank=0/attempts.json"),
+        &json!({"schema_version":1,"attempts":[{"attempt":9,"by":"store"},{"attempt":2,"by":"claim"}]}),
+    );
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "recovery=true", 200).await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    for span in page["spans"].as_array().unwrap() {
+        assert_eq!(span["order_state"], "not_checked");
+        assert!(span["order"].is_null() && span["cutoff"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn recovery_checks_each_call_position_before_exposing_component_values() {
+    let store = store();
+    let mut entries = vec![];
+    for (name, calls) in [
+        (
+            "cursor",
+            json!([{"redacted":true,"next_position":989893},{"slot":1,"event_id":7,"post_load":true}]),
+        ),
+        (
+            "cursor",
+            json!([{"slot":1,"event_id":7,"post_load":true,"redacted":true,"next_position":989893},{"loaded":true}]),
+        ),
+        (
+            "cursor",
+            json!([{"slot":1,"event_id":7,"post_load":true},{"inferred":true,"next_position":989893}]),
+        ),
+        (
+            "rng",
+            json!([{"slot":1,"event_id":7,"post_load":true},{"next_position":989893}]),
+        ),
+        (
+            "load",
+            json!([{"event_id":8,"before_first":true,"ordinal":1,"group":1,"saved_before_first":false,"remapped":true}]),
+        ),
+        (
+            "save",
+            json!([{"event_id":8,"before_first":false,"ordinal":1,"group":1,"after_step":1}]),
+        ),
+        ("receipt", json!([{"event_id":7,"success":true,"after_step":1}])),
+    ] {
+        entries.push(json!({"name":name,"source":"continuity","kind":"calls","version":1,"value":calls}));
+    }
+    extra(
+        &store,
+        1,
+        1,
+        json!({"measurements":{"version":1,"entries":entries,"omissions":[],"overflow":0}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    for q in ["recovery=true", ""] {
+        let page = request(address, q, 200).await;
+        let mut rejected = 0;
+        for descriptor in page["items"].as_array().unwrap() {
+            let key = descriptor_selector(&page, descriptor);
+            let rows = read(address, &format!("{key}&mode=rows&attempt=1"), 200).await;
+            assert!(!rows.to_string().contains("989893"));
+            assert_eq!(descriptor["status"], "unreadable");
+            rejected += descriptor["count"].as_u64().unwrap();
+        }
+        assert_eq!(rejected, 7);
+    }
+}
+
+#[tokio::test]
+async fn recovery_preserves_unrelated_measurements_from_the_same_source() {
+    let store = store();
+    extra(
+        &store,
+        1,
+        1,
+        json!({"measurements":{"version":1,"entries":[
+        {"source":"continuity","name":"score","kind":"scalar","version":1,"value":2.5},
+        {"source":"continuity","name":"save","kind":"scalar","version":1,"value":0},
+        {"source":"continuity","name":"work","kind":"calls","version":1,"value":[{"duration":19}]}],
+        "omissions":[],"overflow":0}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "", 200).await;
+    for (name, expected) in [
+        ("score", json!(2.5)),
+        ("save", json!(0)),
+        ("work", json!([{"duration":19}])),
+    ] {
+        let q = selector(&page, name);
+        let rows = read(address, &format!("{q}&mode=rows"), 200).await;
+        assert_eq!(rows["items"][0]["value"], expected);
+    }
+    assert_eq!(request(address, "recovery=true", 200).await["items"], json!([]));
+}
+
+#[tokio::test]
+async fn recovery_adjacency_counts_all_training_rows_across_parts_and_pages() {
+    let store = store();
+    let save = json!({"checkpoint":{"save":{"after_step":3,"after_load":true}}});
+    let load = json!({"checkpoint":{"load":{}}});
+    extra(&store, 9, 3, save.clone()).await;
+    extra(&store, 9, 7, load.clone()).await;
+    store.scalars(9, &[logged(4, 10, "metric")]).await;
+    let rows = batch(2, &[norm(3, 0.), norm(3, 0.), norm(7, 0.)], false);
+    let mut fields = rows.schema().fields().to_vec();
+    let mut columns = rows.columns().to_vec();
+    fields.push(Arc::new(Field::new("extra_json", DataType::Utf8, false)));
+    columns.push(Arc::new(StringArray::from(vec![
+        save.to_string(),
+        "{}".into(),
+        load.to_string(),
+    ])));
+    let rows = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    store.storage.write_part(RUN, 0, 2, &[rows], 3, 7).await.unwrap();
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "recovery=true", 200).await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    for d in page["items"].as_array().unwrap() {
+        let attempt = d["attempt"].as_str().unwrap();
+        let q = descriptor_selector(&page, d);
+        let data = pages(address, &format!("{q}&mode=rows&attempt={attempt}&limit=1")).await;
+        assert_eq!(data[0]["items"][0]["training_index"], "0");
+        assert_eq!(
+            data[1]["items"][0]["training_index"],
+            if attempt == "9" { "1" } else { "2" }
+        );
+    }
+    store.part(9, &[norm(5, 0.)], false).await;
+    let page = request(address, "recovery=true", 200).await;
+    let d = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["attempt"] == "9")
+        .unwrap();
+    let q = descriptor_selector(&page, d);
+    let data = read(address, &format!("{q}&mode=rows&attempt=9&from_step=7"), 200).await;
+    assert_eq!(data["items"][0]["training_index"], "2");
+    let dir = store._dir.path().join(format!("runs/{RUN}/rank=0/attempt=9"));
+    std::fs::write(dir.join("part-00000005-00000005.parquet"), "broken").unwrap();
+    let page = request(address, "recovery=true", 200).await;
+    let d = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["attempt"] == "9")
+        .unwrap();
+    let q = descriptor_selector(&page, d);
+    let data = read(address, &format!("{q}&mode=rows&attempt=9"), 200).await;
+    assert!(data["items"][1]["training_index"].is_null());
+}
+
+#[tokio::test]
+async fn recovery_setup_is_one_bound_origin_without_environment_or_unknown_facts() {
+    let store = store();
+    let mut manifest = json!({"run_id":RUN,"schema_version":1,"created_at":"2026-12-25T10:26:28Z",
+        "sdk_version":"0.1.0","world_size":2,"python_version":"3.12.3","run_id_source":"explicit",
+        "hardware":{"cpu_count":{"value":8,"source":"os.cpu_count()","note":"private-value"},"machine":{"value":"arm64"}},
+        "capture":{"every":5,"layers":"blocks","reader_matches":{"checkpoint":["torchdata"]},"untrusted":"private-value"},
+        "readers":{"checkpoint":["torchdata"],"other":["private-value"]},"git":{"commit":"abcdef12345","remote":"private-value"},
+        "earlier_attempts":[{"attempt":8,"world_size":1,"sdk_version":"0.0.9","hardware":{"cpu_count":{"value":4,"source":"private-value"}},"unknown":"private-value"}],
+        "earlier_attempts_left_out":3,"omissions_and_redactions":{"counts":{"setup_fields_omitted":11}},
+        "numerical_settings":{"starts":1,"read_at_utc":"2026-12-25T10:26:28Z","settings":{
+            "torch.backends.cudnn.allow_tf32":{"value":true,"note":"private-value"},
+            "os.environ.get('CUDA_DEVICE_MAX_CONNECTIONS')":{"value":"private-value"},
+            "other":{"value":"private-value"}},
+            "earlier_starts":[{"starts":1,"settings":{"os.environ.get('CUBLAS_WORKSPACE_CONFIG')":{"value":"private-value"},
+                "torch.backends.cudnn.allow_tf32":{"value":false}}}]}});
+    let put = |doc: &Value| write_json(store._dir.path(), &format!("runs/{RUN}/run.json"), doc);
+    put(&manifest);
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "recovery=true", 200).await;
+    let setup = &page["setup"];
+    assert!(!setup.to_string().contains("private-value") && !setup.to_string().contains("os.environ"));
+    for key in [
+        "schema_version",
+        "run_id",
+        "created_at",
+        "sdk_version",
+        "python_version",
+        "world_size",
+        "run_id_source",
+        "earlier_attempts_left_out",
+        "omissions_and_redactions",
+    ] {
+        assert_eq!(setup[key], manifest[key], "{key}");
+    }
+    assert_eq!(setup["capture"]["reader_matches"]["checkpoint"], json!(["torchdata"]));
+    assert_eq!(setup["hardware"]["machine"]["value"], "arm64");
+    assert_eq!(setup["earlier_attempts"][0]["hardware"]["cpu_count"]["value"], 4);
+    assert_eq!(
+        setup["numerical_settings"]["settings"]["torch.backends.cudnn.allow_tf32"]["value"],
+        true
+    );
+    assert_eq!(
+        setup["numerical_settings"]["earlier_starts"][0]["settings"]["torch.backends.cudnn.allow_tf32"]["value"],
+        false
+    );
+    manifest["run_id"] = json!("foreign");
+    put(&manifest);
+    let changed = request(address, "recovery=true", 200).await;
+    assert_ne!(page["generation"], changed["generation"]);
+    assert_eq!(changed["setup_state"], "read_error");
+    assert!(changed["setup"].is_null());
+}
+
+#[tokio::test]
+async fn recovery_hardware_keeps_only_canonical_accelerator_sources_and_memory_omissions() {
+    let store = store();
+    let accelerator = |n: &str| format!("torch.cuda.get_device_properties({n}).name");
+    let memory = "torch.cuda.get_device_properties(i).total_memory";
+    let hw = |source: &str| {
+        json!({
+        "accelerator":{"value":"GPU Model","source":source,"devices_left_out":5},
+        "memory_per_device_bytes":{"value":vec![4096;64],"source":memory,"devices_left_out":2},
+        "machine":{"value":"arm64","source":source}})
+    };
+    let mut manifest = json!({"run_id":RUN,"hardware":hw(&accelerator("0")),
+        "earlier_attempts":[{"hardware":hw(&accelerator("127"))}]});
+    let put = |doc: &Value| write_json(store._dir.path(), &format!("runs/{RUN}/run.json"), doc);
+    put(&manifest);
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "recovery=true", 200).await;
+    let setup = &page["setup"];
+    for (device, n) in [
+        (&setup["hardware"], "0"),
+        (&setup["earlier_attempts"][0]["hardware"], "127"),
+    ] {
+        assert_eq!(device["accelerator"]["source"], accelerator(n));
+        assert!(device["machine"].get("source").is_none());
+        assert!(device["accelerator"].get("devices_left_out").is_none());
+        assert_eq!(
+            device["memory_per_device_bytes"],
+            manifest["hardware"]["memory_per_device_bytes"]
+        );
+    }
+    manifest["earlier_attempts"] = json!(["01", "+1", "-1", "128", "1.0", "０", "9999999999999999", "/private"]
+        .map(|n| json!({"hardware":hw(&accelerator(n))})));
+    manifest["hardware"]["accelerator"] = json!({"value":"GPU Model"});
+    let item = &mut manifest["hardware"]["memory_per_device_bytes"];
+    *item = json!({"value":[4096],"source":memory});
+    put(&manifest);
+    let payload = request(address, "recovery=true", 200).await;
+    let setup = &payload["setup"];
+    for prior in setup["earlier_attempts"].as_array().unwrap() {
+        assert!(prior["hardware"]["accelerator"].get("source").is_none());
+    }
+    assert!(setup["hardware"]["accelerator"].get("source").is_none());
+    assert_eq!(
+        setup["hardware"]["memory_per_device_bytes"],
+        manifest["hardware"]["memory_per_device_bytes"]
+    );
+}
+
+#[tokio::test]
+async fn recovery_hardware_withholds_partial_values_with_invalid_device_counts() {
+    let store = store();
+    let memory = |n: Value| json!({"value":[4096],"source":"torch.cuda.get_device_properties(i).total_memory","devices_left_out":n});
+    let earlier = [
+        json!(-1),
+        json!(0),
+        json!(2.0),
+        json!(true),
+        json!(9007199254740992u64),
+        json!(null),
+    ]
+    .map(|n| json!({"hardware":{"memory_per_device_bytes":memory(n)}}));
+    let manifest = json!({"run_id":RUN,"hardware":{"memory_per_device_bytes":{"value":vec![4096;65]},
+        "accelerator":{"source":"torch.cuda.get_device_properties(1).name","value":"Truncated","cut_from_length":219}},
+        "earlier_attempts":earlier});
+    write_json(store._dir.path(), &format!("runs/{RUN}/run.json"), &manifest);
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "recovery=true", 200).await;
+    let setup = &page["setup"];
+    assert_eq!(
+        setup["hardware"]["memory_per_device_bytes"]["value"],
+        "<redacted:withheld>"
+    );
+    assert_eq!(setup["hardware"]["accelerator"]["value"], "<redacted:withheld>");
+    for prior in setup["earlier_attempts"].as_array().unwrap() {
+        let reading = &prior["hardware"]["memory_per_device_bytes"];
+        assert!(reading.get("devices_left_out").is_none());
+        assert_eq!(reading["value"], "<redacted:withheld>");
+    }
+}

@@ -153,6 +153,100 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
+    /// Include claims without rows. Only the recorded sequence may establish a rollback.
+    pub fn recovery(&self, root: &Path, run: &str, page: &mut Value) {
+        #[derive(Default)]
+        struct Span {
+            first: Option<i64>,
+            last: Option<i64>,
+            scalar: bool,
+            order: Option<usize>,
+        }
+        let mut ranks = BTreeMap::<i32, BTreeMap<i64, Span>>::new();
+        for part in self.parts.values() {
+            let span = ranks
+                .entry(part.scope.rank)
+                .or_default()
+                .entry(part.scope.attempt)
+                .or_default();
+            if part.scalar {
+                span.scalar = true;
+            } else {
+                span.first = Some(span.first.unwrap_or(part.first).min(part.first));
+                span.last = Some(span.last.unwrap_or(part.last).max(part.last));
+            }
+        }
+        let mut states = BTreeMap::new();
+        for (path, doc) in &self.docs {
+            let Document::Order(order) = doc else { continue };
+            let Some(Scope { rank, .. }) = scope(root, path) else {
+                continue;
+            };
+            if path != &root.clone().join(format!("rank={rank}")).join(ATTEMPTS_FILE) {
+                continue;
+            }
+            let Some(order) = order else {
+                states.insert(rank, "read_error");
+                continue;
+            };
+            let attempts = ranks.entry(rank).or_default();
+            for (i, entry) in order.entries.iter().enumerate() {
+                attempts.entry(entry.attempt).or_default().order = Some(i);
+            }
+            states.insert(
+                rank,
+                if attempts.len() != order.entries.len() {
+                    "unlisted"
+                } else if order.kind() == "first_seen" {
+                    "recorded"
+                } else {
+                    "not_checked"
+                },
+            );
+        }
+        let mut spans = Vec::new();
+        let mut omitted = 0;
+        for (i, (rank, attempts)) in ranks.into_iter().enumerate() {
+            if i >= 100 || spans.len() == 1024 {
+                omitted += attempts.len();
+                continue;
+            }
+            let state = states.get(&rank).copied().unwrap_or("not_checked");
+            let recorded = state == "recorded";
+            let mut history: Vec<_> = attempts.into_iter().collect();
+            history.sort_unstable_by_key(|(_, span)| span.order);
+            let cuts = if recorded {
+                let sequence: Vec<_> = history.iter().map(|(a, s)| (*a, s.first)).collect();
+                super::super::rank_view::cutoffs(&sequence)
+            } else {
+                Default::default()
+            };
+            for (attempt, span) in history {
+                if spans.len() == 1024 {
+                    omitted += 1;
+                    continue;
+                }
+                spans.push(
+                    json!({"rank":rank,"attempt":attempt.to_string(), "order":span.order.filter(|_| recorded),
+                    "order_state":state,"first_step":span.first.map(|n| n.to_string()),
+                    "last_step":span.last.map(|n| n.to_string()),"scalar":span.scalar,
+                    "cutoff":cuts.get(&attempt).copied().flatten().map(|n| n.to_string())}),
+                );
+            }
+        }
+        page["spans"] = Value::Array(spans);
+        page["spans_omitted"] = json!(omitted);
+        let (state, setup) = match self.docs.get(&root.clone().join("run.json")) {
+            Some(Document::Manifest(text)) => match text.as_deref().and_then(|raw| super::setup::read(raw, run)) {
+                Some(setup) => ("available", setup),
+                None => ("read_error", Value::Null),
+            },
+            _ => ("not_checked", Value::Null),
+        };
+        page["setup_state"] = json!(state);
+        page["setup"] = setup;
+    }
+
     pub fn membership(&self) -> Option<&'static str> {
         if !self.ready {
             return None;

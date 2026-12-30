@@ -4,7 +4,7 @@
 /** @typedef {(state: Selection) => void} Listener */
 
 import { apiPath, queryPath, read } from "./api.js";
-import { answersObservation, matchesFinding, storedTip, trainingRow, displacedBasis, inspectionBasis, selectUpdate } from "./logic/selection.js";
+import { answersObservation, matchesFinding, storedTip, trainingRow, displacedBasis, inspectionBasis, sameObservation, selectUpdate } from "./logic/selection.js";
 
 // The run retains its selection. Only the mounted view owns work and subscriptions.
 /**
@@ -44,16 +44,53 @@ export function inspection(owner, ctx, clock = globalThis) {
   /** @type {AbortSignal | undefined} */
   let verified;
 
+  /** @type {{run: string, signal: AbortSignal, targets: Set<InspectionPoint>, release: () => void} | undefined} */
+  let mounted;
+  /** @param {InspectionPoint} point */
+  const checkpoint = point => point.history === "historical" && point.occurrence?.startsWith("checkpoint/");
+  /** @param {InspectionPoint | null | undefined} point */
+  const historical = point => !!point && mounted?.signal === ctx.signal && mounted?.targets.has(point);
+
+  // Only rows of the mounted recovery window supply their own historical basis.
+  /** @param {string} run @param {string} generation @param {readonly InspectionPoint[]} points */
+  function history(run, generation, points) {
+    if (!active() || !generation || snapshot && "runId" in snapshot && snapshot.runId !== run) return () => {};
+    mounted?.release();
+    const targets = new Set(points.filter(point => point.run === run && point.generation === generation &&
+      checkpoint(point) && point.id && point.sample.occurrence && point.sample.attempt != null && !point.stale && !point.pending &&
+      point.occurrence?.startsWith("checkpoint/" + point.rank + "/" + point.sample.attempt + "/")));
+    function release() {
+      if (mounted?.targets !== targets) return;
+      mounted = undefined;
+      const { pin, preview } = current();
+      if (queued && targets.has(queued.point) || pin && targets.has(pin) || preview && targets.has(preview)) cancel(false);
+      if (pin && targets.has(pin)) publish({ ...current(), pin: { ...pin, stale: true } });
+      else if (preview && targets.has(preview)) publish({ ...current(), preview: null });
+    }
+    mounted = { run, signal: ctx.signal, targets, release };
+    const { pin } = current();
+    if (pin?.stale && checkpoint(pin)) {
+      const prior = { ...pin, generation };
+      const replacement = points.find(point => targets.has(point) && sameObservation(prior, point));
+      if (replacement) {
+        cancel(false);
+        publish({ ...current(), pin: replacement });
+      }
+    }
+    return release;
+  }
+
   /** @param {WorkspaceData} data @param {Stale | null} [failed] */
   function observe(data, failed) {
     if (closed) return;
+    if (mounted && (failed || mounted.signal !== ctx.signal || "runId" in data && data.runId !== mounted.run)) mounted.release();
     verified = ctx.signal;
     ranks = data.ranks;
     snapshot = data;
     const { pin, preview } = current();
     /** @param {InspectionPoint | null | undefined} target */
     const stale = (target) => {
-      if (!target || target.stale || !ranks) return false;
+      if (!target || target.stale || !ranks || historical(target)) return false;
       const basis = basisFor(target.rank);
       return !basis || basis.changed || displacedBasis(target.basis, basis);
     };
@@ -61,10 +98,15 @@ export function inspection(owner, ctx, clock = globalThis) {
     uncertain = !!failed || data.old || "stepsChanged" in data && data.stepsChanged ||
       data.status === null && "statusMissing" in data &&
       (!data.statusMissing || data.ranks.some((rank) => rank.attempt !== null || rank.last_step !== null));
-    if (uncertain || !watching && (current().following || checkingLive) || stale(pin) || stale(preview) || stale(checking)) return choose("invalidate");
+    if (uncertain || !watching && (current().following || checkingLive) || stale(pin) || stale(preview) || stale(checking)) {
+      if (!historical(pin) && !historical(preview)) return choose("invalidate");
+      cancel(false);
+      if (preview && !historical(preview)) publish({ ...current(), preview: null });
+      return;
+    }
     if (!ranks) return;
     /** @param {InspectionPoint | null | undefined} target */
-    const advance = (target) => target && !target.stale ? { ...target, basis: basisFor(target.rank) } : target;
+    const advance = (target) => target && !target.stale && !historical(target) ? { ...target, basis: basisFor(target.rank) } : target;
     owner.inspection = { ...current(), pin: advance(pin), preview: advance(preview) };
   }
   const active = () => !closed && ctx.current();
@@ -96,6 +138,7 @@ export function inspection(owner, ctx, clock = globalThis) {
 
   ctx.onTeardown?.(() => {
     listeners.clear();
+    mounted?.release();
     cancel();
     closed = true;
     if (current().preview && !current().following) owner.inspection = selectUpdate(current(), "escape");
@@ -110,8 +153,11 @@ export function inspection(owner, ctx, clock = globalThis) {
   function choose(action, point, load) {
     const follow = action === "live" || action === "follow";
     const local = action === "dismiss" || action === "escape";
-    if (closed || !local && !ctx.current() || point && !ready() || follow && !watching) return;
-    if (point && ranks) {
+    if (closed || !local && !ctx.current() || follow && !watching) return;
+    if (point && checkpoint(point)) {
+      if (!historical(point) || load || action !== "pin" && action !== "preview") return;
+    } else if (point && !ready()) return;
+    else if (point && ranks) {
       const basis = basisFor(point.rank);
       if (!basis || basis.changed) return choose("invalidate");
       point = { ...point, basis };
@@ -176,7 +222,8 @@ export function inspection(owner, ctx, clock = globalThis) {
 
   /** @param {InspectionPoint} point @param {LoadPoint} [load] */
   function hover(point, load) {
-    if (!ready() || current().pin || committing?.()) return;
+    if (current().pin || committing?.()) return;
+    if (checkpoint(point) ? !active() || !historical(point) || load : !ready()) return;
     const { following, preview } = current();
     if (!queued && !following && preview && answersObservation(point, preview)) return;
     if (!queued) cancel();
@@ -190,7 +237,7 @@ export function inspection(owner, ctx, clock = globalThis) {
     });
   }
 
-  return { current, watch, choose, hover, cancel, observe, seek, begin,
+  return { current, watch, choose, hover, cancel, observe, seek, begin, history,
     get ready() { return ready(); },
     get canFollow() { return ready() && watching; },
     get peer() { return owner.peer; },

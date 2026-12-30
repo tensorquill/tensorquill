@@ -156,7 +156,7 @@ impl Run {
                 return Err(ReadError::new(404, "rank_not_found", "No measurements for this rank."));
             }
         }
-        Ok(self.page(search, offset))
+        Ok(self.page(search, offset, &reader.run_dir(&self.name)))
     }
 
     async fn load(&self, reader: &StoreReader, path: &Path, part: &Part) -> Saved {

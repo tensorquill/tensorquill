@@ -80,6 +80,7 @@ export interface Inspection {
   readonly ready: boolean;
   readonly canFollow: boolean;
   current(): Selection;
+  history(run: string, generation: string, targets: readonly InspectionPoint[]): () => void;
   watch(draw: (state: Selection) => void): () => void;
   choose(action: ClearAction): void;
   choose(action: PointAction, point: InspectionPoint, load?: LoadPoint): void | Promise<void>;

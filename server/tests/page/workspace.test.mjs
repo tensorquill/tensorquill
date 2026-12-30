@@ -67,23 +67,39 @@ export const tests = {
 
   "an open setup keeps focus and disclosure while its source changes": onOpenPage(async (page) => {
     const run = "long-setup";
-    const manifest = { capture: Object.fromEntries(Array.from({ length: 55 }, (_, i) => ["module-" + i, i])) };
-    const answer = runAnswers(run, { state: "active", summary: { manifest } });
+    const answer = runAnswers(run, { summary: { manifest: { run_id: run, sdk_version: "0.1.8" } } });
     let denied = false;
-    page.serve((path) => denied ? { status: 503, body: {} } : answer(path));
+    let version = 1;
+    const earlier_starts = Array.from({ length: 8 }, (_, i) => ({
+      starts: 1, origin_start: i + 1, settings: { "torch.backends.cudnn.allow_tf32": { value: i % 2 === 0 },
+        "torch.backends.cudnn.benchmark": { value: i % 3 === 0 }, "torch.backends.cudnn.deterministic": { value: i % 4 === 0 } },
+    }));
+    page.serve((path) => {
+      if (denied) return BUSY;
+      if (!path.includes("recovery=true")) return answer(path);
+      return { run_id: run, generation: String(version).repeat(32), spans: [], spans_omitted: 0, setup_state: "available",
+        setup: { run_id: run, sdk_version: "0.1." + version, numerical_settings: { earlier_starts, starts: 1, origin_start: 9 } },
+        scan_complete: true, scan_in_progress: false, missing_ranges: [], missing_omitted: 0, items: [], next_page_token: null };
+    });
     const { main, shell } = await page.open({ view: "run", run }, { polls: false });
     const dialog = main.querySelector("dialog");
-    dialog.open = true;
+    dialog.showModal = () => { dialog.open = true; };
     dialog.close = () => { dialog.open = false; };
+    main.querySelector(".context button").listeners.click[0]();
     const fold = () => dialog.querySelector("details");
+    await page.until(fold, () => dialog.textContent);
     const summary = fold().querySelector("summary");
     fold().open = true;
     summary.focus();
     await shell.refresh();
     assert.ok(summary === fold().querySelector("summary"));
-    manifest.capture.updated = true;
+    version++;
     for (denied of [false, true, false]) {
       await shell.refresh();
+      await page.until(() => dialog.textContent.includes("0.1.2") &&
+        dialog.textContent.includes("Earlier results from") === denied, () => dialog.textContent);
+      assert.doesNotMatch(dialog.textContent, /0\.1\.[18]/);
+      assert.equal(dialog.querySelector("[inert]"), null, "dated setup remains keyboard readable");
       assert.ok(fold().open);
       assert.ok(document.activeElement === fold().querySelector("summary"));
     }

@@ -82,7 +82,7 @@ export const tests = {
     const earlier = { sdk_version: "0.0.9", torch_version: "2.15.0", python_version: "3.12.3", world_size: 1, pinned_flush: false, hardware: SERVED.hardware };
     const planted = { ...SERVED, git: { commit: "abc123", remote: "<redacted:credential>" }, earlier_attempts: [
       { created_at: "2026-12-24T08:00:00Z", ...earlier },
-      { ...earlier, sdk_version: "0.1.0", hardware: { ...SERVED.hardware, cpu_count: { value: 4 } } },
+      { ...earlier, sdk_version: "0.1.0", hardware: { ...SERVED.hardware, cpu_count: { source: "os.cpu_count()", value: 4 } } },
     ] };
     delete planted.readers;
     const all = (manifest) => { const setup = L.setupView(manifest, null, 0); return [...setup.shown, ...setup.folded]; };
@@ -126,7 +126,7 @@ export const tests = {
   },
 
   "the run view draws the setup as text, also run text that holds markup, and says it as last known after a failed read": onOpenPage(async (page) => {
-    const hostile = { ...SERVED, sdk_version: "<img src=x onerror=alert(1)>" };
+    const hostile = { ...SERVED, run_id: "setup-run", sdk_version: "<img src=x onerror=alert(1)>" };
     const answers = runAnswers("setup-run", { state: "active", summary: { manifest: hostile } });
     let refuse = false;
     page.serve((path) => (refuse && path === "./v1/runs/setup-run" ? BUSY : answers(path)));

@@ -3,6 +3,7 @@ use super::{changed, inventory, records, Key, Position, Query, ReadError, Run, S
 mod envelope;
 mod extract;
 mod training;
+pub(super) use extract::precise;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -397,6 +398,39 @@ impl Accumulator {
     }
 }
 
+/// Ordinals include every training row of this attempt, even outside the query.
+/// The index retains a boundary sample for each row. A broken part ends the proven prefix.
+fn training_offsets(run: &Run, key: &Key) -> Vec<Option<u64>> {
+    let mut parts: Vec<_> = run
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, (part, _)))| !part.scalar && Some(part.scope) == key.scope)
+        .collect();
+    parts.sort_by_key(|(_, (_, (part, _)))| part.first);
+    let mut offsets = vec![None; run.parts.len()];
+    let mut start = 0;
+    for (i, (_, (_, saved))) in parts {
+        let Ok((groups, _)) = saved else { break };
+        let rows: u64 = groups
+            .iter()
+            .map(|((all, _), fields)| {
+                let boundaries = fields
+                    .iter()
+                    .filter(|k| k.family == "training" && k.name == "boundary")
+                    .count();
+                all.count * boundaries as u64
+            })
+            .sum();
+        if rows == 0 {
+            break;
+        }
+        offsets[i] = Some(start);
+        start += rows;
+    }
+    offsets
+}
+
 /// Rows and tiles resume from the signed cursor alone. A whole-query result
 /// retains its single winning point or compact buckets until the final part.
 #[derive(Default)]
@@ -488,6 +522,7 @@ pub(super) async fn read(
     let mut bytes = 0;
     let mut n = 0;
     let mut next = None;
+    let offsets = (key.family == "training" && key.name == "checkpoint").then(|| training_offsets(run, key));
 
     for (i, (path, (_, saved))) in run.parts.iter().enumerate().skip(start.part) {
         // Reused summaries can predate a cutoff that left a whole part on one side.
@@ -567,6 +602,9 @@ pub(super) async fn read(
                 }
                 let mut item = extract::item(&k, p, row, &q, &run.signing);
                 item["displaced"] = json!(part.cut.is_some_and(|c| p.step >= c));
+                if let Some(offsets) = &offsets {
+                    item["training_index"] = json!(offsets[i].map(|first| (first + idx as u64).to_string()));
+                }
                 if q.mode == "tile" {
                     for field in ["value", "mask"] {
                         if let Some(values) = item.get_mut(field).and_then(Value::as_array_mut) {

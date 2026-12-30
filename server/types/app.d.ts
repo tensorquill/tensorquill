@@ -108,6 +108,7 @@ export interface WorkspaceState {
 }
 
 export interface Place {
+  recovery?: boolean;
   disputed?: { rank: number; key: string };
   y?: number;
   disclosed?: Set<string>;

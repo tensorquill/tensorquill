@@ -16,7 +16,9 @@ mod index;
 mod inventory;
 mod projection;
 mod records;
+mod recovery;
 mod requests;
+mod setup;
 mod structured;
 use aws_lc_rs::hmac;
 use index::Run;
@@ -392,6 +394,7 @@ fn changed() -> ReadError {
 
 #[derive(Serialize)]
 struct Search {
+    recovery: bool,
     training: bool,
     q: String,
     rank: Option<i32>,
@@ -402,9 +405,17 @@ struct Search {
 impl Search {
     fn parse(query: &Query) -> Result<Self, ReadError> {
         let bad = || ReadError::bad_parameter("measurements", "invalid search, rank, attempt, limit or page_token");
-        query
-            .only(&["q", "training", "rank", "attempt", "limit", "page_token"])
-            .map_err(|_| bad())?;
+        let recovery = match query.get("recovery") {
+            Some("true") => true,
+            None => false,
+            _ => return Err(bad()),
+        };
+        if recovery {
+            query.only(&["recovery", "limit", "page_token"])
+        } else {
+            query.only(&["q", "training", "rank", "attempt", "limit", "page_token"])
+        }
+        .map_err(|_| bad())?;
         let q = query.get("q").unwrap_or("");
         let rank = query
             .get("rank")
@@ -422,6 +433,7 @@ impl Search {
             return Err(bad());
         }
         Ok(Self {
+            recovery,
             training: match query.get("training") {
                 Some("true") => true,
                 None => false,
@@ -435,6 +447,19 @@ impl Search {
     }
 
     fn matches(&self, key: &Key) -> bool {
+        if self.recovery {
+            return key.attachment == Some("training")
+                && match key.family {
+                    "training" => matches!(key.name.as_str(), "checkpoint" | "resume_position"),
+                    "measurement" => {
+                        key.source == "continuity"
+                            && (key.kind == "omission" || key.kind == "calls" && recovery::checkpoint_name(&key.name))
+                            || key.source == "record" && key.status != "available"
+                    }
+                    "column" => matches!(key.name.as_str(), "checkpoint_json" | "extra_json"),
+                    _ => false,
+                };
+        }
         let include = if self.training {
             match key.family {
                 "backward" | "scalar" => true,
@@ -522,12 +547,19 @@ impl Run {
         format!("{offset:08x}{}", hex::encode(tag.as_ref()))
     }
 
-    fn page(&self, search: &Search, offset: usize) -> String {
+    fn page(&self, search: &Search, offset: usize, root: &object_store::path::Path) -> String {
         let scanning = self.scanning();
         let mut next =
             scanning.then(|| self.token(search, SCANNING + self.inventory.scanned_docs() + self.parts.len()));
         let mut items = Vec::new();
-        let mut used = 0;
+        let mut page = json!({});
+        if search.recovery {
+            page["run_id"] = json!(self.name);
+            if !scanning && offset == 0 {
+                self.inventory.recovery(root, &self.name, &mut page);
+            }
+        }
+        let mut used = page.to_string().len();
         if !scanning {
             let attempts = if search.training {
                 self.training_attempts()
@@ -538,7 +570,11 @@ impl Run {
                 .sorted
                 .iter()
                 .filter_map(|(k, v)| {
-                    let samples = if search.attempt.is_some() { &v.all } else { &v.resolved };
+                    let samples = if search.recovery || search.attempt.is_some() {
+                        &v.all
+                    } else {
+                        &v.resolved
+                    };
                     ((samples.count != 0 || k.scope.is_none()) && search.matches(k)).then_some((k, samples))
                 })
                 .skip(offset)
@@ -561,7 +597,7 @@ impl Run {
                 items.push(item);
             }
         }
-        json!({
+        let mut reply = json!({
             "generation": self.generation,
             "membership":self.inventory.membership(),
             "scan_complete": !scanning && self.gaps.is_empty(),
@@ -573,8 +609,9 @@ impl Run {
             "next_page_token": next,
             "missing_ranges": self.gaps,
             "missing_omitted": self.missing.saturating_sub(self.gaps.len()),
-        })
-        .to_string()
+        });
+        reply.as_object_mut().unwrap().append(page.as_object_mut().unwrap());
+        reply.to_string()
     }
 }
 

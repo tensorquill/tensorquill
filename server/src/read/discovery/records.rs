@@ -663,6 +663,7 @@ fn from_record(
     for column in [
         "data",
         "checkpoint",
+        "resume_position",
         "weights_unchanged",
         "weight_dtypes",
         "loss_weighting",

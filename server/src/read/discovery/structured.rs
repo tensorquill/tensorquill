@@ -232,8 +232,15 @@ fn read(item: &Value, scope: Scope, scalar: bool, scalars: &Map<String, Value>) 
     let mut key = Key::new(scope, "measurement", name);
     key.source = source.into();
     key.version = Some(item["version"].as_i64()?);
+    let checkpoint = source == "continuity" && item["kind"] == "calls" && super::recovery::checkpoint_name(name);
+    if checkpoint {
+        key.kind = "calls";
+    }
     if key.version != Some(1) {
         return Some(key.refused("unsupported_version"));
+    }
+    if checkpoint && !super::recovery::continuity(name, item) {
+        return Some(key.refused("invalid"));
     }
     let value = &item["value"];
     key.kind = match item["kind"].as_str()? {

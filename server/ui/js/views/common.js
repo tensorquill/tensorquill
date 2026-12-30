@@ -1,10 +1,11 @@
-/** @import { Manifest, RunStatus } from "../../../types/api" */
+/** @import { RunStatus } from "../../../types/api" */
 /** @import { Area, Context, ReadProblem, RunRoute, Stale, WorkspaceContext, WorkspaceData, WorkspaceState } from "../../../types/app" */
 /** @import { JoinedRank } from "../../../types/evidence" */
 /** @import { LastKnown } from "../logic/freshness.js" */
+import { recoveryPanel, setupLines } from "./recovery.js";
+import { setupEvidence } from "../logic/setup.js";
 import { investigation } from "./investigation.js";
 import { inspection } from "../selection.js";
-import { apiPath, read } from "../api.js";
 import { h, incidentHref, on, shape } from "../dom.js";
 import { inspectionLabel, AREAS, lastKnown, routeHash, setupView, workspaceFacts, ago, freshnessWords, isLastKnownText, JUDGE_WAIT_MS, judgeProgress, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
 import { oldByClock, retainLooks } from "../run-data.js";
@@ -239,7 +240,9 @@ export function workspace(route, ctx, state) {
     selection.setAttribute("data-step", value.pin?.sample.step ?? "");
     selection.setAttribute("data-stale", String(Boolean(value.pin?.stale)));
   });
-  const setup = h("section", { class: "setup" });
+  const history = recoveryPanel(route.run, /** @type {WorkspaceContext} */ (ctx), undefined, setupEvidence);
+  const heading = h("h2", { id: "setup-head" }, "Setup");
+  const setup = h("section", { class: "setup" }, heading);
   const close = h("button", { type: "button" }, "Close");
   const dialog = h("dialog", { class: "drawer", "aria-labelledby": "setup-head" }, close, setup);
   const open = h("button", { id: "setup", type: "button", "aria-haspopup": "dialog" }, "Setup");
@@ -249,44 +252,16 @@ export function workspace(route, ctx, state) {
   });
   /** @type {WorkspaceData | undefined} */
   let latest;
-  /** @type {Stale | null | undefined} */
-  let stale;
-  /** @type {string | undefined} */
-  let renderedSetup;
-  /** @param {Manifest|null} manifest */
-  const drawSetup = (manifest) => {
-    const info = setupView(manifest, stale, Date.now());
-    const content = JSON.stringify(info);
-    if (renderedSetup === content && setup.querySelector("h2")) return;
-    renderedSetup = content;
-    const focused = setup.contains(document.activeElement);
-    const scroll = dialog.scrollTop;
-    /** @param {string} line */
-    const item = (line) => h("li", null, line);
-    const folded = info.folded.length ? h("details", null, h("summary", null, info.more),
-      h("ul", { class: "setup-lines small" }, info.folded.map(item))) : null;
-    if (folded && setup.querySelector("details")?.open) folded.open = true;
-    setup.replaceChildren(h("h2", { id: "setup-head" }, info.heading),
-      h("ul", { class: "setup-lines small" }, info.shown.map(item)), ...(folded ? [folded] : []));
-    if (stale) markLastKnown(setup);
-    dialog.scrollTop = scroll;
-    if (focused && dialog.open) (folded?.querySelector("summary") || close).focus();
-  };
-  let request = 0;
-  on(open, "click", async () => {
+  on(open, "click", () => {
+    setup.replaceChildren(heading, history.drawer);
     dialog.showModal();
-    if (latest?.summary) return;
-    const mine = ++request;
-    loading(setup, "Reading setup…");
-    try {
-      const summary = await read(apiPath("runs", route.run), { signal: ctx.signal, inspection: true });
-      if (mine === request && ctx.current()) drawSetup(summary.manifest);
-    } catch {
-      if (mine === request && ctx.current()) setup.replaceChildren(h("p", { role: "alert" }, "Setup unavailable. Reopen to retry."));
-    }
+    history.open();
   });
   on(close, "click", () => dialog.close());
-  on(dialog, "close", () => { request++; if (ctx.current()) open.focus({ preventScroll: true }); });
+  on(dialog, "close", () => {
+    history.close();
+    if (ctx.current()) open.focus({ preventScroll: true });
+  });
   ctx.onTeardown(() => { if (dialog.open) dialog.close(); });
 
   /** @param {WorkspaceData|undefined} data @param {Stale|null} [problem] */
@@ -295,7 +270,8 @@ export function workspace(route, ctx, state) {
     inspect.observe(data, problem);
     evidence.update();
     latest = data;
-    stale = problem;
+    if (problem) history.stale();
+    else if (dialog.open) history.refresh();
     const model = workspaceFacts(data, route, detail ? ctx.place.selection : state.selection);
     if (detail) ctx.place.selection = model.selection;
     state.selection = model.selection;
@@ -307,9 +283,10 @@ export function workspace(route, ctx, state) {
       model.training ? h("strong", { class: "exception" }, known.fact(model.training)) : null,
       h("span", null, problem?.reportChanged ? "Judgment pending" : known.fact(model.coverage))].filter((item) => item !== null));
     if (restore && selected) selected.focus({ preventScroll: true });
-    if (data.summary) {
-      request++;
-      drawSetup(data.summary.manifest);
+    if (data.summary && !setup.contains(history.drawer)) {
+      const info = setupView(data.summary.manifest, problem, Date.now(), route.run);
+      setup.replaceChildren(heading, setupLines(info));
+      if (problem) markLastKnown(setup);
     }
     if (problem) markLastKnown(facts);
     return model;

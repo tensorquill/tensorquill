@@ -3,7 +3,7 @@ use super::super::{display_property, structured};
 use super::{Key, Position, Selection};
 use serde_json::{json, Value};
 
-pub(super) fn precise(v: &mut Value) {
+pub(in crate::read::discovery) fn precise(v: &mut Value) {
     match v {
         Value::Number(n) if !n.is_f64() && (n.as_i64().is_none_or(|i| i.unsigned_abs() > 9_007_199_254_740_991)) => {
             *v = json!(n.to_string())
@@ -66,6 +66,18 @@ pub(super) fn item(
     let name = &key.name;
     let entity = key.entity.as_deref().unwrap_or_default();
     let mut value = match key.family {
+        "measurement"
+            if key.source == "continuity" && key.kind == "calls" && super::super::recovery::checkpoint_name(name) =>
+        {
+            super::super::recovery::public_calls(row["value"].clone())
+        }
+        "training" if matches!(name.as_str(), "checkpoint" | "resume_position") => {
+            let Some(facts) = super::super::recovery::project(name, &row[name], &mut out) else {
+                out["status"] = json!("unreadable");
+                return out;
+            };
+            facts
+        }
         "measurement" => {
             let entry = row;
             if key.source == "optimizer"
