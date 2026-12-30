@@ -396,10 +396,21 @@ def test_guidance_through_flight_the_intake_and_the_http_reads(tmp_path):
         assert [i.get("guidance") for i in stored["incidents"]] == json.loads(json.dumps(made)) and None not in made
         code, report = served.get("/v1/runs/g/ranks/0/report")
         assert code == 200 and report == stored
-        code, listed = served.get("/v1/runs/g/incidents")
-        assert code == 200 and sorted(json.dumps(e["guidance"]) for e in listed["incidents"]) == sorted(
+
+        incidents = []
+
+        def catalog_has_incidents():
+            nonlocal incidents
+            code, listed = served.get("/v1/runs/g/incidents")
+            assert code == 200 and listed["run_id"] == "g"
+            incidents = listed["incidents"]
+            assert isinstance(incidents, list)
+            return bool(incidents)
+
+        served.wait_for(catalog_has_incidents, "incidents in the catalog for run g")
+        assert sorted(json.dumps(e["guidance"]) for e in incidents) == sorted(
             json.dumps(i["guidance"]) for i in stored["incidents"])
-        shown = json.dumps([e["guidance"] for e in listed["incidents"]])
+        shown = json.dumps([e["guidance"] for e in incidents])
         assert "/Users/alice" not in shown and "X-Amz-Signature" not in shown
         code, status = served.get("/v1/runs/g")
         assert code == 200 and "guidance" not in json.dumps(status)
