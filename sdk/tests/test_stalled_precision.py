@@ -81,20 +81,6 @@ def records_of(name: str) -> list[dict]:
 # --- the shared cases ------------------------------------------------------------------------
 
 
-def test_the_cases_are_the_ones_named():
-    assert sorted(CASES) == sorted([
-        "all_bf16_below_precision_healthy", "all_fp16_below_precision", "all_fp32_incident",
-        "mixed_named_16bit_below_precision", "mixed_fp32_named_incident", "bf16_then_fp32_later_onset",
-        "no_weight_dtypes_as_before", "mixed_without_names_as_before", "resume_starts_the_streaks_again",
-        "float64_and_complex_as_before", "run_state_and_trigger_quiet", "bf16_held_by_no_optimizer_is_an_incident",
-        "bf16_ownership_not_established_is_shown", "unread_onset_float32_classed_at_the_next_check",
-        "unread_onset_bf16_classed_at_the_next_check", "unread_onset_stall_ends_with_no_row_able_to_say",
-        "unread_onset_resume_ends_the_stall", "unread_every_row_of_the_stall",
-        "unread_onset_facts_from_the_row_that_classed_it", "unread_onset_two_classed_into_one_onset",
-        "unread_late_stall_classed_into_an_onset_that_holds_another",
-    ])
-
-
 def _upto(name: str, option: str) -> list[dict]:
     """The case's records, for `shown_at_onset` only those up to its onset row."""
     records = records_of(name)

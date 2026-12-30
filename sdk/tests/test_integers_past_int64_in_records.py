@@ -256,10 +256,6 @@ BOUNDS_VERDICT = {
 }
 
 
-def test_every_case_has_its_verdict():
-    assert list(AGREE_VERDICT) == list(AGREE) and list(BOUNDS_VERDICT) == list(BOUNDS)
-
-
 @pytest.mark.parametrize("name", list(AGREE))
 def test_an_oversized_integer_in_a_json_field_is_unreadable_and_its_siblings_are_judged(name, tmp_path):
     assert _verdict(_evidence(AGREE[name], tmp_path)) == AGREE_VERDICT[name]

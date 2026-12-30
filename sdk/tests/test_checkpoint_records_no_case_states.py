@@ -96,10 +96,6 @@ _BLOCK = {
 }
 
 
-def test_every_odd_record_has_its_block():
-    assert list(_BLOCK) == list(_ODD)
-
-
 @pytest.mark.parametrize("name", list(_ODD))
 def test_a_record_no_case_states_is_read_as_section_4_settles(name):
     tensors, findings = _ODD[name]

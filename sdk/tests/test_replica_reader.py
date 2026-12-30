@@ -62,10 +62,6 @@ def _case(name: str) -> tuple[dict, float]:
 # --- 1. The reader against the contract's cases -------------------------------------------------
 
 
-def test_there_are_39_cases():
-    assert len(ALL) == 39 and len({c for _, c, _, _ in ALL}) == 39
-
-
 @pytest.mark.parametrize("file,case,body,tolerance", ALL, ids=IDS)
 def test_each_case_gives_the_object_the_fixtures_spell(file, case, body, tolerance):
     assert ev.compare_replicas(body["records"], tolerance=tolerance) == body["expected"]

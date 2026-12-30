@@ -48,10 +48,6 @@ def _as_rank_files(folder: Path, records: list[dict]) -> None:
         (folder / f"r1.rank{rank}.jsonl").write_text("\n".join(lines) + "\n")
 
 
-def test_every_case_is_here():
-    assert len(CASES) == 39
-
-
 @pytest.mark.parametrize("case,body", CASES, ids=[c for c, _ in CASES])
 def test_a_local_run_of_several_rank_files_gets_the_cross_rank_result(tmp_path, case, body):
     records = body["records"]

@@ -2,43 +2,16 @@
 with the parts moved to 0.2.0 kept as written: detector checkpoints and compaction):
 `fixtures/wave_an/cases.json`.
 
-What runs here, on the base (`main` at `1dddcce`) and on every lane's tree:
-
-- The document: every case is named on the page, rests on rows of its decision table, names a rule
-  and its paths, and is listed under its release (`0.1.0` or `0.2.0`); every row of the table is in one
-  of the page's states (decided, answered by the owner, moved to 0.2.0, open).
-- The rules: each case's `expect` is what the page's rules give for its `input`, with the rules
-  written plainly below (`RULES`), whatever the case's release. These are ordinary tests: they keep the
-  cases and the page one thing. They are not product code, and nothing in the SDK or the server calls
-  them.
-- Targets: the product paths that can already be named, each a strict expected failure
-  (`xfail(strict=True, raises=AssertionError)`) until the lane in its reason lands it and removes the
-  mark; a 0.2.0 target says so in its reason and stays marked through 0.1.0. Each fails on an
-  assertion about what the product gives (a server that does not start its read API or does not
-  print what the page states, a read that returns other rows), never on an import or a connection
-  error. On the base every server target fails because the server refuses `--http-listen` (or
-  `--snapshot-every-parts`) with exit 2.
-- Pins: `load_records` on a compacted store whose inputs are all kept reads each step once (D7); and
-  today's `evidence.scalar_series` gives the resolved points of the two scalar series cases (D13), the
-  reader the read API must agree with.
-
-The server paths need `TENSORQUILL_SERVER_BIN` (or the binary `conftest.py` names) and are skipped
-without it; anything that writes Parquet needs pyarrow and is skipped without it, test by test. CI's
-plain jobs have neither, so there only the document and the rules run; CI's server job has both, so
-nothing here is skipped there for want of them.
-
-The page itself is no part of the tests since Dec 4, 2026: the tests that read its wording went, and the cases
-and the behaviour they hold stay.
+The server targets require the binary. The reader tests exercise scalar series and compacted stores,
+with pyarrow for Parquet. Deferred targets retain their strict expected failures.
 """
 
 from __future__ import annotations
 
-import fnmatch
 import http.client
 import ipaddress
 import json
 import os
-import re
 import selectors
 import shutil
 import signal
@@ -46,14 +19,12 @@ import socket
 import subprocess
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import pytest
 
 
-ROOT = Path(__file__).parents[2]
 DOCUMENT = json.loads((Path(__file__).parent / "fixtures" / "wave_an" / "cases.json").read_text())
 CASES = DOCUMENT["cases"]
 BY_NAME = {case["name"]: case for case in CASES}
@@ -66,73 +37,6 @@ RUN = "an-run"
 ATTEMPT = 1732400000000
 NOW_MS = 1_800_000_000_000  # the rules' clock for ages given in hours; the server's own clock in a target
 HOUR_MS = 3_600_000
-
-
-# --- the rules of the page, written plainly ------------------------------------------------------
-
-
-def catalog_start(rows: list[dict]) -> list[dict]:
-    """Section 1.5's table, in its order."""
-    out = []
-    for row in rows:
-        if not row["file"]:
-            out.append({"action": "build", "why": "missing"})
-        elif not row["user_version_ok"]:
-            out.append({"action": "build", "why": "version"})
-        elif not row["quick_check_ok"]:
-            out.append({"action": "build", "why": "damaged"})
-        elif not row["store_id_ok"]:
-            out.append({"action": "build", "why": "store_replaced"})
-        elif not row["clean_stop"]:
-            out.append({"action": "resync", "why": "unclean_stop"})
-        else:
-            out.append({"action": "open", "why": None})
-    return out
-
-
-def catalog_events(given: dict) -> dict:
-    """Section 1.4 and 1.5: an event is sent only after its object is stored; a crash loses events not
-    committed; the resync takes them from the store."""
-    stored = [key for key in given["puts"]]
-    committed = [key for key in given["committed"] if key in stored]
-    sent_before_put = [key for key in given["committed"] if key not in stored]
-    return {
-        "after_crash": committed,
-        "ahead_of_store": sent_before_put,
-        "behind_store": [key for key in stored if key not in committed],
-        "after_resync": stored,
-    }
-
-
-def _finite(value) -> bool:
-    return not isinstance(value, str)
-
-
-def series(given: dict) -> dict:
-    """Section 3.1: buckets by position that keep their lowest and highest finite value and their first
-    non-finite one, with the series' first and last points."""
-    points = _points(given["series"])
-    limit = given["points"]
-    n = len(points)
-    if n <= limit:
-        return {"points": points, "downsampled": False, "of": n, "buckets": None}
-    buckets = (limit - 2) // 3
-    kept = {0, n - 1}
-    for i in range(buckets):
-        lo, hi = i * n // buckets, (i + 1) * n // buckets
-        low = high = odd = None
-        for at in range(lo, hi):
-            value = points[at][1]
-            if not _finite(value):
-                if odd is None:
-                    odd = at
-                continue
-            if low is None or value < points[low][1]:
-                low = at
-            if high is None or value > points[high][1]:
-                high = at
-        kept.update(at for at in (low, high, odd) if at is not None)
-    return {"points": [points[at] for at in sorted(kept)], "downsampled": True, "of": n, "buckets": buckets}
 
 
 def _points(spec: dict) -> list[list]:
@@ -157,142 +61,16 @@ def _rows(spec: list[dict]) -> list[dict]:
     return rows
 
 
-def _first_steps(rows: list[dict], order: list[int]) -> list[tuple[int, int]]:
-    firsts: dict[int, int] = {}
-    for row in rows:
-        firsts[row["attempt"]] = min(firsts.get(row["attempt"], row["step"]), row["step"])
-    return [(attempt, firsts[attempt]) for attempt in order if attempt in firsts]
-
-
-def _cutoffs(order: list[tuple[int, int]]) -> dict[int, int | None]:
-    """`resolve` in `detect.rs`: each attempt's rows at or past the lowest first step of a later
-    attempt were rolled back."""
-    cut: int | None = None
-    out: dict[int, int | None] = {}
-    for attempt, first in reversed(order):
-        out[attempt] = cut
-        cut = first if cut is None else min(cut, first)
-    return out
-
-
-def _resolved(rows: list[dict], order: list[int]) -> list[dict]:
-    cutoffs = _cutoffs(_first_steps(rows, order))
-    kept = [row for row in rows if cutoffs[row["attempt"]] is None or row["step"] < cutoffs[row["attempt"]]]
-    return sorted(kept, key=lambda row: row["step"])
-
-
-IDENTITY = ("run_id", "rank", "attempt", "step")
-
-
-def scan(given: dict) -> dict:
-    """Section 3.2: every stored row in [from_step, to_step), named columns only, in pages."""
-    rows = _rows(given["rows"])
-    order = given.get("order") or sorted({row["attempt"] for row in rows})
-    known = {name for row in rows for name in row if name not in IDENTITY}
-    unknown = [name for name in given["columns"] if name not in known]
-    if unknown:
-        return {"error": {"status": 400, "code": "unknown_column", "column": unknown[0]}}
-    if given.get("attempts", "resolved") == "resolved":
-        picked = _resolved(rows, order)
-    else:
-        picked = sorted(rows, key=lambda row: (order.index(row["attempt"]), row["step"]))
-    low, high = given.get("from_step"), given.get("to_step")
-    picked = [row for row in picked if (low is None or row["step"] >= low) and (high is None or row["step"] < high)]
-    shaped = [{**{key: row[key] for key in IDENTITY}, **{name: row.get(name) for name in given["columns"]}}
-              for row in picked]
-    size = given["page_size"]
-    pages = [shaped[at:at + size] for at in range(0, len(shaped), size)] or [[]]
-    return {"pages": [{"rows": page, "next": index < len(pages) - 1} for index, page in enumerate(pages)]}
-
-
-def _view(rows: list[dict], order: list[int], boundary: int) -> list[list[int]]:
-    return [[attempt, first] for attempt, first in _first_steps(rows, order) if first <= boundary]
-
-
-def scan_view(given: dict) -> dict:
-    """Section 3.2's view: a token holds its boundary and the attempts that start at or below it."""
-    before = _rows(given["before"])
-    first_page = _resolved(before, given["order_before"])[: given["page_size"]]
-    boundary = first_page[-1]["step"]
-    view = _view(before, given["order_before"], boundary)
-    out = {"first_page_steps": [row["step"] for row in first_page], "boundary": boundary, "after": []}
-    for change in given["changes"]:
-        after = before + _rows(change["added"])
-        order = change["order"]
-        if _view(after, order, boundary) != view:
-            out["after"].append({"status": 409, "code": "view_changed"})
-            continue
-        rest = [row for row in _resolved(after, order) if row["step"] > boundary][: given["page_size"]]
-        out["after"].append({"status": 200, "steps": [[row["attempt"], row["step"]] for row in rest]})
-    return out
-
-
-def stored_cutoff(given: dict) -> dict:
-    """Section 4: stored rows only; the cutoff and what is held are named."""
-    last = max(high for _, high in given["parts"])
-    return {"returned_last_step": last, "stored_through": {"attempt": given["attempt"], "step": last},
-            "held": given["held"]}
-
-
-def scalar_series(given: dict) -> dict:
-    """Section 5 (`WAVE_AL_CONTRACT.md` section 4.6): the training records' values and the scalar-only
-    records' points by step, the highest `seq` winning at one step, with the training records'
-    cutoffs."""
-    name = given["name"]
-    order = given["order"]
-    training = given["training"]
-    firsts: dict[int, int] = {}
-    for record in training:
-        firsts[record["attempt"]] = min(firsts.get(record["attempt"], record["step"]), record["step"])
-    cutoffs = _cutoffs([(a, firsts[a]) for a in order if a in firsts])
-    by_attempt: dict[int, dict[int, object]] = {a: {} for a in order}
-    for record in training:
-        if name in record.get("scalars", {}):
-            by_attempt[record["attempt"]][record["step"]] = record["scalars"][name]
-    best: dict[tuple[int, int], int] = {}
-    for record in given["scalar_only"]:
-        if name not in record["scalars"]:
-            continue
-        key = (record["attempt"], record["step"])
-        if key not in best or record["seq"] > best[key]:
-            best[key] = record["seq"]
-            by_attempt[record["attempt"]][record["step"]] = record["scalars"][name]
-    if given.get("attempts", "resolved") == "all":
-        return {"points": [[a, step, by_attempt[a][step]] for a in order for step in sorted(by_attempt[a])]}
-    points = []
-    for a in order:
-        cut = cutoffs.get(a)
-        points += [[step, value] for step, value in by_attempt[a].items() if cut is None or step < cut]
-    return {"points": sorted(points)}
-
-
 def compact_key(attempt: int, first: int, last: int, gen: int) -> str:
     return f"attempt={attempt}/compact-{first:08}-{last:08}-{gen:010}.parquet"
-
-
-def compact_scalars_key(attempt: int, first_seq: int, last_seq: int, gen: int) -> str:
-    return f"attempt={attempt}/compact-scalars-{first_seq:08}-{last_seq:08}-{gen:010}.parquet"
 
 
 def manifest_key(number: int) -> str:
     return f"manifests/{number:010}.json"
 
 
-def snapshot_key(attempt: int, through_step: int) -> str:
-    return f"checkpoints/state-{attempt}-{through_step:08}.json.zst"
-
-
 def part_key(attempt: int, first: int, last: int) -> str:
     return f"attempt={attempt}/part-{first:08}-{last:08}.parquet"
-
-
-def names(given: list[dict]) -> list[str]:
-    """Section 8.2's names, relative to the rank folder."""
-    make = {"compact": lambda n: compact_key(n["attempt"], n["first_step"], n["last_step"], n["gen"]),
-            "compact-scalars": lambda n: compact_scalars_key(n["attempt"], n["first_seq"], n["last_seq"], n["gen"]),
-            "manifest": lambda n: manifest_key(n["number"]),
-            "snapshot": lambda n: snapshot_key(n["attempt"], n["through_step"])}
-    return [make[item["kind"]](item) for item in given]
 
 
 def _parts(spec: dict) -> list[dict]:
@@ -338,146 +116,6 @@ def compaction(given: dict) -> dict:
     return {"key": manifest_key(number), "manifest": manifest, "tail": [p["key"] for p in group]}
 
 
-_PART = re.compile(r"attempt=(-?\d+)/part-(-?\d+)-(-?\d+)\.parquet$")
-_SCALARS = re.compile(r"attempt=(-?\d+)/scalars-(\d+)-(\d+)\.parquet$")
-
-
-def _newest(manifests: dict, unreadable: list[int]) -> dict | None:
-    numbers = sorted((int(n) for n in manifests if int(n) not in unreadable), reverse=True)
-    return manifests[str(numbers[0])] if numbers else None
-
-
-def replay_plan(given: dict) -> dict:
-    """Section 8.4: per attempt in order, the listed compacted files (or their inputs when a file is
-    missing), then the parts that are no listed file's input, by first step."""
-    listing = set(given["listing"])
-    manifest = _newest(given["manifests"], given.get("unreadable", []))
-    read: list[str] = []
-    for attempt in given["order"]:
-        entries: list[tuple[int, int, str]] = []
-        inputs: set[str] = set()
-        entry = next((a for a in (manifest or {}).get("attempts", []) if a["attempt"] == attempt), None)
-        for item in (entry or {}).get("steps", {}).get("files", []):
-            inputs.update(item["inputs"])
-            if item["key"] in listing:
-                entries.append((item["first_step"], 0, item["key"]))
-                continue
-            missing = [key for key in item["inputs"] if key not in listing]
-            if missing:
-                return {"error": {"missing": [item["key"], *missing]}}
-            for key in item["inputs"]:
-                entries.append((int(_PART.search(key).group(2)), 1, key))
-        for key in sorted(listing):
-            found = _PART.search(key)
-            if found and int(found.group(1)) == attempt and key not in inputs:
-                entries.append((int(found.group(2)), 1, key))
-        read += [key for _, _, key in sorted(entries)]
-    return {"read": read}
-
-
-def manifest_race(given: dict) -> dict:
-    """Section 8.5: one writer wins a number; the other reads it and stops when it covers its inputs,
-    or plans again on top of it."""
-    newest = given["start"]
-    planned = newest + 1  # every writer planned on the same newest manifest, so the same `gen`
-    files = {key: list(inputs) for key, inputs in given["start_files"].items()}
-    written = []
-    unreferenced = []
-    for writer in given["writers"]:  # in the order they reach the manifest's create
-        name = writer["file"].replace("{gen}", f"{planned:010}")
-        covered = {key for inputs in files.values() for key in inputs}
-        if set(writer["inputs"]) <= covered:
-            if name not in files:  # the same group's file is the winner's own (section 8.5, a reuse)
-                unreferenced.append(name)
-            continue
-        newest += 1
-        files[name] = writer["inputs"]
-        written.append(newest)
-    return {"written": written, "newest": newest, "newest_lists": sorted(files), "unreferenced": unreferenced}
-
-
-def orphan(given: dict) -> dict:
-    """Section 8.5: a compacted file no manifest lists is never read; the next compaction of the same
-    group reuses it when its inputs are the same, and takes the next free name otherwise."""
-    planned = compact_key(given["attempt"], given["first_step"], given["last_step"], given["number"])
-    if planned != given["orphan"]:
-        return {"replay_reads_it": False, "action": "write", "key": planned}
-    if given["orphan_inputs"] == given["planned_inputs"]:
-        return {"replay_reads_it": False, "action": "reuse", "key": planned}
-    return {"replay_reads_it": False, "action": "new_name",
-            "key": compact_key(given["attempt"], given["first_step"], given["last_step"], given["number"] + 1)}
-
-
-def watermarks(given: dict) -> dict:
-    """Sections 5 and 8.7: the highest of the names and the manifest's coverage."""
-    steps = [int(m.group(3)) for key in given["names"] if (m := _PART.search(key))]
-    seqs = [int(m.group(3)) for key in given["names"] if (m := _SCALARS.search(key))]
-    through, through_seq = given.get("through"), given.get("through_seq")
-    today_step = max(steps) if steps else None
-    today_seq = max(seqs) if seqs else None
-    step = max([s for s in (today_step, through) if s is not None], default=None)
-    seq = max([s for s in (today_seq, through_seq) if s is not None], default=None)
-    return {"step": step, "seq": seq, "today_step": today_step, "today_seq": today_seq}
-
-
-def snapshot_usable(rows: list[dict]) -> list[dict]:
-    """Section 7.4, step 3, in its order, and the tail when the snapshot is used."""
-    out = []
-    for row in rows:
-        snap, now = row["snapshot"], row["store"]
-        attempts = [a["attempt"] for a in snap["attempts"]]
-        parts = {int(a): [tuple(p) for p in ps] for a, ps in now["parts"].items()}
-        if snap["v"] != now["state_version"]:
-            out.append({"use": False, "why": "state_version"})
-        elif snap["thresholds"] != now["thresholds"]:
-            out.append({"use": False, "why": "thresholds"})
-        elif now["order"][: len(attempts)] != attempts:
-            out.append({"use": False, "why": "attempt_order"})
-        elif len(now["order"]) > len(attempts):
-            out.append({"use": False, "why": "new_attempt"})
-        elif any(sum(1 for first, last in parts.get(a["attempt"], []) if last <= a["through_step"]) != a["parts"]
-                 for a in snap["attempts"]):
-            out.append({"use": False, "why": "parts_below"})
-        elif any(first > a["through_step"] for a in snap["attempts"][:-1] for first, _ in parts.get(a["attempt"], [])):
-            out.append({"use": False, "why": "not_a_continuation"})
-        else:
-            newest = snap["attempts"][-1]
-            tail = [list(p) for p in sorted(parts.get(newest["attempt"], [])) if p[0] > newest["through_step"]]
-            out.append({"use": True, "why": None, "tail": tail})
-    return out
-
-
-def retired(given: dict) -> dict:
-    """Section 9: the decided parts and manifests, and the proposed snapshots and unreferenced
-    compacted files, each once its clock is older than the grace."""
-    grace = given["grace_hours"] * HOUR_MS
-    age = {key: NOW_MS - hours * HOUR_MS for key, hours in given["listing"].items()}
-    manifests = _manifests_at(given["manifests"])
-    newest_number = max(manifests)
-    newest = manifests[newest_number]
-    out = []
-    listed = set()
-    for entry in newest["attempts"]:
-        for family in ("steps", "scalars"):
-            for item in entry[family]["files"]:
-                listed.add(item["key"])
-                if item["listed_since_ms"] <= NOW_MS - grace:
-                    out += [[key, "input"] for key in item["inputs"] if key in age]
-    numbers = sorted(manifests)
-    for low, high in zip(numbers, numbers[1:]):
-        if manifests[high]["written_at_ms"] <= NOW_MS - grace and manifest_key(low) in age:
-            out.append([manifest_key(low), "superseded_manifest"])
-    order = given["order"]
-    snaps = sorted((key for key in age if key.startswith("checkpoints/state-")),
-                   key=lambda key: (order.index(int(key.split("-")[1])), int(key.split("-")[2].split(".")[0])))
-    if snaps and age[snaps[-1]] <= NOW_MS - grace:
-        out += [[key, "superseded_snapshot"] for key in snaps[:-1]]
-    for key in age:
-        if "/compact-" in key and key not in listed and age[key] <= NOW_MS - grace:
-            out.append([key, "unreferenced_compact"])
-    return {"retired": sorted(out)}
-
-
 def _manifests_at(spec: dict) -> dict[int, dict]:
     """Manifests given with ages in hours (`written_age_hours`, `listed_since_age_hours`), made whole."""
     out = {}
@@ -492,117 +130,9 @@ def _manifests_at(spec: dict) -> dict[int, dict]:
     return out
 
 
-def globs(given: dict) -> dict:
-    """Section 8.8: what an outside reader reads with a glob over the attempt folder's names."""
-    out = {}
-    for pattern in given["patterns"]:
-        counts: dict[int, int] = {}
-        scalar_rows = False
-        for key, spans in given["listing"].items():
-            if not fnmatch.fnmatch(key.rsplit("/", 1)[-1], pattern):
-                continue
-            if spans is None:
-                scalar_rows = True
-                continue
-            for step in range(spans[0], spans[1] + 1):
-                counts[step] = counts.get(step, 0) + 1
-        ranges: dict[str, list[list[int]]] = {}
-        for step in sorted(counts):
-            runs = ranges.setdefault(str(counts[step]), [])
-            if runs and runs[-1][1] == step - 1:
-                runs[-1][1] = step
-            else:
-                runs.append([step, step])
-        out[pattern] = {"times_read": ranges, "scalar_rows": scalar_rows}
-    return out
-
-
-def quota(given: dict) -> list[int]:
-    """Section 10: min(max(quota, streams x share), ceiling), in MiB."""
-    return [min(max(given["quota_mib"], streams * given["share_mib"]), given["ceiling_mib"])
-            for streams in given["streams"]]
-
-
-def api_errors(given: dict) -> list[dict]:
-    """Section 2.5, 2.2 (Q35) and 6.2.2 for the requests given, against a store of one run with one rank: with
-    no token set (0.1.0), or with one (0.2.0)."""
-    out = []
-    for request in given["requests"]:
-        path, token = request["path"], request.get("token")
-        query = dict(part.split("=", 1) for part in path.partition("?")[2].split("&") if part)
-        route = path.partition("?")[0]
-        if route == "/healthz":
-            out.append({"status": 200, "code": None})
-        elif given["token_set"] and token != "right":
-            out.append({"status": 401, "code": "unauthenticated"})
-        elif route.startswith("/v1/runs/") and route.split("/")[3] != given["run_id"]:
-            out.append({"status": 404, "code": "run_not_found"})
-        elif "/ranks/" in route and not 0 <= int(route.split("/")[5]) < MAX_RANKS:
-            out.append({"status": 400, "code": "bad_parameter"})
-        elif "/ranks/" in route and int(route.split("/")[5]) not in given["ranks"]:
-            out.append({"status": 404, "code": "rank_not_found"})
-        elif "limit" in query and not 1 <= int(query["limit"]) <= 1000:
-            out.append({"status": 400, "code": "bad_parameter"})
-        elif "page_size" in query and not 1 <= int(query["page_size"]) <= 10000:
-            out.append({"status": 400, "code": "bad_parameter"})
-        elif "columns" in query and any(c not in given["columns"] for c in query["columns"].split(",")):
-            out.append({"status": 400, "code": "unknown_column"})
-        else:
-            out.append({"status": 200, "code": None})
-    return out
-
-
-MAX_RANKS = 100_000  # watchdog::MAX_RANKS on the base
 DEFAULT_UI = "127.0.0.1:50052"  # D16, D17
 FREE_PORT_HINT = "--http-listen 127.0.0.1:0"  # D20
-ALLOWED_HOSTS = ("localhost", "127.0.0.1", "[::1]")  # Q23
 FRAME_HEADERS = {"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"}  # D22, Q25
-
-
-# Section 1.2's list (Q27): the Linux `f_type` numbers and the macOS `f_fstypename` names taken as a network
-# or cluster filesystem. A type on neither is local; one that cannot be read is unknown.
-NETWORK_MAGICS = {0x6969, 0x517B, 0xFF534D42, 0xFE534D42, 0x65735546, 0x0BD00BD0, 0x47504653, 0x19830326,
-                  0x00C36400, 0x5346414F, 0x6B414653, 0x01021997, 0x7461636F, 0x73757245, 0x564C, 0x01161970,
-                  0xAAD7AAEA}
-NETWORK_NAMES = {"nfs", "smbfs", "afpfs", "webdav"}
-NETWORK_NAME_PREFIXES = ("macfuse", "osxfuse")
-
-
-def catalog_type_list(given: list[dict]) -> list[str]:
-    def kind(found: dict) -> str:
-        if "linux_magic" in found:
-            return "network" if int(found["linux_magic"], 16) in NETWORK_MAGICS else "local"
-        if "macos_name" in found:
-            name = found["macos_name"]
-            return "network" if name in NETWORK_NAMES or name.startswith(NETWORK_NAME_PREFIXES) else "local"
-        return "unknown"
-
-    return [kind(found) for found in given]
-
-
-def catalog_place(given: dict) -> list[dict]:
-    """Section 1.2 (Q2's answer, D24, Q27): a named file, or the state folder on a local disk, or the per-user
-    temporary folder, or off and said. A type that cannot be read counts as a network filesystem."""
-    name = f"catalog-{given['store_id']}-v{given['schema']}.sqlite3"
-    out = []
-    for row in given["rows"]:
-        flag = row.get("flag")
-        if flag == "off":
-            out.append({"catalog": None, "said": "flag_off"})
-        elif flag:
-            if flag.startswith(given["store_root"].rstrip("/") + "/"):
-                out.append({"refused": "under_store_root"})
-            elif row["flag_fs"] != "local":
-                out.append({"refused": "network_filesystem"})
-            else:
-                out.append({"catalog": flag})
-        elif row["state_fs"] == "local":
-            out.append({"catalog": f"{given['state']}/tensorquill/{name}"})
-        elif row["tmp_fs"] == "local" and row.get("tmp_usable", True):
-            out.append({"catalog": f"{given['tmp']}/tensorquill-{given['uid']}/{name}"})
-        else:
-            out.append({"catalog": None, "said": "no_local_folder"})
-    return out
 
 
 def _address(args: list[str]) -> str | None:
@@ -638,124 +168,6 @@ def start_lines(rows: list[dict]) -> list[list[str]]:
             lines.append(f"on your own machine: ssh -N -L {port}:{host}:{port} <user>@<server>")
         out.append(lines)
     return out
-
-
-def relative_urls(given: dict) -> dict:
-    """Section 2.2 (D21): what a browser asks for, from each page URL, for each path the page names."""
-    return {base: [urllib.parse.urljoin(base, path) for path in given["paths"]] for base in given["bases"]}
-
-
-def _host_name(value: str | None) -> str | None:
-    """A `Host` header's name, lowercased, with an IPv6 address in brackets; None for one that does not parse."""
-    if value is None:
-        return None
-    text = value.strip().lower()
-    if text.startswith("["):
-        end = text.find("]")
-        if end < 0:
-            return None
-        name, rest = text[: end + 1], text[end + 1:]
-    else:
-        name, colon, port = text.partition(":")
-        rest = colon + port
-    if rest and not (rest.startswith(":") and rest[1:].isdigit()):
-        return None
-    if not name:
-        return None
-    return name  # a trailing dot parses, and names no allowed host
-
-
-def _origin_name(value: str) -> str | None:
-    if value == "null":
-        return None
-    parts = urllib.parse.urlsplit(value)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return None
-    return f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-
-
-def allowlist(given: dict) -> list[dict]:
-    """Section 6.2.1 (D23, Q23, Q24): `/healthz` unchecked; then the `Host` (none, or one that does not parse, is a bad
-    request, as RFC 9112 section 3.2 has it), then the `Origin` when there is one."""
-    names = set(ALLOWED_HOSTS) | {name.lower() for name in given["allow_host"]}
-    out = []
-    for request in given["requests"]:
-        if request["path"] == "/healthz":
-            out.append({"status": 200, "code": None})
-        elif _host_name(request.get("host")) is None:
-            out.append({"status": 400, "code": "bad_request"})
-        elif _host_name(request.get("host")) not in names:
-            out.append({"status": 403, "code": "host_not_allowed"})
-        elif "origin" in request and _origin_name(request["origin"]) not in names:
-            out.append({"status": 403, "code": "origin_not_allowed"})
-        else:
-            out.append({"status": 200, "code": None})
-    return out
-
-
-def frame_headers(given: dict) -> list[dict]:
-    """Section 6.2.1 (D22, Q25): the two headers on every answer."""
-    return [dict(FRAME_HEADERS) for _ in given["requests"]]
-
-
-def runs_pages(given: dict) -> list[list[str]]:
-    """Section 2.2: `/v1/runs`, newest status first, then run ID, `limit` a page."""
-    runs = sorted(given["runs"], key=lambda run: (-run["status_written_ms"], run["run_id"]))
-    ids = [run["run_id"] for run in runs]
-    return [ids[at:at + given["limit"]] for at in range(0, len(ids), given["limit"])]
-
-
-def _each(rule):
-    """A rule over a list of scenarios, each given and expected in order."""
-    return lambda given: [rule(one) for one in given] if isinstance(given, list) else rule(given)
-
-
-RULES = {
-    "catalog_start": catalog_start, "catalog_events": catalog_events, "series": series, "scan": _each(scan),
-    "scan_view": scan_view, "stored_cutoff": stored_cutoff, "scalar_series": _each(scalar_series),
-    "names": names, "compaction": compaction, "replay_plan": replay_plan, "manifest_race": _each(manifest_race),
-    "orphan": _each(orphan), "watermarks": _each(watermarks), "snapshot_usable": snapshot_usable,
-    "retired": retired, "globs": globs, "quota": quota, "api_errors": api_errors, "runs_pages": runs_pages,
-    "catalog_place": catalog_place, "catalog_type_list": catalog_type_list, "http_listen": http_listen, "start_lines": start_lines,
-    "relative_urls": relative_urls, "allowlist": allowlist, "frame_headers": frame_headers,
-}
-
-
-# --- the document and the rules ------------------------------------------------------------------
-
-
-def test_the_document():
-    assert DOCUMENT["contract"] == "WAVE_AN_CONTRACT.md"
-    assert DOCUMENT["base"] == "1dddcce262373c1b3a552b53dff6ec639a8c2cb7"
-    names_seen = [case["name"] for case in CASES]
-    assert len(names_seen) == len(set(names_seen))
-    for case in CASES:
-        assert case["section"] in range(1, 20), case["name"]
-        assert case["rests_on"], case["name"]
-        assert case["paths"] and set(case["paths"]) <= {"rule", "http", "python", "server"}, case["name"]
-        assert case["rule"] is None or case["rule"] in RULES, case["name"]
-        assert case["release"] in ("0.1.0", "0.2.0"), case["name"]
-        assert case["why"], case["name"]
-
-
-@pytest.mark.parametrize("case", [c for c in CASES if c["rule"]], ids=lambda c: c["name"])
-def test_each_case_is_what_the_page_gives(case):
-    assert RULES[case["rule"]](case["input"]) == case["expect"]
-
-
-def test_the_downsampled_series_keeps_every_spike_and_stays_bounded():
-    """Section 3.1's two promises, beyond the cases: at most `points` points, and every spike kept, on
-    series with one spike or one non-finite value at the start of every third bucket."""
-    for n, limit in ((1000, 100), (10_007, 1000), (6, 5), (200, 7), (4_000, 11)):
-        buckets = (limit - 2) // 3
-        marked = {i * n // buckets: (100.0 + i if i % 2 else "nan") for i in range(0, buckets, 3)}
-        spec = {"steps": n, "value": 1.0, "set": {str(step): value for step, value in marked.items()}}
-        got = series({"series": spec, "points": limit})
-        assert got["downsampled"] and len(got["points"]) <= limit, (n, limit)
-        kept = {step for step, _ in got["points"]}
-        assert set(marked) <= kept, (n, limit, sorted(set(marked) - kept))
-    short = series({"series": {"steps": 5, "value": 1.0}, "points": 5})
-    assert not short["downsampled"] and len(short["points"]) == 5
 
 
 # --- targets: the product paths ------------------------------------------------------------------

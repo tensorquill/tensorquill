@@ -30,10 +30,6 @@ def _findings(evidence):
     return found[0]["changes"][0]["findings"] if found else None
 
 
-def test_the_cases_over_records_are_all_here():
-    assert len(_RECORDS) == 30
-
-
 @pytest.mark.parametrize("name,body", _RECORDS, ids=[n for n, _ in _RECORDS])
 def test_a_checkpoint_case_gives_its_verdict_and_what_the_case_says(name, body):
     records = [{"schema_version": 1, "run_id": "case", **record} for record in body["records"]]

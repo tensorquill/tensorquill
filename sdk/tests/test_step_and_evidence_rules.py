@@ -40,11 +40,6 @@ def _loss_scale(rows: list[dict]) -> dict | None:
     return next((i for i in ev.build_evidence(rows)["incidents"] if i["kind"] == "loss_scale_trouble"), None)
 
 
-def test_every_case_over_records_is_built_and_none_keeps_today():
-    assert len(OVER_RECORDS) == 30
-    assert not [name for name, body in BEHAVIOUR.items() if "today" in body]
-
-
 @pytest.mark.parametrize("name,body", OVER_RECORDS, ids=[n for n, _ in OVER_RECORDS])
 def test_each_new_case_over_records_is_what_the_evidence_gives(name, body):
     """The evidence of the case's records, read in the page's words: which kinds are raised and

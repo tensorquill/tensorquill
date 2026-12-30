@@ -36,7 +36,7 @@ import replica_proof as proof  # noqa: E402
 from _ports import run_with_a_port  # noqa: E402
 from tensorquill.flight import offset_path, write_offset  # noqa: E402
 from tensorquill.sink import JsonlSink  # noqa: E402
-from test_replica_attribution_contract import attribution  # noqa: E402
+from _replica_reference import attribution  # noqa: E402
 from test_replica_contract import CASES, reference  # noqa: E402
 
 from conftest import closes_its_files
@@ -549,7 +549,7 @@ def _stand_in_compare_replicas(records, *, tolerance=1e-6, attempt_order=None):
     readings inside: ValueError for records of more than one run; otherwise `steps` and
     `replica_drift`, with `legacy` when there is one, and no `v` or `tolerance` (those two are the
     server's, in `watchdog.json`); and, since lane AB4, section 4a's `attribution` when it has an
-    entry, from `test_replica_attribution_contract.attribution`, as the reader gives it once lane AB1
+    entry, from `_replica_reference.attribution`, as the reader gives it once lane AB1
     builds D1. test_replica_driver_bits_only_plants.py holds it equal to the real one (red until that merge)."""
     records = list(records)
     if not records:

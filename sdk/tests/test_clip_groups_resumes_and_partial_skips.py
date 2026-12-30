@@ -9,7 +9,7 @@
    `skipped_updates`, and read as a skipped step by the kinds judged parameter by parameter.
 
 Every case of those sections in `fixtures/wave_ae/cases.json` is held here, `new` ones included,
-through the detector the contract test reads and through `build_evidence`, which is what both
+through the detector each case names and through `build_evidence`, which is what both
 engines are held to at the merge. The watcher's kept state (`_Incremental`) is held to a fresh
 judgment at each look across each of the three conditions.
 """
@@ -24,7 +24,7 @@ import pytest
 
 from tensorquill import evidence as ev
 
-from test_wave_ae_contract import answer, matches
+from _wave_ae_helpers import answer, matches
 
 DOCUMENT = json.loads((Path(__file__).parent / "fixtures" / "wave_ae" / "cases.json").read_text())
 CASES = {name: body for name, body in DOCUMENT["cases"].items() if body["section"] in (1, 2, 4)}

@@ -13,7 +13,7 @@ of `watchdog.json` in server mode), on each planted step that was judged:
 When no look carried the key and an entry is due, the run fails saying "attribution not present".
 The key is not built on `main` when this lane is written (lanes AB1 and AB2 build it), so the checks
 are tested here with a stand-in: the real reader, then the reference function `attribution` of
-`test_replica_attribution_contract.py`. The end-to-end pass with the real readers waits for the
+`_replica_reference.py`. The end-to-end pass with the real readers waits for the
 merge with AB1 and AB2; the tests that run the real reader say which way they expect it to go.
 
 The learning arm. `--arm learning`: SGD with `--lr` above 0, no reset, no plant, a batch of its own
@@ -45,7 +45,7 @@ from test_replica_driver import (  # noqa: E402
     LAUNCH, OTHER_LAUNCH, SDK, _passing, _plan, _records, _serve, _server_binary,
     _stand_in_compare_replicas,
 )
-from test_replica_attribution_contract import DOCUMENT as ATTRIBUTION_CASES  # noqa: E402
+from _replica_reference import DOCUMENT as ATTRIBUTION_CASES  # noqa: E402
 from test_replica_contract import reference  # noqa: E402
 
 TESTS = Path(__file__).resolve().parent
@@ -270,7 +270,6 @@ def _fixture(case: str) -> tuple[proof.Plan, dict, list[dict]]:
 def test_the_contracts_expected_entries_pass_as_planted(case):
     plan, result, records = _fixture(case)
     assert proof.check_attribution(result, plan, LAUNCH, records)[0] == []
-    # The readers test_replica_attribution_contract.py catches are caught here too.
     against_rank_0 = copy.deepcopy(result)
     for entry in against_rank_0["attribution"]:
         if entry["verdict"] == "attributed":
@@ -496,7 +495,7 @@ from the reference reading, under `attribution` when there is one."""
 import sys
 sys.path.insert(0, {str(TESTS)!r})
 from tensorquill.evidence import compare_replicas
-from test_replica_attribution_contract import attribution
+from _replica_reference import attribution
 
 
 def with_attribution(records, *, tolerance=1e-6, attempt_order=None):

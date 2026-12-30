@@ -37,7 +37,7 @@ from test_replica_driver import (  # noqa: E402
     LAUNCH, NEEDS_PYARROW, SDK, _case, _incidents, _mutate, _passing, _plan, _records, _serve,
     _server_binary, _stand_in_compare_replicas,
 )
-from test_replica_attribution_contract import attribution  # noqa: E402
+from _replica_reference import attribution  # noqa: E402
 from test_replica_contract import name_v1_seed, name_v1_weight, reference  # noqa: E402
 
 

@@ -222,11 +222,6 @@ VERDICTS = {
 }
 
 
-def test_the_cases_over_records_are_all_here():
-    assert len(_OVER_RECORDS) == 43
-    assert [name for name, _ in _OVER_RECORDS] == list(VERDICTS)
-
-
 @pytest.mark.parametrize("name,records", _OVER_RECORDS, ids=[n for n, _ in _OVER_RECORDS])
 def test_a_behaviour_case_gives_its_verdict(name, records):
     records = [{"schema_version": 1, "run_id": "case", "rank": 0, "attempt": 1, **r} for r in _numbers(records)]

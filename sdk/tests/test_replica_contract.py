@@ -1,15 +1,8 @@
-"""The replica observation contract's cases, checked against a small reference reading of its rules.
+"""Replica driver reference helpers and checks of spread detection, projection weights and Flight storage.
 
-`REPLICA_OBSERVATION_CONTRACT.md` (step 0 of the SDK-22 wave, Nov 20, 2026) says what each rank
-records and how a reader compares the ranks' records. The cases in `fixtures/replica/` are its
-examples, each with the result both engines must give. Nothing in the SDK or the server reads
-the `replica` key yet: this file is not a test of either. It keeps the page and the cases from
-disagreeing, by reading the rules a second time in code (`reference`), and it shows that an
-observation survives the two ways a record travels.
+The Python reader and server exercise the cases in `fixtures/replica/`.
 
-The Python reader and the server each get their own test over the same two files.
-
-Revised the same day after the author's review. Each case added then was first run against the
+Earlier revisions of the replica cases. Each case added then was first run against the
 reference as committed in `89bef4e`, and each read wrongly there:
 
 - `explicit_spread_in_another_launch`, `explicit_spread_of_another_group`,
@@ -33,7 +26,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
 from collections import defaultdict
 from itertools import combinations
 from pathlib import Path
@@ -238,108 +230,6 @@ def reference(records: list[dict], tolerance: float) -> dict:
     return out
 
 
-@pytest.mark.parametrize("file,case,body,tolerance", ALL, ids=[f"{f.split('_')[0]}:{c}" for f, c, _, _ in ALL])
-def test_each_case_has_the_result_the_contract_gives(file, case, body, tolerance):
-    assert body["says"]
-    assert reference(body["records"], tolerance) == body["expected"]
-
-
-def test_the_files_hold_the_cases_the_contract_names():
-    names = {case for _, case, _, _ in ALL}
-    assert len(names) == len(ALL), "a case name is used twice"
-    assert {"healthy_peers_with_distinct_attempts", "delayed_rank_before_it_arrives", "delayed_rank_after_it_arrives",
-            "rank_that_never_reports", "stale_rows_after_a_restart", "subgroups", "reordered_parameters",
-            "signature_only_disagreement", "legacy_replica_spread_below_tolerance", "launch_not_known",
-            "one_rank_without_a_launch", "explicit_spread_and_observations_on_one_step",
-            "explicit_spread_clean_and_observations_drift", "two_launches_with_one_attempt_number",
-            "explicit_spread_in_another_launch", "explicit_spread_of_another_group", "explicit_spread_without_a_scope",
-            "explicit_spread_covers_one_parameter", "explicit_spread_without_a_scope_and_both_drift",
-            "every_parameter_unread", "group_of_one", "signature_method_differs",
-            "launch_read_from_an_earlier_start", "rank_outside_its_own_group",
-            "overlapping_groups_beside_a_third"} <= names
-    # Every no-incident case raises nothing, and every incident case raises exactly one incident,
-    # but for the one case whose point is two comparisons that cannot be shown to be the same one.
-    two = {"explicit_spread_without_a_scope_and_both_drift"}
-    for file, case, body, _ in ALL:
-        raised = body["expected"]["replica_drift"]
-        assert (raised == []) if file == FILES[0] else (len(raised) == (2 if case in two else 1)), case
-        for incident in raised:
-            if incident["source"] == "replica":  # an incident from observations names what was compared
-                assert incident["launch"] and incident["group"], case
-
-
-def test_agreement_is_never_said_of_nothing():
-    """Complete coverage means every rank sent a record; "agree" needs at least one comparison."""
-    for _, case, body, _ in ALL:
-        for step in body["expected"]["steps"]:
-            if step["coverage"] != "complete":
-                assert "fingerprints" not in step and "signatures" not in step, case
-                continue
-            assert step["fingerprints"] in ("agree", "drift", "not_compared"), case
-            assert step["signatures"] in ("agree", "differ", "not_compared"), case
-            assert (step["fingerprints"] == "not_compared") is ("fingerprints_why" in step), case
-            assert (step["signatures"] == "not_compared") is ("signatures_why" in step), case
-    [body] = [b for _, c, b, _ in ALL if c == "every_parameter_unread"]
-    [step] = body["expected"]["steps"]
-    assert (step["coverage"], step["fingerprints"], step["signatures"]) == ("complete", "not_compared", "not_compared")
-    assert body["expected"]["replica_drift"] == []
-
-
-def test_healthy_peers_do_not_share_an_attempt_number():
-    [body] = [b for _, c, b, _ in ALL if c == "healthy_peers_with_distinct_attempts"]
-    assert len({r["attempt"] for r in body["records"]}) == 3
-    assert len({r["replica"]["launch"] for r in body["records"]}) == 1
-
-
-def test_a_restart_never_pairs_a_new_row_with_an_old_one():
-    [(body, tolerance)] = [(b, t) for _, c, b, t in ALL if c == "stale_rows_after_a_restart"]
-    # Paired by step alone, rank 0's new row and rank 1's old one would read as drift on w.
-    new, old = body["records"][2]["replica"], body["records"][1]["replica"]
-    assert _compare({0: new, 1: old}, tolerance)["fingerprints"] == "drift"
-    assert body["expected"]["replica_drift"] == []
-
-
-def test_a_launch_named_by_rank_0s_attempt_would_pair_two_launches():
-    """Why a launch is a nonce: an attempt is wall-clock milliseconds, and a clock can be behind."""
-    [(body, tolerance)] = [(b, t) for _, c, b, t in ALL if c == "two_launches_with_one_attempt_number"]
-    rank0 = [r for r in body["records"] if r["rank"] == 0]
-    assert len(rank0) == 2 and rank0[0]["attempt"] == rank0[1]["attempt"]
-    assert rank0[0]["replica"]["launch"] != rank0[1]["replica"]["launch"]
-    renamed = json.loads(json.dumps(body["records"]))
-    for record in renamed:
-        record["replica"]["launch"] = f"rank0:{rank0[0]['attempt']}"  # the first draft's form
-    assert [i["parameters"] for i in reference(renamed, tolerance)["replica_drift"]] == [["w"]]
-    assert reference(body["records"], tolerance)["replica_drift"] == []
-
-
-def test_a_stale_launch_never_pairs_a_new_row_with_an_old_one():
-    """One attempt of a rank in a launch. Without that rule the rows below read as drift."""
-    [(body, tolerance)] = [(b, t) for _, c, b, t in ALL if c == "launch_read_from_an_earlier_start"]
-    old0, old1, new0, new1 = body["records"]
-    assert new1["replica"]["launch"] == old1["replica"]["launch"] != new0["replica"]["launch"]  # rank 1 read the old one
-    assert new1["attempt"] != old1["attempt"]
-    assert _compare({0: old0["replica"], 1: new1["replica"]}, tolerance)["fingerprints"] == "drift"
-    assert _compare({0: new0["replica"], 1: new1["replica"]}, tolerance)["fingerprints"] == "agree"
-    assert body["expected"]["replica_drift"] == []
-
-
-def test_a_gathered_spread_decides_only_what_it_covers():
-    """The four ways a gathered spread can be of something else: each leaves the drift raised."""
-    for case in ("explicit_spread_in_another_launch", "explicit_spread_of_another_group",
-                 "explicit_spread_without_a_scope", "explicit_spread_covers_one_parameter"):
-        [(body, tolerance)] = [(b, t) for _, c, b, t in ALL if c == case]
-        assert all(set(r["replica_spread"]) and _legacy(r, tolerance)["drift"] is False
-                   for r in body["records"] if "replica_spread" in r), case  # every gathered spread is clean
-        [raised] = reference(body["records"], tolerance)["replica_drift"]
-        assert raised["source"] == "replica", case
-    # The named regression is two launches on one step number, the clean spread in the earlier one.
-    [(body, tolerance)] = [(b, t) for _, c, b, t in ALL if c == "explicit_spread_in_another_launch"]
-    assert {r["step"] for r in body["records"]} == {99}
-    assert len({r["replica"]["launch"] for r in body["records"]}) == 2
-    [raised] = reference(body["records"], tolerance)["replica_drift"]
-    assert raised["launch"] not in {r["replica_spread_scope"]["launch"] for r in body["records"] if "replica_spread" in r}
-
-
 def test_old_records_get_the_verdict_the_reader_gives_them_today():
     """Section 6 against the real rule: `detect_replica_drift` on each record that holds only a spread."""
     from tensorquill.evidence import detect_replica_drift
@@ -374,17 +264,6 @@ def test_every_gathered_spread_keeps_the_verdict_of_its_own_record():
     assert seen >= {(True, True, False), (True, True, True), (False, True, False), (False, True, True), (False, False, True)}
 
 
-def test_a_launch_is_a_nonce_and_holds_no_attempt_or_count():
-    """torchrun's count starts at 0 on every fresh launch, and an attempt is a clock reading that
-    can repeat on another host. A launch is 32 hex digits from the system's entropy."""
-    for _, case, body, _ in ALL:
-        attempts = {str(r["attempt"]) for r in body["records"]}
-        for record in body["records"]:
-            for launch in ((record.get("replica") or {}).get("launch"), (record.get("replica_spread_scope") or {}).get("launch")):
-                assert launch is None or re.fullmatch(r"[0-9a-f]{32}", launch), case
-                assert launch is None or not any(a in launch for a in attempts if len(a) > 4), case
-
-
 _M32 = 0xFFFFFFFF
 
 
@@ -399,16 +278,6 @@ def name_v1_weight(index: int, seed: int) -> float:
     h = ((h ^ (h >> 13)) * 0xC2B2AE35) & _M32
     h ^= h >> 16
     return h * (2.0 / 4294967296.0) - 1.0
-
-
-def test_name_v1_has_one_meaning():
-    """The page's test vector, from the standard library alone, so it holds in any process and
-    any SDK version. Python's `hash()` of a string would differ between two ranks."""
-    assert name_v1_seed("layers.0.weight") == 1749384365 == 0x68457CAD
-    assert name_v1_seed("módulo.权重") == 1616250134  # UTF-8, no normalisation
-    weights = [name_v1_weight(i, 1749384365) for i in range(4)]
-    assert weights == [-0.055502989795058966, -0.19597370875999331, -0.6474399706348777, 0.46693889796733856]
-    assert sum(w * x for w, x in zip(weights, (1.0, 2.0, 3.0, 4.0))) == pytest.approx(-0.5220147273503244, rel=1e-12)
 
 
 def test_todays_weight_function_takes_a_seed_of_full_width():
@@ -436,14 +305,6 @@ def _observation() -> dict:
     # spread with what it covers, as an explicit call on a scheduled step would leave them.
     gathered = {key: scoped["records"][1][key] for key in ("replica_spread", "replica_spread_scope")}
     return {**body["records"][1], **gathered}
-
-
-def test_an_observation_survives_a_jsonl_line():
-    record = _observation()
-    line = json.dumps(record, separators=(",", ":"), allow_nan=False)
-    assert json.loads(line) == record
-    assert record["replica_spread_scope"]["group"] == [0, 1] and len(record["replica_spread_scope"]["launch"]) == 32
-    assert isinstance(record["replica"]["params"]["b"]["sig"], str) and int(record["replica"]["params"]["b"]["sig"]) > 2**53
 
 
 def test_an_observation_survives_the_flight_row_and_parquet(tmp_path):

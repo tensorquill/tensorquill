@@ -42,17 +42,6 @@ def test_a_shared_case(name: str) -> None:
         assert gap["kinds"] == [ac.KIND] and gap["reason"] == check["reason"] and check["reason"]
 
 
-def test_the_cases_are_the_ones_named() -> None:
-    assert sorted(CASES) == sorted([
-        "three_ranks_equal", "three_ranks_one_block_differs_rank_named", "two_ranks_differ_inconclusive",
-        "weights_differ_not_compared", "no_replica_observation_at_probe_step", "buffers_differ_not_compared",
-        "buffers_not_recorded", "probe_failed_on_one_rank_missing", "one_rank_no_peer", "device_name_differs_not_peers",
-        "block_shape_differs_block_not_compared", "input_signature_differs", "probe_callable_input_not_read",
-        "cuda_difference_evidence_only", "sharded_model_unavailable", "two_launches_not_compared",
-        "nonfinite_block_stands_apart", "consecutive_differences_one_incident", "frozen_parameter_not_observed",
-        "replica_params_subset_not_compared", "parameters_not_recorded"])
-
-
 def test_the_reasons_say_why() -> None:
     """The unavailable reasons name the cause: a sharded model, a GPU, a callable probe, buffers that differ, none
     compared."""

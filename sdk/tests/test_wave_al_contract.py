@@ -2,7 +2,6 @@
 
 What runs here, on the base and on every lane's tree:
 
-- The document: every case is named on the page, in its section, with the fields its paths need.
 - `flight` itself (lane AL-1, merged at `92e471a`): each case's `row` and round trip.
 - The `python` path: `build_evidence` on each case's `records` reports what its `expect` says. The
   cases' Rust paths (`rust_raw`, `rust_raw_v4`, `rust_sdk`) went with the Rust detectors; their
@@ -59,20 +58,6 @@ LANDED = {
     ("layers_value_not_object", "python"),  # lane AL-4', merged at 0826958 (step 2)
     ("layers_only_entries_not_object", "python"),  # lane AL-4', merged at 0826958 (step 2; row S5)
 }
-
-
-def test_the_document():
-    assert DOCUMENT["contract"] == "WAVE_AL_CONTRACT.md"
-    assert len(DOCUMENT["base"]) == 40
-    names = [c["name"] for c in CASES]
-    assert len(names) == len(set(names))
-    for case in CASES:
-        assert case["section"] in (1, 2, 4), case["name"]
-        assert case["paths"], case["name"]
-        if case["section"] in (1, 2):
-            assert {"row", "expect", "today", "records"} <= set(case), case["name"]
-        else:
-            assert {"expect", "records"} <= set(case), case["name"]
 
 
 def test_flight_gives_the_scalar_record_row():

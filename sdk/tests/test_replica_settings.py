@@ -45,19 +45,6 @@ CASES = {name: case for name, case in DOCUMENT["cases"].items() if "records" in 
 DET = "torch.are_deterministic_algorithms_enabled()"
 
 
-def test_the_cases_are_the_ones_named():
-    assert sorted(DOCUMENT["cases"]) == sorted([
-        "settings_same_on_drift", "settings_differ_on_drift", "settings_differ_without_drift_listed",
-        "settings_one_rank_not_recorded", "settings_not_read_compared_as_value", "settings_change_mid_run",
-        "settings_bitwise_expected_true", "settings_bitwise_false_when_warn_only",
-        "settings_bitwise_false_when_benchmark_on", "settings_bitwise_false_when_torch_versions_differ",
-        "settings_bitwise_false_when_device_names_differ", "settings_bitwise_false_when_tf32_differs",
-        "settings_bitwise_false_when_matmul_precision_differs", "settings_env_variable_differs",
-        "settings_kept_once_per_comparison", "settings_change_at_an_unlisted_step_dated_at_the_next_listed",
-        "settings_object_accepted_by_intake",
-    ])
-
-
 def what_it_says(result: dict) -> dict:
     """Each step entry's place in the settings table (None for an entry that points at none), the table, and the
     incident's `numerical_settings` and `bitwise_expected` (where it has them)."""

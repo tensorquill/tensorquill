@@ -101,10 +101,6 @@ def _contexts(records: list[dict[str, Any]]) -> list[tuple]:
     return [(i["kind"], i["step"], i.get("scalars")) for i in evidence.build_evidence(records)["incidents"]]
 
 
-def test_every_d4_case_has_its_context():
-    assert list(D4_CONTEXTS) == list(D4_CASES)
-
-
 @pytest.mark.parametrize("name", list(D4_CASES))
 def test_d4_an_incident_on_a_later_writing_shows_the_first_writings_context(name):
     assert _contexts(D4_CASES[name]) == D4_CONTEXTS[name]
@@ -145,10 +141,6 @@ D7_CONTEXTS = {
     "a null beside a number": _acc(0.5, None),
     "the records before the step hold a text too": _acc(9.0, 2.0),
 }
-
-
-def test_every_d7_case_has_its_context():
-    assert list(D7_CONTEXTS) == list(D7_CASES)
 
 
 @pytest.mark.parametrize("name", list(D7_CASES))

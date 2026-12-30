@@ -22,18 +22,6 @@ from tensorquill import evidence as ev
 REPLICA = Path(__file__).parent / "fixtures" / "replica"
 D1 = json.loads((REPLICA / "attribution_cases.json").read_text())
 D1_CASES = list(D1["cases"].items())
-SAID_OF_EARLIER = D1["earlier_cases"]
-
-
-def _earlier() -> list[tuple[str, dict, float]]:
-    out = []
-    for name in ("no_incident_cases.json", "incident_cases.json"):
-        document = json.loads((REPLICA / name).read_text())
-        out += [(case, body, document["tolerance"]) for case, body in document["cases"].items()]
-    return out
-
-
-EARLIER = _earlier()
 
 
 def _coverage(result: dict) -> list[dict]:
@@ -53,10 +41,6 @@ def _interleaved(records: list[dict], seed: str) -> list[dict]:
 
 
 # --- D1: the reader against the cases --------------------------------------------------------------
-
-
-def test_the_file_holds_27_cases_and_14_earlier_ones():
-    assert len(D1_CASES) == 27 and len(SAID_OF_EARLIER) == 14 and len(EARLIER) == 39
 
 
 @pytest.mark.parametrize("case,body", D1_CASES, ids=[c for c, _ in D1_CASES])

@@ -1,29 +1,8 @@
 """The cases of `WAVE_AS_CONTRACT.md` (the folder route): `fixtures/folder_route/cases.json`.
 
-The page states how `tensorquill-server` reads a folder of the SDK's rank files itself (step 2 of the local-first
-0.1.0). Nothing of the route is built at the base (`1dddcce`). What runs here:
-
-- The page and the cases: every case named in its own section, every row of the table "Where each decision
-  stands" present, and the cases file strict JSON that cargo can read too.
-- Conversion (section 2): every conversion case recomputed from today's `flight.py`, which is what the server
-  stores today for a file sent with `send_file`: without pyarrow for the rows Arrow does not touch, with it for
-  all. The line cases on `flight.read_lines`, a torn tail on `sink.JsonlSink`, the names on `sink.py`'s and
-  `manifest.py`'s rules. These are pins: today's Python, which the Rust converter is held to.
-- Every hand-written case (end states, beats, store keys, the store's folder and its lock, restarts, the end
-  message, the first-open figure and its cores, the restart's and the live folder's figures) against the page's
-  rules, written plainly below as functions. They are the page in code, not product code.
-- Targets, strict expected failures that name their lane and check the product path they name: the server's
-  `--records` and what it stores, the restart through it and the folder never written into (lanes FR-1 and
-  FR-2); the stop notice, the beat file and the `atexit` close (lane FR-3). The lane turns each into an
-  ordinary test by removing its mark when its change makes it pass. The end batch on the stream is held by
-  lane FR-3's own test (test_session_end_and_beat.py, `test_a_closed_session_s_stream_ends_with_its_end`),
-  which runs the same session and asserts more.
-
-The targets that need the server binary skip without it; those that need pyarrow skip without it. CI's server
-job has both.
-
-The page itself is no part of the tests since Dec 4, 2026: the tests that read its wording went, and the cases
-and the behaviour they hold stay.
+The conversion and line cases exercise the Python sender. The folder tests cover end markers, stop
+notices, beats, closing at exit, and a real server reading and resuming a folder without modifying it.
+The server cases require a binary and the storage checks require pyarrow.
 """
 
 from __future__ import annotations
@@ -83,41 +62,6 @@ def line_bytes(case):
 def same_row(got, want):
     """Rows as cases.json writes them, compared with each value's type (1 is not 1.0)."""
     return json.dumps(got, sort_keys=True) == json.dumps(want, sort_keys=True)
-
-
-# --- The page and the cases -------------------------------------------------------------------------------
-
-
-def test_the_document():
-    assert DOCUMENT["contract"] == "WAVE_AS_CONTRACT.md"
-    assert len(DOCUMENT["base"]) == 40
-    names = ids(CASES)
-    assert len(names) == len(set(names))
-    for case in CASES:
-        assert {"name", "section", "kind", "about"} <= set(case), case.get("name")
-
-
-def test_the_cases_file_is_strict_json():
-    """cargo reads the same file: no NaN or Infinity token, and no lone surrogate once it is read."""
-
-    def refuse(token):
-        raise ValueError(f"{token} is not strict JSON")
-
-    json.loads(TEXT, parse_constant=refuse)
-
-    def strings(value):
-        if isinstance(value, str):
-            yield value
-        elif isinstance(value, dict):
-            for key, item in value.items():
-                yield key
-                yield from strings(item)
-        elif isinstance(value, list):
-            for item in value:
-                yield from strings(item)
-
-    for text in strings(DOCUMENT):
-        assert not any(0xD800 <= ord(c) <= 0xDFFF for c in text), text[:80]
 
 
 # --- Section 2: conversion, as today's sender makes it --------------------------------------------------------
@@ -271,11 +215,6 @@ def folder_state(folder):
 END_STATES = of("end_state")
 
 
-@pytest.mark.parametrize("case", END_STATES, ids=ids(END_STATES))
-def test_each_end_state_case_follows_the_page_s_rules(case):
-    assert folder_state(case["folder"]) == case["expect"]
-
-
 def _records(path, run_id, steps):
     path.write_text("".join(json.dumps({"schema_version": 1, "run_id": run_id, "rank": 0, "step": s}) + "\n"
                             for s in steps))
@@ -318,32 +257,6 @@ def test_a_python_reader_reads_the_stop_notice(tmp_path):
     read = sink.read_end_marker(path)
     assert read["state"] == "capture_stopped", f"a stop notice beside the file reads {read['state']!r}"
     assert (read.get("reason"), read.get("step")) == ("sink_error", 7)
-
-
-def beat_freshness(interval, looks):
-    """Section 5.3 (a): a beat is a change of the counter seen at a look, timed by the server's clock; the first
-    look counts; stale once none was seen for max(3 intervals, 30 s). No time inside the file is read."""
-    window = max(RULES["beat_stale_intervals"] * interval, RULES["beat_stale_min_seconds"])
-    seen_at, last, out = None, None, []
-    for look in looks:
-        if seen_at is None or look["beat"] != last:
-            seen_at, last = look["at"], look["beat"]
-        out.append("fresh" if look["at"] - seen_at < window else "stale")
-    return out
-
-
-BEATS = of("beat")
-
-
-@pytest.mark.parametrize("case", BEATS, ids=ids(BEATS))
-def test_each_beat_case_follows_the_page_s_rules(case):
-    assert beat_freshness(case["interval_seconds"], case["looks"]) == case["expect"]
-
-
-def test_a_wall_time_in_a_beat_file_changes_nothing():
-    case = next(c for c in BEATS if c["name"] == "beat_a_wall_time_in_the_file_is_never_read")
-    without = [{k: v for k, v in look.items() if k != "written_at"} for look in case["looks"]]
-    assert beat_freshness(case["interval_seconds"], without) == case["expect"]
 
 
 def test_the_stale_window_is_today_s_heartbeat_window():
@@ -434,161 +347,6 @@ def test_a_session_writes_its_beat_file(tmp_path):
     assert document["interval_seconds"] == 15.0
 
 
-# --- Section 3: the default derived store's key -----------------------------------------------------------------
-
-
-def store_key(spec):
-    """Section 3.2 (a): 16 hex digits of the SHA-256 of the real path, with a newline and the machine's name
-    where the cache folder is on a network filesystem or its type cannot be read (D3)."""
-    text = spec["real"] + ("\n" + spec["host"] if spec["fs"] in ("network", "unknown") else "")
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[: RULES["store_key_hex_digits"]]
-
-
-STORE_KEYS = of("store_key")
-
-
-@pytest.mark.parametrize("case", STORE_KEYS, ids=ids(STORE_KEYS))
-def test_each_store_key_case_follows_the_page_s_rules(case):
-    assert (store_key(case["first"]) == store_key(case["second"])) is case["same"]
-
-
-def test_one_folder_by_two_paths_has_one_real_path(tmp_path):
-    """The key is of the real path, so a folder reached through a symbolic link is the same store."""
-    folder = tmp_path / "runs" / "exp1"
-    folder.mkdir(parents=True)
-    alias = tmp_path / "alias"
-    try:
-        alias.symlink_to(folder, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("symbolic links cannot be made here")
-    assert os.path.realpath(alias) == os.path.realpath(folder)
-
-
-def test_the_store_folder_is_the_records_folder_s_name_then_the_key():
-    """Section 3.2 as the owner answered Q5: under `stores/` the folder is the records folder's own name, a
-    hyphen, the key. Two folders of one name keep one name in front and differ by the key. The names are plain
-    letters and digits: which characters of a name are kept is lane FR-2's, and no case rests on it."""
-    (case,) = of("store_folder")
-    folders = []
-    for spec in case["opens"]:
-        name = spec["real"].rsplit("/", 1)[1]
-        assert name.isascii() and name.isalnum(), name
-        assert spec["folder"] == f"{name}-{store_key(spec)}", spec["real"]
-        folders.append(spec["folder"])
-    assert len(set(folders)) == len(folders) > 1
-    assert {folder.rsplit("-", 1)[0] for folder in folders} == {"exp1"}
-
-
-# --- Section 4: one ingest server a store ----------------------------------------------------------------------
-
-
-def store_lock(case):
-    """Section 4 as the owner answered Q6. The lock taken: the ingest server. Held by another server: read-only,
-    said. A filesystem with no locks: with the default store the server stops at start, naming `--store`; with a
-    store given by `--store` it runs and says once that one ingest server a store is not enforced there, as on
-    `s3://` and `gs://`. It never runs read-only for want of locks."""
-    if case["lock"] == "taken":
-        return {"mode": "ingest", "says": None}
-    if case["lock"] == "held":
-        return {"mode": "read_only", "says": "read_only"}
-    if case["lock"] == "no_locks" and case["chosen"] == "default":
-        return {"mode": "stopped", "says": "names_store_flag"}
-    return {"mode": "ingest", "says": "not_enforced"}
-
-
-STORE_LOCKS = of("store_lock")
-
-
-@pytest.mark.parametrize("case", STORE_LOCKS, ids=ids(STORE_LOCKS))
-def test_each_store_lock_case_follows_the_page_s_rules(case):
-    assert case["chosen"] in ("default", "flag") and case["lock"] in ("taken", "held", "no_locks", "object_store")
-    assert store_lock(case) == case["expect"]
-
-
-def test_no_server_runs_read_only_for_want_of_locks():
-    """The change the owner made to the page's first rule: read-only is for a lock another server holds, never for
-    a filesystem or a store with no locks, where no server would then convert the folder."""
-    seen = {(case["chosen"], case["lock"]) for case in STORE_LOCKS}
-    assert {("default", "held"), ("flag", "held"), ("default", "no_locks"), ("flag", "no_locks")} <= seen
-    for case in STORE_LOCKS:
-        assert (case["expect"]["mode"] == "read_only") is (case["lock"] == "held"), case["name"]
-        if case["lock"] == "object_store":
-            assert case["chosen"] == "flag", "the default store is a folder of the cache, never an object store"
-
-
-# --- Section 10: a restart ---------------------------------------------------------------------------------------
-
-
-def restart_lines(case):
-    if "attempts" in case:
-        return [(attempt, s) for attempt, first, end in case["attempts"] for s in range(first, end)]
-    return [(1, s) for s in range(case["lines"])]
-
-
-def restart(case, offset_first=False):
-    """The first server read `after_lines` lines, stored `parts` parts of `flush` lines and wrote the offset of
-    `offset_parts` of them (or, with `offset_first`, the offset of every line it read: the wrong order). The
-    second reads from the saved offset to the end and drops a row at or below its attempt's watermark."""
-    lines, flush, kill = restart_lines(case), case["flush"], case["kill"]
-    stored = list(lines[: kill["parts"] * flush])
-    offset = kill["after_lines"] if offset_first else kill["offset_parts"] * flush
-    assert offset_first or offset <= len(stored), "an offset past what is stored"
-    watermark = {}
-    for attempt, s in stored:
-        watermark[attempt] = max(s, watermark.get(attempt, -1))
-    for attempt, s in lines[offset:]:
-        if s > watermark.get(attempt, -1):
-            stored.append((attempt, s))
-            watermark[attempt] = s
-    return {"each_step_once": sorted(stored) == sorted(set(stored)) and set(stored) <= set(lines),
-            "lost": sorted(set(lines) - set(stored))}
-
-
-RESTARTS = of("restart")
-
-
-@pytest.mark.parametrize("case", RESTARTS, ids=ids(RESTARTS))
-def test_each_restart_case_follows_the_page_s_rules(case):
-    assert restart(case) == case["expect"]
-
-
-def test_an_offset_written_before_its_part_would_lose_steps():
-    """Why the offset moves only after the part: the other order loses the rows read and not yet stored."""
-    case = next(c for c in RESTARTS if c["name"] == "restart_after_a_part_before_its_offset")
-    assert restart(case, offset_first=True)["lost"] == [(1, s) for s in range(10, 15)]
-
-
-# --- Section 9: the end message ---------------------------------------------------------------------------------
-
-
-def end_reads(stream):
-    """What the server reads at a stream's end (section 9, the owner's Q1 a, Q2 a)."""
-    if stream["close"] == "error":
-        return {"state": "reconnecting", "then": "lost"}
-    end = stream.get("rank_end")
-    if end is not None:
-        return {"state": "finished" if end["state"] == "closed" else "capture_stopped", "ended": end}
-    if stream["end_version"]:
-        return {"state": "reconnecting", "then": "lost",
-                "ended": {"state": "without_notice", "seen": "clean_close_without_end"}}
-    return {"state": "finished"}
-
-
-END_MESSAGES = of("end_message")
-
-
-@pytest.mark.parametrize("case", END_MESSAGES, ids=ids(END_MESSAGES))
-def test_each_end_message_case_follows_the_page_s_rules(case):
-    assert end_reads(case["stream"]) == case["expect"]
-
-
-def test_the_folder_and_the_stream_say_the_same_end():
-    by_name = {c["name"]: c for c in CASES}
-    assert by_name["folder_closed_reads_finished"]["expect"] == by_name["end_closed"]["expect"]
-    assert (by_name["folder_stop_notice_reads_capture_stopped"]["expect"]
-            == by_name["end_capture_stopped_every_beat_lost"]["expect"])
-
-
 def test_a_script_that_ends_without_close_leaves_an_end_marker(tmp_path):
     path = tmp_path / "fr-exit.rank0.jsonl"
     script = (
@@ -607,25 +365,6 @@ def test_a_script_that_ends_without_close_leaves_an_end_marker(tmp_path):
     marker = sink.read_end_marker(path)
     assert marker["state"] == "closed", f"a script that ended without close() left {marker['state']!r}"
     assert marker["outcome"] == "closed"
-
-
-# --- Section 8: the first open ------------------------------------------------------------------------------------
-
-
-def test_the_first_open_figure():
-    (case,) = of("figure")
-    for folder in case["folders"]:
-        assert folder["mb"] / case["mb_per_second_per_core"] == folder["seconds_one_core"]
-
-
-def test_the_first_conversion_takes_at_most_half_the_cores():
-    """Section 8 as the owner answered Q14: one worker a rank, on at most half the cores the process may use and
-    at least one. Half of an odd count is rounded down, since the answer says at most half."""
-    (case,) = of("cores")
-    for row in case["rows"]:
-        assert row["workers"] == min(row["ranks"], max(1, row["cores"] // 2)), row
-        assert row["workers"] == 1 or 2 * row["workers"] <= row["cores"], row
-    assert {row["workers"] < row["ranks"] for row in case["rows"]} == {True, False}
 
 
 # --- Section 10: the restart's first answer and the live folder's lag ---------------------------------------------

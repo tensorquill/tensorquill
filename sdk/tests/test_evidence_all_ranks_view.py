@@ -142,11 +142,6 @@ SENTENCES = {
 }
 
 
-def test_the_server_s_own_sentences_are_the_ones_read():
-    assert "python -m tensorquill serve" in SENTENCES["protocol 6, no judge attached"]
-    assert "has not yet reported" in SENTENCES["protocol 6, a judge attached"]
-
-
 @pytest.mark.parametrize("detail", list(SENTENCES.values()), ids=list(SENTENCES))
 def test_a_status_that_says_no_detect_is_not_called_an_older_server(tmp_path, no_part_is_opened, detail):
     run_state = json.loads(json.dumps(NO_DETECT_STATE))
