@@ -140,7 +140,96 @@ async function serviceFile() {
   return inspectLocal(new TextEncoder().encode(JSON.stringify(doc)), "r");
 }
 
+function routerFailure(name, experts = 3) {
+  return 'router ' + name + ' is not counted: routers="auto" reads the chosen experts at output[2], and found a float32 tensor, ' +
+    'not integer expert indices. routers="auto" chose this router for model.Pair (pair). To count it, pass routers={' +
+    "'" + name + "': tensorquill.Router(" + experts + ", 2, indices=...)} by hand with a function that returns the chosen expert indices from its output";
+}
+
 export const tests = {
+  "a reader disclosure follows its rank and keyboard focus through staggered report reads"() {
+    const target = element("main");
+    const reason = routerFailure("gate");
+    const draw = (ranks, owner) => {
+      const rows = ranks.map(rank => ({ rank, attempt: rank + 1, last_step: 9, state: "finished" }));
+      const data = runData(rows.map(entry => ({...entry, report: entry})), {...HEALTHY, ranks: rows}, 9);
+      for (const report of data.reports) {
+        report.kind_checks.moe_imbalance = { value: "checked", enough_history: true };
+        if (owner !== report.rank) continue;
+        report.kind_checks.moe_imbalance = { value: "unavailable", check: "router", reason };
+        report.not_checked = [{ check: "router", step: 0, kinds: ["moe_imbalance"], routers: ["gate"], reason }];
+      }
+      run.draw(target, data, {view: "run", run: "r"}, null);
+    };
+    const fold = () => target.querySelector(".coverage-reason");
+    draw([1], 1);
+    fold().open = true;
+    fold().querySelector("summary").focus();
+    draw([1, 0], 1);
+    check(fold().open && target.textContent.includes("moe_imbalance (rank 1)"), "rank 1 became an explicit subset");
+    check(document.activeElement === fold().querySelector("summary"), "lost keyboard focus on rank 1");
+    draw([0], 0);
+    check(!fold().open && document.activeElement === target.querySelector(".checked-lists").parentNode.querySelector("h2"),
+      "a replacement rank inherited the old disclosure or lost local focus");
+    fold().open = true;
+    fold().querySelector("summary").focus();
+    draw([0], null);
+    check(!fold() && target.contains(document.activeElement), "missing explanation left focus outside coverage");
+  },
+
+  "a screened reader diagnostic can expand beyond its preview without exposing malformed or private evidence"() {
+    const data = runData([{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } }], HEALTHY, 9);
+    const report = data.reports[0];
+    report.not_checked = [];
+    const reason = routerFailure("gates.0");
+    const other = routerFailure("gates.0", 4);
+    const problem = (kind, text) => {
+      report.kind_checks[kind] = { value: "unavailable", check: "router", reason: text };
+      const gap = { check: "router", step: 0, kinds: [kind], routers: ["gates.0"], reason: text };
+      report.not_checked.push(gap);
+      return gap;
+    };
+    const gap = problem("moe_imbalance", reason);
+    problem("starved_experts", other);
+    const target = drawRun(data).target;
+    const row = kind => Array.from(target.querySelectorAll(".not-checked li")).find(li => li.textContent.includes(kind));
+    const fold = kind => row(kind).querySelector("details");
+    const redraw = () => run.draw(target, data, { view: "run", run: "r" }, null);
+    check(fold("moe_imbalance")?.textContent.toLowerCase().includes(reason.toLowerCase()), "missing recovery step");
+    check(fold("starved_experts")?.textContent.includes("tensorquill.Router(4, 2, indices=...)"), "missing second recovery step");
+    check(!row("moe_imbalance").textContent.includes("tensorquill.Router(4, 2, indices=...)"), "matching previews merged different limits");
+    const preview = row("moe_imbalance").querySelector(".why-head").textContent;
+    check(preview.endsWith("…") && Array.from(preview).length === 160, "the collapsed text stays bounded");
+    fold("moe_imbalance").open = true;
+    report.not_checked = [gap];
+    redraw();
+    check(fold("moe_imbalance").open && !fold("starved_experts"), "a peer lost its corroborating gap");
+    const checkValue = report.kind_checks.moe_imbalance;
+    for (const suffix of ["/Users/hidden/path", "sample_ids=hidden", "Bearer hidden", "token=hidden", "host=hidden", "env=hidden", "indices=[hidden]", "token_ids=hidden"]) {
+      checkValue.reason = gap.reason = reason + " " + suffix;
+      redraw();
+      check(!fold("moe_imbalance") && !target.textContent.includes("hidden"), "private suffix escaped");
+    }
+    checkValue.reason = gap.reason = reason;
+    redraw();
+    check(fold("moe_imbalance")?.textContent.includes("indices=..."), "the public API placeholder was withheld");
+    gap.routers = Array.from({length: 8}, (_, index) => "gates." + index);
+    checkValue.reason = gap.reason = gap.routers.map(name => routerFailure(name)).join("; ");
+    redraw();
+    const full = fold("moe_imbalance").querySelector(".why-full").textContent;
+    check(Array.from(full).length === 2048 && full.endsWith("…"), "long diagnostic cap");
+    for (const patch of [{ step: -1 }, { rank: 1 }, { routers: [null] }, { check: "other" }, { kinds: ["grad_spike"] }]) {
+      report.not_checked = [{ ...gap, ...patch }];
+      redraw();
+      check(!fold("moe_imbalance"), "malformed scope expanded");
+    }
+    report.not_checked = [gap];
+    checkValue.value = { token: "hidden" };
+    problem("future", other);
+    redraw();
+    check(!fold("moe_imbalance") && !fold("future"), "only known typed failures expand");
+  },
+
   async "Overview keeps service evidence separate and releases a supplied delivery on replacement"() {
     serveRun();
     const target = element("div");

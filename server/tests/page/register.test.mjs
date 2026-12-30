@@ -31,6 +31,139 @@ const spike = { kind: "grad_spike", step: 190, rank: 0, attempt: 1, spike_steps:
 const row = (register, kind) => register.rows.find(r => r.kind === kind);
 
 export const tests = {
+  "a reader refusal is protected at every length and at every contributing rank"() {
+    const data = read(1);
+    const report = data.reports[0];
+    const see = (kind, check, extra, text, partial) => {
+      const gap = {check, step:0, kinds:[kind], ...extra, reason:text};
+      report.not_checked = [gap];
+      report.kind_checks[kind] = partial || {value:"unavailable",check,reason:text};
+      const model = detectorRegister(data);
+      const entry = model.parts.notChecked.find(item => item.kind === kind);
+      const display = [row(model,kind).reasons.join(" "), entry.reason, groupNotChecked([entry])[0].reason];
+      for (const shown of display) {
+        assert.doesNotMatch(shown,/node17|101, 102|indices=|private prose/);
+        assert.match(shown,/withheld/i);
+      }
+      assert.equal(entry.detail,undefined);
+      if (!partial) {
+        for (const [checked, missing] of [[check, "other"], [undefined, check], ["other", check]]) {
+          report.not_checked = [{...gap, check:missing}];
+          report.kind_checks[kind] = {value:"unavailable", check:checked, reason:text};
+          const mismatched = detectorRegister(data);
+          assert.doesNotMatch(JSON.stringify([row(mismatched,kind).reasons, mismatched.parts.notChecked]), /node17|101, 102|indices=|private prose/);
+        }
+        report.kind_checks[kind] = {value:"unavailable",check,reason:text};
+      }
+    };
+    for (const body of ["indices=[2]", "on node17.cluster.example.org for sample indices [101, 102]", "private prose ".repeat(30)]) {
+      const gradient = "gradient not read for weight: gradient reader remote: " + body;
+      see("grad_spike","gradients",{parameters:["weight"]},gradient);
+      see("stalled_weights","gradients",{parameters:["weight"],kinds:["grad_spike"]},gradient,
+        {value:"checked",parameters_not_judged:["weight"]});
+      const attention = "the probe read no attention of block: attention reader remote: " + body;
+      see("attention_collapse","attention_not_read",{modules:["block"],coverage:"none"},attention);
+      see("attention_collapse","attention_not_read",{modules:["block"],coverage:"none"},
+        "the probe read no attention of block: switching it raised RuntimeError: " + body);
+      see("attention_collapse","attention_not_read",{readers:["reader"],coverage:"none"},
+        "the attention reader reader failed: its modules() raised RuntimeError: " + body);
+      see("attention_collapse","attention_not_read",{modules:["block"],coverage:"partial",kinds:undefined},attention,
+        {value:"checked",modules_not_judged:["block"]});
+      see("moe_imbalance","router",{routers:["gate"]},'router gate is not counted: routers="auto" matched Gate (pair) but cannot name its routers: ' + body);
+      see("routing_entropy_collapse","token_entropy",{routers:["gate"],routers_read:0},
+        "router gate is not read: router reader pair: " + body + ": to have it read, use logits");
+    }
+  },
+
+  "a checkpoint gap from an earlier attempt never receives the current report's attempt"() {
+    const data = read(1);
+    const report = data.reports[0];
+    const kind = "resume_incomplete";
+    const reason = "the model's tensors of the checkpoint loaded inside attempt 0, at step 1, not compared: checkpoint reader archive (saved_names): ValueError: private prose";
+    report.kind_checks[kind] = {value:"unavailable",check:"resume_state",reason};
+    report.not_checked = [{check:"resume_state",step:1,rank:0,reason}];
+    const model = detectorRegister(data);
+    const entry = model.parts.notChecked.find(item => item.kind === kind);
+    for (const shown of [entry.reason, ...row(model,kind).reasons]) {
+      assert.match(shown,/saved_names.*ValueError.*step 1.*withheld/);
+      assert.doesNotMatch(shown,/attempt|private prose/);
+    }
+  },
+
+  "checkpoint reader failures retain scope without forwarding exception payloads to any coverage preview"() {
+    const data = read(2);
+    const report = data.reports[1];
+    const kind = "resume_incomplete";
+    data.reports[0].kind_checks[kind] = {value:"checked",enough_history:true};
+    for (const cause of ["indices=[2]", "cannot recover names on node17.cluster.example.org for sample indices [101, 102]"]) {
+      const reason = "the model's tensors of the checkpoint loaded inside attempt 2, at step 1, not compared: " +
+        "checkpoint reader archive (saved_names): ValueError: " + cause;
+      report.kind_checks[kind] = { value: "unavailable", check: "resume_state", reason };
+      const gap = { check: "resume_state", rank: 1, step: 1, reason };
+      for (const gaps of [[gap], [], [{...gap, rank: 0}]]) {
+        report.not_checked = gaps;
+        const model = detectorRegister(data);
+        const entry = model.parts.notChecked.find(item => item.kind === kind);
+        const shown = JSON.stringify([row(model,kind).reasons, entry.reason, groupNotChecked([entry])]);
+        assert.doesNotMatch(shown, /node17|101, 102|indices=/);
+        assert.match(shown, /withheld/i);
+        assert.deepEqual(entry.ranks, [1]);
+      }
+    }
+  },
+
+  "corroboration belongs to every contributing rank and to the exact typed reader subjects"() {
+    const data = read(2);
+    const kind = "attention_collapse";
+    const reason = "blocks.1 was not put back after the probe at step 1: its restore raised RuntimeError, so it may still hold what the attention reader switched it to";
+    const gap = {check:"attention_not_read", step:1, coverage:"partial", modules:["blocks.1"], reason};
+    for (const report of data.reports) {
+      report.kind_checks[kind] = {value:"checked", modules_not_judged:["blocks.1"]};
+      report.not_checked = [gap];
+    }
+    const detail = name => detectorRegister(data).parts.notChecked.find(e => e.kind === name)?.detail;
+    assert.ok(detail(kind)?.includes(reason));
+    const peer = data.reports[1];
+    for (const invalid of [{...gap, rank:0}, {...gap,step:4}, {...gap,modules:["blocks.2"]}, {...gap,kinds:[kind]}, {...gap,kinds:["other"]}]) {
+      peer.not_checked = [invalid];
+      assert.equal(detail(kind),undefined);
+    }
+    peer.not_checked = [gap];
+    peer.kind_checks[kind].modules_not_judged = ["blocks.2"];
+    assert.equal(detail(kind),undefined);
+    const long = "gradient not read for remote: gradient reader remote: RuntimeError; weight: reading its main_grad raised RuntimeError";
+    for (const report of data.reports) {
+      report.kind_checks.stalled_weights = {value:"checked", parameters_not_judged:["remote","weight"]};
+      report.not_checked = [{check:"gradients", kinds:["grad_spike"], parameters:["remote","weight"], step:2, reason:long}];
+    }
+    assert.ok(detail("stalled_weights")?.includes(long));
+    peer.kind_checks.stalled_weights.parameters_not_judged = ["other"];
+    assert.equal(detail("stalled_weights"),undefined);
+  },
+
+  "an idle router does not hide a second router's logits remedy or permit a checked count refusal"() {
+    const data = read(1);
+    const report = data.reports[0];
+    const kind = "routing_entropy_collapse";
+    const reason = "router gates.0 was asked for and never called in a training step recorded, so its token entropy was not read; " +
+      "router gates.1 is not read: router reader pair: its output at step 0 supplied usable logits for 0 of 1 forwards: to have it read, name in its place a module whose output is the router's logits " +
+      "(an nn.Linear gate inside it), with no indices=: routers={'<that module>': tensorquill.Router(3, 2)}, or keep it and give it two functions of its output, " +
+      "indices= returning the chosen expert ids and logits= returning its pre-softmax logits of width 3: tensorquill.Router(3, 2, indices=..., logits=...)";
+    const gap = {check:"token_entropy",step:0,routers:["gates.0","gates.1"],routers_read:1,kinds:[kind],reason};
+    report.kind_checks[kind] = {value:"checked"};
+    report.not_checked = [gap];
+    const detail = name => detectorRegister(data).parts.notChecked.find(e => e.kind === name)?.detail;
+    assert.equal(detail(kind),reason);
+    gap.routers_read = 0;
+    assert.equal(detail(kind),undefined);
+    const count = 'router gates.1 is not counted: routers="auto" reads the chosen experts at output[2], and found a float32 tensor, not integer expert indices. ' +
+      'routers="auto" chose this router for model.Pair (pair). To count it, pass routers={' +
+      "'gates.1': tensorquill.Router(3, 2, indices=...)} by hand with a function that returns the chosen expert indices from its output";
+    report.not_checked = [{check:"router",step:0,routers:["gates.1"],kinds:["moe_imbalance"],reason:count}];
+    report.kind_checks.moe_imbalance = {value:"checked"};
+    assert.equal(detail("moe_imbalance"),undefined);
+  },
+
   "the watched two-rank run has five sufficient kinds, one group and two exact observations"() {
     const data = read();
     data.incidents = [spike];

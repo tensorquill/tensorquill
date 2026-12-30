@@ -23,12 +23,12 @@ const IMBALANCE_PARTIAL = { check: "imbalance_traffic", coverage: "partial", rou
   reason: "router low: 40 of 40 recorded steps routed too few assignments (16 assignments) for an expert's share to be told from uniform routing: uniform routing would cross the share threshold more often than the 0.135% its three standard deviations claim, so imbalance was not judged on them" };
 const IMBALANCE_NONE = { ...IMBALANCE_PARTIAL, coverage: "none", kinds: ["moe_imbalance"] };
 const ATTENTION_PARTIAL = { check: "attention_not_read", coverage: "partial", modules: ["blocks.1"], step: 1,
-  reason: "the probe read no attention of blocks.1: switching it raised RuntimeError: this kernel takes no switch" };
+  reason: "the probe read no attention of blocks.1: switching it raised RuntimeError" };
 const ATTENTION_KINDS = ["attention_collapse", "attention_uniform", "attention_logit_growth"];
 const ATTENTION_NONE = { check: "attention_not_read", coverage: "none", kinds: ATTENTION_KINDS, modules: ["blocks.0", "blocks.1"], step: 1,
-  reason: "the probe read no attention of blocks.0: switching it raised RuntimeError: this kernel takes no switch; the probe read no attention of blocks.1: switching it raised RuntimeError: this kernel takes no switch" };
+  reason: "the probe read no attention of blocks.0: switching it raised RuntimeError; the probe read no attention of blocks.1: switching it raised RuntimeError" };
 const ATTENTION_READER = { check: "attention_not_read", coverage: "partial", kinds: ATTENTION_KINDS, readers: ["_BrokenModules"], step: 1,
-  reason: "the attention reader _BrokenModules failed: its modules() raised RuntimeError: planted in modules()" };
+  reason: "the attention reader _BrokenModules failed: its modules() raised RuntimeError" };
 
 function attentionUnavailable(entry) {
   const checks = { grad_spike: { value: "checked" } };
@@ -255,7 +255,10 @@ export const tests = {
     for (const [key, item] of Object.entries(CASES)) {
       const parts = L.checkedParts([report(0, item.kind, item.check, item.entry)], []);
       equal(parts.clear, ["grad_spike"], key + ": only the whole kind is clear");
-      equal(parts.notChecked, [{ kind: item.kind, reason: "not judged whole (" + item.words + "): " + item.entry.reason, value: "partial", ranks: null }], key);
+      const reason = "not judged whole (" + item.words + "): " + item.entry.reason;
+      equal(L.partialReason(item.check, [item.entry], item.kind), reason, key);
+      const shown = key === "parameters_not_judged" ? "Gradient reader · not judged whole · detail withheld." : reason;
+      equal(parts.notChecked, [{ kind: item.kind, reason: shown, value: "partial", ranks: null }], key);
     }
   },
 

@@ -278,6 +278,10 @@ section.part > h2 .count { color: var(--soft); font-weight: 400; margin-left: 6p
 .checked-lists .not-checked li { padding: 7px 0; border-bottom: 1px solid var(--rule); }
 .checked-lists .not-checked li:first-child { padding-top: 0; }
 .checked-lists .why-head { display: block; color: var(--ink); }
+.coverage-reason:not([open]) > summary { padding-block: 4px; }
+.coverage-reason .why-head { display: inline; }
+.coverage-reason[open] > summary { margin-bottom: 6px; }
+.coverage-reason[open] .why-head, .coverage-reason:not([open]) .collapse { display: none; }
 .setup-lines, .thresholds { overflow-wrap: anywhere; }
 .checked-lists .kinds { display: block; color: var(--soft); margin-top: 2px; }
 

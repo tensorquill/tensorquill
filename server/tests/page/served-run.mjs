@@ -29,7 +29,9 @@ for (const link of target.querySelectorAll(".incident-row")) {
   await incident.render(detail, openRoute(link.getAttribute("href")), ctx);
   details.push({
     rank: link.querySelector(".rank").textContent,
-    metadata: Array.from(detail.querySelectorAll(".incident-meta span"), (node) => node.textContent),
+    metadata: Array.from(detail.querySelector(".incident-meta").children, (node) => node.textContent),
+    rank_links: Array.from(detail.querySelectorAll(".incident-meta .affected-rank"), node => [node.textContent, node.getAttribute("href")]),
+    record: JSON.parse(detail.querySelector(".observation-facts .raw-json").textContent),
     kind: detail.querySelector(".kicker .code").textContent,
     headline: detail.querySelector(".headline").textContent,
     fields: detail.querySelector(".fields").textContent,

@@ -2,12 +2,12 @@
 /** @import { RunData, Stale, WorkspaceData } from "../../../types/app.js" */
 /** @import { BatchPlan, CheckParts, Fired, FirstThresholds, Incident, IncidentClass, JoinedRank, KindCheck, LossWeighting, NotChecked, Report, Thresholds } from "../../../types/evidence.js" */
 
-/** @typedef {{value: unknown, reasons: Set<string>}} RankCheck */
+/** @typedef {{value: unknown, reasons: Set<string>, expandable: boolean}} RankCheck */
 /** @typedef {{kind: string, values: Map<number, RankCheck>}} KindValues */
 /** @typedef {string | {kind: string}} ByName */
-/** @typedef {{heading: string, reason: string, kinds: {kind: string, ranks: number[] | null}[]}} CheckGroup */
+/** @typedef {{heading: string, reason: string, detail?: string, owners?: [number, number][], kinds: {kind: string, ranks: number[] | null}[]}} CheckGroup */
 
-import { capital, formatStep, plural, privateField, privateReportLabel, rankList, utcText } from "./words.js";
+import { capital, formatStep, plural, privateField, privateReportLabel, reportName, rankList, utcText } from "./words.js";
 import { evidencePreview, visibleText } from "./guidance.js";
 import { lastKnown } from "./freshness.js";
 import { isLive, neverConnected } from "./ranks.js";
@@ -139,7 +139,12 @@ const PARTIAL_WORDS_OF_KIND = {
 
 /** @param {KindCheck} check @param {NotChecked[] | undefined} notChecked @param {string} kind */
 export function partialReason(check, notChecked, kind) {
-  if (!check || typeof check !== "object") return "";
+  return partialGap(check, notChecked, kind)?.text ?? "";
+}
+
+/** @param {KindCheck} check @param {NotChecked[] | undefined} notChecked @param {string} kind */
+function partialGap(check, notChecked, kind) {
+  if (!check || typeof check !== "object") return;
   for (const [key, shared, noun] of PARTIAL_KEYS) {
     const names = Array.isArray(check[key]) ? check[key].filter((name) => typeof name === "string" && name) : [];
     if (!names.length) continue;
@@ -148,9 +153,154 @@ export function partialReason(check, notChecked, kind) {
     const entry = (Array.isArray(notChecked) ? notChecked : []).find((item) => item && item.check === from && reasonOf(item));
     const said = Object.prototype.hasOwnProperty.call(PARTIAL_WORDS_OF_KIND, kind) ? PARTIAL_WORDS_OF_KIND[kind][key] : null;
     const what = noun ? noun + " " + names.join(", ") + " " + (said || "not judged") : names.join(", ") + " not looked for";
-    return "not judged whole (" + what + ")" + (entry ? ": " + reasonOf(entry) : "");
+    return { text: "not judged whole (" + what + ")" + (entry ? ": " + reasonOf(entry) : ""), entry };
   }
-  return "";
+}
+
+/** @param {Report} report @param {NotChecked} gap */
+function readerScope(report, gap) {
+  return gap?.step != null && Number.isSafeInteger(gap.step) && gap.step >= 0 &&
+    report.last_step != null && Number.isSafeInteger(report.last_step) && gap.step <= report.last_step &&
+    Number.isSafeInteger(report.rank) && report.rank >= 0 && Number.isSafeInteger(report.attempt) &&
+    (gap.rank === undefined || gap.rank === report.rank);
+}
+
+/** @param {unknown} names @returns {names is string[]} */
+function readerNames(names) {
+  return Array.isArray(names) && names.length > 0 && names.every(reportName) && new Set(names).size === names.length;
+}
+
+/** @param {string[]} subjects @param {unknown} missing */
+function sameSubjects(subjects, missing) {
+  return readerNames(missing) && subjects.length === missing.length && subjects.every(name => missing.includes(name));
+}
+
+// A refusal can include text returned by a plug-in. Accept only complete producer
+// diagnostics, including every named subject, before showing even a short preview.
+/** @param {string} name @param {string} text */
+function countRemedy(name, text) {
+  const prefix = 'router ' + name + ' is not counted: routers="auto" reads the chosen experts ';
+  if (!text.startsWith(prefix)) return false;
+  const count = /^(?:at output\[\d+\]|as the first integer tensor of its output), and found a (?:float16|bfloat16|float32|float64) tensor, not integer expert indices\. /.exec(text.slice(prefix.length));
+  if (!count) return false;
+  const reader = /^routers="auto" chose this router for ([\w.<>]+) \(([\w-]+)\)\. To count it, pass routers=/.exec(text.slice(prefix.length + count[0].length));
+  if (!reader || !reportName(reader[1].replaceAll("<locals>", "local")) || !reportName(reader[2])) return false;
+  const action = text.slice(prefix.length + count[0].length + reader[0].length);
+  const example = /^\{'([\w.-]+)': tensorquill\.Router\(\d+, \d+, indices=\.\.\.\)\}/.exec(action);
+  return !!example && example[1] === name &&
+    action.slice(example[0].length) === " by hand with a function that returns the chosen expert indices from its output";
+}
+
+/** @param {string} name @param {string} text */
+function entropyRemedy(name, text) {
+  const prefix = "router " + name + " ";
+  if (!text.startsWith(prefix)) return false;
+  const rest = text.slice(prefix.length);
+  if (rest.startsWith("was asked for and ")) {
+    return ["never called in a training step recorded", "called on no token on any step recorded",
+      "called, but its forwards were held as possible evaluations (eval mode or no gradients) and none was counted, on every step recorded"]
+      .some(why => rest === "was asked for and " + why + ", so its token entropy was not read");
+  }
+  const match = /^is not read: router reader ([\w-]+): its output at step \d+ supplied usable logits for \d+ of \d+ forwards: /.exec(rest);
+  if (!match || !reportName(match[1])) return false;
+  const action = rest.slice(match[0].length);
+  const spec = /tensorquill\.Router\((\d+), (\d+)(, scoring='sigmoid')?\)/.exec(action);
+  if (!spec) return false;
+  return action === "to have it read, name in its place a module whose output is the router's logits (an nn.Linear gate inside it), " +
+    "with no indices=: routers={'<that module>': " + spec[0] + "}, or keep it and give it two functions of its output, " +
+    "indices= returning the chosen expert ids and logits= returning its pre-" + (spec[3] ? "sigmoid" : "softmax") +
+    " logits of width " + spec[1] + ": tensorquill.Router(" + spec[1] + ", " + spec[2] + ", indices=..., logits=..." + (spec[3] ?? "") + ")";
+}
+
+/** @param {string} reason @param {NotChecked} gap */
+function publicReaderReason(reason, gap) {
+  const subjects = gap.check === "gradients" ? gap.parameters : gap.check === "attention_not_read" ? gap.modules ?? gap.readers : gap.routers;
+  if (!readerNames(subjects)) return false;
+  const lines = reason.split("; ", subjects.length + 1);
+  if (subjects.length !== lines.length) return false;
+  return subjects.every((name, i) => {
+    const line = lines[i];
+    if (gap.check === "router") return countRemedy(name, line);
+    if (gap.check === "token_entropy") return entropyRemedy(name, line);
+    if (gap.check === "gradients") {
+      const prefix = (i ? "" : "gradient not read for ") + name + ": ";
+      if (!line.startsWith(prefix)) return false;
+      const error = /^(?:reading its main_grad raised |gradient reader ([\w-]+): )(?:RuntimeError|ValueError|TypeError)$/.exec(line.slice(prefix.length));
+      return !!error && (!error[1] || reportName(error[1]));
+    }
+    if (gap.check !== "attention_not_read") return false;
+    if (gap.readers) return !gap.modules && /^\w+$/.test(name) && line === "the attention reader " + name + " failed: its modules() raised RuntimeError";
+    if (line === name + " was not put back after the probe at step " + gap.step +
+        ": its restore raised RuntimeError, so it may still hold what the attention reader switched it to") return true;
+    const prefix = "the probe read no attention of " + name + ": ";
+    if (!line.startsWith(prefix)) return false;
+    const error = /^(?:attention reader ([\w-]+): )?switching it raised (?:RuntimeError|ValueError|TypeError)$/.exec(line.slice(prefix.length));
+    return !!error && (!error[1] || reportName(error[1]));
+  });
+}
+
+/** @param {string} kind @param {KindCheck} check @param {NotChecked} gap */
+function supportsReader(kind, check, gap) {
+  const checked = check.value === "checked";
+  if (!checked && (check.value !== "unavailable" || check.check !== gap.check || check.reason !== gap.reason)) return false;
+  const namesKind = Array.isArray(gap.kinds) && gap.kinds.includes(kind);
+  switch (gap.check) {
+    case "router": return !checked && namesKind && ["moe_imbalance", "starved_experts"].includes(kind);
+    case "token_entropy":
+      return namesKind && kind === "routing_entropy_collapse" && Number.isSafeInteger(gap.routers_read) &&
+        (checked ? Number(gap.routers_read) > 0 : gap.routers_read === 0);
+    case "gradients":
+      if (!readerNames(gap.parameters) || !Array.isArray(gap.kinds) || !gap.kinds.includes("grad_spike")) return false;
+      return checked ? kind === "stalled_weights" && !namesKind && sameSubjects(gap.parameters, check.parameters_not_judged)
+        : kind === "grad_spike";
+    case "attention_not_read":
+      if (!Object.hasOwn(PARTIAL_SOURCE_OF_KIND, kind) || PARTIAL_SOURCE_OF_KIND[kind].modules_not_judged !== gap.check) return false;
+      return checked ? gap.kinds === undefined && gap.coverage === "partial" && readerNames(gap.modules) &&
+        sameSubjects(gap.modules, check.modules_not_judged) : namesKind;
+    case "resume_state": return !checked && kind === "resume_incomplete";
+    default: return false;
+  }
+}
+
+const readerLabels = new Map([
+  ["router", "Router"], ["token_entropy", "Router logits"], ["gradients", "Gradient"],
+  ["attention_not_read", "Attention"], ["resume_state", "Checkpoint"],
+]);
+
+/** @param {Report} report @param {NotChecked} gap */
+function publicCheckpoint(report, gap) {
+  const prefix = "the checkpoint attempt " + report.attempt + " resumed from at step " + gap.step + ": the contents of the load's folder were not read (";
+  const why = ["a remote folder, never fetched", "the folder was not there", "the folder could not be listed",
+    "none of its files is one TensorQuill's folder reader knows", "unavailable"];
+  return gap.rank === report.rank && why.some(text => gap.reason === prefix + text + "), so no component is compared");
+}
+
+/** @param {string} kind @param {string} text @param {Report | undefined} report @param {NotChecked | undefined} gap */
+function readerContribution(kind, text, report, gap) {
+  const check = report?.kind_checks?.[kind];
+  const source = gap?.check && readerLabels.has(gap.check) ? gap.check : check?.check;
+  const label = readerLabels.get(source ?? "");
+  if (!label || !text) return { text, expandable: false };
+  const scoped = report && gap && readerScope(report, gap);
+  const valid = check && gap && supportsReader(kind, check, gap);
+  if (report && typeof gap?.reason === "string" && valid) {
+    if (source === "resume_state") {
+      if (scoped && publicCheckpoint(report, gap)) return { text, expandable: true };
+      if (text === "no checkpoint manifest, optimizer snapshot or loss scale recorded for this resume") return { text, expandable: false };
+    } else if (publicReaderReason(gap.reason, gap)) {
+      return { text, expandable: Boolean(scoped) };
+    }
+  }
+  // A retained gap may belong to an earlier attempt. Its enclosing report
+  // identifies the reader, but cannot identify the failed load's attempt.
+  const failure = source === "resume_state" &&
+    /checkpoint reader [\w.-]+ \((saved_names|data_key|file_component|layout|data_state)\): (ValueError|RuntimeError|TypeError|KeyError|OSError):/.exec(text);
+  const category = failure ? " (" + failure[1] + ") · " + failure[2] : "";
+  const step = scoped && gap && valid ? " · step " + gap.step : "";
+  const partial = check?.value === "checked" ? " · not judged whole" : "";
+  const recovery = valid && source === "router" && text.includes("cannot name its routers:")
+    ? " Map each router module to tensorquill.Router(n_experts, top_k) with routers=." : "";
+  return { text: label + " reader" + category + partial + step + " · detail withheld." + recovery, expandable: false };
 }
 
 /** @type {Record<string, string>} */
@@ -249,8 +399,12 @@ export function checkFacts(reports, incidents, status, pending) {
   /** @type {string[]} */
   const laterLosses = [];
   let outdated = false;
-  /** @param {string} kind @param {number} rank @param {unknown} value @param {string} reason */
-  const note = (kind, rank, value, reason) => {
+  const sources = reports.filter(Boolean);
+  const byRank = new Map(sources.map(report => [report.rank, report]));
+  /** @param {string} kind @param {number} rank @param {unknown} value @param {string} reason @param {NotChecked} [gap] @param {Report} [report] */
+  const note = (kind, rank, value, reason, gap, report) => {
+    const contribution = readerContribution(kind, reason, report, gap);
+    reason = contribution.text;
     if (!kinds.has(kind)) kinds.set(kind, { kind, values: new Map() });
     const entry = /** @type {KindValues} */ (kinds.get(kind));
     if (PACKED_KINDS.includes(kind) && value !== "checked" && value !== "not_configured") {
@@ -260,8 +414,9 @@ export function checkFacts(reports, incidents, status, pending) {
     const prior = entry.values.get(rank);
     if (!prior || value !== "checked") {
       const reasons = prior?.reasons ?? new Set();
+      const expandable = (!reasons.size || prior?.expandable === true) && (!reason || contribution.expandable);
       if (reason) reasons.add(reason);
-      entry.values.set(rank, { value, reasons });
+      entry.values.set(rank, { value, reasons, expandable });
     }
   };
   reports.forEach((report, at) => {
@@ -269,6 +424,7 @@ export function checkFacts(reports, incidents, status, pending) {
     const rank = typeof report.rank === "number" ? report.rank : at;
     if (!weighting || report.loss_weighting?.compared) describe(report.loss_weighting, "Rank " + rank + " loss weighting, ");
     const checks = report.kind_checks && typeof report.kind_checks === "object" ? report.kind_checks : {};
+    const gaps = Array.isArray(report.not_checked) ? report.not_checked : [];
     for (const [kind, check] of Object.entries(checks)) {
       covered.add(kind);
       if (kind === mismatch && weighting && check?.check === "loss_weighting_participants") {
@@ -284,9 +440,13 @@ export function checkFacts(reports, incidents, status, pending) {
         }
       }
       const value = check && typeof check.value === "string" ? check.value : check?.value;
-      const part = value === "checked" ? partialReason(check, report.not_checked, kind) : "";
-      if (part) note(kind, rank, "partial", part);
-      else note(kind, rank, value, value === "checked" ? "" : reasonOf(check));
+      const part = value === "checked" ? partialGap(check, gaps, kind) : undefined;
+      if (part) note(kind, rank, "partial", part.text, part.entry, report);
+      else {
+        const text = value === "checked" ? "" : reasonOf(check);
+        const gap = text ? gaps.find(item => item?.reason === text && readerLabels.has(item.check ?? "")) : undefined;
+        note(kind, rank, value, text, gap, report);
+      }
     }
     if (report.training_loss && !Object.hasOwn(report.training_loss, "first_non_finite")) {
       outdated = true;
@@ -299,12 +459,11 @@ export function checkFacts(reports, incidents, status, pending) {
       laterLosses.push("Rank " + rank + " training loss " + loss.name + " = " + loss.value +
         " at step " + formatStep(loss.step) + (loss.step_skipped ? " (update skipped)" : ""));
     }
-    const gaps = Array.isArray(report.not_checked) ? report.not_checked : [];
     for (const entry of gaps) {
       if (weighting && entry?.check === "loss_weighting_participants") continue;
       if (entry?.check === "loss_weighting" || entry?.check === "loss_weighting_participants") weightGaps.add(reasonOf(entry));
       if (entry?.check === "training_loss") lossGaps.add(reasonOf(entry));
-      for (const kind of Array.isArray(entry?.kinds) ? entry.kinds : []) if (kind !== PLAN_KIND) note(kind, rank, "not_checked", reasonOf(entry));
+      for (const kind of Array.isArray(entry?.kinds) ? entry.kinds : []) if (kind !== PLAN_KIND) note(kind, rank, "not_checked", reasonOf(entry), entry, report);
     }
     const layerGap = gaps.find(gap => gap?.check === "layers" && gap.coverage === "partial");
     if (layerGap) for (const kind of activationKinds) {
@@ -337,7 +496,6 @@ export function checkFacts(reports, incidents, status, pending) {
   const clear = [];
   /** @type {CheckParts["notChecked"]} */
   const notChecked = [];
-  const ranksSeen = reports.filter(Boolean).length;
   for (const facts of kinds.values()) {
     const { kind, values } = facts;
     const cls = firedKinds.get(kind);
@@ -375,7 +533,24 @@ export function checkFacts(reports, incidents, status, pending) {
     // The most severe standing of the ranks' values, so that one rank's optional gap never hides another's failed check, and
     // of that standing a value the page does not know, so that it is said.
     const value = off.map(([, entry]) => entry).sort((a, b) => standingOf(a.value) - standingOf(b.value) || Number(KNOWN_VALUES.includes(a.value)) - Number(KNOWN_VALUES.includes(b.value)))[0].value;
-    notChecked.push({ kind, reason: summaryReason(kind, reasons), value, ranks: ranks.length < ranksSeen ? ranks : null });
+    const reason = summaryReason(kind, reasons);
+    /** @type {CheckParts["notChecked"][number]} */
+    const entry = { kind, reason, value, ranks: ranks.length < sources.length ? ranks : null };
+    if (Array.from(reason).length > 160 && (value === "unavailable" || value === "partial" || value === "not_checked")) {
+      /** @type {[number, number][]} */
+      const owners = [];
+      for (const rank of ranks) {
+        const report = byRank.get(rank);
+        const state = values.get(rank);
+        if (!report || report.attempt == null || !state?.expandable || !state.reasons.size) break;
+        owners.push([rank, report.attempt]);
+      }
+      if (owners.length === ranks.length) {
+        entry.detail = boundedReason(reason, 2048);
+        entry.owners = owners;
+      }
+    }
+    notChecked.push(entry);
   }
   /** @param {ByName} a @param {ByName} b */
   const byName = (a, b) => (typeof a === "string" ? a : a.kind).localeCompare(typeof b === "string" ? b : b.kind);
@@ -436,8 +611,8 @@ export function groupNotChecked(notChecked) {
       : safeDiagnostic(entry.value) ? " (the check reads " + evidencePreview(JSON.stringify(entry.value), 96) + ")" : " (check value withheld)";
     const reason = boundedReason(entry.reason || "not checked", 160 - Array.from(diagnostic).length) + diagnostic;
     const heading = NOT_CHECKED_HEADINGS[standingOf(entry.value)];
-    const key = heading + "\n" + reason;
-    if (!groups.has(key)) groups.set(key, { heading, reason, kinds: [] });
+    const key = JSON.stringify([heading, reason, entry.detail, entry.owners]);
+    if (!groups.has(key)) groups.set(key, { heading, reason, detail: entry.detail, owners: entry.owners, kinds: [] });
     groups.get(key)?.kinds.push({ kind: entry.kind, ranks: entry.ranks || null });
   }
   /** @param {CheckGroup} group */

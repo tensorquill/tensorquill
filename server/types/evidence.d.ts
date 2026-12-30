@@ -205,6 +205,12 @@ interface Explanation {
 }
 
 export interface NotChecked extends Explanation {
+  readers?: string[];
+  routers_read?: number;
+  routers?: string[];
+  parameters?: string[];
+  modules?: string[];
+  rank?: number;
   overflowed?: Record<string, { step: number; stats: string[]; abs_max: number }>;
   kinds?: string[];
   category?: string;
@@ -329,7 +335,7 @@ export interface Fired {
 export interface CheckParts {
   fired: Fired[];
   clear: string[];
-  notChecked: { kind: string; reason: string; value: unknown; ranks: number[] | null }[];
+  notChecked: { kind: string; reason: string; detail?: string; owners?: [number, number][]; value: unknown; ranks: number[] | null }[];
   weighting?: string[];
   outdated?: string;
 }

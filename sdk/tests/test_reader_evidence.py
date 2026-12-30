@@ -88,7 +88,7 @@ def _fed(rows):
     return judge.evidence()
 
 
-def _displays(folder, check, kinds, *fragments, value="unavailable"):
+def _displays(folder, check, kinds, *fragments, value="unavailable", page_error=None):
     printed, cli = _cli(folder / "readers.rank1.jsonl")
     reason = _reason(cli, check)
     for part in fragments:
@@ -111,13 +111,18 @@ def _displays(folder, check, kinds, *fragments, value="unavailable"):
         page = _page(folder, check)
         assert "does not call this run healthy (degraded)" in page["lead"], page
         assert "not checked" in page["summary"] and "up to date" not in page["lead"] + page["summary"], page
+        displayed = reason
+        if page_error:
+            operation, error, private = page_error
+            assert private not in json.dumps(page)
+            displayed = f"Checkpoint reader ({operation}) · {error} · step 1 · detail withheld."
         for kind in kinds:
             assert kind not in page["clear"]
-            assert any(reason.lower() in line.lower() and f"{kind} (rank 1)" in line for line in page["limits"]), page
+            assert any(displayed.lower() in line.lower() and f"{kind} (rank 1)" in line for line in page["limits"]), page
     return reason
 
 
-def _limit(folder, check, kinds, *fragments, value="unavailable"):
+def _limit(folder, check, kinds, *fragments, value="unavailable", page_error=None):
     path = folder / "readers.rank1.jsonl"
     rows = tq.load_records(path)
     built = tq.build_evidence(rows)
@@ -128,7 +133,7 @@ def _limit(folder, check, kinds, *fragments, value="unavailable"):
         assert report["run_state"]["state"] == "degraded"
         for kind in kinds:
             assert report["kind_checks"][kind]["value"] == value
-    assert _displays(folder, check, kinds, *fragments, value=value) == reason
+    assert _displays(folder, check, kinds, *fragments, value=value, page_error=page_error) == reason
     answer = call(path, "list_incidents")
     assert not answer["incidents"]
     assert _reason(answer, check) == reason
@@ -326,16 +331,19 @@ def test_unread_checkpoint_keeps_resume_limit(capture, tmp_path, failure):
 
     folder = capture(train)
     load = tq.load_records(folder / "readers.rank1.jsonl")[-1]["checkpoint"]["load"]
+    page_error = None
     if failure == "layout":
         assert load["contents"] == {"state": "unavailable", "why": "layout"}
         reason = "none of its files is one TensorQuill's folder reader knows"
     elif failure == "contents":
         assert "rng" in load["components"]
         reason = "checkpoint reader archive (data_key): RuntimeError: position offline"
+        page_error = ("data_key", "RuntimeError", "position offline")
     else:
         assert load["tensors"]["state"] == "unavailable"
         reason = "checkpoint reader archive (saved_names): ValueError: unknown names"
-    _limit(folder, "resume_state", ["resume_incomplete"], reason)
+        page_error = ("saved_names", "ValueError", "unknown names")
+    _limit(folder, "resume_state", ["resume_incomplete"], reason, page_error=page_error)
 
 
 def test_failed_dataset_identity_is_not_borrowed(capture):
@@ -398,11 +406,18 @@ def test_failed_dataset_identity_is_not_borrowed(capture):
         details = _page(folder)["details"]
         [detail] = details
         assert detail["rank"] == "rank 1" and "Rank 1" in detail["metadata"], detail
+        assert detail["rank_links"] == [["Rank 1", "#/runs/readers/ranks/1"]]
         assert detail["kind"] == "loss_mask_empty"
         assert "Empty loss mask at step 0 on microbatch 0" in detail["headline"], detail
-        for text in (detail["headline"], detail["fields"]):
+        record = detail["record"]
+        assert record["rank"] == 1 and record["step"] == 0 and not record["entire_update_empty"]
+        [batch] = record["microbatches"]
+        assert batch["mb"] == 0 and batch["input_tokens"] == 4 and batch["loss_tokens"] == 0
+        for entry in (record, batch):
+            assert not {"ref", "references", "dataset", "datasets", "dataset_revision", "dataset_revisions"}.intersection(entry)
+        for text in (detail["headline"], detail["fields"], json.dumps(record)):
             assert "later-version" not in text and "peer-version" not in text
-        assert '"indices":[2]' in detail["fields"], detail
+            assert "indices" not in text.lower()
 
 
 # A reader's own reason, as a script's reader says or raises it: the private parts must reach no output.

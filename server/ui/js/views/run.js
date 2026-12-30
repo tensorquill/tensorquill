@@ -259,8 +259,10 @@ export function draw(target, data, route, stale, restored, saved, returned) {
   const live = known.live(liveCoverage(data));
   /** @type {Set<string | null>} */
   const expanded = new Set(restored);
+  let focusedReason;
   for (const fold of /** @type {NodeListOf<HTMLDetailsElement>} */ (target.querySelectorAll("details.related"))) {
     if (fold.open) expanded.add(fold.getAttribute("data-fold"));
+    if (fold.classList.contains("coverage-reason") && fold.contains(document.activeElement)) focusedReason = fold.getAttribute("data-fold");
   }
   const panel = models.get(target);
   const restore = panel?.parameters.keepScroll();
@@ -270,6 +272,11 @@ export function draw(target, data, route, stale, restored, saved, returned) {
   const preview = target.querySelector(".overview-report pre");
   const position = preview ? { scrollTop: preview.scrollTop, scrollLeft: preview.scrollLeft } : returned;
   target.replaceChildren(...content);
+  if (focusedReason) {
+    const fold = Array.from(target.querySelectorAll("details.coverage-reason")).find(item => item.getAttribute("data-fold") === focusedReason);
+    const focus = fold?.querySelector("summary") ?? /** @type {HTMLElement | null} */ (target.querySelector(".checked-head"));
+    focus?.focus({ preventScroll: true });
+  }
   if (position) {
     const next = target.querySelector(".overview-report pre");
     if (next) { next.scrollTop = position.scrollTop; next.scrollLeft = position.scrollLeft; }
@@ -413,7 +420,7 @@ function areaParts(data, route, known, expanded, parts) {
     if (resumes.length) out.push(h("section", { class: "part" }, h("h2", null, "Attempt changes"),
       h("ul", null, resumes.map((entry) => h("li", null, known.fact(notchWords(entry)))))));
   }
-  if (data.hasJudge && route.view !== "incidents" && route.view !== "curves" && area.checks) out.push(checkedPart(area.checks, data, known));
+  if (data.hasJudge && route.view !== "incidents" && route.view !== "curves" && area.checks) out.push(checkedPart(area.checks, data, known, expanded));
   if (!route.view || route.view === "run" || route.view === "data" || route.view === "curves") out.push(factsPart(data, route, known, parts));
   return out;
 }
@@ -508,14 +515,14 @@ function checkNotes(section, parts, data, known) {
   if (readNote) section.append(h("p", { class: "soft small prose reports-read" }, readNote));
 }
 
-/** @param {CheckParts} parts @param {RunData} data @param {Known} known */
-function checkedPart(parts, data, known) {
+/** @param {CheckParts} parts @param {RunData} data @param {Known} known @param {Set<string | null>} expanded */
+function checkedPart(parts, data, known, expanded) {
   const fired = parts.fired.length;
   const clear = parts.clear.length;
   const off = parts.notChecked.length;
   const total = fired + clear + off;
   const section = h("section", { class: "part", "aria-labelledby": "checked-head" },
-    h("h2", { id: "checked-head" }, "What was checked", h("span", { class: "count" }, plural(total, "kind", "kinds"))));
+    h("h2", { id: "checked-head", class: "checked-head", tabindex: "-1" }, "What was checked", h("span", { class: "count" }, plural(total, "kind", "kinds"))));
   checkNotes(section, parts, data, known);
   const standing = clearStanding({ ranks: judgedRanks(data.ranks, data.reports), first: data.first, last: data.last, omitted: data.summary.ranks_omitted,
     reading: data.reading, pending: data.pending, stale: known.stale, count: clear });
@@ -540,6 +547,17 @@ function checkedPart(parts, data, known) {
   /** @template T @param {T[]} items @param {(item: T) => HTMLElement} text */
   const list = (items, text) => h("ul", null, items.map((item) => text(item)));
   const shapes = checkedShapes(parts.fired);
+  /** @param {ReturnType<typeof groupNotChecked>[number]} group */
+  const explanation = group => {
+    const preview = h("span", { class: "why-head" }, capital(group.reason) + (/[.…]$/.test(group.reason) ? "" : "."));
+    if (!group.detail) return preview;
+    const key = "coverage " + JSON.stringify([group.kinds.map(item => item.kind), group.owners]);
+    const fold = h("details", { class: "related coverage-reason", "data-fold": key },
+      h("summary", null, preview, h("span", { class: "collapse" }, "Collapse reason")),
+      h("span", { class: "why-full" }, capital(group.detail)));
+    fold.open = expanded.has(key);
+    return fold;
+  };
   section.append(h("div", { class: "checked-lists" },
     h("div", null, h("h3", null, markShape(known, shapes.fired, null), "Fired"),
       fired ? list(parts.fired, (entry) => h("li", { class: "code" }, entry.kind,
@@ -548,7 +566,7 @@ function checkedPart(parts, data, known) {
       clear ? list(parts.clear, (kind) => h("li", { class: "code" }, kind)) : h("p", { class: "soft small" }, "None.")),
     h("div", { class: "not-checked" }, h("h3", null, markShape(known, shapes.off, null), "Not checked"),
       off ? notCheckedSections(groupNotChecked(parts.notChecked)).map((section) => [h("h4", null, section.heading), list(section.groups, (group) => h("li", null,
-        h("span", { class: "why-head" }, capital(group.reason) + (/[.]$/.test(group.reason) ? "" : ".")),
+        explanation(group),
         h("span", { class: "kinds code" }, group.kinds.map((entry, at) => [
           at ? ", " : "",
           entry.kind + (entry.ranks ? " (" + (entry.ranks.length === 1 ? "rank " : "ranks ") + entry.ranks.join(", ") + ")" : ""),
