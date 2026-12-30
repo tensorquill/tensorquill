@@ -243,7 +243,7 @@ export function hostAliases(ranks) {
 /** @param {readonly Rank[]} ranks */
 export function rankColumns(ranks) {
   const hosts = (ranks || []).some((rank) => rank && typeof rank.host === "string" && rank.host);
-  return ["Rank", "State", "Last step", "Attempt", ...(hosts ? ["Host"] : []), "Last heard"];
+  return ["Rank", "State", "Phase", "Observed", "Stored", "Judged", "Stored lag", "Attempt", ...(hosts ? ["Host"] : []), "Last heard"];
 }
 
 // As the server counts them (`is_stopped` in watchdog/run_state.rs): a reconnecting rank has a severity only when it was stopped

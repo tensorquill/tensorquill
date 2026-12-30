@@ -53,7 +53,7 @@ def test_the_cases_try_every_name_and_hold_the_undamaged_statuses():
     cases of other rules and three a real server wrote) are kept whole with no name."""
     vocabulary = {*evidence_status._STATUS_FIELDS, "pauses", "run_state.reasons", "ranks[]", "ranks[].rank",
                   *(f"ranks[].{key}" for key in evidence_status._RANK_FIELDS)}
-    assert len(vocabulary) == 52
+    assert len(vocabulary) == 55
     assert {name for case in CASES for name in case["names"]} == vocabulary
     whole = [case for case in CASES if "shared cases" in case["case"] or "real server" in case["case"]]
     assert len(whole) == 6

@@ -2,10 +2,8 @@
 // server's status and the run's summary as last read, dated by the server's own clock, said as last known when the latest
 // read failed, and never fresher than a successful refresh of the whole view.
 
-import { readFileSync } from "node:fs";
-
 import { atFixedClock } from "./fake-dom.mjs";
-import { BUSY, onOpenPage, runAnswers } from "./open-page.mjs";
+import { BUSY, NONE, onOpenPage, runAnswers } from "./open-page.mjs";
 import * as L from "../../ui/js/logic.js";
 
 function equal(actual, expected, what) {
@@ -331,10 +329,20 @@ export const tests = {
     equal(now(SPIKE, ranksWith()), [DATED, "Rank 1's report is current: judged through step 50 of attempt 2."], "current as before");
   },
 
-  "the ranks view's attempt cell takes its title from the logic, the attempt's start in UTC or its number, never a raw start time"() {
+  "the ranks view's attempt cell takes its title from the logic, the attempt's start in UTC or its number, never a raw start time": onOpenPage(async (page) => {
     equal([L.attemptTitle(1766620000000), L.attemptTitle(3), L.attemptTitle(null)], ["The attempt started 2025-12-24 23:46:40 UTC", "Attempt 3", null]);
     equal(L.attemptText(1766620000000), "started 2025-12-24 23:46:40 UTC", "the cell");
-    const view = readFileSync(new URL("../../ui/js/views/ranks.js", import.meta.url), "utf8");
-    check(view.includes("title: attemptTitle(rank.attempt)") && !/1e11|toLocale/.test(view), "the view decides no attempt's words itself");
-  },
+    const run = "rank-attempts";
+    const ranks = [1766620000000, 3, null, 4].map((attempt, rank) => ({ rank, attempt, state: "finished" }));
+    page.serve(path => path.endsWith("/status")
+      ? { run_id: run, summary: "finished", ranks, restart: [{ rank: 3, previous_job: true }] }
+      : path.includes("/ranks?") ? { run_id: run, ranks } : NONE);
+    const { main } = await page.open({ view: "ranks", run }, { polls: false });
+    equal(Array.from(main.querySelectorAll(".rank-row .attempt"), cell => [cell.textContent, cell.getAttribute("title")]), [
+      ["started 2025-12-24 23:46:40 UTC", "The attempt started 2025-12-24 23:46:40 UTC"],
+      ["3", "Attempt 3"],
+      ["unknown", null],
+      ["unknown", null],
+    ]);
+  }),
 };

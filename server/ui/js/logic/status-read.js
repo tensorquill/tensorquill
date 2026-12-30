@@ -39,7 +39,7 @@ const STATUS_FIELDS = {
   incidents: list, missing_ranks: (value) => list(value) && value.every(fromZero), missing_ranks_omitted: fromZero,
   ranks_compared: (value) => list(value) && value.every(fromZero), recommended_silent_seconds: orNull(number), refresh_seconds: number,
   replica: object, restart: list, run_id: text, run_state: object, server_running: flag, silent_factor: number,
-  silent_floor_seconds: number, start_seconds: number, summary: text, world_size: orNull(whole), written_at_ms: number,
+  silent_floor_seconds: number, start_seconds: number, pause_seconds: number, summary: text, world_size: orNull(whole), written_at_ms: number,
 };
 /** @satisfies {Record<Exclude<keyof StatusRank, "rank">, Check>} */
 const RANK_FIELDS = {
@@ -47,6 +47,7 @@ const RANK_FIELDS = {
   heartbeat_age_seconds: orNull(number), last_step: orNull(whole), late_steps_confirmed: whole, lines_left_out: whole, lines_skipped: whole,
   liveness: text, liveness_reason: text, phase: text, phase_seconds: number, refused_batch_keys: counts, refused_batches: whole,
   rows_not_newer: whole, scalars_not_newer: whole, seconds_since_progress: number, severity: orNull(text), stack: object, state: text,
+  silence_threshold_seconds: number, critical_after_seconds: number,
   stopped_as: text, stream: text, superseded_rows: whole, work: orNull(whole),
 };
 

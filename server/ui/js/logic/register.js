@@ -254,8 +254,8 @@ function watcher(row, { status, notRead }, scope) {
 }
 
 // Match the producer's versioned comparison settings in evidence_status._comparison_covers_rank.
-/** @param {RunData} data @param {Scope} scope */
-function comparisonReady(data, scope) {
+/** @param {Pick<RunData, "status" | "notRead">} data @param {Pick<Scope, "whole" | "confirmed">} scope */
+export function comparisonReady(data, scope) {
   const replica = data.status?.replica;
   if (!scope.whole || !replica || data.status?.cross_rank_unread || data.notRead?.includes("cross_rank_unread") ||
       !comparisonRanks(replica, scope.confirmed)) return false;

@@ -121,6 +121,7 @@ export interface CatalogPage extends PageMetadata {
 }
 
 export interface CatalogQuery {
+  training?: boolean;
   error?: never;
   mode?: never;
   generation?: never;

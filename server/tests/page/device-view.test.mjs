@@ -390,6 +390,7 @@ tests["a final rank poll retires an earlier attempt even when the rank numbers a
       ? { run_id: "device-poll", ranks: [{ ...row, rank: 1 }] }
       : { run_id: "device-poll", ranks: [row], next_page_token: "second" });
     if (path.endsWith("/status")) return Response.json({ ranks: [row], summary: state });
+    if (path.includes("/rows?") || path.includes("q=boundary")) return Response.json({}, { status: 404 });
     const d = { ...descriptor, attempt: String(attempt) };
     const stamp = attempt === 3 ? generation : "b".repeat(32);
     if (!path.includes("mode=rows")) {

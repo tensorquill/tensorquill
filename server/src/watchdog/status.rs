@@ -227,6 +227,8 @@ pub fn run_status(
             let mut entry = json!({
                 "rank": rank,
                 "phase": p.phase,
+                "silence_threshold_seconds": p.threshold(config),
+                "critical_after_seconds": critical,
                 "phase_seconds": (now.saturating_duration_since(p.phase_since).as_secs_f64() * 10.0).round() / 10.0,
                 "heartbeat_age_seconds": p.heartbeat_age(now).map(|age| (age * 10.0).round() / 10.0),
                 "severity": severity,
@@ -313,6 +315,7 @@ pub fn run_status(
         "silent_factor": config.silent_factor,
         "critical_seconds": config.critical.as_secs_f64(),
         "start_seconds": config.start_limit.as_secs_f64(),
+        "pause_seconds": config.pause_limit.as_secs_f64(),
         "pauses": pauses.iter().map(|(phase, stats)| (phase.to_string(), json!({
             "count": stats.count,
             "total_seconds": (stats.total * 10.0).round() / 10.0,

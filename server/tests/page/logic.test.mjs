@@ -705,8 +705,8 @@ export const tests = {
   },
 
   "the ranks view shows a host column only when a rank gives a host"() {
-    equal(L.rankColumns([{ rank: 0 }, { rank: 1, host: "" }]), ["Rank", "State", "Last step", "Attempt", "Last heard"]);
-    equal(L.rankColumns([{ rank: 0 }, { rank: 1, host: "node-7" }]), ["Rank", "State", "Last step", "Attempt", "Host", "Last heard"]);
+    equal(L.rankColumns([{ rank: 0 }, { rank: 1, host: "" }]), ["Rank", "State", "Phase", "Observed", "Stored", "Judged", "Stored lag", "Attempt", "Last heard"]);
+    equal(L.rankColumns([{ rank: 0 }, { rank: 1, host: "node-7" }]), ["Rank", "State", "Phase", "Observed", "Stored", "Judged", "Stored lag", "Attempt", "Host", "Last heard"]);
   },
 
   "the kinds not checked are grouped by reason, the largest group first"() {

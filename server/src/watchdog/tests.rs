@@ -277,6 +277,9 @@ fn the_threshold_follows_the_rank_s_own_cadence() {
     }
     assert_eq!(summary(&dog, at(t0, 1600 + 1500)), "active");
     assert_eq!(summary(&dog, at(t0, 1600 + 2100)), "stalled");
+    let rank = &dog.statuses(at(t0, 1600 + 2100), true)["run"]["ranks"][0];
+    assert_eq!(rank["silence_threshold_seconds"], 2000.0);
+    assert_eq!(rank["critical_after_seconds"], 6000.0);
 }
 
 #[test]
@@ -449,15 +452,18 @@ fn a_pause_that_ends_with_nothing_following_is_silent_the_threshold_after_its_en
     assert_eq!(rank_field(&dog, at(t0, 431), "severity"), "critical");
 }
 
-/// A pause never declared ended is a pause up to `pause_limit` (600 s here), then silent, as before the change.
+/// A pause never declared ended is a pause up to `pause_limit` (600.5 s here), then silent.
 #[test]
 fn a_pause_never_declared_ended_is_silent_after_the_pause_limit() {
     let t0 = Instant::now();
-    let dog = Watchdog::new(config(60));
+    let mut limits = config(60);
+    limits.pause_limit = Duration::from_millis(600_500);
+    let dog = Watchdog::new(limits);
     paused_until_250(&dog, t0);
     for second in (250..700).step_by(15) {
         dog.heartbeat(&key(0), "eval", 15.0, None, None, at(t0, second));
     }
+    assert_eq!(dog.statuses(at(t0, 610), true)["run"]["pause_seconds"], 600.5);
     assert_eq!(states(&dog, at(t0, 610)), ["paused"]);
     assert_eq!(states(&dog, at(t0, 611)), ["silent"]);
 }
@@ -576,6 +582,8 @@ fn before_its_first_step_a_rank_is_starting_for_the_start_limit_then_silent() {
         (&Value::Null, &json!(0))
     );
     assert_eq!(status["start_seconds"], 600.0);
+    assert_eq!(status["ranks"][0]["silence_threshold_seconds"], 60.0);
+    assert_eq!(status["ranks"][0]["critical_after_seconds"], 780.0);
     let stall = &status["incidents"][0];
     assert_eq!(
         (&stall["kind"], &stall["step"], &stall["severity"], &stall["assessment"]),

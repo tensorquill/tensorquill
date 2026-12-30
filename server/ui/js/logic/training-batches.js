@@ -560,7 +560,7 @@ function hasTargets(f) {
 }
 
 /** @param {unknown} units @returns {units is Fields} */
-function validUnits(units) {
+export function validUnits(units) {
   return object(units) && !units.invalid && Array.isArray(units.groups) &&
     units.groups.every(g=>object(g) && count(g.n) && BigInt(g.n) > 0n);
 }

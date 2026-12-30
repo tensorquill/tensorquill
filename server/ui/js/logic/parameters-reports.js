@@ -2,7 +2,7 @@ import { withheld } from "./routes.js";
 import { replayReading } from "./local-research.js";
 import { hasCurrentReport, reportMatches, staleComparison, coversReport, coversParts } from "./reports.js";
 
-/** @param {import("../../../types/app.js").RunData} data */
+/** @param {Pick<import("../../../types/app.js").RunData, "old" | "stepsChanged" | "status" | "runId" | "ranks" | "reports" | "pending">} data */
 export function currentParameterReports(data) {
   if (data.old || data.stepsChanged || data.status?.run_id && data.status.run_id !== data.runId) {
     return { reports: [], whole: null };
@@ -23,7 +23,7 @@ export function currentParameterReports(data) {
     reports.length > 0 && reports.length === Object.keys(replica.covers ?? {}).length &&
     reports.every((report) => coversReport(replica.covers?.[report.rank], report)) &&
     coversParts(replica, data.ranks) && !staleComparison(replica, reports);
-  const whole = aligned && replica.made_with && "whole_norms" in replica.made_with &&
+  const whole = aligned && object(replica.made_with) && "whole_norms" in replica.made_with &&
     replica.made_with.whole_norms === 1 && "whole_norms" in replica ? replica.whole_norms : null;
   return { reports, whole };
 }
@@ -116,7 +116,7 @@ export function frozenRows(row, item, data) {
   return rows;
 }
 
-/** @param {unknown} value */
+/** @param {unknown} value @returns {value is number | "nan" | "inf" | "-inf"} */
 const norm = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 ||
   value === "nan" || value === "inf" || value === "-inf";
 // Report names bypass the measurement catalog. Apply its display policy here
@@ -199,17 +199,38 @@ export function parameterSummaries(reports, whole) {
     { title: "Largest weight norm changes", rows: jumps, columns: [...columns, "Parameter", "Previous step",
       "Step", "Before", "After", "Ratio", "Checks", "Parameters"] },
   ].filter((table) => table.rows.length);
+  return [...summaries, ...wholeSummaries(whole)];
+}
+
+/** @param {unknown} whole @param {Map<number, number>} [through]
+ * @returns {import("../../../types/ranks.js").RankTable[]} */
+export function wholeSummaries(whole, through) {
+  /** @type {import("../../../types/ranks.js").RankTable[]} */
+  const summaries = [];
   if (!object(whole) || whole.v !== 1 || !Array.isArray(whole.groups) || !Array.isArray(whole.not_checked)) return summaries;
-  /** @type {unknown[][]} */
+  /** @type {(string|number)[][]} */
   const values = [];
+  /** @type {(string|number)[][]} */
   const gaps = [];
   for (const group of whole.groups) {
     if (!object(group) || !Array.isArray(group.ranks) || !group.ranks.length || !group.ranks.every(count)) continue;
-    const ranks = group.ranks.join(", ");
+    const members = group.ranks;
+    const ranks = members.join(", ");
     /** @param {unknown} measure @param {unknown} step @param {string} kind @param {string} name */
     function add(measure, step, kind, name) {
       if (object(measure) && measure.slice === true && norm(measure.whole) && count(step)) {
-        values.push([ranks, step, kind, name, measure.whole]);
+        const row = [ranks, step, kind, name, measure.whole];
+        if (through) {
+          const local = measure.by_rank;
+          if (new Set(members).size !== members.length || members.some(n => (through.get(n) ?? -1) < step) ||
+              !(group.by_rank_omitted === true && local === undefined) && (!object(local) ||
+                members.length !== Object.keys(local).length || members.some(n => !norm(local[n])))) {
+            gaps.push([ranks, step, name, "Slice support unavailable"]);
+            return;
+          }
+          row.push(object(local) ? members.map(n => n + " · " + local[n]).join(", ") : "—");
+        }
+        values.push(row);
       }
     }
     add(group.grad_norm, group.step, "Gradient total", "—");
@@ -220,7 +241,7 @@ export function parameterSummaries(reports, whole) {
     if (object(weights) && object(weights.params)) for (const [name, value] of Object.entries(weights.params)) {
       add(value, weights.step, "Weight", label(name));
     }
-    if (group.params_omitted || group.by_rank_omitted) gaps.push([ranks, group.step, "—",
+    if (group.params_omitted || group.by_rank_omitted) gaps.push([ranks, count(group.step) ? group.step : "—", "—",
       group.params_omitted ? "Parameters omitted" : "Rank values omitted"]);
   }
   for (const gap of whole.not_checked) {
@@ -235,7 +256,7 @@ export function parameterSummaries(reports, whole) {
   }
   if (count(whole.not_combined_omitted)) gaps.push(["—", "—", whole.not_combined_omitted, "Further exclusions"]);
   if (values.length) summaries.push({ title: "Latest whole norms · judged shard groups",
-    columns: ["Ranks", "Step", "Measure", "Parameter", "Whole L2"], rows: values });
+    columns: ["Ranks", "Step", "Measure", "Parameter", "Whole L2", ...(through ? ["Rank · Local L2"] : [])], rows: values });
   if (gaps.length) summaries.push({ title: "Whole norms · coverage gaps",
     columns: ["Ranks", "Step", "Parameters", "Reason"], rows: gaps });
   return summaries;

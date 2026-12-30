@@ -141,12 +141,28 @@ fn cases() -> Vec<Case> {
     cases
 }
 
+fn omit_rank_thresholds(ranks: &mut Value) {
+    for rank in ranks.as_array_mut().into_iter().flatten() {
+        if let Some(rank) = rank.as_object_mut() {
+            rank.remove("silence_threshold_seconds");
+            rank.remove("critical_after_seconds");
+        }
+    }
+}
+
 fn documents((world, _, seen, declared, judged_at): &Case) -> (String, String) {
     let t0 = Instant::now();
     let dog = fleet(*world, seen, *declared, t0);
     let now = at(t0, *judged_at);
     let mut status = status_of(&dog, now);
     let state = run_state(&status, &reports_for(seen));
+    status.as_object_mut().unwrap().remove("pause_seconds");
+    omit_rank_thresholds(&mut status["ranks"]);
+    for incident in status["incidents"].as_array_mut().into_iter().flatten() {
+        if matches!(incident["kind"].as_str(), Some("rank_silent" | "job_stalled")) {
+            omit_rank_thresholds(&mut incident["ranks"]);
+        }
+    }
     for carry in status["restart"].as_array_mut().into_iter().flatten() {
         if let Some(carry) = carry.as_object_mut() {
             carry.remove("refused_at");

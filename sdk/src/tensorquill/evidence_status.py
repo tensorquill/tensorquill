@@ -151,7 +151,8 @@ _STATUS_FIELDS: dict[str, Any] = {
     "missing_ranks_omitted": _from_zero, "ranks_compared": lambda value: _list(value) and all(map(_from_zero, value)),
     "recommended_silent_seconds": _or_null(_number), "refresh_seconds": _number, "replica": _object, "restart": _list,
     "run_id": _text, "run_state": _object, "server_running": _flag, "silent_factor": _number,
-    "silent_floor_seconds": _number, "start_seconds": _number, "summary": _text, "world_size": _or_null(_whole),
+    "silent_floor_seconds": _number, "start_seconds": _number, "pause_seconds": _number,
+    "summary": _text, "world_size": _or_null(_whole),
     "written_at_ms": _number,
 }
 _RANK_FIELDS: dict[str, Any] = {
@@ -161,6 +162,7 @@ _RANK_FIELDS: dict[str, Any] = {
     "liveness_reason": _text, "phase": _text, "phase_seconds": _number, "refused_batch_keys": _counts,
     "refused_batches": _whole, "rows_not_newer": _whole, "scalars_not_newer": _whole, "seconds_since_progress": _number,
     "severity": _or_null(_text), "stack": _object, "state": _text, "stopped_as": _text, "stream": _text,
+    "silence_threshold_seconds": _number, "critical_after_seconds": _number,
     "superseded_rows": _whole, "work": _or_null(_whole),
 }
 

@@ -122,7 +122,7 @@ export const tests = {
       if (path.includes("/ranks?")) return path.includes("page_token=") ? { ranks: all.slice(1000) } : { ranks: all.slice(0, 1000), next_page_token: "more" };
       return status;
     });
-    const whole = "1,149 of 1,150 ranks finished; rank 1130's capture stopped (last stored step 19).";
+    const whole = "1,149 of 1,150 ranks finished; rank 1130's capture stopped.";
     let opened = await page.open({ view: "ranks", run: "wide" }, { polls: false });
     equal(opened.main.querySelectorAll(".rank-row").length, 1001, "rows, the head among them");
     equal(opened.text(".headline"), whole, "with a status that names every rank");
@@ -381,7 +381,7 @@ export const tests = {
     equal(all(), "Its one rank is live. Live | Unknown, not of the run's newest job");
     sized(2);
     await opened.shell.refresh();
-    equal(all(), "1 of 2 ranks is live. Live | Unknown");
+    equal(all(), "1 of 2 ranks observed · 1 unobserved. Live | Not observed yet");
   }),
 
   "the open run view says how many lines and rows the server did not store, of which ranks and why": onOpenPage(async (page) => {
@@ -446,7 +446,7 @@ export const tests = {
     // The open ranks view says it too, though nothing of the ranks it lists changes.
     page.serve(answers("missing", []));
     const ranks = await page.open({ view: "ranks", run: "missing" }, { polls: false });
-    equal(ranks.text(".headline"), "All 2 ranks finished.");
+    equal(ranks.text(".headline"), "2 of 4 ranks observed · 2 unobserved.");
     page.serve(answers("missing", [1, 3]));
     await ranks.shell.refresh();
     equal(ranks.text(".headline"), "2 of 4 ranks finished; ranks 1, 3 never connected.");
@@ -2096,20 +2096,22 @@ export const tests = {
     let busy = false;
     const some = (from, to) => Array.from({ length: to - from }, (_, n) => ({ rank: from + n, attempt: 1, state: "active", last_step: last, report: null }));
     page.serve((path) => {
+      if (path.endsWith("/status")) return runAnswers("added", { last, status: { ranks: some(0, 1005) } })(path);
       if (!path.includes("/ranks?")) return runAnswers("added", { last })(path);
       if (path.includes("page_token=")) return busy ? BUSY : { ranks: some(1000, 1005) };
       return { ranks: some(0, 1000), next_page_token: "more" };
     });
     const { main, shell, text } = await page.open({ view: "ranks", run: "added" }, { polls: false });
     const rows = () => main.querySelectorAll(".rank-state").length;
-    const steps = () => [...new Set(Array.from(main.querySelectorAll(".step-num"), (cell) => cell.textContent))].join(", ");
+    const steps = () => [...new Set(Array.from(main.querySelectorAll(".rank-observed"), (cell) => cell.textContent))].join(", ");
     equal(rows(), 1000, "ranks listed as opened");
     await main.querySelector(".more").listeners.click[0]();
     equal(rows(), 1005, "ranks listed after the press");
     last += 1;
     await shell.refresh();
     equal(rows(), 1005, "ranks listed after the next read");
-    equal(steps(), "101", "the steps of all of them");
+    equal(steps(), "101", "the observed steps of all of them");
+    check(Array.from(main.querySelectorAll(".step-num")).every(cell => cell.textContent === "—"), "no storage claim before confirmation");
     equal(text(".more"), "", "the button for ranks that are shown");
     busy = true;
     last += 1;

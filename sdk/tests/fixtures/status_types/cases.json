@@ -4812,6 +4812,272 @@
    ]
   },
   {
+   "case": "pause_seconds=text",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": "ordinary words"
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "pause_seconds"
+   ]
+  },
+  {
+   "case": "pause_seconds=number",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": 12
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": 12
+   },
+   "names": []
+  },
+  {
+   "case": "pause_seconds=negative",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": -5
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": -5
+   },
+   "names": []
+  },
+  {
+   "case": "pause_seconds=fraction",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": 2.5
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": 2.5
+   },
+   "names": []
+  },
+  {
+   "case": "pause_seconds=null",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": null
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "pause_seconds"
+   ]
+  },
+  {
+   "case": "pause_seconds=list",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": [
+     "a",
+     "b"
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "pause_seconds"
+   ]
+  },
+  {
+   "case": "pause_seconds=object",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": {
+     "note": "word"
+    }
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "pause_seconds"
+   ]
+  },
+  {
+   "case": "pause_seconds=bool",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ],
+    "pause_seconds": true
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "pause_seconds"
+   ]
+  },
+  {
    "case": "summary=text",
    "given": {
     "schema_version": 1,
@@ -13332,6 +13598,538 @@
    },
    "names": [
     "ranks[].stream"
+   ]
+  },
+  {
+   "case": "ranks[].silence_threshold_seconds=text",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": "ordinary words"
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "ranks[].silence_threshold_seconds"
+   ]
+  },
+  {
+   "case": "ranks[].silence_threshold_seconds=number",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": 12
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": 12
+     }
+    ]
+   },
+   "names": []
+  },
+  {
+   "case": "ranks[].silence_threshold_seconds=negative",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": -5
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": -5
+     }
+    ]
+   },
+   "names": []
+  },
+  {
+   "case": "ranks[].silence_threshold_seconds=fraction",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": 2.5
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": 2.5
+     }
+    ]
+   },
+   "names": []
+  },
+  {
+   "case": "ranks[].silence_threshold_seconds=null",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": null
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "ranks[].silence_threshold_seconds"
+   ]
+  },
+  {
+   "case": "ranks[].silence_threshold_seconds=list",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": [
+       "a",
+       "b"
+      ]
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "ranks[].silence_threshold_seconds"
+   ]
+  },
+  {
+   "case": "ranks[].silence_threshold_seconds=object",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": {
+       "note": "word"
+      }
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "ranks[].silence_threshold_seconds"
+   ]
+  },
+  {
+   "case": "ranks[].silence_threshold_seconds=bool",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "silence_threshold_seconds": true
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "ranks[].silence_threshold_seconds"
+   ]
+  },
+  {
+   "case": "ranks[].critical_after_seconds=text",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": "ordinary words"
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "ranks[].critical_after_seconds"
+   ]
+  },
+  {
+   "case": "ranks[].critical_after_seconds=number",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": 12
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": 12
+     }
+    ]
+   },
+   "names": []
+  },
+  {
+   "case": "ranks[].critical_after_seconds=negative",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": -5
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": -5
+     }
+    ]
+   },
+   "names": []
+  },
+  {
+   "case": "ranks[].critical_after_seconds=fraction",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": 2.5
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": 2.5
+     }
+    ]
+   },
+   "names": []
+  },
+  {
+   "case": "ranks[].critical_after_seconds=null",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": null
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "ranks[].critical_after_seconds"
+   ]
+  },
+  {
+   "case": "ranks[].critical_after_seconds=list",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": [
+       "a",
+       "b"
+      ]
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "ranks[].critical_after_seconds"
+   ]
+  },
+  {
+   "case": "ranks[].critical_after_seconds=object",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": {
+       "note": "word"
+      }
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "ranks[].critical_after_seconds"
+   ]
+  },
+  {
+   "case": "ranks[].critical_after_seconds=bool",
+   "given": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1,
+      "critical_after_seconds": true
+     }
+    ]
+   },
+   "kept": {
+    "schema_version": 1,
+    "run_id": "r",
+    "summary": "finished",
+    "ranks": [
+     {
+      "rank": 0
+     },
+     {
+      "rank": 1
+     }
+    ]
+   },
+   "names": [
+    "ranks[].critical_after_seconds"
    ]
   },
   {

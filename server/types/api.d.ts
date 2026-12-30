@@ -168,6 +168,8 @@ export interface StatusRank {
   rows_not_newer?: number;
   scalars_not_newer?: number;
   seconds_since_progress?: number;
+  silence_threshold_seconds?: number;
+  critical_after_seconds?: number;
   severity?: string | null;
   stack?: Record<string, unknown>;
   state?: string;
@@ -187,6 +189,7 @@ export interface RunStatus {
   silent_factor?: number;
   critical_seconds?: number;
   start_seconds?: number;
+  pause_seconds?: number;
   pauses?: Record<string, { count: number; total_seconds: number; max_seconds: number; last_seconds: number }>;
   recommended_silent_seconds?: number | null;
   world_size?: number | null;
@@ -200,7 +203,7 @@ export interface RunStatus {
   run_state?: { state?: string; reasons?: RunReason[] };
   replica?: Replica;
   ranks_compared?: number[];
-  duplicate_batches?: Partial<WatchdogIncident> & { kind?: "duplicate_batches" };
+  duplicate_batches?: Partial<WatchdogIncident> & { kind?: "duplicate_batches"; ranks_compared?: number[]; duplicated_steps?: number };
   cross_rank_unread?: Record<string, unknown>;
 }
 
@@ -227,6 +230,7 @@ export interface TrainingRow extends StoredStep<number> {
   rank: number;
   scalars?: Record<string, RowNumber | null> | null;
   grad_norm?: RowNumber | null;
+  step_time?: RowNumber | null;
   clip_grad_norm?: RowNumber | null;
 }
 

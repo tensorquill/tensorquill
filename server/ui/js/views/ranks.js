@@ -2,25 +2,32 @@ import { deviceScope } from "../logic/device-view.js";
 import { devicePanel } from "./devices.js";
 import { hostScope } from "../logic/host-view.js";
 import { hostPanel } from "./host.js";
+import { rankReader, rankReadKey } from "../rank-data.js";
+import { rankEvidence, rankJudgeInputs } from "../logic/rank-evidence.js";
 import { rankDestination } from "../logic/ranks.js";
 import { apiPath, queryPath, read, ReadFailure } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  atLastStatus, attemptText, attemptTitle, formatStep, heardAt, hostAliases, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
-  needsRunState, rankReading, readStatus, statusNotReadSentence, unwatched, unwatchedLine,
+  atLastStatus, attemptText, attemptTitle, formatStep, hostAliases, isLive, knownRanks, lastKnown, moreFailedText, rankColumns, rankMark, rankStateText, readsAgain, routeHash,
+  needsRunState, rankReading, readStatus, statusNotReadSentence, unwatched, unwatchedLine, utcText,
 } from "../logic.js";
 import { oldByClock, statusOld } from "../run-data.js";
-import { drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
+import { drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged } from "./common.js";
 
 /** @import { AreaRoute, Context, RanksData, Stale } from "../../../types/app" */
-/** @import { Rank, RanksPage, RunStatus, StatusRank } from "../../../types/api" */
+/** @import { Rank, RanksPage } from "../../../types/api" */
+/** @import { RankEvidence, RankProgress } from "../../../types/ranks" */
+/** @import { InspectionPoint } from "../../../types/selection" */
 /** @typedef {ReturnType<typeof lastKnown>} Known */
+/** @typedef {(point: InspectionPoint) => Promise<void>} Activate */
 
 const PAGE = 100;
 /** @type {WeakMap<HTMLElement, ReturnType<typeof devicePanel>>} */
 const devices = new WeakMap();
 /** @type {WeakMap<HTMLElement, ReturnType<typeof hostPanel>>} */
 const hostPanels = new WeakMap();
+/** @type {WeakMap<HTMLElement, ReturnType<typeof rankReader>>} */
+const readers = new WeakMap();
 
 // The listing's first page, and with it the pages that hold the ranks already added to it: a rank's step moves in every page.
 /** @param {string} run @param {Context} ctx */
@@ -49,7 +56,12 @@ export async function render(target, route, ctx, again) {
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, href: routeHash({ view: "run", run: route.run }), title: route.run },
     { text: "Ranks" }]);
   if (!again && !target.childElementCount) ctx.onTeardown?.(() => {
-    if (lastDrawn?.target === target) lastDrawn = null;
+    readers.get(target)?.dispose();
+    readers.delete(target);
+    if (lastDrawn?.target === target) {
+      lastDrawn.close();
+      lastDrawn = null;
+    }
   });
   if (!again && !target.childElementCount) loading(target, "Reading the ranks of run " + route.run + " ...");
   let listed;
@@ -74,10 +86,12 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current()) return;
+  const recovering = lastDrawn?.target === target && lastDrawn.stale;
   const old = statusOld(route.run, status, source?.state);
   /** @type {RanksData} */
   const model = { ...listed, source, status, notRead, old, byClock: oldByClock(route.run) };
   ctx.workspace?.(model);
+  if (ctx.inspect && !readers.has(target)) readers.set(target, rankReader(route.run));
   if (ctx.inspect && !hostPanels.has(target)) {
     const { current, onTeardown, place, inspect, random } = ctx;
     hostPanels.set(target, hostPanel(route.run, { current, onTeardown, place, inspect, random }));
@@ -90,20 +104,23 @@ export async function render(target, route, ctx, again) {
   devices.get(target)?.refresh(...deviceScope(model, goesOn(model, observed), observed));
   hostPanels.get(target)?.refresh(hostScope(model, goesOn(model, observed), observed));
   const shown = observed.status;
-  const statusShown = shown?.ranks.map((rank) => [rank.rank, rank.attempt, rank.state, rank.last_step, rankNotes(rank)]);
-  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, shown?.world_size, observed.conflict, neverConnected(shown), goesOn(model, observed), unwatchedLine(shown, old), notRead]) && again && lastDrawn) {
+  const signature = [rankReadKey(model), observed.conflict, goesOn(model, observed), unwatchedLine(shown, old)];
+  if (unchanged(target, "ranks/" + route.run, signature) && again && lastDrawn?.target === target && !lastDrawn.stale) {
     Object.assign(lastDrawn.model, model);
-    redrawAgesIn(target, new Map((shown?.ranks || []).map((rank) => [String(rank.rank), heardAt(rank, shown)])));
+    lastDrawn.refresh();
+    const times = new Map(rankEvidence(model).rows.map(row => [String(row.rank), row.heardAt]));
+    for (const row of lastDrawn.evidence.rows) row.heardAt = times.get(String(row.rank)) ?? null;
+    redrawAgesIn(target, times);
     ctx.read(goesOn(model, observed));
     return;
   }
-  ctx.redraw(() => draw(target, model, route, null, ctx));
+  ctx.redraw(() => draw(target, model, route, null, ctx, again));
   if (!again && route.rank != null && !ctx.place?.focus && document.activeElement === document.body) {
     const selected = /** @type {HTMLElement | null} */ (target.querySelector(".rank-row[aria-current]"));
     selected?.focus({ preventScroll: true });
     selected?.scrollIntoView?.({ block: "center" });
   }
-  ctx.read(goesOn(model, observed));
+  if (!recovering || !ctx.inspect) ctx.read(goesOn(model, observed));
 }
 
 /** @param {ReturnType<typeof rankReading>} observed */
@@ -116,12 +133,13 @@ function goesOn(model, observed) {
   return observed.retry || anyLive(observed) || readsAgain(observed.state, observed.status, model.byClock);
 }
 
-/** @type {{target: HTMLElement, model: RanksData, route: AreaRoute} | null} */
+/** @type {{target: HTMLElement, model: RanksData, route: AreaRoute, stale: boolean, evidence: RankEvidence, refresh: () => void, close: () => void} | null} */
 let lastDrawn = null;
 
-/** @param {HTMLElement} target @param {RanksData} model @param {AreaRoute} route @param {Stale | null} stale @param {Context} [ctx] */
-export function draw(target, model, route, stale, ctx) {
-  lastDrawn = { target, model, route };
+/** @param {HTMLElement} target @param {RanksData} model @param {AreaRoute} route @param {Stale | null} stale @param {Context} [ctx] @param {boolean} [again] */
+export function draw(target, model, route, stale, ctx, again = true) {
+  let recovering = lastDrawn?.target === target && lastDrawn.stale;
+  lastDrawn?.close();
   const known = lastKnown(stale, Date.now());
   const { old } = model;
   const observed = rankReading(model);
@@ -132,12 +150,45 @@ export function draw(target, model, route, stale, ctx) {
   const list = h("div", { class: "rank-list", role: "table", "aria-label": "Ranks" });
   const hostNote = h("p", { class: "soft small host-note" });
   const destination = h("p", { class: "rank-destination", role: "status" });
-  /** @param {ReturnType<typeof rankReading>} current */
-  const drawList = (current) => {
-    const { ranks, status } = current;
-    const statusRanks = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
-    headline.textContent = known.lead(conflict || atLastStatus(status, old, ranksHeadline(ranks, status, Boolean(model.token), model.notRead)));
-    const furthest = Math.max(0, ...ranks.map((rank) => (typeof rank.last_step === "number" ? rank.last_step : 0)));
+  const coverage = h("div", { class: "rank-coverage small soft" });
+  const details = h("div", { class: "rank-evidence small" });
+  const notice = h("p", { class: "small", role: "status" });
+  const inspect = ctx?.inspect;
+  const reader = inspect && !stale ? readers.get(target) : null;
+  const pending = reader ? h("p", { class: "small soft" }, "Reading rank comparisons…") : null;
+  let pin = inspect?.current().pin;
+  /** @type {Activate} */
+  const activate = async point => {
+    if (!inspect || !reader || lastDrawn !== viewState || !ctx?.current() || !viewState.evidence.rows.some(row => row.target === point)) return;
+    notice.textContent = "Reading rank " + point.rank + " at step " + point.sample.step + "…";
+    const result = await reader.pin(inspect, point);
+    notice.textContent = result === false ? "Rank update unavailable. Refresh to check again." : "";
+  };
+  /** @param {string | null} id */
+  function focusRank(id) {
+    if (!id || Array.from(list.querySelectorAll("button")).some(el => el.getAttribute("id") === id)) return;
+    const retained = Array.from(/** @type {NodeListOf<HTMLElement>} */ (list.querySelectorAll(".rank-row")))
+      .find(el => "pin-" + el.getAttribute("id") === id);
+    retained?.focus({ preventScroll: true });
+  }
+  /** @type {string | null | undefined} */
+  let renderedRows;
+  /** @param {RankEvidence} evidence */
+  function drawList(evidence) {
+    coverage.replaceChildren(...evidence.summary.map(text => h("p", null, text)));
+    headline.textContent = known.lead(conflict || atLastStatus(status, old, evidence.headline));
+    const stamp = evidence.staleAt;
+    const source = stamp == null ? known : lastKnown({ lastGood: null }, Date.now());
+    details.replaceChildren(...evidence.notes.map(text => h("p", { class: "soft" }, text)),
+      ...(stamp != null ? [h("p", { "data-stale-at": stamp }, "Details read " + utcText(stamp))] : []),
+      ...evidence.tables.map(table => comparison(table, source)));
+    // Contact clocks tick in place. An action, however, must always bind to the newest peer proof.
+    const actions = reader && evidence.rows.some(row => row.target);
+    const key = actions ? null : JSON.stringify([evidence.rows, evidence.missing, evidence.unobserved, model.token],
+      (name, value) => name === "heardAt" ? value != null : value);
+    if (key && key === renderedRows) return;
+    renderedRows = key;
+    const { ranks } = rankReading(model);
     const heads = rankColumns(ranks);
     const hosts = heads.includes("Host") ? hostAliases(ranks) : null;
     list.classList.toggle("no-host", !hosts);
@@ -145,20 +196,87 @@ export function draw(target, model, route, stale, ctx) {
     const selected = rankDestination(ranks, route.rank, model.token);
     destination.textContent = selected?.text ?? "";
     destination.hidden = !selected;
+    list.classList.toggle("with-actions", !!actions);
+    const focused = document.activeElement;
+    const button = focused && list.contains(focused) && focused.tagName === "BUTTON" ? focused.getAttribute("id") : null;
+    /** @param {number} rank @param {boolean} missing */
+    const absent = (rank, missing) => h("div", { class: "rank-row", role: "row" },
+      h("span", { role: "cell" }, "rank " + rank),
+      h("span", { role: "cell", class: (missing ? "rank-missing" : "rank-unobserved") + " soft", "aria-colspan": heads.length - 1 },
+        missing ? "Not connected" : "Not observed yet"));
+    const clocks = list.querySelectorAll("[data-age-of]");
     list.replaceChildren(
-      h("div", { class: "rank-row rank-head", role: "row" }, heads.map((text) => h("span", { role: "columnheader" }, text))),
-      ...ranks.map((rank) => row(rank, statusRanks.get(rank.rank), furthest, status, hosts, known, past, rank === selected?.item)));
+      h("div", { class: "rank-row rank-head", role: "row" }, heads.map(text => h("span", { role: "columnheader" }, text))),
+      ...ranks.map((rank, i) => row(rank, evidence.rows[i], hosts, known, past, rank === selected?.item, reader ? activate : null, clocks[i])),
+      ...evidence.missing.map(rank => absent(rank, true)),
+      ...evidence.unobserved.map(rank => absent(rank, false)));
+    focusRank(button);
+  }
+
+  const timing = h("div", null, freshness(null, live, "", stale, goesOn(model, observed)));
+  let sequence = 0;
+  function refresh() {
+    if (!reader || !ctx?.current()) return;
+    pin = inspect?.current().pin;
+    const request = ++sequence;
+    const signal = ctx.signal;
+    details.setAttribute("aria-busy", "true");
+    for (const action of list.querySelectorAll(".rank-action")) {
+      action.setAttribute("aria-disabled", "true");
+      action.setAttribute("title", "Checking rank evidence");
+    }
+    reader.load(model, pin, signal, route.rank).then(evidence => {
+      if (evidence === undefined || request !== sequence || !ctx.current() || signal.aborted) return;
+      ctx.redraw(() => {
+        pending?.remove();
+        details.setAttribute("aria-busy", "false");
+        notice.textContent = "";
+        viewState.evidence = evidence;
+        if (evidence.failure) {
+          ctx.failedRead(evidence.failure);
+          return;
+        }
+        drawList(evidence);
+        const current = rankReading(model);
+        const capture = goesOn(model, current);
+        const follow = readsOn(route.run, current.state, current.status, rankJudgeInputs(model, evidence), again, evidence.pending) || capture;
+        again = true;
+        if (recovering || !capture) {
+          timing.replaceChildren(freshness(null, live, "", stale, follow));
+          ctx.read(follow);
+          recovering = false;
+        }
+      });
+    }).catch(error => {
+      if (request === sequence && ctx.current() && !signal.aborted) ctx.failedDraw(error);
+    });
+  }
+  const stop = inspect?.watch(state => {
+    if (state.pin === pin || !inspect.ready) return;
+    ctx?.redraw(() => {
+      viewState.evidence = rankEvidence(model);
+      drawList(viewState.evidence);
+    });
+    refresh();
+  });
+  const viewState = {
+    target, model, route, stale: !!stale, refresh,
+    evidence: stale && lastDrawn?.target === target ? lastDrawn.evidence : rankEvidence(model),
+    close() { ++sequence; stop?.(); reader?.cancel(); },
   };
-  drawList(observed);
+  lastDrawn = viewState;
+  drawList(viewState.evidence);
+  refresh();
   /** @type {(HTMLElement | null)[]} */
   const view = [
-    freshness(null, live, "", stale, goesOn(model, observed)),
+    timing,
     headline,
     statusNotReadSentence(model.notRead) ? h("p", { class: "prose" }, statusNotReadSentence(model.notRead)) : null,
     unwatched(status, old) ? h("p", { class: "prose" }, unwatchedLine(status, old)) : null,
-    h("p", { class: "prose soft small rank-note" }, "States are the server's, from what it receives: active, starting, paused, silent, unresponsive, reconnecting, lost, finished and capture stopped."),
+    coverage,
     destination,
     list,
+    notice,
     hostNote,
   ];
   if (model.token && !known.stale) {
@@ -195,7 +313,9 @@ export function draw(target, model, route, stale, ctx) {
           ctx.read(goesOn(model, expanded));
           return;
         }
-        drawList(expanded);
+        viewState.evidence = rankEvidence(model);
+        drawList(viewState.evidence);
+        refresh();
         if (!model.token) more.remove();
         more.disabled = false;
         restoreFocus();
@@ -208,10 +328,14 @@ export function draw(target, model, route, stale, ctx) {
     });
     view.push(more);
   }
+  view.push(pending, details);
   const panels = [devices.get(target), hostPanels.get(target)].filter(panel => panel != null);
   const summary = panels.length ? target.querySelector(".rank-summary") ?? h("div", { class: "rank-summary" }) : target;
   if (panels.length && !target.contains(summary)) target.replaceChildren(summary, ...panels.map(panel => panel.element));
+  const previous = document.activeElement;
+  const action = previous && summary.contains(previous) && previous.classList.contains("rank-action") ? previous.getAttribute("id") : null;
   summary.replaceChildren(...view.filter((item) => item !== null));
+  focusRank(action);
   if (known.stale) {
     for (const panel of panels) panel.stale();
     markLastKnown(summary);
@@ -230,21 +354,48 @@ function mark(state, known, past) {
   return markShape(known, kind, null);
 }
 
-/** @param {Rank} rank @param {StatusRank | undefined} watched @param {number} furthest @param {RunStatus | null} status @param {ReadonlyMap<string | null, string> | null} hosts @param {Known} known @param {boolean} past @param {boolean} selected */
-function row(rank, watched, furthest, status, hosts, known, past, selected) {
-  const state = (watched && watched.state) || rank.state;
-  const last = typeof rank.last_step === "number" ? rank.last_step : null;
-  const share = last !== null && furthest > 0 ? Math.max(0.004, last / furthest) : last === 0 ? 0.004 : 0;
-  const fill = h("span", { class: "bar-fill" + (state === "lost" ? " lost" : isLive(state) && last !== null && last < furthest ? " behind" : "") });
-  fill.style.width = (share * 100).toFixed(2) + "%";
-  const notes = rankNotes(watched, rank.rank, status);
+/** @param {RankEvidence["tables"][number]} table @param {Known} known */
+function comparison(table, known) {
+  const title = known.lead(table.title);
+  return h("section", null,
+    h("h2", null, title),
+    h("table", { class: "plain", "aria-label": title },
+      h("thead", null, h("tr", null, table.columns.map(title => h("th", { scope: "col" }, title)))),
+      h("tbody", null, table.rows.map(values => h("tr", null, values.map(value => h("td", { class: typeof value === "number" ? "rank-number" : null }, value)))))));
+}
+
+/** @param {Rank} rank @param {RankProgress} progress
+ * @param {ReadonlyMap<string | null, string> | null} hosts @param {Known} known @param {boolean} past
+ * @param {boolean} selected @param {Activate | null} activate @param {Element | undefined} clock */
+function row(rank, progress, hosts, known, past, selected, activate, clock) {
+  const { state, stateLabel, statusNotes, attempt } = progress;
+  const contact = { role: "cell", class: "soft", "data-label": "Last heard" };
+  const point = progress.target;
+  let action;
+  if (point && activate) {
+    const label = (point.origin ? "Inspect step " : "Pin step ") + point.sample.step;
+    const button = h("button", { type: "button", class: "rank-action", id: "pin-rank-" + rank.rank, "aria-label": label + " on rank " + rank.rank }, label);
+    action = on(button, "click", () => {
+      if (button.getAttribute("aria-disabled") !== "true") return activate(point);
+    });
+  }
+  /** @param {number | null} number */
+  const step = number => number == null ? "—" : formatStep(number);
   return h("div", { class: "rank-row", role: "row", id: "rank-" + rank.rank,
-    "aria-current": selected ? "true" : null, tabindex: selected ? "-1" : null },
-    h("span", { role: "cell", class: "num" }, "rank " + rank.rank),
-    h("span", { role: "cell", class: "rank-state" }, mark(state, known, past), h("span", null, known.fact(rankStateText(state, notes, past)))),
-    h("span", { role: "cell", class: "step-bar" }, h("span", { class: "bar-track", "aria-hidden": "true" }, fill),
-      h("span", { class: "step-num num" }, last === null ? "none" : formatStep(last))),
-    h("span", { role: "cell", class: "soft num attempt", title: attemptTitle(rank.attempt) }, attemptText(rank.attempt)),
-    hosts ? h("span", { role: "cell", class: "host code" }, hosts.get(rank.host) || h("span", { class: "soft" }, "not given")) : null,
-    drawAge(h("span", { role: "cell", class: "soft" }), rank.rank, heardAt(watched, status)));
+    "aria-current": selected ? "true" : null, tabindex: "-1" },
+    h("span", { role: "cell" }, "rank " + rank.rank),
+    h("div", { role: "cell", class: "rank-status" },
+      h("span", { class: "rank-state" }, mark(state, known, past), h("span", null, known.fact(stateLabel ?? rankStateText(state, statusNotes, past)))),
+      action,
+      progress.notes.length ? h("div", { class: "rank-context small soft" }, progress.notes.map(text => h("span", null, text))) : null),
+    h("span", { role: "cell", class: "rank-phase", "data-label": "Phase" }, progress.phase),
+    h("span", { role: "cell", class: "rank-observed", "data-label": "Observed" }, step(progress.observed)),
+    h("span", { role: "cell", class: "step-num", "data-label": "Stored" }, step(progress.stored)),
+    h("span", { role: "cell", class: "rank-judged", "data-label": "Judged" }, step(progress.judged)),
+    h("span", { role: "cell", class: "rank-lag", "data-label": "Stored lag" }, step(progress.lag)),
+    h("span", { role: "cell", class: "soft attempt", "data-label": "Attempt", title: attemptTitle(attempt) }, attemptText(attempt)),
+    hosts ? h("span", { role: "cell", class: "host code", "data-label": "Host" }, hosts.get(rank.host) || "not given") : null,
+    !progress.current && progress.heardAt != null
+      ? h("span", contact, "Previous job · ", drawAge(h("span"), rank.rank, progress.heardAt))
+      : drawAge(progress.current && clock || h("span", contact), rank.rank, progress.heardAt));
 }

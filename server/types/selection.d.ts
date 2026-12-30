@@ -47,6 +47,7 @@ export interface InspectionPoint {
   stale?: boolean;
   displaced?: boolean;
   origin?: InspectionPoint;
+  peerLaunch?: string;
   at?: number;
   status?: MeasurementStatus | "ambiguous" | "unknown" | "scanning";
   reading?: number | string | null;

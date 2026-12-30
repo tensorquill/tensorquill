@@ -143,7 +143,7 @@ export const tests = {
     }
     check(!wrong.length, wrong.length + " cases differ: " + wrong.slice(0, 5).join("; "));
     check(CASES.length >= 500, "only " + CASES.length + " cases");
-    equal(named.size, 52, "names given");
+    equal(named.size, 55, "names given");
   },
 
   "the sentence of a status not read names one field or several, joined, and a status read whole has none"() {

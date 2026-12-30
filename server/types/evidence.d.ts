@@ -277,9 +277,10 @@ export interface Replica {
   loss_weighting?: LossWeighting & Comparison;
   replica_drift?: Incident[];
   probe?: {
+    v?: number;
     incidents?: Incident[];
     incidents_total?: number;
-    differ?: { entries?: { launch?: string | null; step?: number; can_raise?: boolean; group?: number[]; observed?: number[]; compared?: number[]; missing?: number[] }[] };
+    differ?: { count?: number; entries?: { result?: string; launch?: string | null; step?: number; can_raise?: boolean; group?: number[]; observed?: number[]; compared?: number[]; missing?: number[] }[] };
     not_checked?: NotChecked;
     not_raised_steps?: { count?: number; first?: number; last?: number };
     steps?: { count?: number };
