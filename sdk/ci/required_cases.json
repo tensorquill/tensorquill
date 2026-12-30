@@ -8536,7 +8536,8 @@
     "tests/test_capture_tensors.py::test_gradient_norms_never_wait_for_a_device_on_the_cpu",
     "tests/test_capture_tensors.py::test_uncoalesced_device_gradients_and_weights_are_refused_before_reduction",
     "tests/test_part_column_of_another_type.py::test_a_directory_in_place_of_a_part_ends_grace_for_an_unmarked_report",
-    "tests/test_capture_large_numbers.py::test_manual_cpu_norms_keep_their_scale_and_snapshot_without_a_device_transfer"
+    "tests/test_capture_large_numbers.py::test_manual_cpu_norms_keep_their_scale_and_snapshot_without_a_device_transfer",
+    "tests/test_capture_large_numbers.py::test_largest_finite_norm_rounds_to_the_float64_limit_without_hiding_overflow"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

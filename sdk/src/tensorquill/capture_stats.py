@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import math
 import signal
+import sys
 from typing import Any, Callable, Sequence
 
 import torch
@@ -694,13 +695,21 @@ _SQUARE_GROW = 2.0**_SQUARE_GROW_SHIFT
 
 
 def _norm_of_squares(s: float, e: float) -> float:
-    """The norm `_add_square`'s `[s, e]` stands for, `sqrt(s) * 2**e`, read on the host in float64."""
+    """Read `sqrt(s) * 2**e` on the host in float64.
+
+    The float32 sum can round the largest finite float64 norm up to exactly
+    2**1024. Map that boundary to the finite limit. A sum just above the limit
+    rounding to the same value is indistinguishable. Larger sums overflow.
+    """
     root = math.sqrt(s)
     if root == 0 or not math.isfinite(root) or not math.isfinite(e):
         return root
     try:
         return math.ldexp(root, int(e))
     except OverflowError:
+        mantissa, exponent = math.frexp(root)
+        if mantissa == 0.5 and exponent + int(e) == sys.float_info.max_exp + 1:
+            return sys.float_info.max
         return math.inf
 
 

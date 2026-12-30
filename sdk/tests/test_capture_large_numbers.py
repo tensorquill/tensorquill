@@ -561,3 +561,23 @@ def test_manual_cpu_norms_keep_their_scale_and_snapshot_without_a_device_transfe
         assert row["clip_grad_norm"] == pytest.approx(math.hypot(norm, norm), rel=1e-6, abs=0)
         assert row["clip_grad_norm_whole"] and row["clip_calls"] == 2
         assert [c["norm"] for c in row["clipping"]["calls"]] == [norm, norm]
+
+
+def test_largest_finite_norm_rounds_to_the_float64_limit_without_hiding_overflow():
+    import sys
+
+    limit = sys.float_info.max
+    largest = torch.tensor(limit, dtype=torch.float64)
+    cases = [(limit,), (largest,), (largest, 1e200), (limit / 2,) * 4, (limit, largest),
+             (largest, math.inf), (largest, math.nan)]
+    model = nn.Linear(1, 1)
+    sink = MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False) as session:
+        for values in cases:
+            for value in values:
+                session.record_grad_norm(value)
+            session.step()
+    norms = [row["clip_grad_norm"] for row in sink.records]
+    assert norms[:4] == [limit] * 4
+    assert norms[4:6] == [math.inf, math.inf]
+    assert math.isnan(norms[6])
