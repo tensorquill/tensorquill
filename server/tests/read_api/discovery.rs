@@ -1219,7 +1219,7 @@ async fn unreadable_columns_leave_a_range_under_search_and_on_reuse() {
         assert_eq!(page["scan_complete"], false);
         assert_eq!(
             page["missing_ranges"],
-            json!([{"rank":0,"attempt":"1","domain":"step","first":"3","last":"3","reason":"unreadable"}])
+            json!([{"rank":0,"attempt":"1","domain":"step","first":"3","last":"3","reason":"unreadable","indexed_columns":true}])
         );
         if q == "q=grad_norm" {
             assert_eq!(page["items"][0]["status"], "available");
