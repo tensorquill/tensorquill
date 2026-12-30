@@ -1257,6 +1257,21 @@ export const tests = {
     equal(L.runsSentence([{ live: true }, {}, {}]), "No run needs a look. 3 runs, 1 live.");
   },
 
+  "a capture stop belongs to the observed attempt and can precede the last stored step"() {
+    const rank = { rank: 0, attempt: 1, state: "capture_stopped", last_step: 2 };
+    const status = (step) => ({ ranks: [{ ...rank, capture_stopped: { step } }] });
+    const observed = (step) => L.ranksHeadline([rank], status(step));
+    equal(observed(0), "Rank 0's capture stopped after step 0 (last stored step 2).");
+    equal(observed(null), "Rank 0's capture stopped before any write was confirmed (last stored step 2).");
+    equal(observed(undefined), "Rank 0's capture stopped (last stored step 2).");
+    equal(observed(2 ** 53), "Rank 0's capture stopped (last stored step 2).");
+    equal(L.ranksHeadline([], status(1)), "Rank 0's capture stopped after step 1 (last stored step 2).");
+    equal(L.ranksHeadline([{ ...rank, last_step: 0 }], null), "Rank 0's capture stopped (last stored step 0).");
+    equal(L.ranksHeadline([{ ...rank, last_step: null }], null), "Rank 0's capture stopped.");
+    const changed = L.rankReading({ ranks: [{ ...rank, attempt: 2 }], status: status(0) });
+    equal(changed.status.ranks, []);
+  },
+
   "the ranks' sentence counts the live and finished and names the ranks in trouble"() {
     const rank = (n, state, last) => ({ rank: n, state, last_step: last });
     equal(L.ranksSentence([rank(0, "active", 5), rank(1, "active", 5)]), "All 2 ranks are live.");
@@ -1265,7 +1280,7 @@ export const tests = {
       "7 of 8 ranks are live; rank 7 was lost at step 412.");
     equal(L.ranksSentence([rank(0, "active", 9), rank(1, "finished", 9), rank(2, "silent", 3)]),
       "1 of 3 ranks is live, 1 finished; rank 2 is silent at step 3.");
-    equal(L.ranksSentence([rank(0, "capture_stopped", 9)]), "Rank 0's capture stopped at step 9.");
+    equal(L.ranksSentence([rank(0, "capture_stopped", 9)]), "Rank 0's capture stopped (last stored step 9).");
     equal(L.ranksSentence([]), "No rank of this run has been seen yet.");
     // While the listing has a further page and nothing names the ranks on it, the sentence covers the ranks listed.
     equal(L.ranksSentence([rank(0, "active", 5), rank(1, "active", 5)], true), "All of the 2 ranks listed are live; the run holds more ranks.");

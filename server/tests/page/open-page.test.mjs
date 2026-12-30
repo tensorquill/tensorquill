@@ -122,7 +122,7 @@ export const tests = {
       if (path.includes("/ranks?")) return path.includes("page_token=") ? { ranks: all.slice(1000) } : { ranks: all.slice(0, 1000), next_page_token: "more" };
       return status;
     });
-    const whole = "1,149 of 1,150 ranks finished; rank 1130's capture stopped at step 19.";
+    const whole = "1,149 of 1,150 ranks finished; rank 1130's capture stopped (last stored step 19).";
     let opened = await page.open({ view: "ranks", run: "wide" }, { polls: false });
     equal(opened.main.querySelectorAll(".rank-row").length, 1001, "rows, the head among them");
     equal(opened.text(".headline"), whole, "with a status that names every rank");

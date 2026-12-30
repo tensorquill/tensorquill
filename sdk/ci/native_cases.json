@@ -2868,6 +2868,7 @@
     "a later shutdown remains visible while a conflicting live claim stays unconfirmed",
     "the latest capture observation and its coverage stay distinct across intersecting reads",
     "a relist cannot bury a stop from the detail read or leave it cached after recovery",
-    "the ranks view rechecks a live sample contradicted by the run and recovers on agreement"
+    "the ranks view rechecks a live sample contradicted by the run and recovers on agreement",
+    "a capture stop belongs to the observed attempt and can precede the last stored step"
   ]
 }

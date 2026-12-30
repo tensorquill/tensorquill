@@ -2,7 +2,7 @@ import { capital, formatStep, joinWords, plural, rankList, utcText } from "./wor
 
 /** @import { Rank, RunStatus, RunSummary, StatusClock, StatusRank } from "../../../types/api" */
 /** @typedef {string | null | undefined} State */
-/** @typedef {Pick<StatusRank, "rank" | "last_step" | "severity" | "stopped_as"> & { state?: State }} Progress */
+/** @typedef {Pick<StatusRank, "rank" | "last_step" | "severity" | "stopped_as" | "capture_stopped"> & { state?: State }} Progress */
 /** @typedef {NonNullable<StatusRank["ended"]>} End */
 /** @typedef {StatusRank & { ended: { state: "closed", outcome: "raised", exception?: string } }} Raised */
 /** @typedef {"lines_skipped" | "lines_left_out" | "rows_not_newer" | "dropped_rows" | "refused_batches" | "scalars_not_newer"} Counter */
@@ -317,7 +317,10 @@ function namesRank(entry) {
 export function knownRanks(listed, status) {
   const watched = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).filter(namesRank).map((rank) => [rank.rank, rank]));
   const ranks = listed.filter((rank) => !leftOut(rank.rank, watched.has(rank.rank), status))
-    .map((rank) => Object.assign({}, rank, { state: (watched.get(rank.rank) || rank).state }));
+    .map((rank) => {
+      const entry = watched.get(rank.rank);
+      return entry ? { ...rank, state: entry.state, capture_stopped: entry.capture_stopped } : rank;
+    });
   for (const rank of listed) watched.delete(rank.rank);
   return [...ranks, ...watched.values()];
 }
@@ -357,8 +360,14 @@ export function ranksSentence(ranks, more, missing = { count: 0, words: "" }, un
   }
   const troubled = ranks.filter((rank) => ATTENTION_STATES.includes(rank.state));
   const named = troubled.slice(0, 3).map((rank) => {
+    if (rank.state === "capture_stopped") {
+      const stop = rank.capture_stopped?.step;
+      const when = stop === null ? " before any write was confirmed" : Number.isSafeInteger(stop) ? " after step " + formatStep(stop) : "";
+      const stored = Number.isSafeInteger(rank.last_step) ? " (last stored step " + formatStep(rank.last_step) + ")" : "";
+      return "rank " + rank.rank + "'s capture stopped" + when + stored;
+    }
     const at = typeof rank.last_step === "number" ? " at step " + formatStep(rank.last_step) : "";
-    const verb = rank.state === "lost" ? " was lost" : rank.state === "capture_stopped" ? "'s capture stopped" : " is " + stateWords(rank.state);
+    const verb = rank.state === "lost" ? " was lost" : " is " + stateWords(rank.state);
     return "rank " + rank.rank + verb + at;
   });
   if (troubled.length > 3) named.push(plural(troubled.length - 3, "more", "more"));
