@@ -15,15 +15,15 @@
 .local-panel > .local-actions { align-items: flex-start; }
 .local-panel details { min-width: 0; }
 .local-panel .local-references { flex: 1 1 16rem; }
-.local-panel summary { color: var(--ink); min-height: 44px; font-weight: 500; padding-block: 12px; }
-.local-panel summary:hover { text-decoration: underline; text-underline-offset: .2em; }
+:is(.local-panel, .service-health) summary { color: var(--ink); min-height: 44px; font-weight: 500; padding-block: 12px; }
+:is(.local-panel, .service-health) summary:hover { text-decoration: underline; text-underline-offset: .2em; }
 .local-results > details, .local-share { border-top: 1px solid var(--rule); }
 .local-facts { list-style: none; padding: 0; margin: 8px 0 12px; color: var(--soft); font-size: var(--s-small); }
 .local-scroll { overflow: auto; max-height: 21rem; margin: 0 0 12px; }
-.local-panel table { width: 100%; border-collapse: collapse; font-size: var(--s-small); }
-.local-panel th, .local-panel td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--rule); }
-.local-panel th { color: var(--secondary); font-weight: 500; position: sticky; top: 0; background: var(--hover); }
-.local-panel td { white-space: nowrap; }
+:is(.local-panel, .service-health) table { width: 100%; border-collapse: collapse; font-size: var(--s-small); }
+:is(.local-panel, .service-health) :is(th, td) { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--rule); }
+:is(.local-panel, .service-health) th { color: var(--secondary); font-weight: 500; position: sticky; top: 0; background: var(--hover); }
+:is(.local-panel, .service-health) td { white-space: nowrap; }
 .local-panel pre, .local-panel code {
   display: block; background: var(--ground); color: var(--ink); border-radius: 4px;
   font-size: var(--s-small); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto;
@@ -55,3 +55,21 @@
 .aligned-viewport { overflow: hidden; padding: 4px; }
 .aligned-actions [role=status] { font-weight: 600; }
 .evaluations .local-facts strong { font-weight: 600; }
+
+.service-health { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.service-health ul { margin: 0 0 12px; padding: 0; list-style: none; color: var(--secondary); }
+.service-health li + li { margin-top: 4px; font-size: var(--s-small); }
+.service-health details { border-top: 1px solid var(--rule); }
+.service-health summary { font-size: var(--s-body); }
+.service-health .local-scroll { margin-top: 4px; container-type: inline-size; }
+.service-health :is(th, td) { text-align: right; overflow-wrap: normal; }
+.service-health :is(th, td):first-child { text-align: left; position: sticky; left: 0; }
+.service-health th:first-child { z-index: 2; }
+.service-health td:first-child { background: var(--ground); }
+.service-health th { z-index: 1; vertical-align: bottom; }
+.service-health tbody tr:hover, .service-health tbody tr:hover td:first-child { background: var(--hover); }
+.service-health .local-actions { margin-bottom: 12px; }
+@container (max-width: 48rem) {
+  .service-health :is(th, td) { padding-inline: 4px; }
+  .service-health :is(th, td):first-child { box-shadow: inset -1px 0 var(--rule); }
+}

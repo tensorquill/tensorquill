@@ -119,6 +119,7 @@ export interface Place {
   removedByOwner?: { rank: number; key: string };
   y?: number;
   disclosed?: Set<string>;
+  service?: Map<string, { page: number; scrollLeft: number; scrollTop: number }>;
   focus?: FocusMark | null;
   ranks?: number;
   selection?: SavedFinding | null;

@@ -152,7 +152,7 @@ export function rankMembership(model) {
       if (!listed.has(n) && unobserved.length < 100) unobserved.push(n);
     }
   }
-  return { ranks, status, entries, members, absent, world, missing, unobserved, expected, waiting, observed };
+  return { ranks, status, entries, members, absent, world, missing, unobserved, expected, waiting, observed, retry };
 }
 
 /** @param {RanksData} model @param {ReturnType<typeof rankMembership>} membership @param {RankProgress[]} rows */

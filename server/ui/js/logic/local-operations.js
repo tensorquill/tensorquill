@@ -20,25 +20,10 @@ function positive(value) {
 }
 
 /** @param {LocalOperations} doc */
-function risk(doc) {
-  const { summary, scope, risk: r } = doc;
-  const omitted = list(doc.omitted);
-  const narrowed = scope.length < summary.identity.ranks.length;
-  if (narrowed || summary.source_kind === "server_store_reports") {
-    keys(r, "state");
-    check(!omitted.length && r.state === (narrowed ? "narrowed" : "unavailable"));
-    return;
-  }
+export function riskStarts(doc) {
+  const { summary, scope } = doc;
   /** @type {(LocalOperations["omitted"][number] & { basis?: string })[]} */
-  const all = summary.payload.findings.slice();
-  check(omitted.length === summary.omissions.unsupported);
-  for (const row of omitted) {
-    keys(row, "index kind step members");
-    check(count(row.index, summary.payload.total) && !all.some((f) => f.index === row.index));
-    check(serverKind(row.kind) && ranks(row.members).length && row.members.every((n) => scope.includes(n)));
-    if (row.step !== null) long(row.step);
-    all.push(row);
-  }
+  const all = [...summary.payload.findings, ...doc.omitted];
   /** @type {Map<number, Pick<LocalFinding, "step" | "kind">>} */
   const first = new Map();
   const single = summary.source_kind === "rank_file";
@@ -51,6 +36,30 @@ function risk(doc) {
       if (!prev || (step !== null && (prev.step === null || long(step) < long(prev.step)))) first.set(rank, { kind: row.kind, step });
     }
   }
+  return first;
+}
+
+/** @param {LocalOperations} doc */
+function risk(doc) {
+  const { summary, scope, risk: r } = doc;
+  const omitted = list(doc.omitted);
+  const narrowed = scope.length < summary.identity.ranks.length;
+  if (narrowed || summary.source_kind === "server_store_reports") {
+    keys(r, "state");
+    check(!omitted.length && r.state === (narrowed ? "narrowed" : "unavailable"));
+    return;
+  }
+  const seen = new Set(summary.payload.findings.map(f => f.index));
+  check(omitted.length === summary.omissions.unsupported);
+  for (const row of omitted) {
+    keys(row, "index kind step members");
+    check(count(row.index, summary.payload.total) && !seen.has(row.index));
+    check(serverKind(row.kind) && ranks(row.members).length && row.members.every((n) => scope.includes(n)));
+    if (row.step !== null) long(row.step);
+    seen.add(row.index);
+  }
+  const first = riskStarts(doc);
+  const single = summary.source_kind === "rank_file";
   for (const [rank, { step }] of first) {
     if ((single ? "reason" in r && r.reason : "unavailable" in r && r.unavailable[rank]) === "missing_step") continue;
     const spans = [...summary.identity.ranks, ...summary.coverage.earlier_spans];
@@ -123,7 +132,7 @@ function observations(doc) {
 }
 
 /** @param {DeliveryMatch} event @param {LocalReport} summary */
-function comparisonField(event, summary) {
+export function comparisonField(event, summary) {
   if (event.kind === "replica_activation_mismatch") return "activation";
   if (event.kind !== "replica_drift") return null;
   const gathered = summary.payload.findings.some((f) => f.kind === event.kind && f.step === event.step &&

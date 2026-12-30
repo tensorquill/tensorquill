@@ -3202,6 +3202,22 @@
     "rank zero timing retains its own basis while peers compare only matching durations",
     "a peer on another launch cannot displace a local native percentile or enable spread",
     "invalid work records cannot erase a native decision or prove a supplied optimizer group",
-    "an incomplete native descriptor alone cannot prove application"
+    "an incomplete native descriptor alone cannot prove application",
+    "a trainer beyond a stop and an ingest refusal do not extend the judged evidence",
+    "replayed delivery history counts each attempt once and transport acknowledgment leaves receipt unknown",
+    "only the supplied qualifying incident starts a span, including a zero interval or a clock reversal",
+    "reported rank-hours retain unknown peers and local clock gaps without inferring a total",
+    "overhead compares warmed alternating trials by rank and collector with inclusive control spread",
+    "finished capture leaves termination unknown and a late judgment cannot repair stopped coverage",
+    "a superseded judgment is distinct from absence and last-known service state remains dated",
+    "trigger revisions and targets stay separate, a configured trigger alone implies no attempt",
+    "a displaced replica comparison withholds its delivery even with a recorded confirmation",
+    "a stop in the rank list alone cannot make a mismatched active status current",
+    "ingest counters belong to the rank across attempts and distinguish missing folder counts from zero",
+    "unchecked liveness never promotes an open stream to a live process",
+    "stream loss and lack of response remain visible alongside a stopped capture without a training outcome",
+    "Overview keeps service evidence separate and releases a supplied delivery on replacement",
+    "service evidence returns to the same table page and offsets only for the selected file",
+    "service evidence refreshes when only observer contact or receipt counters change"
   ]
 }

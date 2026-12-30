@@ -76,7 +76,7 @@ export function detectorReach(item) {
 const sorted = numbers => [...new Set(numbers)].sort((a, b) => a - b);
 
 /** @param {RunData} data */
-function reportScope(data) {
+export function reportScope(data) {
   const { reading, status, summary } = data;
   const expected = sorted([...data.ranks.map(r => r.rank), ...(status?.ranks || []).flatMap(r => r.rank ?? []),
     ...(status?.missing_ranks ?? [])]);

@@ -46,9 +46,12 @@ export const tests = {
     const stopped = { state: "capture_stopped", capture_stopped: { step: 12, reason: "sink_error" } };
     const current = data(stopped);
     run.draw(target, current, { view: "run", run: "r" }, null);
-    assert.match(target.textContent, /capture stopped.*step 12.*sink_error/);
-    assert.doesNotMatch(target.textContent, /earlier attempt|no judge has looked|has not yet reported|No step judged|Not judged yet|not judged:/);
-    assert.match(target.textContent, /no current report/i);
+    assert.match(target.querySelector(".incident-row").textContent, /capture stopped in attempt 101.*step 12.*sink_error/);
+    const report = [...target.children].filter(node => !node.classList.contains("service-health")).map(node => node.textContent).join("\n");
+    assert.doesNotMatch(report, /earlier attempt|earlier report/);
+    assert.doesNotMatch(target.textContent, /no judge has looked|has not yet reported|No step judged|Not judged yet|not judged:/);
+    assert.match(target.querySelector(".verdict").textContent, /No rank has a current report/i);
+    assert.match(target.querySelector(".ribbon-caption").textContent, /no current report/i);
     assert.match(target.querySelector(".ribbon").getAttribute("aria-label"), /dashed outline.*steps 0 to 12/i);
     assert.match(target.querySelector(".open title").textContent, /steps 0 to 12/i);
     assert.equal(L.hasCurrentReport(current.ranks[0]), false);
@@ -67,7 +70,8 @@ export const tests = {
     assert.doesNotMatch(verdict, /rank 0 has a report of an earlier attempt/i);
 
     run.draw(target, data({ ...stopped, attempt: 77 }), { view: "run", run: "r" }, null);
-    assert.match(target.textContent, /earlier attempt/);
+    assert.match(target.querySelector(".verdict").textContent, /rank 0 has a report of an earlier attempt/i);
+    assert.match(target.querySelector(".incident-row").textContent, /attempt 101.*earlier report.*attempt 77/);
     assert.doesNotMatch(target.textContent, /no judge has looked/);
   },
 

@@ -130,7 +130,107 @@ function strip(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
+async function serviceFile() {
+  const { retryDocument } = await import("./service-health.test.mjs");
+  const { inspectLocal } = await import("../../ui/js/logic/local.js");
+  const { digest } = await import("./local-import.test.mjs");
+  const doc = retryDocument();
+  doc.history.scope.run = doc.summary.identity.run = digest("r");
+  doc.observations = Array.from({ length: 101 }, (_, i) => ({ rank: 0, at_ms: i, source: "trainer", training_step: String(i) }));
+  return inspectLocal(new TextEncoder().encode(JSON.stringify(doc)), "r");
+}
+
 export const tests = {
+  async "Overview keeps service evidence separate and releases a supplied delivery on replacement"() {
+    serveRun();
+    const target = element("div");
+    const releases = [];
+    let change;
+    let active = true;
+    try {
+      await run.render(target, { view: "run", run: "r" }, {
+        ...STAND_IN_CTX, current: () => active, onLocal(listener) { change = listener; }, onTeardown(release) { releases.push(release); },
+      }, false);
+      const evidence = () => Array.from(target.querySelectorAll(".service-health"), section => section.textContent).join(" ");
+      check(change && evidence(), "Overview shows service status and accepts offline evidence");
+      const subject = await serviceFile();
+      const before = target.querySelector(".verdict").textContent;
+      change({ match: "exact", subject, reference: subject.summary });
+      const table = title => Array.from(target.querySelectorAll(".service-health table")).find(item => item.getAttribute("aria-label") === title);
+      check(table("Deliveries").querySelector("tbody tr").children[6].textContent === "Unknown" &&
+        table("Delivery attempts").textContent.includes("Acknowledged"), "acknowledged without receipt");
+      check(target.querySelector(".verdict").textContent === before, "server judgment unchanged");
+      const trainer = () => table("Trainer observations");
+      const list = trainer().parentNode.parentNode;
+      check(trainer().querySelectorAll("tbody tr").length === 100, "bounded initial observations");
+      list.querySelectorAll("button")[1].listeners.click[0]();
+      list.open = true;
+      run.stale(target, { lastGood: NOW });
+      check(trainer().parentNode.parentNode.hasAttribute("open") && trainer().querySelectorAll("tbody tr").length === 1 &&
+        trainer().querySelector("tbody tr").children[2].textContent === "100", "inspect the same page during stale read");
+      change({ match: "separate", busy: "subject" });
+      check(!/acknowledged/i.test(evidence()), "release while reading replacement");
+      change({ match: "separate", error: "invalid" });
+      check(!/acknowledged/i.test(evidence()), "no fallback to old delivery");
+      change({ match: "exact", subject, reference: subject.summary });
+      check(/acknowledged/i.test(evidence()), "recovery");
+      active = false;
+      change({ match: "separate" });
+      check(!/acknowledged/i.test(evidence()), "release at pagehide");
+    } finally {
+      for (const release of releases) release();
+    }
+  },
+
+  async "service evidence returns to the same table page and offsets only for the selected file"() {
+    serveRun();
+    const place = {};
+    const releases = [];
+    async function visit(subject) {
+      const target = element("div");
+      await run.render(target, { view: "run", run: "r" }, {
+        ...STAND_IN_CTX, place, onLocal(listener) { listener({ match: "separate", subject }); },
+        onTeardown(release) { releases.push(release); },
+      }, false);
+      const scroll = Array.from(target.querySelectorAll(".service-health .local-scroll"))
+        .find(node => node.getAttribute("aria-label") === "Trainer observations");
+      return { scroll, fold: scroll.parentNode, rows: scroll.querySelectorAll("tbody tr") };
+    }
+    function leave({ fold }) {
+      place.disclosed = new Set([fold.getAttribute("data-fold")]);
+      for (const release of releases.splice(0)) release();
+    }
+    const subject = await serviceFile();
+    const first = await visit(subject);
+    first.fold.open = true;
+    first.fold.querySelectorAll("button")[1].listeners.click[0]();
+    first.scroll.scrollLeft = 43;
+    leave(first);
+    const back = await visit(subject);
+    check(back.rows.length === 1 && back.rows[0].children[2].textContent === "100", "page 2 on return");
+    check(back.fold.hasAttribute("open") && back.scroll.scrollLeft === 43, "disclosure and offset on return");
+    leave(back);
+    const replacement = await visit(await serviceFile());
+    check(replacement.rows.length === 100 && !replacement.fold.hasAttribute("open") && !replacement.scroll.scrollLeft,
+      "new file starts closed on page 1");
+    leave(replacement);
+  },
+
+  "service evidence refreshes when only observer contact or receipt counters change"() {
+    const data = runData([{ rank: 0, attempt: 1, last_step: 9 }], structuredClone(HEALTHY), 9);
+    const before = JSON.stringify(run.signature(data, "run"));
+    for (const field of ["phase", "stream", "lines_skipped", "lines_left_out", "heartbeat_age_seconds", "refused_batches", "late_steps_confirmed", "superseded_rows"]) {
+      data.status.ranks[0][field] = field === "phase" ? "train" : field === "stream" ? "dropped" : 1;
+      check(before !== JSON.stringify(run.signature(data, "run")), "unchanged " + field);
+      delete data.status.ranks[0][field];
+    }
+    data.status.restart = [{ rank: 0, previous_job: true }];
+    check(before !== JSON.stringify(run.signature(data, "run")), "unchanged previous-job membership");
+    delete data.status.restart;
+    data.status.written_at_ms = NOW;
+    check(before !== JSON.stringify(run.signature(data, "run")), "unchanged observer cutoff");
+  },
+
   "the register shows the listed subset and the supplied group total even after filtering"() {
     const probe = { incidents_total: 3, incidents: [{ kind: "replica_activation_mismatch", step: 0, group: [0, 1], steps: 2, last_step: 5 }] };
     const data = runData([{ rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } }], { ...HEALTHY, replica: { probe } }, 9);

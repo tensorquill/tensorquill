@@ -6,6 +6,8 @@ import {
 } from "../logic.js";
 import { captureSignature, incidentSignature } from "../logic/incidents.js";
 import { detectorRegister, displayIncident } from "../logic/register.js";
+import { serviceHealth, serviceSignature } from "../logic/service-health.js";
+import { table } from "./local.js";
 import { registerView } from "./register.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
@@ -38,6 +40,13 @@ const recovery = new WeakMap();
 /** @typedef {{filter: import("../../../types/register").DetectorFilter, local?: import("../../../types/local").LocalState}} RegisterState */
 /** @type {WeakMap<HTMLElement, RegisterState>} */
 const registers = new WeakMap();
+/** @type {WeakMap<HTMLElement, import("../../../types/local").LocalState>} */
+const supplied = new WeakMap();
+/** @type {WeakMap<Element, {scope: string, page?: number}>} */
+const servicePages = new WeakMap();
+/** @type {WeakMap<object, number>} */
+const serviceFiles = new WeakMap();
+let nextFile = 0;
 const FIRST_ROWS = 10;
 /** @type {Set<string>} */
 const opened = new Set();
@@ -156,13 +165,13 @@ export async function render(target, route, ctx, again) {
     recovery.get(target)?.refresh();
   }
   data.readsOn = data.capture.retry || readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
-  if (again && unchanged(target, "run/" + route.run, signature(data))) {
+  if (again && unchanged(target, "run/" + route.run, signature(data, route.view))) {
     if (lastDrawn?.target === target) lastDrawn.data = data;
     ctx.read(data.readsOn, undefined, data.readAt);
     return;
   }
-  if (!again) unchanged(target, "run/" + route.run, signature(data));
-  ctx.redraw(() => draw(target, data, route, null, again ? null : ctx.place?.disclosed));
+  if (!again) unchanged(target, "run/" + route.run, signature(data, route.view));
+  ctx.redraw(() => draw(target, data, route, null, again ? null : ctx.place?.disclosed, again ? undefined : ctx.place?.service));
   ctx.read(data.readsOn, undefined, data.readAt);
 }
 
@@ -175,16 +184,36 @@ const following = new WeakSet();
 function follow(target, route, ctx) {
   if (following.has(ctx)) return;
   following.add(ctx);
-  if (route.view === "incidents") {
-    const state = registerState(target, ctx.place?.detectors);
-    if (ctx.place) ctx.place.detectors = state.filter;
+  if (route.view === "incidents" || route.view === "run") {
+    const state = route.view === "incidents" ? registerState(target, ctx.place?.detectors) : null;
+    if (ctx.place && state) ctx.place.detectors = state.filter;
     ctx.onLocal?.(local => {
-      state.local = local;
+      if (state) state.local = local;
+      else supplied.set(target, local);
       const last = lastDrawn;
       if (last?.target !== target) return;
       const update = () => draw(target, last.data, route, last.stale);
       if (ctx.current()) ctx.redraw(update);
       else update(); // pagehide must release supplied results even after the reader is suspended.
+    });
+  }
+  if (route.view === "run" && ctx.place) {
+    /** @type {Context["place"]["focus"]} */
+    let focused;
+    on(target, "focusin", e => {
+      const node = e.target;
+      focused = node instanceof HTMLElement && node.id && node.closest(".service-health")
+        ? { id: node.id, tag: node.tagName.toLowerCase(), href: null, cls: null } : null;
+    });
+    ctx.onTeardown(() => {
+      ctx.place.service = new Map();
+      for (const fold of target.querySelectorAll(".service-health details")) {
+        const controls = servicePages.get(fold);
+        const scroll = fold.querySelector(".local-scroll");
+        if (!controls || !scroll) continue;
+        ctx.place.service.set(controls.scope, { page: controls.page ?? 0, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop });
+        if (focused?.id?.startsWith(controls.scope + "-") && document.activeElement?.closest(".areas")) ctx.place.focus = focused;
+      }
     });
   }
   ctx.onTeardown(() => {
@@ -195,7 +224,7 @@ function follow(target, route, ctx) {
     const data = withReads(lastDrawn.data);
     models.get(target)?.reports(data);
     training.get(target)?.reports(data);
-    if (JSON.stringify(signature(data)) === lastDrawn.signature) return;
+    if (JSON.stringify(signature(data, route.view)) === lastDrawn.signature) return;
     const restart = !data.readsOn && data.pending && readsOn(route.run, data.summary.state, data.status, data.ranks, true, data.pending);
     if (restart) data.readsOn = true;
     const stale = lastDrawn.stale;
@@ -214,8 +243,8 @@ function registerState(target, filter = {}) {
   return state;
 }
 
-/** @param {HTMLElement} target @param {RunData} data @param {AreaRoute} route @param {Stale | null} stale @param {Set<string | null> | null} [restored] */
-export function draw(target, data, route, stale, restored) {
+/** @param {HTMLElement} target @param {RunData} data @param {AreaRoute} route @param {Stale | null} stale @param {Set<string | null> | null} [restored] @param {Context["place"]["service"]} [saved] */
+export function draw(target, data, route, stale, restored, saved) {
   const known = lastKnown(stale, Date.now());
   if (known.stale) models.get(target)?.stale();
   catalogs.get(target)?.grid.update(known.stale ? { ...data, old: true } : data);
@@ -230,7 +259,10 @@ export function draw(target, data, route, stale, restored) {
   const panel = models.get(target);
   const restore = panel?.parameters.keepScroll();
   const restoreHistory = recovery.get(target)?.keepPosition();
-  target.replaceChildren(...build(data, route, live, known, expanded, catalogs.get(target), panel, training.get(target), recovery.get(target)?.element, route.view === "incidents" ? registerState(target) : undefined));
+  const service = route.view === "run" ? serviceView(target, serviceHealth(data, known.stale, supplied.get(target)), expanded, saved) : null;
+  const content = build(data, route, live, known, expanded, catalogs.get(target), panel, training.get(target), recovery.get(target)?.element, route.view === "incidents" ? registerState(target) : undefined, service?.sections);
+  target.replaceChildren(...content);
+  service?.restore();
   restore?.();
   if (typeof data.readAt === "number") {
     for (const line of target.querySelectorAll(".freshness")) {
@@ -247,7 +279,41 @@ export function draw(target, data, route, stale, restored) {
   }
   restoreHistory?.();
   if (known.stale) markLastKnown(target);
-  lastDrawn = { target, data, route, stale, signature: JSON.stringify(signature(data)) };
+  lastDrawn = { target, data, route, stale, signature: JSON.stringify(signature(data, route.view)) };
+}
+
+/** @param {HTMLElement} target @param {ReturnType<typeof serviceHealth>} model @param {Set<string | null>} expanded @param {Context["place"]["service"]} [saved] */
+function serviceView(target, model, expanded, saved) {
+  // A replacement file may have exactly the same table titles and report revision.
+  const subject = supplied.get(target)?.subject;
+  if (subject && !serviceFiles.has(subject)) serviceFiles.set(subject, ++nextFile);
+  const file = subject && serviceFiles.get(subject);
+  const prior = new Map(Array.from(/** @type {NodeListOf<HTMLDetailsElement>} */ (target.querySelectorAll(".service-health details")),
+    fold => [fold.getAttribute("data-fold"), fold]));
+  /** @type {Array<() => void>} */
+  const positions = [];
+  const sections = model.map(({ title, facts, tables }, index) => {
+    const id = "service-" + index;
+    return h("section", { class: "part service-health", "aria-labelledby": id }, h("h2", { id }, title),
+      h("ul", null, facts.map(fact => h("li", null, fact))),
+      tables.map(item => {
+        const scope = "service-" + (index && file ? file + "-" : "") + item.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+        const old = prior.get(scope);
+        const position = saved?.get(scope);
+        const controls = (old && servicePages.get(old)) ?? { scope, page: position?.page };
+        const fold = table(item, old?.open ?? expanded.has(scope), controls);
+        fold.setAttribute("data-fold", scope);
+        servicePages.set(fold, controls);
+        const scroll = old?.querySelector(".local-scroll") ?? position;
+        const next = fold.querySelector(".local-scroll");
+        if (scroll && next) {
+          const { scrollLeft, scrollTop } = scroll;
+          positions.push(() => Object.assign(next, { scrollLeft, scrollTop }));
+        }
+        return fold;
+      }));
+  });
+  return { sections, restore: () => positions.forEach(restore => restore()) };
 }
 
 /** @param {HTMLElement} target @param {Stale} info */
@@ -255,11 +321,12 @@ export function stale(target, info) {
   if (lastDrawn && lastDrawn.target === target) draw(target, lastDrawn.data, lastDrawn.route, info);
 }
 
-/** @param {RunData} data */
-export function signature(data) {
+/** @param {RunData} data @param {AreaRoute["view"]} [view] */
+export function signature(data, view) {
   const { status } = data;
   return [data.runId, data.summary.run_id, data.listed?.run_id, data.summary.state, data.progress, data.noSteps, data.first, data.last, data.storedRank, data.judged, data.incidents.map(incidentSignature),
     data.old, data.summary.world_size, data.summary.ranks_omitted,
+    view === "run" && serviceSignature(data),
     status && [status.run_id, status.summary, status.run_state, status.world_size, status.server_running, status.abandoned,
       status.missing_ranks, status.missing_ranks_omitted, status.cross_rank_unread, status.replica, status.ranks_compared, status.duplicate_batches,
       status.ranks?.map(rank => [rank.rank, rank.state, rank.attempt, rank.last_step, rank.severity, rank.stopped_as, rank.liveness,
@@ -274,8 +341,8 @@ export function signature(data) {
 }
 
 /** @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog @param {ReturnType<typeof modelPanels> | undefined} model @param {ReturnType<typeof trainingPanel> | undefined} trainingView @param {HTMLDetailsElement | undefined} checkpoints
- * @param {RegisterState} [state] */
-function build(data, route, live, known, expanded, catalog, model, trainingView, checkpoints, state) {
+ * @param {RegisterState} [state] @param {HTMLElement[]} [service] */
+function build(data, route, live, known, expanded, catalog, model, trainingView, checkpoints, state, service) {
   const register = detectorRegister(data, known.stale, state?.local);
   const { parts, pending } = register;
   /** @type {HTMLElement[]} */
@@ -314,6 +381,7 @@ function build(data, route, live, known, expanded, catalog, model, trainingView,
   } else if (route.view === "run") {
     out.push(h("a", { class: "all-incidents", href: routeHash({ view: "incidents", run: route.run }) }, "Browse detectors and coverage"));
   }
+  if (service) out.push(...service);
   out.push(...areaParts({ ...data, pending }, route, known, expanded, parts));
   return out;
 }

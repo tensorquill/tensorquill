@@ -37,11 +37,12 @@ function thresholdRun(run, report, ranks = [0, 1]) {
 function runViewSays(main) {
   const all = (selector) => Array.from(main.querySelectorAll(selector), (node) => node.textContent);
   const facts = all(".facts dt");
+  const incidents = [...main.querySelectorAll("section")].find(part => part.getAttribute("aria-labelledby") === "incidents-head");
   return {
     verdict: all("h1").join(" | "),
     caption: all(".ribbon-caption").join(" | "),
     dashed: main.querySelector(".ribbon").getAttribute("aria-label").includes("dashed outline over steps 0 to 12"),
-    incidents: main.querySelectorAll("section.part")[0].querySelector("p").textContent,
+    incidents: incidents.querySelector("p").textContent,
     thresholds: all(".thresholds").join(" | "),
     legend: all(".checked-legend span").filter((text) => text).join(" | "),
     bar: main.querySelector(".checked-bar").getAttribute("aria-label"),
