@@ -457,9 +457,10 @@ def test_a_servers_store_without_its_status_is_unavailable_and_degrades(tmp_path
     import pyarrow as pa
 
     folder = tmp_path / "runs" / "r" / "rank=0"
-    folder.mkdir(parents=True)
-    pq.write_table(pa.Table.from_batches([records_to_batch(router_only())]), folder / "part-0-59.parquet")
-    for source in (folder.parent, folder, folder / "part-0-59.parquet"):
+    part = folder / "attempt=0" / "part-00000000-00000059.parquet"
+    part.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_batches([records_to_batch(router_only())]), part)
+    for source in (folder.parent, folder, part):
         evidence = tensorquill.build_evidence(source)
         assert all(values(evidence)[kind] == "unavailable" for kind in STALLS), source
         assert evidence["run_state"]["state"] == "degraded" and codes(evidence) == ["no_status"]
