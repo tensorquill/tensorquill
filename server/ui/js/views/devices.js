@@ -63,7 +63,10 @@ export function devicePanel(run, ctx, request) {
     if (event.key === "Enter") go();
   });
   on(jump, "click", () => go());
+  /** @type {void | (() => void)} */
+  let releasePreview;
   function release() {
+    releasePreview?.();
     version++;
     updateButtons = () => {};
     for (const stop of stops.splice(0)) stop();
@@ -75,6 +78,7 @@ export function devicePanel(run, ctx, request) {
     element.removeAttribute("aria-busy");
   }
   function markDated() {
+    releasePreview?.();
     dated = true;
     next.hidden = true;
     jump.setAttribute("aria-disabled", "true");
@@ -104,8 +108,9 @@ export function devicePanel(run, ctx, request) {
     bind(select, "group");
     const { pin, preview } = ctx.inspect.current();
     const target = deviceRebind(pin ?? preview, run, result.generation, all, result.complete);
-    if (target === null) ctx.inspect.choose("invalidate");
-    else if (target) ctx.inspect.choose(pin ? "pin" : "preview", target);
+    if (!pin && preview && target !== undefined) ctx.inspect.reconcilePreview(preview, target);
+    else if (target === null) ctx.inspect.choose("invalidate");
+    else if (target) ctx.inspect.choose("pin", target);
     content.replaceChildren(...result.gaps.map((gap) => h("p", null, gap)));
     go = () => {};
     problem.textContent = "";
@@ -127,15 +132,13 @@ export function devicePanel(run, ctx, request) {
       saved.group = group;
       select.value = group;
       const own = version;
-      let previewed = false;
       const active = () => !dated && own === version && ctx.current() && element.open;
       /** @type {Parameters<typeof records>[2]} */
       const inspect = {
         current: ctx.inspect.current, watch: ctx.inspect.watch, readOnly: () => dated,
         hover(point) {
           if (!active() || ctx.inspect.current().pin) return;
-          previewed = true;
-          ctx.inspect.hover(point);
+          releasePreview = ctx.inspect.hover(point);
         },
         /** @param {SelectionAction} action @param {InspectionPoint} [point] */
         choose(action, point) {
@@ -151,9 +154,7 @@ export function devicePanel(run, ctx, request) {
         plots?.element ?? h("p", null, "No numeric samples to plot."));
       entry.restore();
       updateButtons = () => entry.mark(inspect.current());
-      stops.push(inspect.watch(entry.mark), tableWidths(slot), () => {
-        if (previewed && !ctx.inspect.current().pin) ctx.inspect.cancel(false);
-      });
+      stops.push(inspect.watch(entry.mark), tableWidths(slot));
       if (plots) stops.push(plots.close);
       return history.points;
     }

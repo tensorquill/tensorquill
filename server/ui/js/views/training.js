@@ -1,4 +1,4 @@
-import { h, on, incidentHref } from "../dom.js";
+import { h, on, s, incidentHref } from "../dom.js";
 import { ReadFailure } from "../api.js";
 import { trainingReader } from "../training-data.js";
 import { catalogFailure } from "../logic/catalog.js";
@@ -33,7 +33,7 @@ export function records(table, run, inspect, state, bind, pinned = false) {
   const { title, columns, rows } = table;
   const id = (pinned ? "detail/" : "history/") + title;
   const body = h("tbody");
-  const actions = rows.some((row) => row.target || row.incident);
+  const actions = rows.some((row) => row.target || row.attachments || row.incident);
   const labels = actions ? ["Inspect", ...columns] : columns;
   const scroll = h("div", { class: "local-scroll", role: "region", "aria-label": title, tabindex: 0 },
     h("table", { "aria-label": title }, h("thead", null, h("tr", null,
@@ -60,15 +60,35 @@ export function records(table, run, inspect, state, bind, pinned = false) {
     state.start = start = offset;
     markers.length = 0;
     scroll.scrollTop = 0;
-    body.replaceChildren(...rows.slice(start, start + 100).map(({ target, cells, incident, peers }) => {
+    body.replaceChildren(...rows.slice(start, start + 100).map(({ target, cells, incident, peers, interval, attachments }) => {
       const links = h("td");
-      const row = h("tr", null, actions ? links : null, cells.map((cell) => h("td", null, cell)));
+      const row = h("tr", null, actions ? links : null, cells.map((cell, index) =>
+        h("td", null, interval && index === interval.column ? s("svg", { width: 144, height: 12, "aria-hidden": "true" },
+          s("line", { x1: 0, x2: 144, y1: 6, y2: 6, stroke: "var(--rule)" }),
+          s("rect", { x: interval.start * 142, width: Math.max(2, (interval.end - interval.start) * 142),
+            height: 8, y: 2, fill: "currentColor" })) : cell)));
       if (target) {
         const pick = button("Step " + target.sample.step, () => inspect.choose("pin", target));
+        if (inspect.readOnly) pick.disabled = target.available === false;
         pick.setAttribute("aria-label", trainingLabel(target) + " · Rank " + target.rank);
         bind(pick, JSON.stringify([id, target.rank, target.sample, target.entity, target.id, cells]));
         links.append(pick);
         on(row, "pointerenter", () => inspect.hover(target));
+      }
+      if (attachments) {
+        const pick = h("select", { "aria-label": "Pin attachment · Rank " + attachments[0].rank },
+          h("option", { disabled: true }, "Pin step…"),
+          attachments.map(point => h("option", null, "Step " + point.sample.step)));
+        on(pick, "change", () => {
+          const point = attachments[pick.selectedIndex - 1];
+          if (!pick.disabled && point) inspect.choose("pin", point);
+        });
+        bind(pick, JSON.stringify([id, cells]));
+        links.append(pick);
+        markers.push(selection => {
+          pick.disabled = attachments[0].available === false || !!inspect.readOnly?.();
+          pick.selectedIndex = attachments.findIndex(point => trainingMarker(selection, point) === "pin") + 1;
+        });
       }
       if (target || peers?.length) {
         const pick = links.querySelector("button");
@@ -76,7 +96,7 @@ export function records(table, run, inspect, state, bind, pinned = false) {
           const marker = trainingMarker(selection, target, peers);
           row.classList.toggle("training-selected", !!marker);
           pick?.setAttribute("aria-pressed", String(marker === "pin"));
-          if (inspect.readOnly) pick?.setAttribute("aria-disabled", String(inspect.readOnly()));
+          if (inspect.readOnly && pick) pick.setAttribute("aria-disabled", String(pick.disabled || inspect.readOnly()));
         });
       }
       if (incident) links.append(h("a", { class: pinned ? "training-pin-link" : "training-link",

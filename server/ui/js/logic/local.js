@@ -3,6 +3,7 @@
 import { localProbeTables } from "./probes.js";
 import { parameterResearch } from "./parameters.js";
 import { validateTraces } from "./local-traces.js";
+import { traceTables } from "./trace-tables.js";
 import { validateResearch } from "./local-research.js";
 import { validateOperations } from "./local-operations.js";
 import { memoryPeers } from "./devices.js";
@@ -234,6 +235,7 @@ function summaryTables(input) {
     });
     table("Local observations", ["Rank", "Step", "Source", "State"], rows);
   }
+  if (doc.source_kind === "traces") tables.push(...traceTables(doc));
   tables.push(...localProbeTables(input));
   if (doc.source_kind === "research") for (const { title, columns, rows } of parameterResearch(input)) {
     table(title, columns, rows.map((row) => row.map((value) => typeof value === "number" ? value : String(value ?? "—"))));
@@ -291,6 +293,7 @@ export function localPanel(state, route) {
   if (!isReport(doc)) {
     facts.push(quantity(doc.payload.length, "observation") + " · " + aggregateData.limited_observations + " limited · " + aggregateData.omissions + " omitted");
   }
+  if (doc.source_kind === "traces") facts.push("Supplied windows · — means unavailable. Work adds durations. Elapsed counts overlaps once. Overlap uses communication time. Host waits alone cannot establish device activity or a hang.");
   if (report) {
     const c = base.coverage;
     facts.push(quantity(base.payload.findings.length, "finding") + " · " + base.omissions.findings + " omitted",

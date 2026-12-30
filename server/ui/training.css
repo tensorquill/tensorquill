@@ -47,3 +47,12 @@
 .devices > .local-actions { align-items: center; }
 .devices .local-actions > span:empty { display: none; }
 .devices button[aria-disabled="true"] { color: var(--soft); border-color: var(--rule); cursor: default; }
+
+.host-timing > label:not([hidden]) { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
+.host-timing input[type="checkbox"] { margin: 0; padding: 0; min-height: 0; width: 16px; height: 16px; accent-color: var(--ink); }
+.host-timing > .local-actions { align-items: center; }
+.host-timing td { white-space: nowrap; }
+.trace-results table :is(th, td) { padding-inline: 8px; text-align: right; font-variant-numeric: tabular-nums; }
+.trace-results tr:hover { background: var(--hover); }
+.host-timing td select { min-height: 40px; font-size: inherit; }
+.host-timing .training-selected select { font-weight: 600; text-decoration: underline; }

@@ -252,6 +252,63 @@ fn routing_integers(item: &Value) -> bool {
         })
 }
 
+// An integer-valued float loses its type in the browser. Refuse only the
+// named source record, keeping a trusted phase clock as in read_phases.
+fn host_record(item: &Value, scope: Scope, key: Option<Key>) -> Option<Key> {
+    let (Some(source), Some(name)) = (item["source"].as_str(), item["name"].as_str()) else {
+        return key;
+    };
+    if !matches!(
+        (source, name),
+        ("phases", "phase" | "loader") | ("host", "host_cpu" | "process" | "device_io" | "filesystem")
+    ) {
+        return key;
+    }
+    let fields = item["value"].as_object();
+    let known = item.as_object()?.len() == 5 && item["version"].as_i64() == Some(1) && item["kind"].is_string();
+    if known
+        && key.is_some()
+        && fields.is_some_and(|fields| {
+            fields.iter().all(|(field, v)| {
+                !v.is_f64()
+                    || source == "host"
+                        && matches!(
+                            field.as_str(),
+                            "cpu_percent" | "busy_fraction" | "read_bytes_per_second" | "write_bytes_per_second"
+                        )
+            })
+        })
+    {
+        return key;
+    }
+    if item["version"].as_i64().is_some_and(|v| v != 1) {
+        return key;
+    }
+    let mut refused = Key::new(scope, "measurement", name).refused("invalid");
+    refused.source = source.into();
+    refused.version = item["version"].as_i64();
+    refused.kind = match item["kind"].as_str() {
+        Some("span") => "span",
+        Some("event") => "event",
+        _ => "sample",
+    };
+    if known
+        && name == "phase"
+        && fields.is_some_and(|f| f.len() <= 10)
+        && item["value"]["rank"].as_i64() == Some(i64::from(scope.rank))
+    {
+        if let Some(clock) = item["value"]["process"].as_u64() {
+            let process = if clock > 9_007_199_254_740_991 {
+                json!(clock.to_string())
+            } else {
+                json!(clock)
+            };
+            refused.semantics = json!({"process":process}).to_string();
+        }
+    }
+    Some(refused)
+}
+
 fn read(item: &Value, scope: Scope, scalar: bool, scalars: &Map<String, Value>) -> Option<Key> {
     let name = checked_label(item["name"].as_str()?, true)?;
     let source = item["source"].as_str().and_then(label)?;
@@ -505,7 +562,13 @@ pub(super) fn collect(
     let mut left = remaining(row, overflow);
     let mut separator = 0;
     for (i, entry) in entries.iter().enumerate() {
-        let Some(key) = read(entry, scope, pos.seq.is_some(), scalars) else {
+        let key = read(entry, scope, pos.seq.is_some(), scalars);
+        let key = if pos.seq.is_some() {
+            key
+        } else {
+            host_record(entry, scope, key)
+        };
+        let Some(key) = key else {
             add(invalid("invalid"), Some(i as u64), None, &Value::Null);
             continue;
         };

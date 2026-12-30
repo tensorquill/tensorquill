@@ -621,3 +621,95 @@ tests["reconciled device membership retires late rows even when raw attempts and
   assert.equal(panel.inspect.current().pin?.sample.step, "6");
   panel.close();
 };
+
+tests["host and device disclosures release only their own pending pointer preview in either order"] = async () => {
+  const { installFakeDom } = await import("./fake-dom.mjs");
+  const { inspection } = await import("../../ui/js/selection.js");
+  const { hostPanel } = await import("../../ui/js/views/host.js");
+  const { devicePanel } = await import("../../ui/js/views/devices.js");
+  for (const hostFirst of [true, false]) for (const phase of ["queued", "queued-close", "drawn", "removed", "close", "retired"]) {
+    installFakeDom();
+    let frame;
+    const stops = [];
+    const ctx = { place: {}, current: () => true, onTeardown: fn => stops.push(fn) };
+    ctx.inspect = inspection({}, ctx, {
+      requestAnimationFrame(fn) { assert.equal(frame, undefined); frame = fn; return 1; },
+      cancelAnimationFrame() { frame = undefined; },
+    });
+    function draw() {
+      assert.ok(frame);
+      const paint = frame;
+      frame = undefined;
+      paint();
+    }
+    let stamp = generation;
+    const device = devicePanel("r", ctx, async path => path.includes("mode=rows") ?
+      { ...page, generation: stamp, items: [flush(phase === "removed" && stamp !== generation ? 5 : 4)] } :
+      { ...catalog, generation: stamp });
+    const duration = { ...descriptor, family: "training", name: "step_time", units: "s", kind: "scalar", version: null,
+      id: "2".repeat(64) };
+    const host = hostPanel("r", ctx, async path => path.includes("mode=rows") ?
+      { ...page, generation: stamp, descriptor: duration, id: duration.id, items: [{ ...flush(9), value: .125 }] } :
+      { ...catalog, generation: stamp, items: [duration] });
+    host.element.open = device.element.open = true;
+    await host.refresh();
+    await device.refresh([0]);
+    const [first, last] = hostFirst ? [host, device] : [device, host];
+    function hover(panel) {
+      const fold = panel.element.querySelector("details");
+      fold.open = true;
+      fold.listeners.toggle[0]();
+      fold.querySelector("tbody").querySelector("tr").listeners.pointerenter[0]();
+    }
+    hover(first);
+    if (!phase.startsWith("queued")) {
+      draw();
+      assert.equal(ctx.inspect.current().preview.sample.step, hostFirst ? "9" : "4");
+    }
+    hover(last);
+    if (phase.endsWith("close")) {
+      first.element.open = false;
+      first.element.listeners.toggle[0]();
+    } else {
+      stamp = "b".repeat(32);
+      if (hostFirst) await host.refresh();
+      else {
+        await device.refresh([0], phase === "retired" ? "replacement" : undefined);
+        if (phase === "drawn" || phase === "retired") assert.equal(ctx.inspect.current().preview.generation, stamp);
+        if (phase === "removed") assert.equal(ctx.inspect.current().preview, null);
+      }
+    }
+    draw();
+    assert.equal(ctx.inspect.current().preview.sample.step, hostFirst ? "4" : "9");
+    ctx.inspect.choose("escape");
+    hover(last);
+    assert.ok(frame);
+    if (phase === "retired") {
+      if (hostFirst) await device.refresh([0], "replacement");
+      else await host.refresh({ key: "replacement", bases: new Map(), ready: new Set([0]) });
+    } else last.stale();
+    assert.equal(frame, undefined);
+    stops.forEach(stop => stop());
+  }
+};
+
+tests["a dated device attachment remains focusable but refuses activation until revalidation"] = async () => {
+  const panel = await workspace(async path => path.includes("mode=rows") ? { ...page, items: [flush(4)] } : catalog);
+  await panel.refresh([0]);
+  const fold = panel.element.querySelector("details");
+  fold.open = true;
+  fold.listeners.toggle[0]();
+  const pick = fold.querySelector("tbody").querySelector("button");
+  pick.focus();
+  panel.stale();
+  assert.ok(!pick.disabled);
+  assert.equal(pick.getAttribute("aria-disabled"), "true");
+  assert.equal(document.activeElement, pick);
+  pick.listeners.click[0]();
+  assert.equal(panel.inspect.current().pin, undefined);
+  await panel.refresh([0]);
+  assert.equal(pick.getAttribute("aria-disabled"), "false");
+  pick.listeners.click[0]();
+  assert.equal(panel.inspect.current().pin.sample.step, "4");
+  panel.close();
+};

@@ -86,7 +86,8 @@ export interface Inspection {
   watch(draw: (state: Selection) => void): () => void;
   choose(action: ClearAction): void;
   choose(action: PointAction, point: InspectionPoint, load?: LoadPoint): void | Promise<void>;
-  hover(point: InspectionPoint, load?: LoadPoint): void;
+  hover(point: InspectionPoint, load?: LoadPoint): void | (() => void);
+  reconcilePreview(previous: InspectionPoint, next: InspectionPoint | null): void;
   cancel(abandon?: boolean): void;
   observe(data: WorkspaceData, failed?: Stale | null): void;
   seek(locate: LocatePoint, load: LoadPoint): Promise<void>;

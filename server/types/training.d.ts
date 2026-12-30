@@ -5,7 +5,7 @@ import type { InspectionPoint } from "./selection";
 
 export type TrainingScope = { run: string; generation: string; history: History };
 export type TrainingPoint = TrainingScope & InspectionPoint & { related?: string; requiresOccurrence?: boolean; sample: { attempt: string; step: string } };
-export type TrainingRow = { cells: string[]; target?: TrainingPoint; peers?: TrainingPoint[]; incident?: Incident };
+export type TrainingRow = { interval?: {column:number;start:number;end:number}; cells: string[]; target?: TrainingPoint; peers?: TrainingPoint[]; attachments?: TrainingPoint[]; incident?: Incident };
 export type TrainingTable = { kind: "data" | "curves" | "both"; title: string; columns: string[]; rows: TrainingRow[] };
 export type TrainingPosition = Pick<Fact,"descriptor" | "item">;
 export type TrainingCoverage = TrainingSource | Map<string,TrainingSource>;

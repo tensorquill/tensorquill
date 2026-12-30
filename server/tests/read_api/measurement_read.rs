@@ -3111,3 +3111,54 @@ async fn device_snapshot_keeps_completed_fields_when_the_worker_times_out() {
     let marker = read(address, &format!("{q}&mode=point&step=1"), 200).await;
     assert_eq!(marker["items"][0]["value"]["activity"], json!({"status":"no_sample"}));
 }
+
+#[tokio::test]
+async fn host_integer_fields_survive_projection_without_trusting_float_identities() {
+    let store = store();
+    raw_extra(&store, 1, 2, r#"{"measurements":{"version":1,"entries":[
+        {"source":"phases","name":"phase","kind":"span","version":1,"value":{"rank":0,"process":1,"phase":"step","operation":2,"batch":2,"start_ns":0,"end_ns":10}},
+        {"source":"phases","name":"phase","kind":"span","version":1,"value":{"rank":0,"process":1,"phase":"wait","operation":2.0,"batch":2,"start_ns":0,"end_ns":2}},
+        {"source":"phases","name":"loader","kind":"event","version":1,"value":{"rank":0,"process":4,"action":"ready","operation":2,"batch":2,"origin_pass":1e0,"at_ns":8}},
+        {"source":"host","name":"process","kind":"sample","version":1,"value":{"host_id":5,"origin":"linux","observed_ns":1000000000,"elapsed_ns":1000000000,"process_id":7,"cpu_percent":125.5,"rss_bytes":300.0}},
+        {"source":"host","name":"process","kind":"sample","version":1,"value":{"host_id":5,"origin":"linux","observed_ns":1000000000,"elapsed_ns":1000000000,"process_id":7,"cpu_percent":125.5,"rss_bytes":300}},
+        {"source":"host","name":"device_io","kind":"sample","version":1,"value":{"host_id":5,"origin":"supplied","observed_ns":5000000000,"elapsed_ns":5000000000,"device_id":2,"read_bytes_per_second":12.0,"write_bytes_per_second":0.5}},
+        {"source":"phases","name":"phase","kind":"event","version":1,"value":{"rank":0,"process":4.0,"phase":"pause","operation":2,"batch":2,"start_ns":0}},
+        {"source":"phases","name":"phase","kind":"event","version":1,"metadata":{"extra":3},"value":{"rank":0,"process":7,"phase":"pause","operation":2,"batch":2,"start_ns":0}},
+        {"source":"phases","name":"phase","kind":"event","version":1,"dimensions":{"batch":1},"value":{"rank":0,"process":7,"phase":"pause","operation":2,"batch":2,"start_ns":0}},
+        {"source":"phases","name":"phase","kind":"event","version":1,"value":{"rank":0,"process":4,"phase":"pause","operation":2,"batch":2,"end_ns":false}},
+        {"source":"phases","name":"custom","kind":"event","version":1,"value":{"operation":2.0,"at_ns":8}},
+        {"source":"host","name":"other","kind":"sample","version":1,"value":{"rss_bytes":300.0,"observed_ns":8}}
+    ],"omissions":[],"overflow":0}}"#.into()).await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "", 200).await;
+    let mut seen = vec![];
+    for d in page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["family"] == "measurement")
+    {
+        let q = descriptor_selector(&page, d);
+        let result = read(address, &format!("{q}&mode=rows"), 200).await;
+        for row in result["items"].as_array().unwrap() {
+            let ordinal = row["ordinal"].as_str().unwrap().parse::<usize>().unwrap();
+            seen.push(ordinal);
+            if matches!(ordinal, 0 | 4 | 5 | 10 | 11) {
+                assert_eq!(row["status"], "available", "{row}");
+                assert!(row.get("value").is_some());
+            } else {
+                assert_eq!(row["status"], "unreadable", "{row}");
+                assert_eq!(d["reason"], "invalid");
+                assert!(row.get("value").is_none());
+                match ordinal {
+                    1 => assert_eq!(d["process"], 1),
+                    9 => assert_eq!(d["process"], 4),
+                    6..=8 => assert!(d.get("process").is_none()),
+                    _ => (),
+                }
+            }
+        }
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, (0..12).collect::<Vec<_>>());
+}

@@ -1,5 +1,7 @@
 import { deviceScope } from "../logic/device-view.js";
 import { devicePanel } from "./devices.js";
+import { hostScope } from "../logic/host-view.js";
+import { hostPanel } from "./host.js";
 import { apiPath, queryPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
@@ -16,6 +18,8 @@ import { drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape,
 const PAGE = 100;
 /** @type {WeakMap<HTMLElement, ReturnType<typeof devicePanel>>} */
 const devices = new WeakMap();
+/** @type {WeakMap<HTMLElement, ReturnType<typeof hostPanel>>} */
+const hostPanels = new WeakMap();
 
 // The listing's first page, and with it the pages that hold the ranks already added to it: a rank's step moves in every page.
 /** @param {string} run @param {Context} ctx */
@@ -69,12 +73,17 @@ export async function render(target, route, ctx, again) {
   /** @type {RanksData} */
   const model = { ...listed, source, status, notRead, old, byClock: oldByClock(route.run) };
   ctx.workspace?.(model);
+  if (ctx.inspect && !hostPanels.has(target)) {
+    const { current, onTeardown, place, inspect, random } = ctx;
+    hostPanels.set(target, hostPanel(route.run, { current, onTeardown, place, inspect, random }));
+  }
   const observed = rankReading(model);
   if (ctx.inspect && !devices.has(target)) {
     const { current, onTeardown, place, inspect, random } = ctx;
     devices.set(target, devicePanel(route.run, { current, onTeardown, place, inspect, random }));
   }
   devices.get(target)?.refresh(...deviceScope(model, goesOn(model, observed), observed));
+  hostPanels.get(target)?.refresh(hostScope(model, goesOn(model, observed), observed));
   const shown = observed.status;
   const statusShown = shown?.ranks.map((rank) => [rank.rank, rank.attempt, rank.state, rank.last_step, rankNotes(rank)]);
   if (unchanged(target, "ranks/" + route.run, [listed, statusShown, shown?.world_size, observed.conflict, neverConnected(shown), goesOn(model, observed), unwatchedLine(shown, old), notRead]) && again && lastDrawn) {
@@ -152,6 +161,7 @@ export function draw(target, model, route, stale, ctx) {
         ctx?.workspace?.(model);
         const expanded = rankReading(model);
         devices.get(target)?.refresh(...deviceScope(model, goesOn(model, expanded), expanded));
+        hostPanels.get(target)?.refresh(hostScope(model, goesOn(model, expanded), expanded));
         if (ctx && (expanded.conflict !== conflict || goesOn(model, expanded) !== goesOn(model, observed))) {
           ctx.redraw(() => draw(target, model, route, stale, ctx));
           ctx.read(goesOn(model, expanded));
@@ -167,12 +177,12 @@ export function draw(target, model, route, stale, ctx) {
     });
     view.push(more);
   }
-  const panel = devices.get(target);
-  const summary = panel ? target.querySelector(".rank-summary") ?? h("div", { class: "rank-summary" }) : target;
-  if (panel && !target.contains(summary)) target.replaceChildren(summary, panel.element);
+  const panels = [devices.get(target), hostPanels.get(target)].filter(panel => panel != null);
+  const summary = panels.length ? target.querySelector(".rank-summary") ?? h("div", { class: "rank-summary" }) : target;
+  if (panels.length && !target.contains(summary)) target.replaceChildren(summary, ...panels.map(panel => panel.element));
   summary.replaceChildren(...view.filter((item) => item !== null));
   if (known.stale) {
-    panel?.stale();
+    for (const panel of panels) panel.stale();
     markLastKnown(summary);
   }
 }

@@ -243,7 +243,8 @@ export function inspection(owner, ctx, clock = globalThis) {
     const { following, preview } = current();
     if (!queued && !following && preview && answersObservation(point, preview)) return;
     if (!queued) cancel();
-    queued = { point, load };
+    const previewRequest = { point, load };
+    queued = previewRequest;
     if (frame == null) frame = clock.requestAnimationFrame(() => {
       frame = null;
       const last = queued;
@@ -251,9 +252,20 @@ export function inspection(owner, ctx, clock = globalThis) {
       if (!last) return;
       choose("preview", last.point, last.load);
     });
+    return () => {
+      if (queued === previewRequest) cancel(false);
+    };
   }
 
-  return { current, watch, choose, hover, cancel, observe, seek, begin, history,
+  // Refresh the displayed observation without replacing the next pointer frame.
+  /** @param {InspectionPoint} previous @param {InspectionPoint|null} next */
+  function reconcilePreview(previous, next) {
+    const state = current();
+    if (!ready() || state.pin || state.preview !== previous) return;
+    publish({ ...state, preview: next && ranks ? bind(next) : next });
+  }
+
+  return { current, watch, choose, hover, reconcilePreview, cancel, observe, seek, begin, history,
     get ready() { return ready(); },
     get canFollow() { return ready() && watching; },
     get peer() { return owner.peer; },

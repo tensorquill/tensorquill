@@ -337,7 +337,9 @@ export function localEvidence(run) {
           copy("Copy aggregate summary", () => model.preview, "local-copy", () => selected === subject)));
       const devices = !!subject && "source_kind" in subject && subject.source_kind === "devices";
       evidence.classList.toggle("device-results", devices);
-      if (audits.length || devices) stopWidths = tableWidths(evidence);
+      const traces = !!subject && "source_kind" in subject && subject.source_kind === "traces";
+      evidence.classList.toggle("trace-results", traces);
+      if (audits.length || devices || traces) stopWidths = tableWidths(evidence);
     }
   }
 

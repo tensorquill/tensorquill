@@ -57,6 +57,56 @@ const score = (ordinal, value, extra = {}) => ({ checkpoint: checkpoint(ordinal)
   target: 3, interval: null, ...extra });
 
 export const tests = {
+  async "supplied windows separate union overlap, work, compiler diagnostics, host waits and logical bytes by backend"() {
+    const doc = report();
+    const owner = { rank: 0, attempt: "15", step: "7", cycle: 0, backend: "native", version: "2.6.0",
+      device: "cuda", device_index: 0, unit: "ms", clock: 1, start: "0", end: "7", state: "observed", omitted: 0 };
+    const span = (activity, start, end, stream = 0) => ({ activity, start, end, stream, clock: 1, shape: null });
+    const device = { ...owner, kind: "device", data: [span("communication", "0", "4"), span("communication", "2", "6", 1),
+      span("compute", "3", "7", 2)], result: { events: 3, work_ms: 12, elapsed_ms: 7, communication_work_ms: 8,
+      communication_ms: 6, compute_ms: 4, overlap_ms: 3, overlap_percent: 50, gaps: [] } };
+    const payload = [device, { ...device, backend: "nccl", data: [span("communication", "0", null)],
+      result: { events: null, work_ms: null, elapsed_ms: null, communication_work_ms: null, communication_ms: null,
+        compute_ms: null, overlap_ms: null, overlap_percent: null, gaps: ["missing_endpoint"] } },
+    { ...owner, kind: "host", device: "cpu", data: [span("wait", "0", "3")],
+      result: { events: 1, wait_ms: 3, work_ms: 3, elapsed_ms: 3, gaps: [] } },
+    { ...owner, kind: "compiler", data: { spans: [span("compile", "0", "2")], recompile: [{ at: "1", reason: "guard", shape: null }],
+      graph_break: [], fallback: null }, result: { compile_ms: 2, compile_work_ms: 2, recompile: 1, graph_break: 0, fallback: null, gaps: [] } },
+    { ...owner, kind: "collective", data: { input: { elements: "10", width: 4 }, output: null },
+      result: { logical_input_bytes: "40", logical_output_bytes: null, gaps: [] } }];
+    payload.push({ ...owner, cycle: 1, backend: "inductor", kind: "compiler",
+      data: { spans: null, recompile: [{ at: "4", reason: "shape", shape: [8, 5] }],
+        graph_break: [{ at: "7", reason: "control_flow", shape: null }], fallback: [{ at: "6", reason: "backend_decision", shape: null }] },
+      result: { compile_ms: null, compile_work_ms: null, recompile: 1, graph_break: 0, fallback: 1, gaps: [] } });
+    payload.push({ ...owner, cycle: 1, kind: "device", state: "unavailable", data: [], result: { gaps: ["unavailable"] } });
+    doc.identity.ranks.push({ ...doc.identity.ranks[0], rank: 1 });
+    Object.assign(doc, { source_kind: "traces", scope: [0, 1], coverage: [{ rank: 0, state: "observed", windows: payload.length },
+      { rank: 1, state: "missing", windows: 0 }],
+      omissions: { windows: 0 }, payload });
+    const subject = await inspect(JSON.stringify(doc).replace(/("(?:\w+_ms|overlap_percent)":\d+)/g, "$1.0"));
+    const { tables } = localPanel({ subject, match: "separate" }, { view: "ranks", run: "trial" });
+    const rows = (title) => tables.find(t => t.title === title).rows.map(row => row.map(String));
+    const deviceRows = rows("Device execution and communication");
+    assert.deepEqual(deviceRows[0].slice(0, 12), ["0", "15", "7", "native", "50", "3", "6", "4", "8", "12", "7", "3"]);
+    assert.deepEqual(deviceRows[1].slice(3, 5), ["nccl", "—"]);
+    assert.ok(deviceRows[1].includes("missing endpoint"));
+    assert.ok(deviceRows[2].includes("unavailable"));
+    assert.deepEqual(rows("Source coverage")[1], ["1", "missing", "0", "0"]);
+    assert.equal(deviceRows[0].at(-1), "0, 1, 2");
+    assert.deepEqual(rows("Compiler diagnostics")[0].slice(4, 9), ["2", "2", "1", "0", "—"]);
+    assert.equal(rows("Host execution")[0][4], "3");
+    const events = rows("Reported intervals");
+    assert.deepEqual(events.slice(0, 3).map(row => row.slice(4, 9)), [
+      ["communication", "0", "0", "4", "1"], ["communication", "1", "2", "6", "1"], ["compute", "2", "3", "7", "1"],
+    ]);
+    assert.deepEqual(events[3].slice(3, 8), ["nccl", "communication", "0", "0", "—"]);
+    assert.ok(events[3].includes("missing endpoint"));
+    assert.deepEqual(rows("Compiler events").map(row => row.slice(3, 8)), [
+      ["native", "recompile", "1", "guard", "Inside"], ["inductor", "recompile", "4", "shape", "Inside"],
+      ["inductor", "graph break", "7", "control flow", "Outside"], ["inductor", "fallback", "6", "backend decision", "Inside"],
+    ]);
+    assert.deepEqual(rows("Collective payloads")[0].slice(4, 6), ["40", "—"]);
+  },
   async "a mismatched baseline leaves the linked score eligible for ranking"() {
     const a = score(1, 0.85, { baseline: { ...metric, value: 0.8 } });
     const b = score(2, 1, { baseline: { ...metric, value: 1, split: digest("other") } });
