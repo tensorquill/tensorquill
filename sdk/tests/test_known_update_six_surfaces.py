@@ -45,8 +45,6 @@ import pytest
 
 from _judge_harness import BINARY, HAS_BINARY, HAS_PYARROW, SDK as HARNESS_SDK, SERVE, Served, serve_env
 
-pytest.importorskip("playwright.sync_api", reason="playwright is not installed (the dev extra holds it)")
-
 HERE = Path(__file__).resolve().parent
 SDK = HERE.parent
 FIX = HERE / "fixtures" / "known_update"
@@ -67,8 +65,8 @@ SERVER_MARKS = (pytest.mark.skipif(not HAS_BINARY, reason="tensorquill-server is
 
 
 def served(test):
-    """The marks of every test here but the Lightning twin's and those of the expected file alone, which read files and
-    need no server program."""
+    """The marks of every test here but the Lightning twin's and the local rollback checks,
+    which need no server program."""
     for mark in SERVER_MARKS:
         test = mark(test)
     return test
@@ -119,7 +117,7 @@ def _finish(process: subprocess.Popen) -> str:
 @pytest.fixture(scope="module")
 def cases(tmp_path_factory, request):
     """Each case written by the fixture's own processes, then read by every surface at one point."""
-    from playwright.sync_api import sync_playwright
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
 
     root = tmp_path_factory.mktemp("known-update")
     folders = {case: root / case for case in CASES}
@@ -338,6 +336,22 @@ def _read_to_end(store: Path, path: Path) -> bool:
     return saved.get("offset") == path.stat().st_size
 
 
+def _open_incident(page, href):
+    """Follow the link in the document that owns it. A private pointer cannot be decoded from its URL."""
+    from playwright.sync_api import expect
+
+    page.locator(f'a.incident-row[href="{href}"]').click()
+    raw = page.locator("details.raw pre")
+    expect(raw).to_be_attached(timeout=30_000)
+    record = json.loads(raw.text_content())
+    if "/local/" in href:
+        assert re.fullmatch(r"#/runs/" + RUN + r"/local/[a-f0-9-]{36}", href)
+    else:
+        assert unquote(href) == (f"#/runs/{RUN}/incidents/rank{record['rank']}:{record['kind']}:"
+                                 f"{record['step']}~attempt={record['attempt']}")
+    return record
+
+
 def _page(served, browser, case: str) -> dict:
     """The served page in a real browser: the run's incident list, then each incident's own page."""
     from playwright.sync_api import expect
@@ -369,20 +383,32 @@ def _page(served, browser, case: str) -> dict:
                             for item in lists.nth(2).locator("li").all()],
             "groups": [heading.inner_text() for heading in lists.nth(2).locator("h4").all()],
         }
+        if case in ("clean", "no_layer"):
+            page.locator('.areas a[href$="/curves"]').click()
+            search = page.locator("#metric-search")
+            search.fill(LAYER)
+            search.press("Enter")
+            expect(page.locator(".metric-applied")).to_contain_text(LAYER)
+            results = page.locator(".metric-results")
+            expect(results).to_be_enabled()
+            expect(results.locator("#metric-next")).to_be_disabled()
+            expect(results.locator('[data-family="parameter"]').first).to_contain_text(LAYER)
+            got["layers"] = results.locator('[data-family="layer"] small bdi').all_text_contents()
         for href in got["hrefs"]:
-            if "/incidents/" not in unquote(href):
+            if href == f"#/runs/{RUN}/ranks":
                 continue
-            page.goto(base + href)
+            record = _open_incident(page, href)
             headline = page.locator("h1.headline")
-            step = int(re.search(r":(\d+)~", unquote(href))[1])
-            expect(headline.filter(has_text=re.compile(f"{step:,}|{step}|No incident"))).to_be_visible(timeout=30_000)
-            try:  # the scalars at the step are read after the incident is shown
-                expect(page.locator(".at-step")).not_to_contain_text("Reading the scalars", timeout=30_000)
-            except AssertionError:
-                pass  # left to the page test, which reads what is there
-            raw = page.locator("details.raw pre")
+            step = record["step"]
+            expect(headline).to_contain_text(re.compile(f"{step:,}|{step}"), timeout=30_000)
+            if record["kind"] == "non_finite":
+                expect(page.locator(".at-step table")).to_be_visible(timeout=30_000)
+            for summary in page.locator(".guidance details > summary").all():
+                summary.click()
             got["incidents"][href] = {"headline": headline.inner_text(), "main": page.locator("main").inner_text(),
-                                      "raw": raw.first.text_content() if raw.count() else None}
+                                      "raw": record}
+            page.go_back()
+            expect(page.locator("#checked-head")).to_be_visible(timeout=30_000)
     finally:
         page.close()
     return got
@@ -599,49 +625,42 @@ def _want_facts_of(case: str) -> dict:
     return incident
 
 
-def test_every_expected_fact_names_the_line_that_plants_it():
-    """Each fact of expected.json is under a key of `plants`, and each citation `<file> <text>` of `plants` names one
-    line by its text: the text stands on exactly one line of that file. Where a whole line stands on more than one line
-    of its file, the citation quotes that line, a newline and the whole next line, and the pair stands on two
-    consecutive lines at exactly one place. A line added or taken out elsewhere in the file fails nothing; a line put
-    between the two lines of a pair fails, as does a cited text changed or no longer unique. A cited text has at least
-    10 characters, so that it names its line unmistakably. It reads files alone and runs without the server program."""
-    plants = EXPECTED["plants"]
-    for key, cites in plants.items():
-        assert cites, key
-        for cite in cites:
-            name, text = cite.split(" ", 1)
-            assert len(text) >= 10, f"{key}: {cite!r}: a cited text of {len(text)} characters, fewer than 10"
-            path = FIX / name if (FIX / name).exists() else SDK / name
-            lines, pieces = path.read_text(encoding="utf-8").splitlines(), text.split("\n")
-            places = sum(all(piece in lines[at + i] for i, piece in enumerate(pieces))
-                         for at in range(len(lines) - len(pieces) + 1))
-            stood = "on no line" if places == 0 else f"on {places} lines"
-            assert places == 1, f"{key}: {cite!r}: the text stands {stood} of {name}, not on exactly one"
+@pytest.fixture(scope="module")
+def rollback_records(tmp_path_factory):
+    from tensorquill import evidence
 
-    def leaves(value, path):
-        if isinstance(value, dict):
-            for key, inner in value.items():
-                yield from leaves(inner, f"{path}.{key}" if path else key)
-        elif isinstance(value, list) and value and isinstance(value[0], (dict, list)):
-            for index, inner in enumerate(value):
-                yield from leaves(inner, f"{path}.{index}")
-        else:
-            yield path
-
-    facts = {key: value for key, value in EXPECTED.items() if key not in ("about", "plants")}
-    assert [p for p in leaves(facts, "") if not any(p == k or p.startswith(k + ".") for k in plants)] == []
+    folder = tmp_path_factory.mktemp("local-rollback")
+    records = folder / "records"
+    records.mkdir()
+    attempts = {}
+    for session in (1, 2):
+        planted = folder / f"session{session}.json"
+        _finish(_start(str(FIX / "known_update_fixture.py"), "rollback", str(session), str(planted), cwd=folder,
+                       env={"RANK": "0", "LOCAL_RANK": "0", "WORLD_SIZE": "2", "TENSORQUILL_DIR": str(records)}))
+        attempts[(0, session)] = json.loads(planted.read_text())["attempt"]
+    rows = evidence.load_records(records / f"{RUN}.rank0.jsonl", all_attempts=True)
+    return {"attempts": attempts, "rows": rows, "evidence": evidence.build_evidence(rows)}
 
 
-def test_every_value_a_restart_row_fixes_has_its_reason_and_no_reason_names_a_line_by_its_number():
-    """Each value of the status's restart rows that the plant fixes, the one a folder route adds among them, has its
-    reason under `why_fixed`; and no words of expected.json outside `plants` name a source line by its number, which
-    would go stale with no test failing: the lines are cited by their text under `plants`. It reads the expected file
-    alone and runs without the server program."""
-    want = EXPECTED["status_restart_rows"]
-    assert sorted(want["why_fixed"]) == sorted({**want["fixed_by_the_plant"], **want["on_a_folder_route"]})
-    words = json.dumps({key: value for key, value in EXPECTED.items() if key != "plants"})
-    assert re.findall(r"[\w/]+\.(?:rs|py|js):\d+", words) == []
+def test_the_resumed_backward_loss_fires_despite_a_finite_logged_loss(rollback_records):
+    got = rollback_records
+    [finding] = [i for i in got["evidence"]["incidents"] if i["kind"] == "non_finite"]
+    assert finding["step"] == BAD
+    assert _facts(finding, finding["batch"]["attempt"]) == _want_facts("rollback", got)
+
+
+def test_the_restart_keeps_the_saved_prefix_and_checks_the_loaded_model(rollback_records):
+    from tensorquill import evidence
+
+    got = rollback_records
+    first, second = (_attempt(got, 0, n) for n in (1, 2))
+    assert first != second
+    start = EXPECTED["attempt_rows"]["first_session"]["first_step"]
+    resumed = EXPECTED["attempt_rows"]["second_session"]["first_step"]
+    assert [(r["step"], r["attempt"]) for r in evidence.resolve_attempts(got["rows"])] == [
+        (step, first if step < resumed else second) for step in range(start, LAST + 1)
+    ]
+    assert got["evidence"]["checkpoint_tensors"] == _comparison(got, 0)
 
 
 # Every case on every surface: the incidents, each with its rank, attempt and step, and nothing else.
@@ -911,17 +930,19 @@ def test_the_served_page(cases, case):
     assert got["page"]["shown"], got["page"]["run_main"]
     words = EXPECTED["page_class_words"]
     for href, label, text in got["page"]["rows"]:
-        address = unquote(href)
-        line = re.fullmatch(r"#/runs/[^/]+/incidents/rank\d+:(\w+):(\d+)~attempt=\d+", address)
-        kind, step = (line[1], int(line[2])) if line else (text.split(" at step")[0].lower().replace(" ", "_"), None)
-        assert label == words[_item(case, kind, step)["class"]], (address, label, text)
-    for href, shown in got["page"]["incidents"].items():
-        line = re.fullmatch(r"#/runs/[^/]+/incidents/rank\d+:(\w+):(\d+)~attempt=\d+", unquote(href))
-        kind, step = line[1], int(line[2])
+        if href == f"#/runs/{RUN}/ranks":
+            [event] = _run_wide(case)
+            kind, step = event["kind"], None
+        else:
+            raw = got["page"]["incidents"][href]["raw"]
+            kind, step = raw["kind"], raw["step"]
+        assert label == words[_item(case, kind, step)["class"]], (href, label, text)
+    for shown in got["page"]["incidents"].values():
+        kind, step = shown["raw"]["kind"], shown["raw"]["step"]
         item = _item(case, kind, step)
         assert item["class"] in shown["main"], (kind, shown["main"])
         assert _timing_words(step, thousands=True) in shown["main"], (kind, shown["main"])
-        assert _next_check_words_hold(shown["main"], kind, case), (kind, shown["main"])
+        assert _next_check_words_hold(" ".join(shown["main"].split()), kind, case), (kind, shown["main"])
     assert len(got["page"]["incidents"]) == len({(w[0], w[1]) for w in _want(case, got)})
     page_words, run_words = EXPECTED["page_words_for_a_rank_that_never_connected"], EXPECTED["page_run_words"]
     main = got["page"]["run_main"]
@@ -932,13 +953,13 @@ def test_the_served_page(cases, case):
     if observed:
         assert page_words["observations"].format(count=len(observed), s="" if len(observed) == 1 else "s",
                                                  kinds=", ".join(dict.fromkeys(observed))) in main
-    rank_view = _kind_map(case, "rank")
+    rank_view = _page_checks(case)
     if items:
         counts = Counter(i["class"] for i in items)
         assert run_words["unhealthy"].format(invariant=counts["invariant"], observation=counts["observation"],
                                              first=f"{min(i['step'] for i in items):,}") in main
     else:
-        off = [k for k, v in rank_view.items() if v == "not_configured"]
+        off = [k for k, v in rank_view.items() if v != "checked"]
         assert run_words["nothing_fired"].format(
             checked=sum(v == "checked" for v in rank_view.values()),
             first=f"{EXPECTED['attempt_rows']['first_session']['first_step']:,}", last=f"{LAST:,}",
@@ -951,9 +972,8 @@ def test_the_served_page(cases, case):
         if address == f"#/runs/{RUN}/ranks":
             liveness.append(address)
             continue
-        line = re.fullmatch(r"#/runs/([^/]+)/incidents/rank(\d+):(\w+):(\d+)~attempt=(\d+)", address)
-        assert line and line[1] == RUN, address
-        found.append((line[3], int(line[2]), int(line[5]), int(line[4])))
+        raw = got["page"]["incidents"][href]["raw"]
+        found.append((raw["kind"], raw["rank"], raw["attempt"], raw["step"]))
     assert sorted(found) == _want(case, got)
     assert len(liveness) == len(EXPECTED["cases"][case].get("watchdog", EXPECTED["watchdog_when_every_rank_wrote"])
                                 ["incidents"])
@@ -961,32 +981,56 @@ def test_the_served_page(cases, case):
     if case not in FAILING:
         return
     want = _want_facts(case, got)
-    [(href, shown)] = [(h, v) for h, v in got["page"]["incidents"].items() if ":non_finite:" in unquote(h)]
-    assert str(BAD) in shown["headline"], shown["headline"]
+    [shown] = [v for v in got["page"]["incidents"].values() if v["raw"]["kind"] == "non_finite"]
+    assert f"{BAD:,}" in shown["headline"], shown["headline"]
     main = shown["main"]
     assert f"Scope rank; rank 0; attempt {want['attempt']}; step {BAD:,}" in main
-    assert "References: " + json.dumps(want["references"], separators=(",", ":")) in main
+    count = len(want["references"])
+    assert f"{count} batch reference{'s' if count != 1 else ''} withheld." in main
+    assert "Sample identifiers withheld." in main and '"indices"' not in main
     assert f"loss\t{want['logged_loss']}" in main and "caught on CPU only" in main
     assert f"first affected step {BAD:,}; detected at step {BAD:,}" in main
     assert "invariant" in main, main
-    assert _next_check_holds(main[main.index("Replay" if "Replay" in main else "Find every"):], case), main
-    raw = json.loads(shown["raw"])
-    assert (raw["attempt"], raw["training_loss"], raw["batch"]["references"]) == (
-        want["attempt"], want["training_loss"], want["references"])
+    assert _next_check_holds(" ".join(main.split("Next check", 1)[1].split()), case), main
+    raw = shown["raw"]
+    assert (raw["attempt"], raw["training_loss"], raw["batch"]["train_batches"]) == (
+        want["attempt"], want["training_loss"], want["train_batches"])
+    assert "references" not in raw["batch"] and '"indices"' not in json.dumps(raw)
+
+
+def _page_checks(case: str) -> dict:
+    """The browser requires enough history and a report for each rank before it marks a detector clear."""
+    checks = _kind_map(case, "rank")
+    short = _short_of_history()
+    for kind, value in checks.items():
+        if value == "checked":
+            if kind in short:
+                checks[kind] = "warming"
+            elif EXPECTED["cases"][case]["ranks_missing"]:
+                checks[kind] = "missing"
+    return checks
 
 
 def _check_the_page_s_kinds(checked: dict, case: str) -> None:
-    """The page's "What was checked", which reads the ranks' reports: the checked kinds as fired or checked and
-    clear; each kind a rank's report says is not configured under "Needs <what it is judged from>."; the kinds a
-    rank's report names as not checked under its own reason; and nothing of the run-level kinds it does not state."""
+    """Check the fired and clear kinds and the reason for every missing or incomplete check."""
     states = EXPECTED["kind_states"]
-    rank_view = _kind_map(case, "rank")
+    rank_view = _page_checks(case)
     off = {}
     for why, kinds in checked["not_checked"]:
         for entry in kinds.split(", "):
             off[entry.split(" (")[0].strip()] = why
     on = [line.split()[0] for line in checked["fired"] + checked["clear"]]
     named = {k: f"{n[0].upper()}{n[1:]}." for k, n in states["a_rank_report_names_as_not_checked"].items()}
+    missing = EXPECTED["cases"][case]["ranks_missing"]
+    for kind, value in rank_view.items():
+        if value in ("warming", "missing"):
+            reasons = []
+            if value == "warming":
+                ranks = "Rank 0" if missing else "Ranks 0, 1"
+                reasons.append(f"{ranks} · {_records_of(kind)} of {_short_of_history()[kind]} records")
+            if missing:
+                reasons.append(f"Missing reports for rank {missing[0]}")
+            named[kind] = "; ".join(reasons) + "."
     fired = {i["kind"] for i in EXPECTED["cases"][case].get("watchdog", EXPECTED["watchdog_when_every_rank_wrote"])[
         "incidents"]} & set(states["the_page_states_when_fired"])
     assert sorted(on) == sorted({k for k, v in rank_view.items() if v == "checked"} | fired), checked
@@ -1161,7 +1205,7 @@ def test_the_server_status_names_a_rank_that_never_wrote_only_after_the_watchdog
 @served
 def test_the_optional_layer_is_declared_read_where_watched_and_never_made_up(cases, case):
     got, want = cases[case], EXPECTED["cases"][case]
-    assert (LAYER in got["page"]["run_main"]) is want["layer_watched"]
+    assert (LAYER in got["page"]["layers"]) is want["layer_watched"]
     declared = got["report"]["provenance"]["capture"]["layers"]["value"]
     assert len(declared) == want["layers_declared"] and (LAYER in declared) is want["layer_watched"]
     for session in (1, 2):

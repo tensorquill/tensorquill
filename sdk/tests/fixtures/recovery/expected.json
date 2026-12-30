@@ -137,7 +137,7 @@
   "interrupted_read": {
     "listing_ms": 30000,
     "retry_ms": 5000,
-    "during": "What is shown is from before: the last good read was at"
+    "during": "Last successful read at"
   },
   "attempt_rows": {
     "1": {
@@ -234,10 +234,10 @@
     ],
     "interrupted_read": [
       "../server/ui/js/logic/freshness.js export const LISTING_MS = 30000;",
-      "../server/ui/js/logic/freshness.js return Math.min(30000, poll * Math.pow(2, Math.max(0, failures - 1)));",
+      "../server/ui/js/logic/freshness.js const delay = Math.min(60000, poll * 2 ** Math.max(0, failures - 1) * (1 + random / 4));",
       "../server/ui/js/shell.js export const POLL_MS = 5000;",
-      "../server/ui/js/logic/freshness.js What is shown is from before: \" + last + \".\";",
-      "../server/ui/js/logic/freshness.js \"the last good read was at \" + lastGoodClock : \"no read has succeeded yet\""
+      "../server/ui/js/logic/freshness.js s. \" + last + \".\";",
+      "../server/ui/js/logic/freshness.js \"Last successful read at \" + lastGoodClock : \"No read has succeeded yet\""
     ],
     "attempt_rows": [
       "known_update_fixture.py FIRST_STEP = 12470",
@@ -274,7 +274,7 @@
       "src/tensorquill/evidence_provenance.py state=\"declared\" if given else \"observed\")"
     ],
     "drift.page_earlier_start": [
-      "../server/ui/js/logic/setup.js return \"An earlier start\" + which + \" had \" + (said.length ? said.join(\", \") : \"the same setup facts\") + \".\";",
+      "../server/ui/js/logic/setup.js return \"An earlier start\" + which + (said.length ? \" had \" + said.join(\", \") : \" has no confirmed differences\") + \".\";",
       "../server/ui/js/logic/setup.js const said = names.map((name) => (isObject(earlier[name]) || isObject(manifest[name]) ? name :"
     ],
     "drift.not_given": [
@@ -458,7 +458,7 @@
     "state": "active",
     "poll_ms": 5000,
     "lead": "Last known, read",
-    "during": "What is shown is from before: the last good read was at"
+    "during": "Last successful read at"
   },
   "names": {
     "secrets": [

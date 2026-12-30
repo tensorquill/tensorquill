@@ -755,7 +755,7 @@
    "../server/ui/js/views/run.js markShape(known, cls, SHAPE_WORDS[cls]),"
   ],
   "page_words_for_a_rank_that_never_connected": [
-   "../server/ui/js/logic/incidents.js if (stops) return kindWords(incident.kind) + \" at step \" + formatStep(incident.step) + \": \" + stops + \".\";",
+   "../server/ui/js/logic/incidents.js return capital(never.words) + (isIncidentStep(incident.step) ? \". Job step \" + incidentStepText(incident) : \"\") + \".\";",
    "../server/ui/js/logic/ranks.js \" never connected\" : \"\" };",
    "make_fixture.py ranks = (0,) if case == \"no_rank1\" else (0, 1)",
    "known_update_fixture.py LAST_STEP = 12482",
@@ -770,8 +770,8 @@
    "src/tensorquill/evidence_all_ranks.py incidents = [group[\"incident\"] for group in evidence.get(\"incident_groups\", ())]"
   ],
   "not_given": [
-   "../server/ui/js/views/run.js function incidentRow(incident, key, run, known, ranks) {",
-   "../server/ui/js/views/run.js const href = LIVENESS_KINDS.includes(incident.kind) ? routeHash({ view: \"ranks\", run }) : routeHash({ view: \"incident\", run, key });",
+   "../server/ui/js/views/run.js function incidentRow(original, key, run, known, ranks) {",
+   "../server/ui/js/views/run.js const href = LIVENESS_KINDS.includes(incident.kind) ? routeHash({ view: \"ranks\", run }) : incidentHref(run, key);",
    "../server/src/watchdog/run_state.rs pub fn with_classes(incidents: &mut [Value]) {"
   ],
   "store_attempt_rows": [
@@ -782,7 +782,7 @@
   "page_run_words": [
    "../server/ui/js/logic/verdict.js let sentence = \"Nothing fired in \" + plural(checked, \"kind\", \"kinds\") + \" checked over \" + stepText(first, last);",
    "../server/ui/js/logic/verdict.js sentence += off ? \"; \" + plural(off, \"kind was\", \"kinds were\") + \" not checked.\" : \".\";",
-   "../server/ui/js/logic/verdict.js return lead + \": \" + classWords(counts) + \", the first at step \" + formatStep(firstStep) + \".\";",
+   "../server/ui/js/logic/verdict.js return lead + \": \" + classWords(counts) + \", \" + when + \".\";",
    "../server/ui/js/logic/kinds.js invariant: [\"invariant broken\", \"invariants broken\"],",
    "../server/ui/js/logic/ribbon.js if (steps.length === 1) parts.push(\"A later attempt begins at step \" + formatStep(steps[0]) + \" (the notch).\");",
    "../server/ui/js/logic/ribbon.js else text = \"Every stored step judged.\";"
@@ -1221,7 +1221,7 @@
   "observation": "Observation"
  },
  "page_words_for_a_rank_that_never_connected": {
-  "row": "Rank silent at step {step}: rank {rank} never connected.",
+  "row": "Rank {rank} never connected. Job step {step}.",
   "observations": "{count} observation{s} listed, not counted as failures: {kinds}."
  },
  "run_state_words": {

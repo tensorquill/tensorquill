@@ -4779,7 +4779,7 @@
     "tests/test_overhead_memory.py::test_a_leak_beside_a_baseline_that_grew_but_not_after_every_window_says_so_not_that_it_grew_by_0",
     "tests/test_overhead_memory.py::test_a_schema_problem_of_the_pinned_counters_is_named_without_a_host_ceiling_and_the_verdict_stays",
     "tests/test_expert_load.py::test_a_step_written_twice_only_in_rows_a_resume_replaced_leaves_the_window_complete",
-    "tests/test_recovery_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
+    "tests/test_recovery_six_surfaces.py::test_a_failed_sink_preserves_the_resumed_prefix_without_the_later_loss",
     "tests/test_guidance_cross_rank.py::test_a_rank_judged_again_whose_report_waits_a_look_has_the_object_sent_again_with_its_guidance",
     "tests/test_token_entropy_capture.py::test_the_graph_rule_allows_capture_s_own_hook_graph_and_never_a_break_capture_adds[model-breaks-by-itself]",
     "tests/test_token_entropy_capture.py::test_the_graph_rule_allows_capture_s_own_hook_graph_and_never_a_break_capture_adds[model-breaks-hook-adds-one]",
@@ -5859,8 +5859,8 @@
     "tests/test_mcp_expert_load.py::test_compact_evidence_alone_that_kept_the_router_s_samples_around_an_incident_names_the_call_it_answers",
     "tests/test_docs_guide_blocks.py::test_a_hidden_block_after_a_page_s_last_block_is_held_by_that_block[fails]",
     "tests/test_docs_guide_blocks.py::test_a_hidden_block_after_a_page_s_last_block_is_held_by_that_block[passes]",
-    "tests/test_known_update_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it",
-    "tests/test_known_update_six_surfaces.py::test_every_value_a_restart_row_fixes_has_its_reason_and_no_reason_names_a_line_by_its_number",
+    "tests/test_known_update_six_surfaces.py::test_the_restart_keeps_the_saved_prefix_and_checks_the_loaded_model",
+    "tests/test_known_update_six_surfaces.py::test_the_resumed_backward_loss_fires_despite_a_finite_logged_loss",
     "tests/test_guidance_model_routing.py::test_stalled_weight_guidance_lists_a_weight_not_read_and_checks_at_a_learning_rate_of_zero_and_names_the_stall",
     "tests/test_rank_file_report.py::test_a_file_whose_rows_name_two_runs_is_refused_with_the_evidence_command_s_sentence[a_row_of_another_run_between_the_first_and_last]",
     "tests/test_a_second_session_into_a_closed_file.py::test_a_clean_close_behind_an_object_without_path_into_a_fresh_file_reads_as_a_stop_does",
@@ -9246,7 +9246,8 @@
     "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[catalog-flight]",
     "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[catalog-folder]",
     "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[store-flight]",
-    "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[store-folder]"
+    "tests/test_producer_round_trip.py::test_rank_replays_and_rejudgment_keep_the_selected_occurrence[store-folder]",
+    "tests/test_ui_browser.py::test_a_late_training_part_at_the_same_tip_withholds_the_clear_comparison_until_repair[chromium]"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

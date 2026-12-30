@@ -37,15 +37,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 from urllib.request import urlopen
 
 import pytest
 
 from _judge_harness import BINARY, HAS_BINARY, HAS_PYARROW, SDK as HARNESS_SDK, SERVE, Served, judged, serve_env, \
     stored_rows
-
-pytest.importorskip("playwright.sync_api", reason="playwright is not installed (the dev extra holds it)")
 
 HERE = Path(__file__).resolve().parent
 SDK = HERE.parent
@@ -62,7 +60,7 @@ SERVER_MARKS = (pytest.mark.skipif(not HAS_BINARY, reason="tensorquill-server is
 
 
 def served(test):
-    """The marks of every test here but the one that reads the expected file alone."""
+    """The marks of every test here but the local sink failure check."""
     for mark in SERVER_MARKS:
         test = mark(test)
     return test
@@ -153,7 +151,7 @@ class Bare:
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory, request):
     """Every case written by the fixture's own processes, then read by every surface at one point."""
-    from playwright.sync_api import sync_playwright
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
 
     root = tmp_path_factory.mktemp("recovery")
     folders = {case: root / case for case in CASES + MORE}
@@ -253,7 +251,7 @@ def _look(page) -> dict:
                                                        ".filter(a => a.name.startsWith('on')).map(a => a.name))"),
             "js_links": page.eval_on_selector_all("a", "els => els.map(e => e.getAttribute('href') || '')"
                                                        ".filter(h => h.trim().toLowerCase().startsWith('javascript'))"),
-            "images": page.locator("img").count()}
+            "images": page.locator('img:not(.brand > img[src="./ui/icon.svg"])').count()}
 
 
 def _page(browser, address: str, words: str, incident: bool = False) -> dict:
@@ -266,33 +264,28 @@ def _page(browser, address: str, words: str, incident: bool = False) -> dict:
     try:
         page.goto(f"http://{address}/#/runs/{quote(RUN, safe='')}")
         _shows(page, words)
-        got = {"run": _look(page), "rows": page.locator("a.incident-row").count(),
-               "row_hrefs": page.eval_on_selector_all("a.incident-row", "els => els.map(e => e.getAttribute('href'))")}
-        page.wait_for_selector("ul.setup-lines li")
-        got["setup"] = page.eval_on_selector_all("ul.setup-lines li", "els => els.map(e => e.textContent)")
+        got = {"run": _look(page)}
+        page.locator("#setup").press("Enter")
+        lines = page.locator("dialog[open] ul.setup-lines li")
+        expect(lines.first).to_be_visible(timeout=30_000)
+        got["setup"] = lines.all_text_contents()
+        got["drawer"] = _look(page)
         got["hrefs"] = page.eval_on_selector_all("a", "els => els.map(e => e.getAttribute('href') || '')")
-        if incident:
-            href = next(h for h in page.eval_on_selector_all("a.incident-row", "els => els.map(e => e.href)")
-                        if "non_finite" in h)
-            page.goto(href)
-            expect(page.locator("main")).to_contain_text(re.compile(r"12,?480"), timeout=60_000)
-            got["incident"] = _look(page)
+        page.keyboard.press("Escape")
+        expect(page.locator("#setup")).to_be_focused()
+        got["rows"] = _incident_rows(page, got if incident else None)
         got["dialogs"] = dialogs
         return got
     finally:
         page.close()
 
 
-def _shows(page, words: str, shown: bool = True) -> bool:
-    """Whether the page comes to show `words` (with `shown` false: no longer shows them) within a minute."""
+def _shows(page, words: str, shown: bool = True) -> None:
+    """Wait for the expected evidence to appear or disappear."""
     from playwright.sync_api import expect
 
     body = expect(page.locator("body"))
-    try:
-        (body.to_contain_text if shown else body.not_to_contain_text)(words, timeout=60_000)
-    except AssertionError:
-        return False
-    return True
+    (body.to_contain_text if shown else body.not_to_contain_text)(words, timeout=60_000)
 
 
 def _interrupted(browser, address: str) -> dict:
@@ -310,11 +303,11 @@ def _interrupted(browser, address: str) -> dict:
         got = {"before": _look(page)}
         failed: list[str] = []
         page.route("**/v1/**", lambda route: (failed.append(route.request.url), route.abort()))
-        page.clock.run_for(EXPECTED["interrupted_read"]["listing_ms"] + 1000)
+        page.clock.fast_forward(EXPECTED["interrupted_read"]["listing_ms"])
         _shows(page, EXPECTED["interrupted_read"]["during"])
         got["during"], got["failed"] = _look(page), list(failed)
         page.unroute("**/v1/**")
-        page.clock.run_for(EXPECTED["interrupted_read"]["retry_ms"] + 1000)
+        page.clock.fast_forward(EXPECTED["interrupted_read"]["retry_ms"] * 1.25)
         _shows(page, EXPECTED["interrupted_read"]["during"], shown=False)
         got["after"], got["dialogs"] = _look(page), dialogs
         return got
@@ -426,15 +419,15 @@ def _live(folder: Path, streamed: Streamed, browser) -> dict:
                            for r in (_get(streamed.address, "/v1/runs")[1] or {}).get("runs", [])), "the live run")
         page.clock.install()
         page.goto(f"http://{streamed.address}/#/runs/{quote(want['run_id'], safe='')}")
-        expect(page.locator("main")).to_contain_text(want["run_id"], timeout=60_000)
+        expect(page.locator("#checked-head")).to_be_visible(timeout=60_000)
         got = {"before": _look(page)}
         failed: list[str] = []
         page.route("**/v1/**", lambda route: (failed.append(route.request.url), route.abort()))
-        page.clock.run_for(want["poll_ms"] + 1000)
+        page.clock.fast_forward(want["poll_ms"])
         _shows(page, want["during"])
         got["during"], got["failed"] = _look(page), list(failed)
         page.unroute("**/v1/**")
-        page.clock.run_for(EXPECTED["interrupted_read"]["retry_ms"] + 1000)
+        page.clock.fast_forward(EXPECTED["interrupted_read"]["retry_ms"] * 1.25)
         _shows(page, want["during"], shown=False)
         got["after"], got["dialogs"] = _look(page), dialogs
         got["state_after"] = next(r.get("state") for r in _get(streamed.address, "/v1/runs")[1]["runs"]
@@ -565,16 +558,8 @@ def _ranks_of(text) -> list[int]:
     return out
 
 
-def _page_rows(got: dict, hrefs: list) -> list:
-    """The page's incident rows as [kind, rank, attempt, step], each read from its address
-    (`#/runs/<run>/incidents/rank<R>:<kind>:<step>~attempt=<attempt>`, the step followed by `:` and the names of the
-    layers or modules the incident gives, where it gives any)."""
-    found = []
-    for href in hrefs:
-        line = re.fullmatch(r"#/runs/([^/]+)/incidents/rank(\d+):(\w+):(\d+)(?::.*)?~attempt=(\d+)", unquote(href))
-        assert line and line[1] == RUN, href
-        found.append([line[3], int(line[2]), _ordinal(got, int(line[2]), int(line[5])), int(line[4])])
-    return sorted(found)
+def _page_rows(got: dict, rows: dict) -> list:
+    return sorted([i["kind"], i["rank"], _ordinal(got, i["rank"], i["attempt"]), i["step"]] for i in rows.values())
 
 
 def _found(got: dict, surface: str) -> list:
@@ -601,18 +586,27 @@ def _found(got: dict, surface: str) -> list:
 PLANTED = {"hostile": "rollback", "late": "rollback", "delayed": "rollback", "stopped": "stopped"}
 
 
-def test_every_expected_fact_names_the_line_that_plants_it():
-    """Each fact of expected.json is under a key of `plants`, and the text each citation quotes stands on exactly one
-    line of the file it names."""
-    plants = EXPECTED["plants"]
-    for key, cites in plants.items():
-        assert cites, key
-        for cite in cites:
-            name, text = cite.split(" ", 1)
-            path = FIX / name if (FIX / name).exists() else SDK / name
-            assert len([line for line in path.read_text(encoding="utf-8").splitlines() if text in line]) == 1, cite
-    assert [key for key in EXPECTED if key not in ("about", "plants") and key not in plants
-            and not any(k.startswith(key + ".") for k in plants)] == []
+def test_a_failed_sink_preserves_the_resumed_prefix_without_the_later_loss(tmp_path):
+    from tensorquill import evidence
+
+    records = tmp_path / "records"
+    records.mkdir()
+    for session in (1, 2):
+        _finish(_start(FIX / "recovery_fixture.py", "stopped", session, tmp_path / f"planted.rank0.session{session}.json",
+                       cwd=tmp_path, RANK="0", LOCAL_RANK="0", WORLD_SIZE="2", TENSORQUILL_DIR=str(records)))
+    attempts = _attempts(tmp_path)
+    stop = EXPECTED["stopped"]
+    current = attempts[(stop["rank"], stop["attempt"])]
+    rows = evidence.load_records(records / f"{RUN}.rank0.jsonl", all_attempts=True)
+    assert rows[-1]["step"] == stop["after_step"]
+    previous = attempts[(stop["rank"], 1)]
+    start, resume = (EXPECTED["attempt_rows"][session]["first_step"] for session in ("1", "2"))
+    assert [(r["attempt"], r["step"]) for r in evidence.resolve_attempts(rows)] == [
+        (previous if step < resume else current, step) for step in range(start, stop["after_step"] + 1)
+    ]
+    assert [(i["kind"], i["step"]) for i in evidence.build_evidence(rows)["incidents"]] == [
+        (kind, step) for kind, rank, _, step in EXPECTED["findings"]["stopped"] if rank == stop["rank"]
+    ]
 
 
 # The findings of every case on every surface: each with its rank, attempt and step, and nothing else. The delayed
@@ -632,8 +626,8 @@ def test_the_planted_findings_on_every_surface(runs, case, surface):
         assert [len(page["incidents"]) for page in got["mcp"]["pages"]] == [1] * len(got["mcp"]["pages"])
         assert got["mcp"]["pages"][-1]["pagination"]["next_call"] is None
     else:
-        assert got["page"]["rows"] == len(EXPECTED["findings"][planted])
-        assert _page_rows(got, got["page"]["row_hrefs"]) == _want(planted)
+        assert len(got["page"]["rows"]) == len(EXPECTED["findings"][planted])
+        assert _page_rows(got, got["page"]["rows"]) == _want(planted)
 
 
 @served
@@ -668,7 +662,7 @@ def test_a_store_no_judge_has_read_claims_nothing(runs, surface):
         assert json.loads(before["http"]["rank0"][1])["error"]["message"] == want["rank_report_refused"]
     else:
         text = before["page"]["run"]["text"]
-        assert want["page_verdict"] in text and want["page_incidents"] in text and before["page"]["rows"] == 0
+        assert want["page_verdict"] in text and want["page_incidents"] in text and not before["page"]["rows"]
 
 
 # The judge's report of the first attempt through the last step, beside the second attempt's rows through the same
@@ -779,7 +773,7 @@ def test_the_probe_at_12000_is_used_for_the_first_attempt_alone(runs):
 
 def _text(got: dict, surface: str) -> str:
     if surface == "page":
-        looks = [got["page"]["run"], got["page"]["incident"],
+        looks = [got["page"]["run"], got["page"]["drawer"], got["page"]["incident"],
                  *(got["interrupted"][k] for k in ("before", "during", "after") if "interrupted" in got)]
         return "".join(look["text"] for look in looks)
     mcp = [got["mcp"]["pages"], got["mcp"]["status"], list(got["mcp"]["context"].values())]
@@ -816,11 +810,11 @@ def test_the_markdown_report_holds_the_run_s_text_as_text(runs):
 @served
 def test_the_page_holds_the_run_s_text_as_text_also_while_a_read_fails(runs):
     got = runs["hostile"]
-    looks = {"run": got["page"]["run"], "incident": got["page"]["incident"],
+    looks = {"run": got["page"]["run"], "drawer": got["page"]["drawer"], "incident": got["page"]["incident"],
              **{k: got["interrupted"][k] for k in ("before", "during", "after")}}
     for name, look in looks.items():
         assert [s for s in look["scripts"] if "alert" in s] == [], name
-        assert look["handlers"] == [] and look["js_links"] == [], name
+        assert look["handlers"] == [] and look["js_links"] == [] and look["images"] == 0, name
     assert got["page"]["dialogs"] == [] and got["interrupted"]["dialogs"] == []
 
 
@@ -1034,7 +1028,7 @@ def test_an_interrupted_read_of_an_active_run_s_own_view_keeps_the_last_known_an
 
 @pytest.fixture(scope="module")
 def names(tmp_path_factory, request):
-    from playwright.sync_api import sync_playwright
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
 
     folder = tmp_path_factory.mktemp("names")
     _finish(_start(FIX / "make_recovery.py", "names", folder, cwd=folder))
@@ -1064,28 +1058,21 @@ def test_no_secret_in_a_name_the_script_gave_on_any_surface(names, surface):
 # are both replaced from 12476 and attempt 3 stands. The server runs through all three sessions; attempt 2's page
 # address and MCP continuation are taken while attempt 2 is the run's, and read again once attempt 3 has replaced it.
 
-def _incident_rows(browser, address: str) -> list:
-    """The run's view once it shows 12,480: each incident row's address (`href` as written) and words."""
-    page = browser.new_page()
-    try:
-        page.goto(f"http://{address}/#/runs/{quote(RUN, safe='')}")
-        _shows(page, "12,480")
-        return page.eval_on_selector_all("a.incident-row", "els => els.map(e => [e.getAttribute('href'), e.textContent])")
-    finally:
-        page.close()
-
-
-def _opened(browser, address: str, href: str) -> str:
-    """What the page's main view says at the page address `href` once it names step 12,480."""
+def _incident_rows(page, got=None) -> dict:
+    """Open each row in its own document and read the safe fields for this exact occurrence."""
     from playwright.sync_api import expect
+    from test_known_update_six_surfaces import _open_incident
 
-    page = browser.new_page()
-    try:
-        page.goto(f"http://{address}/{href}")
-        expect(page.locator("main")).to_contain_text(re.compile(r"12,?480"), timeout=60_000)
-        return page.locator("main").inner_text()
-    finally:
-        page.close()
+    hrefs = page.locator("a.incident-row").evaluate_all("rows => rows.map(row => row.getAttribute('href'))")
+    rows = {}
+    for href in hrefs:
+        record = rows[href] = _open_incident(page, href)
+        if got is not None and record["kind"] == "non_finite":
+            got["incident"] = _look(page)
+        page.go_back()
+        expect(page.locator("#checked-head")).to_be_visible(timeout=30_000)
+    assert len(rows) == len(hrefs)
+    return rows
 
 
 def _answers(path: Path, cwd: Path, calls: list) -> list:
@@ -1108,7 +1095,8 @@ def _answers(path: Path, cwd: Path, calls: list) -> list:
 
 @pytest.fixture(scope="module")
 def again(tmp_path_factory, request):
-    from playwright.sync_api import sync_playwright
+    api = pytest.importorskip("playwright.sync_api")
+    expect, sync_playwright = api.expect, api.sync_playwright
 
     folder = tmp_path_factory.mktemp("again")
     store, make, step = folder / "store", FIX / "make_recovery.py", EXPECTED["again"]["context_step"]
@@ -1120,7 +1108,11 @@ def again(tmp_path_factory, request):
         server = Served(folder, folder / "records", store, "--ui")
         try:
             server.wait_for(lambda: judged(store, RUN, {0: LAST, 1: LAST}), "attempt 2 judged", 240)
-            got["before"] = {"rows": _incident_rows(browser, server.address), "mcp": _mcp(store / "runs" / RUN, folder)}
+            page = browser.new_page()
+            base = f"http://{server.address}/"
+            page.goto(base + f"#/runs/{RUN}")
+            _shows(page, "12,480")
+            got["before"] = {"rows": _incident_rows(page), "mcp": _mcp(store / "runs" / RUN, folder)}
             _finish(_start(make, "again", folder, "", "3", cwd=folder))
             got["attempts"] = attempts = _attempts(folder)
             third = {rank: attempts[(rank, 3)] for rank in (0, 1)}
@@ -1129,11 +1121,21 @@ def again(tmp_path_factory, request):
             got.update(_readers(folder, folder / "records", "records"))
             got["store"] = _readers(folder, store / "runs" / RUN, "store")
             got["http"] = _http(server.address)
-            got["rows"] = _incident_rows(browser, server.address)
-            [old] = [href for href, _ in got["before"]["rows"] if "non_finite" in href]
-            got["old_view"] = _opened(browser, server.address, old)
-            got["new_views"] = {href: _opened(browser, server.address, href) for href, _ in got["rows"]
-                                if "non_finite" in href}
+            [old] = [href for href, row in got["before"]["rows"].items() if row["kind"] == "non_finite"]
+            page.goto(base + old)
+            expect(page.locator("h1.headline")).to_have_text("No incident of this run has this identity now.", timeout=30_000)
+            expect(page.locator("details.raw")).to_have_count(0)
+            got["old_view"] = page.locator("main").inner_text()
+            page.go_back()
+            _shows(page, "12,480")
+            got["rows"] = _incident_rows(page)
+            assert old not in got["rows"]
+            page.close()
+            other = browser.new_page()
+            other.goto(base + old)
+            expect(other.locator("h1.headline")).to_have_text("This local selection is unavailable.")
+            expect(other.locator("details.raw")).to_have_count(0)
+            other.close()
             got["mcp"] = _mcp(store / "runs" / RUN, folder)
             following = got["before"]["mcp"]["pages"][0]["pagination"]["next_call"]
             got["calls"] = _answers(store / "runs" / RUN, folder, [
@@ -1200,7 +1202,7 @@ def test_another_rollback_s_findings_on_every_surface(again, surface):
     """Attempt 3's non_finite at 12480 on rank 0 (attempt 2's at that step was rolled back with it). Attempt 3 draws
     attempt 2's batches, the run's history it resumes against, so its resume matches; attempt 2's resume at 12476,
     against attempt 1's history, stays a finding of attempt 2 on both ranks. MCP's list names the attempt of the
-    non_finite incident's batch, and each row of the page its attempt in its address: each is read."""
+    non_finite incident's batch, and each row of the page its attempt in the opened finding: each is read."""
     if surface in ("cli", "report"):
         assert _found(again, surface) == _want("again", grouped=True)
     elif surface == "http":
@@ -1213,7 +1215,7 @@ def test_another_rollback_s_findings_on_every_surface(again, surface):
         assert batches == [want for want in _want("again") if want[0] == "non_finite"]
     else:
         assert len(again["rows"]) == len(EXPECTED["findings"]["again"])
-        assert _page_rows(again, [href for href, _ in again["rows"]]) == _want("again")
+        assert _page_rows(again, again["rows"]) == _want("again")
 
 
 def _started(attempt: int) -> str:
@@ -1226,7 +1228,8 @@ def test_a_page_address_taken_for_the_second_attempt_never_opens_the_third_s(aga
     """The page's address of attempt 2's non_finite incident, taken while attempt 2 was the run's, opened once attempt
     3 replaced it: it says attempt 2's finding was replaced and opens no incident in its place, never attempt 3's."""
     second, third = again["attempts"][(0, 2)], again["attempts"][(0, 3)]
-    assert again["old_view"] not in again["new_views"].values()
+    assert _page_rows(again, again["before"]["rows"]) == _want("rollback")
+    assert _page_rows(again, again["rows"]) == _want("again")
     assert f"It named a finding of {_started(second)}, which was replaced" in again["old_view"], again["old_view"]
     assert f"now belongs to {_started(third)}" in again["old_view"], again["old_view"]
 

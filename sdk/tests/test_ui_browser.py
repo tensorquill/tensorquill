@@ -4,7 +4,7 @@ forward, a rollback that writes the same step again, and an earlier finding of t
 front of the list, or the page's own sentence for why that finding is gone, and never another finding in its place.
 The guidance stored with a finding is shown as text under the page's policy, also where its run text holds markup.
 
-Each test starts its own `python -m tensorquill serve --records <folder> --ui` on free ports and stops it. It waits for
+Each test starts its own server on free ports and stops it. It waits for
 what the store or the page shows, never for a time."""
 
 from __future__ import annotations
@@ -433,3 +433,102 @@ def test_a_status_damaged_on_disk_is_said_not_read_and_nothing_reads_healthy_by_
             shown += page.locator("main").inner_text()
         assert hidden not in shown and "someone" not in shown
     assert errors == [], errors
+
+
+def test_a_late_training_part_at_the_same_tip_withholds_the_clear_comparison_until_repair(tmp_path, page):
+    from _store_server import TOKEN, Server, catalog_ready, get, until
+    from tensorquill import evidence, judge
+    from test_judge_cross_and_bad_parts import RUN as run, _failing, _looks, _plain
+    from test_judge_worker import _write
+
+    records, store = tmp_path / "records", tmp_path / "store"
+    records.mkdir()
+    folder = store / "runs" / run
+    rows = _plain(80, drift=0)
+    for rank in rows.values():
+        for row in rank[41:]:
+            row["attempt"] = 2
+    # Only step 40 shares a batch hash. Rank 0 delivers it after the next attempt reached step 79.
+    late = rows[0].pop(40)
+    files = [_write(records, run, n, rank) for n, rank in rows.items()]
+    page.set_default_timeout(WAIT_S * 1000)
+    expect.set_options(timeout=WAIT_S * 1000)
+    with Server(store, tmp_path / "state", "--ui", records=records, judge=True) as server:
+        def synced():
+            size = sum(f.stat().st_size for f in files)
+            assert until(lambda: get(server, "/v1/status")[1]["records"]["bytes_stored"] == size)
+            assert catalog_ready(server)
+
+        def comparison():
+            return get(server, f"/v1/runs/{run}/status")[1].get("replica") or {}
+
+        def check(state, matched, duplicate=False):
+            assert catalog_ready(server)
+            report = evidence.read_server_report(folder / "rank=0")
+            assert report["state"] == state and report["report"]["last_step"] == 79
+            typed = evidence.all_ranks_evidence(folder)
+            assert (typed["kind_checks"]["duplicate_batches"]["value"] == "checked") is matched
+            expected = [40] if duplicate else []
+            assert [i["step"] for i in typed["run_incidents"] if i["kind"] == "duplicate_batches"] == expected
+            if not matched:
+                assert typed["run_state"]["state"] != "healthy"
+
+            base = f"http://{server.http}/#/runs"
+            page.goto(base)
+            mark = "Needs a look" if duplicate else "Not judged whole"
+            if not matched:
+                mark += ": 1 rank has no current report" if state == "behind" else ": the reads of this run do not yet agree"
+            expect(page.locator(".mark-cell svg").first).to_have_attribute("aria-label", re.compile("^" + mark))
+            page.goto(f"{base}/{run}")
+            expect(page.locator("#incidents-head .count")).to_have_text(str(len(expected)))
+            if not matched:
+                expect(page.locator("h1.verdict")).not_to_contain_text("Nothing fired")
+            page.locator("#report-toggle").press("Enter")
+            page.locator("#report-json").click()
+            doc = json.loads(page.locator("#report-text").text_content())
+            page.locator("#report-toggle").click()
+            assert doc["scope"]["comparison"] == ("matched" if matched else "withheld")
+            assert [r["observed_step"] for r in doc["ranks"]] == [79, 79]
+            assert doc["ranks"][0]["judged_step"] == (79 if state == "current" else None)
+            if not matched:
+                assert doc["scope"]["reported_clear"] == 0
+            assert [(i["kind"], i["step"], i["source"]) for i in doc["findings"]] == [
+                ("duplicate_batches", step, "current") for step in expected
+            ]
+            page.goto(f"{base}/{run}/ranks")
+            peers = page.locator(".rank-evidence")
+            expect(peers).to_contain_text("Judged peer comparisons" if matched else "Rank comparisons unavailable")
+            if duplicate:
+                expect(peers).to_contain_text("Duplicate batches")
+            page.goto(f"{base}/{run}/incidents")
+            page.locator("#detector-search").fill("duplicate_batches")
+            expect(page.locator(".detector-row")).to_have_attribute("data-state", "checked" if matched else "pending")
+            links = page.locator(".detector-event")
+            expect(links).to_have_count(len(expected))
+            if duplicate:
+                links.press("Enter")
+                raw = page.locator("details.raw pre")
+                expect(raw).to_contain_text("duplicate_batches")
+                assert json.loads(raw.text_content())["step"] == 40
+
+        synced()
+        _looks(judge.Judge(store, server.http, TOKEN), comparison, "initial comparison")
+        initial = comparison()
+        check("current", True)
+        _write(records, run, 0, [{"schema_version": 2, "record": "scalars", "run_id": run, "rank": 0,
+                                  "attempt": 2, "step": 999, "seq": 0, "ts": 80.0, "scalars": {"score": 3.0}}], "a")
+        synced()
+        assert any(r.get("seq") == 0 and r["step"] == 999 for r in evidence.load_records(folder, rank=0, scalars=True))
+        check("current", True)
+        _write(records, run, 0, [late], "a")
+        synced()
+        check("behind", False)
+        interrupted = judge.Judge(store, server.http, TOKEN)
+        _failing(interrupted, lambda path: path.endswith("/cross-rank"))
+        interrupted.look()
+        assert comparison() == initial
+        check("current", False)
+        _looks(judge.Judge(store, server.http, TOKEN), lambda: comparison()["training_parts"] != initial["training_parts"],
+               "repaired comparison")
+        assert comparison()["covers"] == initial["covers"]
+        check("current", True, duplicate=True)
