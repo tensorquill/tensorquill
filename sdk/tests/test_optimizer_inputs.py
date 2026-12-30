@@ -1394,18 +1394,24 @@ def _interrupt_observation(call, methods, position):
                 signal.raise_signal(signal.SIGINT)
         return trace
 
+    # A generator keeps an exception interrupted by the line tracer out of the caller's exception state.
+    def isolated():
+        yield call()
+
+    caller_exception = sys.exception()
     previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     prior = sys.gettrace()
     try:
         sys.settrace(trace)
         if position:
             with pytest.raises(KeyboardInterrupt):
-                call()
+                next(isolated())
         else:
             call()
     finally:
         sys.settrace(prior)
         signal.signal(signal.SIGINT, previous)
+    assert sys.exception() is caller_exception, position
     assert seen
     return seen
 

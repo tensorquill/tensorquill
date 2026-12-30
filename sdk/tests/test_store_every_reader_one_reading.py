@@ -742,24 +742,37 @@ def test_the_listed_run_and_its_peer_directory_follow_the_same_parent(tmp_path):
 
 def test_an_inaccessible_prefix_cannot_be_discarded_to_read_another_store(tmp_path, monkeypatch):
     import errno
+    import os
 
     run = make_case(tmp_path, "current")
     (tmp_path / "blocked").mkdir()
     source = tmp_path / "blocked/.." / run.relative_to(tmp_path)
-    stat = Path.stat
+    stat = os.stat
+    denied = set()
+
+    # Falling back to the runs folder still requires entering the blocked directory.
+    inaccessible = {str(source), str(source.parent)}
 
     def deny(path, *args, **kwargs):
-        if path == source:
+        if not isinstance(path, int) and (name := os.fsdecode(path)) in inaccessible:
+            denied.add(name)
             raise PermissionError(errno.EACCES, "no access")
         return stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "stat", deny)
+    monkeypatch.setattr(os, "stat", deny)
     with pytest.raises(ValueError):
         store_report._store_document(source, generated_at_utc=CLOCK)
+    assert str(source) in denied
+
+    denied.clear()
     with pytest.raises(mcp_server.ToolError):
         mcp_server.Source(source).locate()
+    assert str(source) in denied
+
+    denied.clear()
     with pytest.raises(mcp_server.ToolError):
         mcp_server.Source(source).runs_folder()
+    assert str(source) in denied
 
 
 @pytest.mark.parametrize("mode", ["report", "all", "mcp", "watch", "listing"])
