@@ -47,6 +47,9 @@ interface DescriptorFields {
   dimensions?: Record<string, Fact>;
   dtype?: string | null;
   axes?: (string | null)[];
+  top_k?: Count | null;
+  no_tokens?: boolean;
+  scoring?: "sigmoid" | "softmax";
   shape?: number[];
   direction?: "higher" | "lower" | null;
   origin?: string | null;
@@ -240,7 +243,7 @@ export interface RowsQuery extends Selector {
 }
 
 export type MeasurementQuery = PointQuery | RowsQuery |
-  (Selector & { mode: "tile", limit: number }) |
+  (Selector & { mode: "tile", limit: number, from_step?: string, to_step?: string }) |
   (Selector & { mode: "overview", field?: string, buckets?: number });
 
 export type DiscoveryQuery = CatalogQuery | MeasurementQuery;

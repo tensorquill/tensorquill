@@ -465,16 +465,22 @@ pub(super) async fn read(
     let mut more_experts = None;
     let mut band = 0..0;
     if q.mode == "tile" {
-        if key.status != "available"
-            || !matches!(key.family, "measurement" | "router")
-            || key.kind != "vector"
-            || reply["descriptor"]["axes"] != json!(["expert"])
-            || q.index.is_some()
-            || q.field.is_some()
-        {
+        if key.status != "available" || q.index.is_some() || q.field.is_some() {
             return Err(invalid());
         }
-        let experts = reply["descriptor"]["shape"][0].as_u64().ok_or_else(invalid)? as usize;
+        let descriptor = &reply["descriptor"];
+        let width = match (key.family, key.kind) {
+            ("measurement" | "router", "vector") if descriptor["axes"] == json!(["expert"]) => 1,
+            ("measurement", "matrix")
+                if key.source == "routing"
+                    && descriptor["population"] == "assignments"
+                    && descriptor["axes"] == json!(["expert", "field"]) =>
+            {
+                descriptor["shape"][1].as_u64().ok_or_else(invalid)? as usize
+            }
+            _ => return Err(invalid()),
+        };
+        let experts = descriptor["shape"][0].as_u64().ok_or_else(invalid)? as usize;
         band = start.expert..(start.expert + 128).min(experts);
         reply["total_experts"] = json!(experts);
         reply["expert_from"] = json!(band.start);
@@ -485,6 +491,7 @@ pub(super) async fn read(
                 ..Cursor::default()
             });
         }
+        band = band.start * width..band.end * width;
     }
     extract::precise(&mut reply);
     let overhead = reply.to_string().len() + 2048;

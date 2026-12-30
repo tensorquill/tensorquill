@@ -57,7 +57,8 @@ export function inspectionLabel({ pin, preview, following }) {
   const when = point.stale && point.at != null ? " · Read " + utcText(point.at) : "";
   const where = point.sample.seq == null ? "" : " · Seq " + point.sample.seq;
   const state = point.pending ? "Checking" : point.stale ? "Previous selection" : point.displaced ? "Displaced" : following ? "Following" : "Pinned";
-  return state + " · Rank " + point.rank + " · Attempt " + point.sample.attempt + " · Step " + point.sample.step + where + when;
+  const scope = point.members ? "Ranks " + point.members.map((item) => item.rank).join(", ") + " · Attempts " : "Rank " + point.rank + " · Attempt ";
+  return state + " · " + scope + point.sample.attempt + " · Step " + point.sample.step + where + when;
 }
 
 /** @param {InspectionPoint | null | undefined} point @param {SavedFinding | null | undefined} finding */

@@ -15,6 +15,7 @@ import { trainingPanel } from "./training.js";
 import { chartGrid } from "./grid.js";
 import { metricCatalog } from "./catalog.js";
 import { modelParameters } from "./parameters.js";
+import { modelExperts } from "./experts.js";
 import { modelProbes } from "./probes.js";
 import { chartQueue } from "../grid-data.js";
 import { ReadFailure } from "../api.js";
@@ -52,7 +53,7 @@ export function modelPanels(run, ctx, request) {
   let bracket = false;
   // Catalog, continuation and record reads all speak for the same run.
   // Only the reader that saw the change may finish its current request.
-  /** @param {"parameters"|"probes"} source @param {string|null} next */
+  /** @param {"parameters"|"probes"|"experts"} source @param {string|null} next */
   function observe(source, next) {
     if (next && generation === next) return;
     const previous = generation;
@@ -63,13 +64,14 @@ export function modelPanels(run, ctx, request) {
       queue.clear();
       parameters.revoke(source !== "parameters");
       probes.revoke(source !== "probes");
+      experts.revoke(source !== "experts");
     }
     const { pin, preview } = ctx.inspect.current();
     if ([pin, preview].some((point) => point?.generation && !point.stale && point.generation !== next)) {
       ctx.inspect.choose("invalidate");
     }
   }
-  /** @param {"parameters"|"probes"} source @returns {MeasurementRequest} */
+  /** @param {"parameters"|"probes"|"experts"} source @returns {MeasurementRequest} */
   function reader(source) {
     return async (path, options) => {
       try {
@@ -84,24 +86,28 @@ export function modelPanels(run, ctx, request) {
       }
     };
   }
+  const experts = modelExperts(run, ctx, reader("experts"));
   const probes = modelProbes(run, ctx, reader("probes"));
   const parameters = modelParameters(run, ctx, reader("parameters"));
   ctx.onTeardown(queue.clear);
-  return { probes, parameters,
+  return { probes, parameters, experts,
     async begin() {
       probes.begin();
+      experts.begin();
       bracket = Boolean(await parameters.begin());
     },
     /** @param {RunData} data */
     refresh(data) {
       ranks = bracket ? data.ranks : undefined;
-      return Promise.all([probes.refresh(bracket ? data : { ...data, reports: [] }), parameters.refresh(data)]);
+      return Promise.all([experts.refresh(data, bracket ? generation : null),
+        probes.refresh(bracket ? data : { ...data, reports: [] }), parameters.refresh(data)]);
     },
     /** @param {RunData} data */
     reports(data) {
-      if (ranks && ranks === data.ranks) return Promise.all([probes.reports(data), parameters.reports(data)]);
+      if (ranks && ranks === data.ranks) return Promise.all([experts.reports(data), probes.reports(data), parameters.reports(data)]);
     },
     stale() {
+      experts.stale();
       probes.stale();
       parameters.stale();
     },
@@ -297,7 +303,7 @@ function build(data, route, live, known, expanded, catalog, model, trainingView,
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
   if (data.progress !== null) out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));
-  if (model) out.push(model.parameters.element, model.probes.element);
+  if (model) out.push(model.parameters.element, model.probes.element, model.experts.element);
   if (trainingView) out.push(trainingView.element);
   if (checkpoints) out.push(checkpoints);
   if (catalog) out.push(catalog.grid.element, catalog.catalog.element);

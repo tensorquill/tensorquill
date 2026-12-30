@@ -226,6 +226,32 @@ fn probe_integers(item: &Value) -> bool {
             .is_none_or(|calls| calls.iter().all(|v| valid(v, false)))
 }
 
+// Validate integer-only routing fields before JSON decoding in the browser.
+// Weighted losses, score sums and logit statistics can have fractional values.
+fn routing_integers(item: &Value) -> bool {
+    let dims = &item["dimensions"];
+    let width = item["shape"][1].as_u64().unwrap() as usize;
+    let excluded = dims["has_exclusions"] == 1;
+    let counts = dims.get("loss_id").is_some() && dims["loss_reduction"] != 2;
+    dims.as_object()
+        .is_some_and(|fields| fields.values().all(Value::is_i64))
+        && item["metadata"].as_object().is_some_and(|fields| {
+            fields.iter().all(|(k, v)| {
+                v.is_i64()
+                    || matches!(
+                        k.as_str(),
+                        "entropy_sum" | "max_abs_logit" | "z_loss_sum" | "auxiliary_sum"
+                    )
+                    || k == "auxiliary_support" && dims["auxiliary_reduction"] == 2
+            })
+        })
+        && item["value"].as_array().unwrap().iter().enumerate().all(|(i, value)| {
+            let field = i % width;
+            let integer = field == 0 || field == 1 && excluded || field + 1 == width && counts;
+            !integer || value.is_null() || value.is_i64()
+        })
+}
+
 fn read(item: &Value, scope: Scope, scalar: bool, scalars: &Map<String, Value>) -> Option<Key> {
     let name = checked_label(item["name"].as_str()?, true)?;
     let source = item["source"].as_str().and_then(label)?;
@@ -319,6 +345,13 @@ fn read(item: &Value, scope: Scope, scalar: bool, scalars: &Map<String, Value>) 
         if let Some(val) = value.get(field) {
             properties.insert(field.into(), val.clone());
         }
+    }
+    if source == "routing"
+        && key.kind == "matrix"
+        && item["axes"] == json!(["expert", "field"])
+        && !routing_integers(item)
+    {
+        return Some(key.refused("invalid"));
     }
     if source == "probe" && matches!(key.kind, "calls" | "distribution") && !probe_integers(item) {
         return Some(key.refused("invalid"));

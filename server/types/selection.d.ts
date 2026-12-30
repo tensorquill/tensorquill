@@ -27,6 +27,8 @@ export interface InspectionPoint {
   sample: Sample;
   launch?: string | number;
   group?: string;
+  contributors?: import("./experts").ExpertContributor[];
+  members?: { rank: number; attempt: string; basis?: InspectionBasis | null }[];
   generation?: string;
   revision?: number;
   history?: History;

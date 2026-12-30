@@ -641,7 +641,12 @@ fn from_record(
                 );
                 k.entity = Some(entity.clone());
                 k.semantics = properties.to_string();
-                add(if number(value) { k } else { k.refused("invalid") }, value);
+                let valid = if column == "token_entropy" && field == "tokens" {
+                    value.as_i64().is_some_and(|n| n >= 0)
+                } else {
+                    number(value)
+                };
+                add(if valid { k } else { k.refused("invalid") }, value);
             }
         }
     }

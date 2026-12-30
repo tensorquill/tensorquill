@@ -2863,3 +2863,133 @@ async fn recovery_hardware_withholds_partial_values_with_invalid_device_counts()
         assert_eq!(reading["value"], "<redacted:withheld>");
     }
 }
+
+#[tokio::test]
+async fn routing_tiles_keep_the_experts_fields_and_masks_together() {
+    let store = store();
+    let mut values = vec![json!(0); 129 * 2];
+    values[254] = json!(2);
+    values[256] = Value::Null;
+    values[257] = json!(1);
+    let mask = values.iter().map(|v| !v.is_null()).collect::<Vec<_>>();
+    let entry = json!({
+        "name":"assignments/7","source":"routing","version":1,"kind":"matrix","dtype":"number",
+        "axes":["expert","field"],"population":"assignments","shape":[129,2],"mask":mask,"value":values,
+        "dimensions":{"router_id":7,"config_id":2,"expert_set":3,"mask_id":1,"experts":129,
+            "top_k":1,"stage":0,"scoring":0,"has_exclusions":1},
+        "metadata":{"observed_step":10,"call":0,"eligible":2}
+    });
+    let mut other = entry.clone();
+    other["source"] = json!("plain");
+    other["name"] = json!("other");
+    extra(
+        &store,
+        3,
+        11,
+        json!({"measurements":{"version":1,"entries":[entry,other],"omissions":[],"overflow":0}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let discovery = request(address, "", 200).await;
+    let key = selector(&discovery, "assignments/7");
+    let all = pages(address, &format!("{key}&mode=tile&from_step=11&to_step=12")).await;
+    assert_eq!(all.len(), 2);
+    for (tile, (a, b)) in all.iter().zip([(0, 128), (128, 129)]) {
+        assert_eq!(tile["total_experts"], 129);
+        assert_eq!(tile["expert_from"], a);
+        assert_eq!(tile["expert_to"], b);
+        assert_eq!(tile["descriptor"]["shape"], json!([129, 2]));
+        let item = &tile["items"][0];
+        assert_eq!(item["step"], "11");
+        assert_eq!(item["metadata"], entry["metadata"]);
+        assert_eq!(item["value"], json!(values[a * 2..b * 2]));
+        assert_eq!(item["mask"], json!(mask[a * 2..b * 2]));
+    }
+    read(address, &format!("{key}&mode=tile&index=0"), 400).await;
+    read(address, &format!("{}&mode=tile", selector(&discovery, "other")), 400).await;
+}
+
+#[tokio::test]
+async fn routing_integer_fields_stay_distinct_from_weighted_support_before_browser_decoding() {
+    let store = store();
+    let mut entries = Vec::new();
+    for i in 0..8 {
+        let mut entry = json!({
+            "name":format!("assignments/{i}"),"source":"routing","version":1,"kind":"matrix","dtype":"number",
+            "axes":["expert","field"],"population":"assignments","shape":[1,5],
+            "mask":[true,true,true,true,true],"value":[1,0,1.0,-0.5,1],
+            "dimensions":{"router_id":i,"config_id":2,"expert_set":3,"mask_id":1,"experts":1,
+                "top_k":1,"stage":0,"scoring":0,"has_scores":1,"has_exclusions":1,
+                "loss_id":3,"loss_reduction":1,"auxiliary_id":4,"auxiliary_reduction":1},
+            "metadata":{"observed_step":10,"call":0,"eligible":1,"auxiliary_sum":0.25,"auxiliary_support":1}
+        });
+        match i {
+            1 => entry["dimensions"]["mask_id"] = json!(1.0),
+            2 => entry["metadata"]["observed_step"] = json!(10.0),
+            3 => entry["value"][0] = json!(1.0),
+            4 => entry["value"][1] = json!(0.0),
+            5 => entry["value"][4] = json!(1.0),
+            6 => entry["metadata"]["auxiliary_support"] = json!(1.0),
+            7 => {
+                entry["dimensions"]["loss_reduction"] = json!(2);
+                entry["dimensions"]["auxiliary_reduction"] = json!(2);
+                entry["value"][4] = json!(0.25);
+                entry["metadata"]["auxiliary_support"] = json!(0.75);
+            }
+            _ => {}
+        }
+        entries.push(entry);
+    }
+    extra(
+        &store,
+        1,
+        11,
+        json!({"measurements":{"version":1,"entries":entries,"omissions":[],"overflow":0}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "q=routing", 200).await;
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 8);
+    for (i, entry) in entries.iter().enumerate() {
+        let item = items.iter().find(|v| v["name"] == entry["name"]).unwrap();
+        let valid = i == 0 || i == 7;
+        assert_eq!(item["status"], if valid { "available" } else { "unreadable" });
+        let q = descriptor_selector(&page, item);
+        let result = read(address, &format!("{q}&mode=rows"), 200).await;
+        let sample = &result["items"][0];
+        assert_eq!(sample["status"], item["status"]);
+        if valid {
+            assert_eq!(sample["value"], entry["value"]);
+            assert_eq!(sample["metadata"], entry["metadata"]);
+        } else {
+            assert!(sample.get("value").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn routing_entropy_token_support_requires_an_integer() {
+    let store = store();
+    raw_extra(
+        &store,
+        3,
+        1,
+        r#"{"token_entropy":{"valid":{"mean":0.0,"tokens":4},"invalid":{"mean":0.0,"tokens":4e0}}}"#.into(),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "q=tokens", 200).await;
+    for (entity, status) in [("valid", "available"), ("invalid", "unreadable")] {
+        let item = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["entity"] == entity && d["name"] == "tokens")
+            .unwrap();
+        assert_eq!(item["status"], status);
+        let q = descriptor_selector(&page, item);
+        let result = read(address, &format!("{q}&mode=rows"), 200).await;
+        assert_eq!(result["items"][0]["status"], status);
+    }
+}

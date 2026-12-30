@@ -1,4 +1,4 @@
-/** @import { Rank, RowsPage } from "../../types/api" */
+/** @import { RowsPage } from "../../types/api" */
 /** @import { Context, Stale, WorkspaceData, WorkspaceState } from "../../types/app" */
 /** @import { Inspection, InspectionPoint, LoadPoint, LocatePoint, Selection, SelectionAction, StepRange } from "../../types/selection" */
 /** @typedef {(state: Selection) => void} Listener */
@@ -34,13 +34,30 @@ export function inspection(owner, ctx, clock = globalThis) {
   let watching = true;
   let checkingLive = false;
   let closed = false;
-  /** @type {Rank[] | undefined} */
+  /** @type {import("../../types/evidence").JoinedRank[] | undefined} */
   let ranks;
   /** @type {WorkspaceData | undefined} */
   let snapshot;
   /** @param {number} rank */
   const basisFor = (rank) => inspectionBasis(ranks, rank,
     snapshot && "starts" in snapshot ? storedTip(snapshot, rank) : null);
+  /** @param {InspectionPoint} point */
+  function bind(point) {
+    const basis = basisFor(point.rank);
+    if (!basis || basis.changed || displacedBasis(point.basis, basis)) return null;
+    if (!point.members) return { ...point, basis };
+    const members = [];
+    for (const member of point.members) {
+      const now = basisFor(member.rank);
+      // A resolved prefix can have an older owner than the live rank at read time.
+      const resolved = point.history === "resolved" && point.generation &&
+        (point.status === "no_sample" || point.contributors?.some(c => c.rank === member.rank && c.attempt === member.attempt));
+      if (!now || now.changed || displacedBasis(member.basis, now) || !resolved && String(now.attempt) !== member.attempt ||
+          ranks?.find((row) => row.rank === member.rank)?.entry?.capture_stopped) return null;
+      members.push({ ...member, basis: now });
+    }
+    return { ...point, basis, members };
+  }
   /** @type {AbortSignal | undefined} */
   let verified;
 
@@ -91,8 +108,7 @@ export function inspection(owner, ctx, clock = globalThis) {
     /** @param {InspectionPoint | null | undefined} target */
     const stale = (target) => {
       if (!target || target.stale || !ranks || historical(target)) return false;
-      const basis = basisFor(target.rank);
-      return !basis || basis.changed || displacedBasis(target.basis, basis);
+      return !bind(target);
     };
     watching = data.status !== null && data.status?.server_running !== false && data.status?.summary !== "server_stopped";
     uncertain = !!failed || data.old || "stepsChanged" in data && data.stepsChanged ||
@@ -106,7 +122,7 @@ export function inspection(owner, ctx, clock = globalThis) {
     }
     if (!ranks) return;
     /** @param {InspectionPoint | null | undefined} target */
-    const advance = (target) => target && !target.stale && !historical(target) ? { ...target, basis: basisFor(target.rank) } : target;
+    const advance = (target) => target && !target.stale && !historical(target) ? bind(target) : target;
     owner.inspection = { ...current(), pin: advance(pin), preview: advance(preview) };
   }
   const active = () => !closed && ctx.current();
@@ -158,9 +174,9 @@ export function inspection(owner, ctx, clock = globalThis) {
       if (!historical(point) || load || action !== "pin" && action !== "preview") return;
     } else if (point && !ready()) return;
     else if (point && ranks) {
-      const basis = basisFor(point.rank);
-      if (!basis || basis.changed) return choose("invalidate");
-      point = { ...point, basis };
+      const bound = bind(point);
+      if (!bound) return choose("invalidate");
+      point = bound;
     }
     const next = selectUpdate(current(), action, point);
     if (next === current()) return;
