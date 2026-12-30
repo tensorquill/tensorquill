@@ -1,14 +1,15 @@
 /** @import { RunRoute } from "../../../types/app" */
 /** @import { LocalState, LocalTable } from "../../../types/local" */
-import { h, on } from "../dom.js";
+import { h, on, s } from "../dom.js";
 import { drawLocal } from "../grid.js";
 import { tableWidths } from "./training-plots.js";
 import { trainingAudits } from "../logic/training.js";
+import { alignedReading, evaluationGroups, selectAligned } from "../logic/evaluation-tables.js";
 import { localFiles } from "../local.js";
 import { localPanel, shareView } from "../logic/local.js";
 
 /**
- * @typedef {{scope?:string, page?:number, open?:boolean, reveal?:(index:number) => void}} TableControls
+ * @typedef {{scope?:string, page?:number, open?:boolean, reveal?:(index:number, alignStart?:boolean) => void}} TableControls
  */
 
 /** @param {string} label @param {() => void} act @param {Record<string, string>} [props] @returns {HTMLButtonElement} */
@@ -77,19 +78,142 @@ export function table({ title, columns, rows, histograms }, open, controls) {
     range.textContent = (start + 1) + "–" + Math.min(start + pageSize, rows.length) + " of " + rows.length;
   }
   show(Math.min(controls?.page ?? 0, Math.max(0, Math.ceil(rows.length / pageSize) - 1)));
-  if (controls) controls.reveal = (index) => {
+  if (controls) controls.reveal = (index, alignStart) => {
     const target = Math.floor(index / pageSize);
     if (target !== page) show(target);
     const row = body.children[index % pageSize];
     if (!scroll.clientHeight) return;
     const bounds = row.getBoundingClientRect();
     const top = /** @type {HTMLTableCellElement} */ (scroll.querySelector("th")).getBoundingClientRect().bottom;
-    const bottom = scroll.getBoundingClientRect().bottom;
-    if (bounds.top < top) scroll.scrollTop += bounds.top - top;
-    else if (bounds.bottom > bottom) scroll.scrollTop += bounds.bottom - bottom;
+    const { bottom, height } = scroll.getBoundingClientRect();
+    const scale = scroll.offsetHeight / height;
+    if (alignStart || bounds.top < top) scroll.scrollTop += (bounds.top - top) * scale;
+    else if (bounds.bottom > bottom) scroll.scrollTop += (bounds.bottom - bottom) * scale;
   };
   return h("details", { open, id: scope && scope + "-list" }, h("summary", scope ? { id: scope + "-list-toggle" } : undefined, title), histograms?.length ? exponentPlots(histograms) : null, scroll,
     rows.length > pageSize ? h("div", { class: "local-actions" }, prev, range, next) : null);
+}
+
+/** @import { Alignment, AlignedAction, AlignedSelection } from "../logic/evaluation-tables.js" */
+/** @typedef {{ selection: AlignedSelection, open: boolean[] }} ResultView */
+
+/**
+ * @param {Alignment} plot
+ * @param {LocalTable} data
+ * @param {TableControls} controls
+ * @param {HTMLDetailsElement} list
+ * @param {ResultView} view
+ */
+function alignedPlot(plot, data, controls, list, view) {
+  const { traces, min, max } = plot;
+  const cursor = s("line", { y1: 0, y2: 120 });
+  const marker = s("line", { y1: 0, y2: 120, class: "aligned-pin" });
+  const readout = h("span", { role: "status" });
+  const svg = s("svg", { preserveAspectRatio: "none", "aria-hidden": "true" },
+    traces.map(d => s("path", { d })), marker, cursor);
+  const from = h("span");
+  const to = h("span");
+  const closer = button("Zoom in", () => act("in"));
+  const wider = button("Zoom out", () => act("out"));
+  const reset = button("Reset zoom", () => act("reset"));
+  const graph = h("div", { class: "aligned-plot small", tabindex: 0, role: "group",
+    "aria-label": "Aligned steps · arrow keys preview, Enter pins, Escape dismisses" },
+    h("div", { class: "local-actions aligned-actions" }, h("span", null, "A solid · B dashed"), readout,
+      h("div", { class: "grid-actions" }, closer, wider, reset)),
+    h("div", { class: "aligned-chart" }, h("div", null, h("span", null, max), min !== max && h("span", null, min)),
+      h("div", { class: "aligned-viewport" }, svg), h("div", null, from, to)));
+
+  /** @param {SVGLineElement} line @param {number | null} x */
+  function position(line, x) {
+    if (x === null) line.setAttribute("visibility", "hidden");
+    else {
+      line.removeAttribute("visibility");
+      line.setAttribute("x1", String(x));
+      line.setAttribute("x2", String(x));
+    }
+  }
+  function draw(alignStart = false) {
+    const { range, full, index, step, text, start, width, guide, marker: pinned } = alignedReading(plot, data, view.selection);
+    svg.setAttribute("viewBox", start + " 0 " + width + " 120");
+    from.textContent = "Step " + range.first;
+    to.textContent = range.last === range.first ? "" : String(range.last);
+    closer.disabled = range.last - range.first < 2;
+    wider.disabled = reset.disabled = full;
+    readout.textContent = text;
+    position(cursor, guide);
+    position(marker, pinned);
+    if (index >= 0) controls.reveal?.(index, alignStart);
+    for (const row of list.querySelectorAll("tbody tr")) {
+      const key = row.children[0].textContent;
+      if (key === String(step)) row.setAttribute("aria-current", "true");
+      else row.removeAttribute("aria-current");
+      if (key === String(view.selection.pin)) row.setAttribute("data-pinned", "");
+      else row.removeAttribute("data-pinned");
+    }
+  }
+  /** @param {AlignedAction} action */
+  function act(action) {
+    view.selection = selectAligned(plot, view.selection, action);
+    draw();
+  }
+  /** @param {MouseEvent} e */
+  function locate(e) {
+    const box = svg.getBoundingClientRect();
+    const commit = e.type === "click";
+    act({ fraction: (e.clientX - box.left) / box.width, commit });
+    if (commit) graph.focus({ preventScroll: true });
+  }
+  on(svg, "pointermove", locate);
+  on(svg, "click", locate);
+  on(svg, "pointerleave", () => act("leave"));
+  on(graph, "keydown", e => {
+    if (e.target && e.target !== graph) return;
+    if (e.key === "Escape" && view.selection.pin === undefined && view.selection.preview === undefined) return;
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft" || e.key === "Enter" || e.key === "Escape") {
+      e.preventDefault();
+      if (e.key === "Escape") e.stopPropagation();
+      act(e.key);
+    }
+  });
+  on(list, "toggle", () => { if (list.open) draw(true); });
+  draw(true);
+  return { graph, draw };
+}
+
+/** @param {LocalState["subject"]} subject */
+export function evaluationPanel(subject) {
+  const { groups, note } = evaluationGroups(subject);
+  if (!groups.length) return null;
+  const select = h("select", { "aria-label": "Local result" },
+    groups.map(({ name }, i) => h("option", null, (i + 1) + " · " + name)));
+  const content = h("div", { class: "local-results" });
+  /** @type {ResultView[]} */
+  const views = groups.map(() => ({ selection: {}, open: [] }));
+  /** @type {ReturnType<typeof alignedPlot> | undefined} */
+  let active;
+  let save = () => {};
+  function show() {
+    save();
+    const index = select.selectedIndex ?? 0;
+    const view = views[index];
+    const { facts, tables, opened, plot, emphasis = facts.length - 1 } = groups[index].detail;
+    const controls = { scope: "aligned" };
+    const lists = tables.map((item, i) => table(item, view.open[i] ?? i < opened, plot && !i ? controls : undefined));
+    const chart = h("div");
+    content.replaceChildren(h("ul", { class: "local-facts" }, facts.map((fact, i) =>
+      h("li", null, i === emphasis ? h("strong", null, fact) : fact))), chart, ...lists);
+    active = plot ? alignedPlot(plot, tables[0], controls, lists[0], view) : undefined;
+    if (active) chart.append(active.graph);
+    save = () => {
+      view.open = lists.map(item => item.open);
+      if (plot) view.selection = selectAligned(plot, view.selection, "leave");
+    };
+  }
+  on(select, "change", show);
+  show();
+  const panel = h("section", { class: "evaluations" }, h("div", { class: "local-actions" },
+    h("h3", null, "Evaluation and comparison"), select), h("p", { class: "small" }, note), content);
+  return Object.assign(panel, { reveal: () => active?.draw(true) });
 }
 
 /** @param {string} run */
@@ -100,6 +224,8 @@ export function localEvidence(run) {
   let state = { match: "separate" };
   /** @type {LocalState["subject"]} */
   let selected;
+  /** @type {ReturnType<typeof evaluationPanel>} */
+  let evaluations = null;
   /** @type {string | null | undefined} */
   let fragment;
   let generation = 0;
@@ -124,7 +250,10 @@ export function localEvidence(run) {
   const toggle = button("Local evidence", () => {
     panel.hidden = !panel.hidden;
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
-    if (!panel.hidden) controls.querySelector("button")?.focus();
+    if (!panel.hidden) {
+      evaluations?.reveal();
+      controls.querySelector("button")?.focus();
+    }
   }, { class: "local-toggle", "aria-expanded": "false", "aria-controls": "local-panel" });
   on(panel, "keydown", (/** @type {KeyboardEvent} */ e) => {
     if (e.key === "Escape") {
@@ -189,11 +318,18 @@ export function localEvidence(run) {
     if (selected === state.subject) return;
     stopWidths?.();
     selected = state.subject;
+    evaluations = null;
     evidence.replaceChildren();
     if (model.preview) {
       const subject = selected;
       const audits = trainingAudits(subject);
-      evidence.append(h("ul", { class: "local-facts" }, model.facts.map((fact) => h("li", null, fact))),
+      evidence.append(h("ul", { class: "local-facts" }, model.facts.map((fact) => h("li", null, fact))));
+      evaluations = evaluationPanel(subject);
+      if (evaluations) {
+        evidence.append(evaluations);
+        evaluations.reveal();
+      }
+      evidence.append(
         ...audits.map(({ title, columns, rows }) =>
           table({ title, columns, rows: rows.map(({ cells }) => cells) }, false)),
         ...model.tables.map((item, index) => table(item, !index)),

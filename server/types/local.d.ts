@@ -270,6 +270,10 @@ export type LocalTraces = Observations & {
 };
 
 export type SavedCheckpoint = { checkpoint: string; attempt: string; ordinal: string };
+export type SaveProgress = {
+  launch: string; training_history: string; through_step: string; verified_from_start: true;
+  elapsed_ns: string | null; unique_valid_tokens: string | null;
+};
 type MetricKey = "source" | "evaluator" | "settings" | "task" | "dataset" | "revision" | "split" | "scorer" | "key" | "reduction" | "population";
 export type LocalScore = Partial<Record<MetricKey, string | null>> & {
   unit?: string | null; direction?: "higher" | "lower" | null; count?: number | null;
@@ -322,12 +326,13 @@ type SeedData = {
   left: string; right: string; independent: boolean; metric: LocalScore;
   runs: { variant: string; seed: string; score: LocalScore }[];
 };
+export type SeedRun = SeedData["runs"][number] & { reason: string | null };
 export type ResearchData = {
   representation: Required<Pick<ProbeData, "probe" | "centered_energy" | "nonzero" | "mean_cosine" | "mean_l2">>;
   attention: Required<Pick<ProbeData, "probe" | "q_stage" | "k_stage" | "alpha" | "dimension" | "q_rms" | "k_rms">>;
   inactivity: Required<Pick<ProbeData, "probe" | "always_zero">>;
   recurrent: Required<Pick<ProbeData, "probe" | "sequence" | "segment" | "index" | "state_rms" | "previous_segment" | "previous_index" | "change_rms">>;
-  score: Evaluation; save: SavedCheckpoint; comparison: ComparedRuns; update: OptimizerData; alignment: OptimizerData;
+  score: Evaluation; save: SavedCheckpoint & { progress?: SaveProgress }; comparison: ComparedRuns; update: OptimizerData; alignment: OptimizerData;
   leakage: AuditData; contamination: AuditData; work: ResourceData; allocation: ResourceData; seeds: SeedData;
 };
 type Incomplete = "refused" | "skipped" | "unavailable" | "incompatible" | "requested";
@@ -341,9 +346,16 @@ export type ProbeResults = {
   inactivity: { sampled: boolean; inactive_share: number };
   recurrent: { sampled: boolean; change_rms: LocalNumber | null };
 };
+type ResearchResults = ProbeResults & {
+  score: { linked: boolean; eligible: boolean; delta: number | bigint | null; favorable: boolean | null };
+  seeds: { pairs: { seed: string; delta: number | bigint }[]; count: number; mean: number | bigint | null; sample_sd: number | null };
+};
 export type ResearchRow<K extends keyof ResearchData = keyof ResearchData> = ResearchBase & {
   [P in K]: { family: P; status: "complete"; data: ResearchData[P] } &
-    (P extends keyof ProbeResults ? { result: ProbeResults[P] } : { result?: never })
+    (P extends "seeds" ? { runReasons: (string | null)[] } :
+     P extends "score" ? { floating: boolean } :
+     P extends "comparison" ? { deltas: (number | bigint | null)[] } : unknown) &
+    (P extends keyof ResearchResults ? { result: ResearchResults[P] } : { result?: never })
 }[K];
 export type LocalResearch = Observations & {
   source_kind: "research";

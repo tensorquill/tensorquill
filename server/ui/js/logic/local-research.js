@@ -1,4 +1,4 @@
-/** @import { LocalResearch, ResearchRow, ResearchData, ProbeResults, ProbeData, LocalReport, LocalWindow, SavedCheckpoint, LocalScore, LocalNumber } from "../../../types/local" */
+/** @import { LocalResearch, ResearchRow, ResearchData, ProbeResults, ProbeData, LocalReport, LocalWindow, SavedCheckpoint, LocalScore, SeedRun } from "../../../types/local" */
 import { KIND_CLASS } from "./kinds.js";
 import { count, digest, envelope, equal, field, keys, list, long, numeric, one, quotient, ranks, real, same, sameNumber, utc, windows, requireValid as check } from "./local-json.js";
 import { validateReport } from "./local-report.js";
@@ -31,25 +31,72 @@ function magnitude(numerator, denominator) {
   return real(quotient(numerator < 0n ? -numerator : numerator, denominator));
 }
 
+/** Keep integer-only results exact. For mixed operands round once, after subtraction.
+ * @param {unknown} a @param {unknown} b */
+export function scoreDifference(a, b, floating = a instanceof Number || b instanceof Number) {
+  if (!floating) {
+    const value = BigInt(numeric(a)) - BigInt(numeric(b));
+    return value <= maximum && value >= -maximum ? Number(value) : value;
+  }
+  const exact = units(a) - units(b);
+  const value = quotient(exact < 0n ? -exact : exact, unit);
+  return Number.isFinite(value) ? (exact < 0n ? -value : value) : null;
+}
+
 /** @param {unknown} a @param {unknown} b */
 function delta(a, b) {
-  const value = a instanceof Number || b instanceof Number ? real(a) - real(b) : BigInt(numeric(a)) - BigInt(numeric(b));
-  real(value);
+  const value = scoreDifference(a, b);
+  check(value !== null);
   return value;
 }
 
-/** @param {(bigint | number)[]} deltas */
-function checkDispersion(deltas) {
-  const n = BigInt(deltas.length);
+/** @param {bigint} sum @param {bigint} count @param {boolean} floating */
+function average(sum, count, floating) {
+  const divisor = unit * count;
+  if (!floating && sum % divisor === 0n) {
+    const exact = sum / divisor;
+    if (exact > maximum || exact < -maximum) return exact;
+  }
+  const mean = magnitude(sum, divisor);
+  return sum < 0n ? -mean : mean;
+}
+
+/** @param {ResearchRow<"score">[]} points */
+export function scoreMean(points) {
+  let sum = 0n;
+  for (const point of points) sum += units(point.data.score.value);
+  return average(sum, BigInt(points.length), points.some(p => p.floating));
+}
+
+/** Round the square root of the exact variance on the binary64 grid.
+ * Half-unit precision and a sticky bit distinguish ties even for subnormals.
+ * @param {bigint} numerator @param {bigint} denominator */
+function deviation(numerator, denominator) {
+  if (!numerator) return 0;
+  const square = 4n * numerator / denominator;
+  let root = 1n << BigInt(Math.ceil(square.toString(2).length / 2));
+  while (root) {
+    const next = (root + square / root) / 2n;
+    if (next >= root) break;
+    root = next;
+  }
+  const exact = root * root * denominator === 4n * numerator;
+  return real(quotient(2n * root + (exact ? 0n : 1n), 4n * unit));
+}
+
+/** @param {ResearchRow<"seeds">["result"]["pairs"]} pairs @param {boolean} independent @param {boolean} floating */
+function seedResult(pairs, independent, floating) {
+  const count = pairs.length;
+  if (!independent || count < 2) return { pairs, count, mean: null, sample_sd: null };
+  const n = BigInt(count);
   let sum = 0n, squares = 0n;
-  for (const value of deltas) {
-    const x = units(value);
+  for (const pair of pairs) {
+    const x = units(pair.delta);
     sum += x;
     squares += x * x;
   }
-  // Compare the exact sample variance to the square of the overflow midpoint.
-  const limit = ((1n << 1024n) - (1n << 970n)) * unit;
-  check(n * squares - sum * sum < n * (n - 1n) * limit * limit);
+  const sample_sd = deviation(n * squares - sum * sum, n * (n - 1n));
+  return { pairs, count, mean: average(sum, n, floating), sample_sd };
 }
 
 /** @param {Record<string, unknown>} data @param {string} names */
@@ -58,8 +105,8 @@ function references(data, names) {
 }
 
 /** @param {SavedCheckpoint} row */
-function save(row) {
-  keys(row, "checkpoint attempt ordinal");
+function save(row, definition = false) {
+  keys(row, "checkpoint attempt ordinal", definition ? "progress" : "");
   digest(row.checkpoint);
   long(row.attempt);
   long(row.ordinal);
@@ -83,27 +130,37 @@ function score(d, metric = false) {
 }
 
 /** @param {LocalScore} score */
-function comparable(score, metric = score) {
-  return score.value != null && score.count && score.status === "complete" &&
-    identity.every((key) => field(score, key) != null && field(score, key) === field(metric, key));
+function incompatible(score, metric = score) {
+  const fields = identity.filter(key => field(score, key) == null || field(score, key) !== field(metric, key));
+  if (score.value == null) fields.push("value");
+  if (score.count === 0 && !fields.includes("count")) fields.push("count");
+  if (score.status !== "complete" && !fields.includes("status")) fields.push("status");
+  return fields.length ? "Incompatible " + fields.join(", ") : null;
+}
+
+/** @param {number} rank @param {LocalScore} score */
+export function scoreGroup(rank, score) {
+  return JSON.stringify([rank, ...identity.map(key => field(score, key))]);
 }
 
 /** @param {Pick<ResearchRow, "step" | "rank">} row @param {SavedCheckpoint} data */
-function savedKey(row, data) {
+export function savedKey(row, data) {
   return [row.rank, row.step, data.attempt, data.ordinal, data.checkpoint].join("/");
 }
 
-/** @param {ResearchRow<"score">} row @param {Set<string>} saves @returns {ResearchRow["outcome"]} */
-function evaluationState(row, saves) {
+/** @param {ResearchRow<"score">} row @param {Set<string>} saves */
+function evaluate(row, saves) {
   const { checkpoint, verified, score, baseline } = row.data;
-  if (score.status !== "complete") return score.status ?? "unavailable";
-  if (!verified || !checkpoint || !saves.has(savedKey(row, checkpoint))) return "unlinked";
-  if (!comparable(score)) return "unavailable";
-  if (baseline) {
-    if (!comparable(baseline, score)) return "incompatible_baseline";
-    delta(score.value, baseline.value);
-  }
-  return "complete";
+  row.floating = score.value instanceof Number;
+  const linked = verified && !!checkpoint && saves.has(savedKey(row, checkpoint));
+  const eligible = linked && !incompatible(score);
+  const difference = eligible && baseline && !incompatible(baseline, score) ? delta(score.value, baseline.value) : null;
+  row.result = { linked, eligible, delta: difference,
+    favorable: difference === null ? null : score.direction === "higher" ? difference > 0 : difference < 0 };
+  if (score.status !== "complete") row.outcome = score.status ?? "unavailable";
+  else if (!linked) row.outcome = "unlinked";
+  else if (!eligible) row.outcome = "unavailable";
+  else if (baseline && difference === null) row.outcome = "incompatible_baseline";
 }
 
 /** @param {ResearchData["score"]} d */
@@ -297,7 +354,7 @@ function resource(family, d) {
 }
 
 /** @param {LocalReport} report @param {number | null | undefined} selected */
-function membership(report, selected) {
+export function membership(report, selected) {
   return selected == null ? [...report.identity.ranks, ...report.coverage.unjudged].map((r) => r.rank).sort((a,b) => a-b) : [selected];
 }
 
@@ -375,6 +432,8 @@ function validateResearch(doc) {
   validateReport(doc.basis);
   check(same(doc.identity, doc.basis.identity) && equal(doc.scope, doc.basis.scope));
   const ids = new Set(), ordinals = new Set(), saves = new Set();
+  /** @type {ResearchRow<"save">[]} */
+  const prefixes = [];
   let projected = entries(doc) + 1; // The reader adds match, normalized scores and results.
   const scoreSize = identity.length + 1;
   const counts = new Map(doc.scope.map((n) => [n, 0]));
@@ -398,7 +457,14 @@ function validateResearch(doc) {
       if (Object.values(row.result).includes(null) || row.family === "representation" && row.result.pairs === 0) row.outcome = "unavailable";
       projected += family === "representation" ? 5 : 3;
     } else if (family === "save") {
-      save(d);
+      save(d, true);
+      if (d.progress !== undefined) {
+        const p = d.progress;
+        keys(p, "launch training_history through_step verified_from_start elapsed_ns unique_valid_tokens");
+        check(p.launch === window.launch && p.training_history === window.training_history &&
+          p.through_step === row.step && p.verified_from_start === true);
+        prefixes.push(row);
+      }
       const key = rank + "/" + d.ordinal;
       check(d.attempt === window.attempt && !ordinals.has(key));
       ordinals.add(key);
@@ -409,6 +475,8 @@ function validateResearch(doc) {
       if (d.baseline) projected += scoreSize - Object.keys(d.baseline).length;
     } else if (family === "comparison") {
       comparison(d, doc, rank, step);
+      row.deltas = d.points.map(({ a, b }) =>
+        a === null || b === null || typeof a === "string" || typeof b === "string" ? null : scoreDifference(a, b));
       row.outcome = d.state;
     } else if (family === "alignment" || family === "update") {
       if (!optimizer(family, d, window, row.step)) row.outcome = "unavailable";
@@ -425,31 +493,56 @@ function validateResearch(doc) {
       check(d.left !== d.right && typeof d.independent === "boolean");
       score(d.metric, true);
       projected += 5;
-      /** @type {Map<string, Map<string, LocalNumber | null | undefined>>} */
+      /** @type {Map<string, Map<string, SeedRun>>} */
       const seeds = new Map();
+      const readings = [];
       for (const run of list(d.runs)) {
         keys(run, "variant seed score");
         one(run.variant, [d.left, d.right]);
         digest(run.seed);
         score(run.score);
         projected += scoreSize - Object.keys(run.score).length;
-        /** @type {Map<string, LocalNumber | null | undefined>} */
-        const values = seeds.get(run.seed) ?? new Map();
-        values.set(run.variant, !values.has(run.variant) && comparable(run.score, d.metric) ? run.score.value : null);
-        seeds.set(run.seed, values);
+        /** @type {Map<string, SeedRun>} */
+        const arms = seeds.get(run.seed) ?? new Map();
+        const previous = arms.get(run.variant);
+        /** @type {SeedRun} */
+        const entry = { ...run, reason: incompatible(run.score, d.metric) };
+        if (previous) previous.reason = entry.reason = "Repeated variant";
+        arms.set(run.variant, entry);
+        seeds.set(run.seed, arms);
+        readings.push(entry);
       }
-      const deltas = [];
-      for (const values of seeds.values()) {
-        if (values.get(d.left) == null || values.get(d.right) == null) continue;
-        deltas.push(delta(values.get(d.left), values.get(d.right)));
+      const pairs = [];
+      let floating = false;
+      for (const [seed, arms] of [...seeds].sort(([a], [b]) => a < b ? -1 : 1)) {
+        const a = arms.get(d.left), b = arms.get(d.right);
+        if (!a || !b || a.reason || b.reason) {
+          for (const run of arms.values()) run.reason ??= a && b ? "Counterpart excluded" : "Missing counterpart";
+          continue;
+        }
+        floating ||= a.score.value instanceof Number || b.score.value instanceof Number;
+        pairs.push({ seed, delta: delta(a.score.value, b.score.value) });
         projected += 3;
       }
-      if (!d.independent || deltas.length < 2) row.outcome = "unavailable";
-      else checkDispersion(deltas);
+      row.runReasons = readings.map(entry => entry.reason);
+      row.result = seedResult(pairs, d.independent, floating);
+      if (row.result.sample_sd === null) row.outcome = "unavailable";
+    }
+  }
+  /** @type {Map<string, bigint>} */
+  const latest = new Map();
+  for (const { rank, data } of prefixes.sort((a, b) => Number(long(a.data.ordinal) - long(b.data.ordinal)))) {
+    for (const field of /** @type {const} */ (["through_step", "elapsed_ns", "unique_valid_tokens"])) {
+      const count = data.progress?.[field];
+      if (count === null) continue;
+      const key = rank + "/" + field;
+      const value = long(count);
+      check(value >= (latest.get(key) ?? 0n));
+      latest.set(key, value);
     }
   }
   for (const row of doc.payload) {
-    if (row.family === "score" && row.status === "complete") row.outcome = evaluationState(row, saves);
+    if (row.family === "score" && row.status === "complete") evaluate(row, saves);
   }
   check(projected <= 10000);
   check(equal(ranks(list(doc.coverage).map((r) => r.rank)), [...owners.keys()]));

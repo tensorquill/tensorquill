@@ -38,7 +38,70 @@ function researchRow(family, data) {
   return doc;
 }
 
+function experiment(...rows) {
+  const doc = researchRow("score", null);
+  doc.identity.ranks[0].last_step = "80";
+  doc.coverage[0].records = rows.length;
+  doc.payload = rows.map(([family, data, step = "7", status = "complete"], i) =>
+    ({ id: digest(String(i)), rank: 0, step, status, family, data }));
+  return doc;
+}
+
+const checkpoint = (ordinal) => ({ checkpoint: digest("save" + ordinal), attempt: "15", ordinal: String(ordinal) });
+const prefix = { launch: digest("launch"), training_history: digest("first"), through_step: "7",
+  verified_from_start: true, elapsed_ns: "0", unique_valid_tokens: null };
+const metric = { ...Object.fromEntries("source evaluator settings task dataset revision split scorer key reduction population"
+  .split(" ").map(key => [key, digest(key)])), unit: "points", direction: "higher", count: 2, status: "complete" };
+const score = (ordinal, value, extra = {}) => ({ checkpoint: checkpoint(ordinal), verified: true,
+  arrived_at_utc: "2026-12-26T10:30:00Z", score: { ...metric, value }, baseline: null,
+  target: 3, interval: null, ...extra });
+
 export const tests = {
+  async "a mismatched baseline leaves the linked score eligible for ranking"() {
+    const a = score(1, 0.85, { baseline: { ...metric, value: 0.8 } });
+    const b = score(2, 1, { baseline: { ...metric, value: 1, split: digest("other") } });
+    const doc = await inspect(experiment(["score", a], ["score", b], ["score", score(3, 2)],
+      ["save", checkpoint(2)], ["save", checkpoint(1)]));
+    const [positive, mismatch, absent] = doc.payload.map(row => row.result);
+    assert.ok(positive.linked && positive.eligible && positive.favorable && Math.abs(positive.delta - 0.05) < 1e-15);
+    assert.deepEqual(mismatch, { linked: true, eligible: true, delta: null, favorable: null });
+    assert.deepEqual(absent, { linked: false, eligible: false, delta: null, favorable: null });
+  },
+
+  async "independent seed differences exclude repeats and retain one observed pair without spread"() {
+    const record = (variant, seed, value) => ({ variant: digest(variant), seed: digest(seed), score: { ...metric, value } });
+    const runs = [record("A", "1", 5), record("B", "2", 2), record("B", "1", 4), record("A", "2", 5)];
+    const read = async (list, independent = true) => (await inspect(experiment(["seeds",
+      { left: digest("A"), right: digest("B"), independent, metric, runs: list }]))).payload[0].result;
+    const result = await read(runs);
+    assert.deepEqual(result.pairs.map(p => Number(p.delta)).sort(), [1, 3]);
+    assert.equal(result.count, 2);
+    assert.equal(result.mean, 2);
+    assert.equal(result.sample_sd, Math.SQRT2);
+    assert.deepEqual(await read([...runs].reverse()), result);
+    const retry = await read([...runs, runs[3]]);
+    assert.equal(retry.count, 1);
+    assert.equal(retry.mean, null);
+    assert.equal(retry.sample_sd, null);
+    assert.equal((await read(runs, false)).sample_sd, null);
+  },
+
+  async "save progress belongs to its original history and cannot come from a score selector"() {
+    const saved = (n, changes = {}) => ["save", { ...checkpoint(n), progress: { ...prefix, ...changes } }];
+    const doc = await inspect(experiment(saved(1)));
+    assert.equal(doc.payload[0].data.progress.elapsed_ns, "0");
+    for (const changes of [{ through_step: "8" }, { verified_from_start: 1 }, { launch: digest("b") },
+      { training_history: digest("new") }, { elapsed_ns: -1 }, { unique_valid_tokens: "02" }, { extra: null }]) {
+      await assert.rejects(inspect(experiment(saved(1, changes))), /invalid/);
+    }
+    await assert.rejects(inspect(experiment(["score", score(1, 3, { checkpoint: saved(1)[1] })])), /invalid/);
+    const a = saved(1, { elapsed_ns: "8", unique_valid_tokens: "9007199254740993" });
+    const b = saved(2, { elapsed_ns: null });
+    for (const changes of [{ elapsed_ns: "7" }, { elapsed_ns: null, unique_valid_tokens: "9007199254740992" }]) {
+      await assert.rejects(inspect(experiment(saved(3, changes), b, a)), /invalid/);
+    }
+  },
+
   "a fused gap preserves the observed nonfinite output but supplies no trace transition"() {
     const row = { rank: 0, step: "4", attempt: "1", kind: "operations", state: "observed", cycle: 2,
       backend: "eager", version: "2.6.0", device: "cpu", device_index: 0, start: "0", end: "9", unit: "ms",
@@ -731,3 +794,5 @@ export const tests = {
     assert.equal(quotient(1n << 1080n, 1n << 1081n), 0.5);
   },
 };
+
+export { report, researchRow, experiment, score, metric, checkpoint, prefix, digest, inspect };

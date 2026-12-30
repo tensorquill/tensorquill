@@ -147,6 +147,8 @@ pub static FILES: &[File] = &[
     file!("js/logic/local-operations.js", JS),
     file!("js/logic/local-report.js", JS),
     file!("js/logic/local-research.js", JS),
+    file!("js/logic/evaluations.js", JS),
+    file!("js/logic/evaluation-tables.js", JS),
     file!("js/logic/local-traces.js", JS),
     file!("js/logic/local.js", JS),
     file!("js/views/local.js", JS),

@@ -689,3 +689,66 @@ def test_selected_comparison_ranks_are_the_ones_each_run_actually_read(tmp_path)
             other = json.loads(offline.scope_summary(encoded(data["peer"]), ranks=(1 - b,)))
             with pytest.raises(ValueError):
                 imported(peer=other)
+
+
+def test_verified_progress_belongs_to_one_save_and_the_original_training_history(tmp_path):
+    prefix = dict(launch=ref("launch-A"), training_history=ref("parts-1"), through_step="7",
+                  verified_from_start=True, elapsed_ns="0", unique_valid_tokens=None)
+    left = save("left", 1)
+    rows = [row("save", left | dict(progress=prefix)), row("score", evaluation(left))]
+    data, occurrence = sample(tmp_path, rows)
+    scoped = research.scope_research(data, ranks=(0,))
+    old = research.read_research(scoped, selected=occurrence._replace(
+        ranks=(occurrence.ranks[0]._replace(training_history="changed"),)), earlier=(occurrence,))
+    assert old["match"] == "historical"
+    assert old["payload"][0]["data"]["progress"] == prefix
+    assert old["payload"][1]["result"]["linked"]
+    for changes in (dict(launch=ref("B")), dict(training_history=ref("other")), dict(through_step="8"),
+                    dict(verified_from_start=False), dict(verified_from_start=1), dict(elapsed_ns=0),
+                    dict(unique_valid_tokens="01"), dict(unique_valid_tokens=str(2**63)), dict(extra=0)):
+        with pytest.raises(ValueError, match="invalid_research"):
+            sample(tmp_path, [row("save", left | dict(progress=prefix | changes))])
+    with pytest.raises(ValueError, match="invalid_research"):
+        sample(tmp_path, [row("score", evaluation(left | dict(progress=prefix)))])
+
+
+def test_supplied_save_totals_cannot_decrease_across_a_gap_or_arrival_reordering(tmp_path):
+    def saved(n, time, tokens):
+        prefix = dict(launch=ref("launch-A"), training_history=ref("parts-1"), through_step="7",
+                      verified_from_start=True, elapsed_ns=time, unique_valid_tokens=tokens)
+        return row("save", save(n, n) | dict(progress=prefix), key=n)
+
+    start = saved(1, "8", "9007199254740993")
+    middle = saved(2, None, None)
+    last = saved(3, "10", "9007199254740993")
+    assert len(read(tmp_path, last, middle, start)) == 3
+    for conflict in (saved(3, "7", None), saved(3, None, "9007199254740992")):
+        with pytest.raises(ValueError, match="invalid_research"):
+            sample(tmp_path, [conflict, middle, start])
+
+
+def test_mixed_scores_subtract_before_rounding_and_keep_the_supplied_mean_type(tmp_path):
+    mark = save("save", 1)
+    wide = 2**53 + 1
+    lower = float(2**53)
+    metric = {k: v for k, v in score().items() if k != "value"}
+
+    def pairs(a, b, c, d):
+        runs = [dict(variant=ref(arm), seed=ref(seed), score=score(value))
+                for arm, seed, value in [("a", 0, a), ("b", 0, b), ("a", 1, c), ("b", 1, d)]]
+        return row("seeds", dict(left=ref("a"), right=ref("b"), independent=True, metric=metric, runs=runs))
+
+    def result(a, b, c, d):
+        return read(tmp_path, pairs(a, b, c, d))[0]["result"]
+
+    values = read(tmp_path, row("save", mark), row("score", evaluation(
+        mark, score=score(wide), baseline=score(lower))))
+    assert values[1]["result"]["delta"] == 1.0 and values[1]["result"]["favorable"]
+    mixed = result(wide, lower, lower, wide)
+    assert sorted(p["delta"] for p in mixed["pairs"]) == [-1.0, 1.0]
+    assert mixed["sample_sd"] == math.sqrt(2)
+    integer = result(2 * wide, 0, 0, 0)
+    rounded = result(2 * wide, 0, 0.0, 0)
+    assert type(integer["mean"]) is int and integer["mean"] == wide
+    assert type(rounded["mean"]) is float and rounded["mean"] == lower
+    assert integer["sample_sd"] == rounded["sample_sd"]

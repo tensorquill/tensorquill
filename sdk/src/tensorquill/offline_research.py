@@ -35,8 +35,20 @@ def _number(value):
     return value
 
 
-def _save(rank, step, data):
-    _keys(data, "checkpoint attempt ordinal")
+def _save(rank, step, data, window=None):
+    """Only a save may attest cumulative training progress through its own occurrence.
+
+    Non-null counts cover training from the start, in elapsed nanoseconds
+    and valid tokens counted once across independent data partitions.
+    """
+    fields = "checkpoint attempt ordinal"
+    if window is not None and "progress" in data:
+        fields += " progress"
+        p = data["progress"]
+        _keys(p, "launch training_history through_step verified_from_start elapsed_ns unique_valid_tokens")
+        _require(p["launch"] == window["launch"] and p["training_history"] == window["training_history"]
+                 and _long(p["through_step"]) == step and p["verified_from_start"] is True)
+    _keys(data, fields)
     _digest(data["checkpoint"])
     return rank, _long(data["attempt"]), _long(data["ordinal"]), data["checkpoint"], step
 
@@ -81,6 +93,11 @@ def _interval(interval):
     _require(_number(interval["lower"]) <= _number(interval["upper"]))
 
 
+def _difference(a, b):
+    """For a mixed pair, round the difference only after subtracting the exact operands."""
+    return _number(a - b if type(a) is type(b) else float(Fraction(a) - Fraction(b)))
+
+
 def _evaluation(data, rank, step, saves):
     _keys(data, "checkpoint verified arrived_at_utc score baseline target interval")
     _utc(data["arrived_at_utc"])
@@ -98,7 +115,7 @@ def _evaluation(data, rank, step, saves):
     eligible = linked and identity is not None
     delta = favorable = None
     if baseline is not None and _score(baseline) == identity and eligible:
-        delta = _number(score["value"] - baseline["value"])
+        delta = _difference(score["value"], baseline["value"])
         favorable = delta > 0 if score["direction"] == "higher" else delta < 0
     return dict(linked=linked, eligible=eligible, delta=delta, favorable=favorable)
 
@@ -121,7 +138,7 @@ def _seeds(data):
         values = by_seed.setdefault(run["seed"], {})
         compatible = _score(run["score"]) == metric
         values[arm] = run["score"]["value"] if compatible and arm not in values else None
-    pairs = [dict(seed=seed, delta=_number(values[a] - values[b]))
+    pairs = [dict(seed=seed, delta=_difference(values[a], values[b]))
              for seed, values in sorted(by_seed.items()) if len(values) == 2 and None not in values.values()]
     deltas = [p["delta"] for p in pairs]
     independent = data["independent"] and len(pairs) >= 2
@@ -414,6 +431,7 @@ def _observations(doc):
     _require(type(rows) is list)
     counts = dict.fromkeys(scope, 0)
     saves = set()
+    prefixes = []
     ordinals = set()
     seen = set()
     for row in rows:
@@ -442,10 +460,19 @@ def _observations(doc):
                         _require(data["probe"]["valid"] == 0)
             continue
         if row["family"] == "save":
-            key = _save(rank, step, row["data"])
+            key = _save(rank, step, row["data"], window)
             _require(key[1] == _long(window["attempt"]) and key[:3] not in ordinals)
             ordinals.add(key[:3])
             saves.add(key)
+            if "progress" in row["data"]:
+                prefixes.append((key, row["data"]["progress"]))
+    latest = {}
+    for key, progress in sorted(prefixes):
+        for name in ("through_step", "elapsed_ns", "unique_valid_tokens"):
+            if progress[name] is not None:
+                value = _long(progress[name])
+                _require(value >= latest.get((key[0], name), 0))
+                latest[key[0], name] = value
     coverage = doc["coverage"]
     _require(type(coverage) is list and [_rank(item["rank"]) for item in coverage] == list(windows))
     for item in coverage:
