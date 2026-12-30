@@ -1,20 +1,44 @@
-# TensorQuill
+<h1 align="center">
+  <img src=".github/tensorquill.svg" width="72" alt=""><br>
+  TensorQuill
+</h1>
 
-**TensorQuill is a debugger for PyTorch training runs.** When loss jumps, you can see which layers had unusual activations, how large the gradients were before clipping, and whether other ranks saw the same change.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#use-tensorquill-in-your-training-job">Integrations</a> ·
+  <a href="#open-the-dashboard">Dashboard</a>
+</p>
 
-TensorQuill records statistics during training, including under `torch.compile`. Its [detectors](sdk/README.md#incident-kinds) flag events such as gradient spikes, stalled weights and overloaded experts. Each finding points to the evidence and suggests what to check next.
+**TensorQuill is a debugger for PyTorch training runs.** It records layer activation statistics and gradient norms alongside the metrics you log, even under `torch.compile`. When loss jumps, you can go back to that optimizer step and see which layers behaved unusually, how large the gradients were before clipping, and whether other ranks saw the same change.
 
-[Try it on CPU](#install) · [Use your training loop](#use-tensorquill-in-your-training-job) · [Open the dashboard](#reading-a-run) · [Check hardware coverage](sdk/VERIFICATION.md)
+![Gradient norm over 20 steps. At step 15 the norm reaches 170 before clipping and stays near 1 after clipping.](.github/gradient-spike.svg)
+
+At **step 15** in the [CPU demo](#quickstart), one large input sends the gradient norm from **1.72 to 170**. After clipping, it still looks like 1. TensorQuill flags both the gradient spike and the jump in the linear layer’s output on that step.
+
+Each finding shows the measurements behind it and suggests what to check next. You can inspect a recording locally, watch a live job in the dashboard, or give a coding agent read-only access. The [Python SDK](sdk/README.md) sends [no usage telemetry](sdk/README.md#no-telemetry).
+
+## What can you investigate?
+
+| Question | Evidence to inspect |
+| --- | --- |
+| Why did loss jump? | Compare [layer activations, gradient norms and loss](sdk/README.md#what-is-captured) on the same step. Check whether the spike persisted. |
+| Are weights changing? | With full capture, look for [stalled weights](sdk/README.md#incident-kinds) even when gradients are present. |
+| Are some experts getting almost no tokens? | [Track MoE routers](sdk/README.md#moe-routers) to see token counts by layer and expert. |
+| Did a restart change the run? | [Record data progress and checkpoints](sdk/README.md#data-progress-and-checkpoints) to check for replayed batches or a learning rate change after resume. |
+| Is one rank holding up the job? | Use the [live server](sdk/README.md#hangs-and-liveness) to compare progress and heartbeats across ranks. A silent rank alone cannot tell you why it stopped reporting. |
+
+See the [detector table](sdk/README.md#incident-kinds) for the measurements and history each check needs.
 
 ## Install
 
-TensorQuill 0.1.0 is in development. To install from source, activate your training environment and run this command from the repository root. Capture requires **Python 3.11+** and **PyTorch 2.6+**.
+TensorQuill 0.1.0 is [in development](CHANGELOG.md). Capture requires **Python 3.11+** and **PyTorch 2.6+**. From the repository root, install the SDK in your training environment.
 
 ```bash
 python -m pip install -e './sdk[torch]'
 ```
 
-Local recording and analysis need no GPU or server. See [installation options](sdk/README.md#install) for framework extras and tested versions.
+You can record and analyze a run locally without a GPU or server. See [installation options](sdk/README.md#install) for framework extras and tested versions, and the [compatibility policy](sdk/README.md#what-is-public-and-how-a-name-is-retired) for public APIs and saved runs.
 
 <details>
 <summary>Build a wheel from source</summary>
@@ -29,7 +53,7 @@ TENSORQUILL_BUILD_SKIP_SERVER=1 python -m pip wheel --no-deps ./sdk
 
 ## Quickstart
 
-Make one input ten times larger at step 15 and see what changes. Save this as `demo.py` in an empty directory. Use the default TensorQuill settings and run outside any distributed launcher.
+**1. Reproduce the spike on CPU.** Save this as `demo.py` in an empty directory. Use the default TensorQuill settings and run outside any distributed launcher. The input is 1 on every step except step 15, when it jumps to 10.
 
 ```python
 import torch
@@ -50,56 +74,59 @@ with tq.init(model, run_id="spike") as session:
         optimizer.step()
 ```
 
-From that directory, run the demo and inspect its recording.
+**2. Inspect the recording.** Run both commands from the directory containing `demo.py`.
 
 ```bash
 python demo.py
 python -m tensorquill tensorquill-out/spike.rank0.jsonl --guidance
 ```
 
-Look for these two lines in the output.
+Look for these two findings in the output.
 
 ```text
 Gradient spike at step 15: norm 170, 91× the median of recent steps (score 1417.6)
 Activation spike at step 15 in Linear: abs_max 9× its recent median (score 127.6); 1 step affected
 ```
 
-**Why is the norm 170 when the clipping limit is 1?** TensorQuill records the norm that PyTorch computes *before* clipping. The output of the linear layer also jumped on that step. In your own run, check the input batch and nearby steps before changing the learning rate.
+The clipping call gives TensorQuill the norm **before** clipping. The activation spike tells you the change was already visible on the forward pass. In a real job, start by comparing that batch with its neighbors.
 
-The CLI saves the findings in `tensorquill-out/spike.rank0.evidence.json`. Look under `kind_checks` to see what the detectors could check. In this run, `grad_spike` reads `checked`. The model has no experts, so `moe_imbalance` reads `not_configured`.
+**3. Test the explanation.** Copy `demo.py` to `baseline.py`. Change the run ID to `"baseline"` and replace the input line with `x = torch.tensor([[1.0]])`. Keep the optimizer and clipping limit the same.
+
+```bash
+python baseline.py
+python -m tensorquill compare baseline spike --source tensorquill-out
+```
+
+Both findings appear only in `spike`. The comparison also explains why it needs more than 20 steps to identify a sustained difference between the runs.
+
+> [!TIP]
+> Check coverage before drawing conclusions. In `tensorquill-out/spike.rank0.evidence.json`, look under `kind_checks`. The gradient spike check ran. The expert imbalance check reads `not_configured` because this model has no experts.
 
 ## Use TensorQuill in your training job
 
-In a [plain PyTorch loop](sdk/RUN_ON_YOUR_JOB.md#plain-pytorch), open the session after moving the model to its device and before the first compiled call. Record the loss you used for backpropagation before `optimizer.step()`, which marks the step boundary. The context manager closes the session and flushes the records.
+In a [plain PyTorch loop](sdk/RUN_ON_YOUR_JOB.md#plain-pytorch), open the session after moving the model to its device and before the first compiled call. Pass the loss you used for backpropagation to `session.record_training_loss(loss)`. By default, `optimizer.step()` marks the end of each step. Exiting the context manager flushes the records.
 
-| Training setup | Start here |
+| Framework | How to connect |
 | --- | --- |
-| Hugging Face Trainer or PyTorch Lightning | Add the [Trainer callback](sdk/README.md#hugging-face-trainer) or [Lightning callback](sdk/README.md#pytorch-lightning). |
-| Accelerate or OLMo-core | [Watch the accelerator](sdk/README.md#accelerate) or [register the OLMo-core callback](sdk/README.md#olmo-core). |
-| TorchTitan | [Build the trainer](sdk/README.md#torchtitan-040) with version 0.4.0. TensorQuill supports only this version and has verified it on CPU. |
-| Mixture-of-experts models | [Choose the routers to watch](sdk/README.md#moe-routers) to see how tokens reach experts. |
-| Distributed training | [Set up multiple ranks](sdk/README.md#several-ranks) and check for missing records. |
-| Checkpoint resume | [Save the session state](sdk/README.md#quick-start) to continue with the same run ID and step numbering. [Record the save](sdk/README.md#data-progress-and-checkpoints) separately. |
+| [Hugging Face Trainer](sdk/README.md#hugging-face-trainer) | Add `TensorQuillCallback()` to the trainer’s callbacks. |
+| [PyTorch Lightning](sdk/README.md#pytorch-lightning) | Add the Lightning callback to `Trainer`. It opens the session when fitting begins. |
+| [Accelerate](sdk/README.md#accelerate) | Bind `watch_accelerator` to your session and accelerator. |
+| [OLMo-core](sdk/README.md#olmo-core) | Register the callback on the trainer before training. |
+| [TorchTitan 0.4.0](sdk/README.md#torchtitan-040) | Use `build_trainer`. Support is limited to this version. Verification covers CPU only. |
 
-## Reading a run
+For a longer run, [choose a capture mode](sdk/RUN_ON_YOUR_JOB.md#2-choose-a-capture-mode), [configure multiple ranks](sdk/README.md#several-ranks) and [save the session state](sdk/README.md#quick-start) to preserve step numbering across restarts. Review [measured overhead](sdk/README.md#overhead) and [hardware coverage](sdk/VERIFICATION.md) for your setup.
 
-**Dashboard.** [Build the Rust server](sdk/RUN_ON_YOUR_JOB.md#1-install) from the same checkout. In the directory containing `tensorquill-out`, start the read-only dashboard.
+## Open the dashboard
+
+[Build the Rust server](sdk/RUN_ON_YOUR_JOB.md#1-install) from the same checkout. In the directory containing `tensorquill-out`, start the read-only dashboard.
 
 ```bash
 python -m tensorquill serve --records tensorquill-out --store ./store --ui
 ```
 
-Open the printed local address. In **Runs**, choose **spike**, then open **Incidents** and pin step 15. [Compare nearby steps](server/README.md#investigate-an-update) or [connect over SSH](sdk/RUN_ON_YOUR_JOB.md#open-the-dashboard). A finished capture means recording ended. Check the training job itself to confirm it succeeded.
+Open the printed local address and choose **spike** in **Runs**. Open **Incidents**, select the gradient spike and [pin step 15](server/README.md#investigate-an-update). Compare it with step 16, when the norm fell back to 1.68.
 
-**Command line.** [List, watch or compare runs](sdk/README.md#reading-a-run), or [save a Markdown and JSON report](sdk/README.md#a-single-run-report).
-
-**Coding agents.** [Set up the read-only MCP server](sdk/README.md#for-a-coding-agent-a-read-only-mcp-server) and give your agent the [investigation instructions](sdk/AGENT_INSTRUCTIONS.md).
-
-## Reference
-
-- [Python SDK](sdk/README.md) covers capture, detectors, readers and [measured overhead](sdk/README.md#overhead).
-- [Rust server](server/README.md) covers streaming, local storage, rank status and the read API.
-- [Compatibility policy](sdk/README.md#what-is-public-and-how-a-name-is-retired) covers public names and recorded runs starting with 0.1.0. The server store and SDK–server protocol are outside that guarantee.
+For a remote job, [connect through SSH](sdk/RUN_ON_YOUR_JOB.md#open-the-dashboard). To investigate offline, [save a Markdown or JSON report](sdk/README.md#a-single-run-report). To work with a coding agent, [set up the read-only MCP server](sdk/README.md#for-a-coding-agent-a-read-only-mcp-server) and give it the [investigation instructions](sdk/AGENT_INSTRUCTIONS.md).
 
 ## License
 
