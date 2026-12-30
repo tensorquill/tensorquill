@@ -16,7 +16,7 @@ use super::MAX_RUN_ID_BYTES;
 /// not built; D9).
 #[derive(Clone, Debug, Default)]
 pub struct Query {
-    pairs: Vec<(String, String)>,
+    pub(super) pairs: Vec<(String, String)>,
 }
 
 impl Query {

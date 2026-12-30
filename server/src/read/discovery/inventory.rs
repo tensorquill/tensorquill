@@ -110,7 +110,11 @@ pub(super) type Listing = BTreeMap<Path, ObjectMeta>;
 
 pub(super) async fn listing(reader: &StoreReader, run: &str) -> Result<Listing, ReadError> {
     let root = reader.run_dir(run);
-    let mut objects = reader.store.list(Some(&root));
+    let prefix = match &reader.offline {
+        Some(source) => source.checked_prefix()?,
+        None => &root,
+    };
+    let mut objects = reader.store.list(Some(prefix));
     let mut found = false;
     let mut used = 0;
     let mut kept = Listing::new();

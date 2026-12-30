@@ -9,9 +9,9 @@ note names that topic (`mcp_render.with_notes`); the passages the descriptions s
 Divided out of `mcp_server.py` on Dec 6, 2026, moved without a change: `tensorquill.mcp_server` still gives every name
 defined here.
 
-Imports: the standard library and, of the package, `evidence_kinds`, `mcp_source`, `mcp_guide` and the modules of the
+Imports: the standard library and, of the package, `mcp_source`, `mcp_guide` and the modules of the
 tools (`mcp_incidents`, `mcp_series`, `mcp_status`, `mcp_other_runs`, `mcp_context`, `mcp_expert_load`,
-`mcp_summary`), for the functions and the limits they define. It must not import `mcp_server` or `mcp_protocol`,
+`mcp_summary`, `mcp_measurements`, `mcp_outputs`), for the functions and the limits they define. It must not import `mcp_server` or `mcp_protocol`,
 which import it.
 """
 
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from .evidence_kinds import SERVER_KINDS
 from .mcp_source import SERIES_KINDS
 from .mcp_incidents import CLASS_MEANINGS, DEFAULT_INCIDENTS, MAX_INCIDENTS, ORDERS, list_incidents, get_incident
 from .mcp_series import DEFAULT_POINTS, MAX_POINTS, get_series
@@ -28,6 +27,8 @@ from .mcp_other_runs import DEFAULT_RUNS, MAX_RUNS, MAX_COMPARED, list_runs, com
 from .mcp_context import TOP_K_DEFAULT, TOP_K_MOST, get_step_context
 from .mcp_expert_load import get_expert_load
 from .mcp_summary import get_run_summary
+from .mcp_measurements import get_measurement, list_measurements
+from .mcp_outputs import get_output, list_outputs
 from .mcp_source import ToolError
 from . import mcp_guide as _mcp_guide
 
@@ -37,22 +38,33 @@ _RANK = {
     "description": "The rank to read (default: the path's own, else the lowest).",
 }
 _READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+
+
+def _access(name: str, description: str, properties: dict, *required: str) -> dict[str, Any]:
+    schema = {
+        "type": "object", "additionalProperties": False,
+        "properties": {**properties, "cursor": {"type": "string"}},
+    }
+    if required:
+        schema["required"] = list(required)
+    return {"name": name, "title": name.replace("_", " ").capitalize(), "description": description,
+            "inputSchema": schema, "annotations": _READ_ONLY.copy()}
+
+
+_SCOPE = {"rank": {"type": "integer", "minimum": 0, "maximum": 99999}, "attempt": {"type": "integer"}}
+_SEARCH = {"q": {"type": "string", "maxLength": 160}, **_SCOPE,
+           "limit": {"type": "integer", "minimum": 1, "maximum": 100}}
+_SELECT = {"id": {"type": "string"}, "generation": {"type": "string"}, **_SCOPE}
+_COUNT = {"type": "integer", "minimum": 0}
+
+
 TOOLS: tuple[dict[str, Any], ...] = (
     {
         "name": "list_incidents",
         "title": "List incidents",
         "description": (
-            "Call this first. Lists what the detectors found in the run: each incident's id, kind, class (invariant,"
-            " anomaly or observation), first step and `where`, with the run state and its reasons, `kinds` (what was"
-            " checked), `not_checked`, `freshness` (how far the judgment reaches) and a summary. An empty list is not"
-            " \"no failure\": read the run state's reasons and `kinds`. Healthy speaks for the kinds under"
-            " `kinds.checked` only: one under `kinds.not_enough_history` (still warming up, `records` of"
-            " `records_needed`) or `kinds.history_not_stated` has no verdict yet, and one under"
-            " `kinds.not_configured` was never looked for. With no `kinds`, what was checked is not stated: infer"
-            " nothing. A `not_checked` entry or an unknown rank was not judged. An observation claims no failure."
-            " Most blocks shown only sometimes carry a `note` naming its get_guide topic; what an absent block means"
-            " is in that topic. While `pagination.has_more` is true, call `next_call` as given. For a run folder the"
-            " incidents are grouped across ranks."
+            "Start here. Inspect incidents, coverage and run state. Empty results do not clear"
+            " unchecked ranks or kinds. Observations are not failures. Follow pagination.next_call."
         ),
         "inputSchema": {
             "type": "object",
@@ -75,11 +87,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "get_incident",
         "title": "Get one incident",
         "description": (
-            "One incident in full, by the id list_incidents gave (kind@step) or a trigger's `mcp_id`: every number"
-            " the detector recorded, what its class means, the ranks that show it, the blocks that bear on it,"
-            " `guidance` (what was observed, where, when, the limits of the evidence, hypotheses, one next check) and"
-            " `look_next`, the get_step_context and get_series calls that show the data behind it. An observation"
-            " claims no failure, and association is not cause: a hypothesis is never a cause. Topic: incident."
+            "Read one incident by listed id or trigger mcp_id. Inspect evidence and look_next calls."
+            " Hypotheses do not establish cause. Topic: incident."
         ),
         "inputSchema": {
             "type": "object",
@@ -96,11 +105,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "get_series",
         "title": "Get a series",
         "description": (
-            "The recorded values of one layer, parameter, MoE router, logged scalar, data metric, probe head or"
-            f" attention module over a step range, at most `max_points` points (default {DEFAULT_POINTS}): a longer"
-            " range is thinned to about one in `stride`, and `over_range` gives the minimum, maximum and median over"
-            " every step, so a one-step spike is not lost. Records of more than one run ID are refused."
-            " Topic: series."
+            "One metric over inclusive steps. Display may be thinned. over_range summarizes the full"
+            " window. Topic: series."
         ),
         "inputSchema": {
             "type": "object",
@@ -128,15 +134,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "get_all_ranks_status",
         "title": "Get the all-ranks status",
         "description": (
-            "For a run folder in a store, or an all-ranks evidence file: the run state, how many ranks are judged,"
-            " unknown, clean and with incidents, the incidents grouped across ranks and those of the whole run (a"
-            " stall, a silent rank), and each rank's entry"
-            " (`rank` gives one). A rank whose report is not current is unknown and is never counted as clean."
-            " `kinds` is over the judged ranks (`kinds.ranks_not_counted` are in none), nothing found speaks for"
-            " `kinds.checked` alone, and `kinds.differs_by_rank` names ranks by value; with no `kinds`,"
-            " `kinds_not_stated` says why."
-            f" `per_rank[].kinds` counts each rank's own {len(SERVER_KINDS)} kinds. An observation claims no failure."
-            " Follow pagination.next_call for more incidents. Topic: ranks."
+            "Check rank coverage and incidents. Unknown ranks have no verdict. Follow"
+            " pagination.next_call. Topic: ranks."
         ),
         "inputSchema": {
             "type": "object",
@@ -151,12 +150,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
     {
         "name": "list_runs",
         "title": "List runs",
-        "description": (
-            "The runs kept beside this one, by project: each run's name, run ID, run state, last step, incidents by"
-            " class and kinds checked. A rank without a current report is unknown (`evidence.unknown_ranks`), never"
-            " clean; with `run_state` null, `evidence.state` (`missing`, `several_run_ids`, ...) says why. An"
-            " observation claims no failure. Topic: compare."
-        ),
+        "description": "List nearby runs by project. Missing reports leave coverage unknown. Topic: compare.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -171,14 +165,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
     {
         "name": "compare_runs",
         "title": "Compare runs",
-        "description": (
-            "Compare runs list_runs gives, by run ID or name. Read the four parts in order: `setup` (what differs),"
-            " `checked` (kinds one run checked and another did not), `incidents` (by kind, with `absent_from`) and"
-            " `divergence` (the first step and layer or parameter where two runs part). Read `checked` before"
-            " `incidents`: only `checked` in `absent_from` means that run looked and found none."
-            " `incidents.other_ranks_not_compared` are ranks not read or not current, never clean. An observation"
-            " claims no failure. Topic: compare."
-        ),
+        "description": "Compare listed runs. Check coverage before interpreting absent incidents. Topic: compare.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -196,10 +183,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "get_step_context",
         "title": "Get one step's context",
         "description": (
-            "One rank's records at one step of one attempt: what changed most against the step before, the loss,"
-            " batch, save in force, probe and incidents. Nothing of another rank, attempt or step stands in for it."
-            " An empty `incidents_at_step` with `incidents_note` means not judged, not clean. An observation claims"
-            " no failure. Topic: series."
+            "Inspect a rank, attempt and step against the previous step. Check incidents_note before"
+            " inferring coverage. Topic: series."
         ),
         "inputSchema": {
             "type": "object",
@@ -223,10 +208,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
     {
         "name": "get_expert_load",
         "title": "Get the expert load",
-        "description": (
-            "Each MoE router's expert load over the recorded steps: a description with no threshold, never a"
-            " finding. While `pagination.next_call` is not null, call it as given. Topic: series."
-        ),
+        "description": "MoE routing measurements without a verdict. Follow pagination.next_call.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -244,11 +226,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
     {
         "name": "get_run_summary",
         "title": "Get the run summary",
-        "description": (
-            "The run's report as `tensorquill report` writes it, shortened: scope, progress, coverage, next checks,"
-            " and the incidents briefly in priority order (`incidents_continuation.next_call` goes on). An empty"
-            " list is not a clean run. An observation claims no failure. Provenance is optional."
-        ),
+        "description": "Inspect progress, scope and coverage. Request provenance and config separately.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -265,11 +243,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
     {
         "name": "get_guide",
         "title": "Get the guide",
-        "description": (
-            "How to read these answers, by topic. A routine diagnosis needs none: a topic is for the exception (a"
-            " field you do not know, a stall, several ranks or a replica drift, a comparison of runs, a rare block"
-            " whose note is not enough), each once. With no `topic`, lists them. Reads no run."
-        ),
+        "description": "Read guidance by topic. No run data is read.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -280,6 +254,23 @@ TOOLS: tuple[dict[str, Any], ...] = (
         },
         "annotations": {"title": "Get the guide", **_READ_ONLY},
     },
+    _access("list_measurements",
+            "Discover measurements and coverage. Attempt requires rank. Recovery takes only limit and cursor."
+            " Follow pagination.next_call until null.",
+            {**_SEARCH, "training": {"type": "boolean"}, "recovery": {"type": "boolean"}}),
+    _access("get_measurement",
+            "Read an exact occurrence by step. Use id and generation from discovery. Choose field or index.",
+            {**_SELECT, "mode": {"type": "string", "enum": ["point"]}, "step": {"type": "integer"},
+             "seq": _COUNT, "ordinal": _COUNT, "field": {"type": "string", "maxLength": 64}, "index": _COUNT,
+             "resolution": {"type": "string", "enum": ["exact", "latest_scalar"]}},
+            "id", "generation", "rank", "mode", "step"),
+    _access("list_outputs",
+            "Find available reports, selectors and evidence coverage for this source.", _SEARCH),
+    _access("get_output",
+            "Inspect a listed report with its id, generation and applicable selectors. End step excluded.",
+            {**_SELECT, "from_step": {"type": "integer"}, "to_step": {"type": "integer"},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 256}},
+            "id", "generation"),
 )
 
 
@@ -292,9 +283,16 @@ def get_guide(source: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(str(error)) from None
 
 
+ACCESS_HANDLERS = {
+    "list_measurements": list_measurements, "get_measurement": get_measurement,
+    "list_outputs": list_outputs, "get_output": get_output,
+}
+
+
 _HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
     "list_incidents": list_incidents, "get_incident": get_incident, "get_series": get_series,
     "get_all_ranks_status": get_all_ranks_status, "list_runs": list_runs, "compare_runs": compare_runs,
     "get_step_context": get_step_context, "get_expert_load": get_expert_load, "get_run_summary": get_run_summary,
     "get_guide": get_guide,
+    **ACCESS_HANDLERS,
 }

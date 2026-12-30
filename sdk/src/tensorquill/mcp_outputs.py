@@ -1,0 +1,341 @@
+"""Exact projections of a saved report and configured run comparison.
+
+Discovery and reading use the same rank selection. The report reader owns
+judgment, freshness, gaps and setup history. Scalar values come only from
+the very capture used to make its evaluation timeline.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from . import evidence_report as _ev_report
+from . import evidence_report_store as _ev_store
+from . import mcp_access as _access
+from . import compare, manifest, mcp_summary, runs_find, sink
+from .identity import is_scalar_record
+from .mcp_access import Coverage, Item, Query, Snapshot, part, resume
+from .mcp_source import ToolError, _judged_rank
+
+
+_KINDS = {
+    "progress": "judgment", "setup": "recorded", "provenance": "recorded",
+    "config": "recorded", "evaluations": "recorded", "comparison": "derived",
+    "comparison_setup_config": "derived",
+}
+_SETUP = ("identity", "versions", "hardware", "automatic_seeds", "numerical_settings", "setup_provenance")
+_WINDOW = ("attempt", "from_step", "to_step")
+_STALE = "stale_selection: Rediscover this source and generation."
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _pair(source, run_id):
+    """Never choose two out of a larger set. Only compare_runs takes a run selector."""
+    try:
+        folder = source.runs_folder()
+        runs = runs_find.discover_runs(folder)
+        ids = sorted(run["run_id"] for run in runs)
+        if len(ids) < 2:
+            return (), "insufficient_runs", None
+        if len(ids) != 2 or ids[0] == ids[1]:
+            return (), "choose_runs_with_compare_runs", None
+        if run_id in ids:
+            ids.sort(key=lambda name: name != run_id)
+        elif source.runs_path is None:
+            return (), "run_not_in_comparison", None
+        versions = {p.name: _ev_report._stamp(p) for p in folder.iterdir()
+                    if p.name.endswith((sink.RECORDS_SUFFIX, sink.GZIP_SUFFIX, sink.END_SUFFIX, sink.STOP_SUFFIX,
+                                        manifest.MANIFEST_SUFFIX, manifest.RANK_SETTINGS_SUFFIX))}
+        stores = {r["run_id"]: _ev_store._store_stamps(r["path"]) for r in runs if r["source"] == "store"}
+        return tuple(ids), None, _digest([versions, stores])
+    except (OSError, ValueError, RuntimeError, ToolError):
+        return (), "runs_unavailable", None
+
+
+def _report(source, selected):
+    kind, path, own = source.locate()
+    rank = selected if selected is not None else own
+    if kind == "evidence":
+        document = source.document(path)
+        if rank is not None and _judged_rank(document) != rank:
+            raise ToolError(_access._INVALID)
+    observed = {}
+    report = mcp_summary._sealed(source, rank, observed=observed)
+    if report["snapshot"]["concurrent_modification_detected"]:
+        raise ToolError(_STALE)
+    if kind == "store":
+        version = observed
+
+        def current():
+            return observed == _ev_store._store_stamps(path)
+    else:
+        held = source._kept.get(("summary", kind, str(path), rank))
+        if held is None or held[1] is not report:
+            raise ToolError(_STALE)
+        inputs = held[0]
+        if kind == "evidence" and getattr(source._kept["document", path][0], "digest", None) != inputs[path]:
+            raise ToolError(_STALE)
+        files = sorted((str(p), str(proof), inputs.versions[p].version if p in inputs.versions else None)
+                       for p, proof in inputs.items())
+        version = [files, inputs.peers, inputs.writers, inputs.settings]
+
+        def current():
+            return inputs.current(source, path)
+
+    run = report["scope"]["run_id"]
+    pair = _pair(source, run)
+    origin = _digest([source.path.absolute(), path.resolve(), source.runs_path and source.runs_path.resolve(),
+                      kind, run, rank])
+    # Use the reader's inputs. Both the seal and explanations of status
+    # age can change with the clock while the stored evidence stays fixed.
+    snapshot = Snapshot(origin, _digest([version, pair]))
+
+    def verify(comparing):
+        if (not current() or source.locate() != (kind, path, own)
+                or comparing and _pair(source, run) != pair):
+            raise ToolError(_STALE)
+
+    return snapshot, report, pair, verify
+
+
+def _evaluations(source, report, query, clean):
+    args = query.selectors
+    attempt, start, end = (args.get(k) for k in _WINDOW)
+    if start is not None and end is not None and end < start:
+        raise ToolError(_access._INVALID)
+    rank = report["scope"]["rank"]
+    timeline = report["checkpoints_and_evaluations"]["evaluations"]
+    path = source.path
+    rows, _ = source.capture(path)
+    held = source._kept.get(("summary", "capture", str(path), args.get("rank")))
+    if held is None or held[1] is not report or getattr(source._capture_stamp(path), "digest", None) != held[0][path]:
+        raise ToolError(_STALE)
+    scalars = [r for r in rows if is_scalar_record(r) and (rank is None or r.get("rank", 0) == rank)]
+    if len(scalars) != len(timeline):
+        raise ToolError(_STALE)
+    items = []
+    for ordinal, (event, row) in enumerate(zip(timeline, scalars, strict=True)):
+        step = event["step"]
+        if (attempt is not None and event["attempt"] != attempt or start is not None and step < start
+                or end is not None and step >= end):
+            continue
+        occurrence = {"rank": row.get("rank", 0), "attempt": event["attempt"], "step": step,
+                      "seq": event["seq"], "ordinal": ordinal}
+        items.append(Item(args["id"], "recorded", None, clean({**event, "scalars": row.get("scalars")}),
+                          occurrence=clean(occurrence)))
+    return items
+
+
+def _comparison_order(order):
+    public = {key: order[key] for key in ("attempt_order", "attempts_by_number") if key in order}
+    if "attempt_order_reason" in order:
+        public["attempt_order_reason"] = "conflicting_attempt_order"
+        public["attempt_order_files"] = [manifest._PRIVATE_PATH] * len(order["attempt_order_files"])
+    return public
+
+
+def _comparison_read(read):
+    """Keep the reader's facts. File names can also occur inside its diagnostic sentences."""
+    keys = ("kind", "rank", "ranks", "all_ranks", "judged_ranks", "unknown_ranks", "ranks_not_counted",
+            "ranks_not_counted_why", "capture_stopped", "judged_to_stop", "judged_here", "unfinished_lines_left_out")
+    public = {key: read[key] for key in keys if key in read}
+    if read.get("judged_ranks") != []:
+        public["judged_by"] = read["judged_by"]
+    if "unfinished_in" in read:
+        public["unfinished_in"] = [manifest._PRIVATE_PATH] * len(read["unfinished_in"])
+    if "unknown_why" in read:
+        stopped = read.get("capture_stopped", {})
+        public["unknown_why"] = {n: "capture_stopped" if str(n) in stopped else "rank_not_judged"
+                                 for n in read["unknown_why"]}
+    public.update(_comparison_order(read))
+    if "attempt_orders" in read:
+        public["attempt_orders"] = {n: _comparison_order(order) for n, order in read["attempt_orders"].items()}
+    return public
+
+
+def _comparison_projection(result):
+    """The sole input of both projections and their summary. Never forward reader exceptions."""
+    run_keys = ("label", "asked_for", "project", "name", "run_id", "has_manifest", "run_state", "last_step",
+                "incidents", "rank_count", "dropped_rows", "refused_batches", "rows_not_newer", "status_clock")
+    runs = [{**{k: run[k] for k in run_keys if k in run}, "read_from": _comparison_read(run["read_from"])}
+            for run in result["runs"]]
+    raw = result["divergence"]
+    fields = ("state", "ranks", "ranks_compared", "ranks_without_records", "unfinished_lines_left_out")
+    divergence = {k: raw[k] for k in fields if k in raw}
+    if "schema_version" in raw:
+        measured = ("schema_version", "rank", "runs", "common_steps", "thresholds", "early", "agreement",
+                    "first_exact_difference", "divergence", "diverged_series", "series", "not_comparable",
+                    "left_out", "provenance_differs", "several_run_ids", "series_agreeing", "by_rank", "labels", "lines")
+        divergence.update((k, raw[k]) for k in measured if k in raw)
+    if raw.get("ranks_not_read"):
+        divergence["ranks_not_read"] = {n: "records_unreadable" for n in raw["ranks_not_read"]}
+        divergence["detail"] = f"{raw['state']}. Some ranks' records could not be read."
+    elif "schema_version" in raw or raw["state"] in ("not_read", "ranks_differ"):
+        divergence["detail"] = raw["detail"]
+    else:
+        divergence["detail"] = f"{raw['state']}. The records for comparison are unavailable."
+    return {**{key: result[key] for key in ("view", "view_version", "written_at_ms", "checked", "incidents", "setup")},
+            "runs": runs, "divergence": divergence}
+
+
+def _comparison(source, query, ids, name, clean):
+    rank = mcp_summary._readings(source, query.selectors.get("rank"))[0]
+    try:
+        result = compare.compare_runs(*ids, source=source.runs_folder(), rank=rank, paths=False, read_parts=False)
+    except (ToolError, ValueError, OSError, RuntimeError):
+        return [], ["comparison_unavailable"], {}
+    if tuple(run["run_id"] for run in result["runs"]) != ids:
+        raise ToolError(_STALE)
+    if rank is not None and any(run["read_from"].get("rank") != rank for run in result["runs"]):
+        return [], ["comparison_rank_unavailable"], {}
+    result = _comparison_projection(result)
+    reads = [run["read_from"] for run in result["runs"]]
+    reasons = []
+    if name == "comparison_setup_config":
+        setup = result["setup"]
+        runs = [{**run, "read_from": {**run["read_from"], "path": manifest._PRIVATE_PATH}} for run in result["runs"]]
+        payload = {"setup": setup, "summary": compare.summary_text({**result, "runs": runs})}
+        if setup["not_comparable"] or setup["no_manifest"]:
+            reasons.append("setup_not_comparable")
+    else:
+        payload = {k: v for k, v in result.items() if k != "setup"}
+    if result["checked"]["not_said_by"]:
+        reasons.append("checks_not_stated")
+    divergence = result["divergence"]
+    if divergence["state"] not in ("diverged", "no_divergence"):
+        reasons.append(divergence["state"])
+    if (any(divergence.get(key) for key in ("ranks_without_records", "ranks_not_read", "unfinished_lines_left_out"))
+            or any(r.get("unfinished_lines_left_out") for r in reads)):
+        reasons.append("incomplete_records")
+    if any(r.get("unknown_ranks") or r.get("ranks_not_counted") for r in reads):
+        reasons.append("unknown_ranks")
+    if any("attempt_order_reason" in order for r in reads for order in (r, *r.get("attempt_orders", {}).values())):
+        reasons.append("conflicting_attempt_order")
+    scope = {"runs": result["runs"], "written_at_ms": result["written_at_ms"]}
+    if divergence.get("ranks_not_read"):
+        scope["divergence"] = {k: divergence[k] for k in ("state", "ranks_not_read", "ranks_compared",
+                                                          "ranks_without_records") if k in divergence}
+    return [Item(query.selectors["id"], "derived", None, clean(payload))], reasons, scope
+
+
+def _catalog(report, pair, query, clean):
+    """Resolve only descriptors discoverable in this scope."""
+    snapshot, tool, args = query.snapshot, query.tool, query.selectors
+    selected = args.get("rank")
+    facts = report["provenance"]
+    ids, unavailable, _ = pair
+    missing = {}
+    if unavailable:
+        missing.update(comparison=unavailable, comparison_setup_config=unavailable)
+    if "value" not in facts["config"]:
+        missing["config"] = facts["config"]["reason_code"]
+    if report["checkpoints_and_evaluations"]["evaluations"] is None:
+        missing["evaluations"] = next(x["reason"] for x in report["source_limitations"] if x["field"] == "evaluations")
+    descriptors = {f"{key}_{snapshot.source[:24]}": key for key in _KINDS}
+    if "attempt" in args:
+        attempt = args["attempt"]
+        if "evaluations" in missing or not any(r["attempt"] == attempt for r in report["attempts"]):
+            raise ToolError(_access._INVALID)
+        key = f"evaluations_{snapshot.source[:24]}_{attempt}"
+        if tool == "list_outputs":
+            descriptors = {key: "evaluations"}
+        else:
+            descriptors[key] = "evaluations"
+    rank = ("rank",) if selected is not None else ()
+    if tool == "list_outputs":
+        items = []
+        for key, label in descriptors.items():
+            if args.get("q", "").casefold() not in label:
+                continue
+            payload = {"name": label, "available": label not in missing}
+            payload["scope"] = {k: args[k] for k in ("rank", "attempt") if k in args}
+            if label in missing:
+                payload["reason"] = missing[label]
+            elif label.startswith("comparison"):
+                payload["runs"] = list(ids)
+            window = _WINDOW if label == "evaluations" and label not in missing else ()
+            items.append(Item(key, _KINDS[label], None, clean(payload), selectors=rank + window + ("limit",)))
+        return None, None, items
+    name = descriptors.get(args["id"])
+    if not name or (name != "evaluations" or name in missing) and set(args).intersection(_WINDOW):
+        raise ToolError(_access._INVALID)
+    return name, missing.get(name), []
+
+
+def _answer(source, arguments, fits, clean, tool):
+    if "cursor" in arguments:
+        return resume(Snapshot("outputs", "unknown"), None, fits, tool, arguments)
+    selected = arguments.get("rank")
+    if "rank" in arguments and (type(selected) is not int or not 0 <= selected <= 99999):
+        raise ToolError(_access._INVALID)
+    snapshot, report, pair, verify = _report(source, selected)
+    query = Query(tool, snapshot, arguments)
+    args = query.selectors
+    scope = report["scope"]
+    facts = report["provenance"]
+    progress = report["progress"]
+    freshness = progress["freshness"]
+    provenance = {k: report[k] for k in ("scope", "snapshot", "source_limitations")}
+    name, unavailable, items = _catalog(report, pair, query, clean)
+    comparing = name in ("comparison", "comparison_setup_config")
+    gaps = clean(report["coverage"]["degraded_required_checks"])
+    reasons = []
+    if gaps:
+        reasons.append("not_checked")
+    if freshness["current"] is not True:
+        reasons.append(freshness["why"] or "freshness_unknown")
+    if scope.get("ranks_missing"):
+        reasons.append("missing_ranks")
+    if progress.get("capture_stopped"):
+        reasons.append("capture_stopped")
+    if progress.get("lines_left_out") or progress.get("unfinished_lines_left_out"):
+        reasons.append("incomplete_records")
+    omissions = []
+    if unavailable:
+        reasons.append(unavailable)
+    elif name == "evaluations":
+        items = _evaluations(source, report, query, clean)
+    elif comparing:
+        items, issues, provenance["comparison"] = _comparison(source, query, pair[0], name, clean)
+        reasons.extend(issues)
+        freshness = {"report": freshness, "comparison_written_at_ms": provenance["comparison"].get("written_at_ms")}
+    elif name:
+        if name == "progress":
+            payload = {"progress": progress, "coverage": report["coverage"]}
+            if report["coverage"]["warming_up_or_pending"]:
+                reasons.append("warming_up_or_pending")
+        elif name == "setup":
+            payload = {k: facts[k] for k in _SETUP}
+            payload["capture"] = {k: v for k, v in facts["capture"].items() if v.get("observed_at") == "init"}
+        elif name == "config":
+            payload = {"config": facts["config"], "git": facts["git"]}
+        else:
+            payload = {"provenance": {k: v for k, v in facts.items() if k not in ("config", "git")}}
+        if name != "progress":
+            omissions = [entry for entry in facts["omissions_and_redactions"]
+                         if entry["source"].startswith("manifest.config") == (name == "config")]
+            if omissions:
+                reasons.append("omissions_and_redactions")
+        items = [Item(args["id"], _KINDS[name], None, clean(payload))]
+    if len(items) > args.get("limit", len(items)):
+        raise ToolError(_access._SIZE)
+    status = "partial" if reasons else "complete"
+    if unavailable or comparing and not items:
+        status = "missing"
+    coverage = Coverage(status, tuple(clean(reasons)), tuple(gaps), omissions=tuple(clean(omissions)))
+    verify(comparing)
+    return part(query, coverage, provenance=clean(provenance), freshness=clean(freshness), items=items, fits=fits)
+
+
+def list_outputs(source, arguments, fits, clean):
+    """Discover available report projections at this source and rank."""
+    return _answer(source, arguments, fits, clean, "list_outputs")
+
+
+def get_output(source, arguments, fits, clean):
+    """Read an exact projection without thinning or changing any verdict."""
+    return _answer(source, arguments, fits, clean, "get_output")

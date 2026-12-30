@@ -115,7 +115,7 @@ def _same(shown: dict, held: dict) -> None:
 def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
     """Only the optional rank status cursor changed in the first seven tool schemas."""
     tools = list(mcp_server.TOOLS)
-    assert [tool["name"] for tool in tools][7] == TOOL and len(tools) == 10
+    assert [tool["name"] for tool in tools][7] == TOOL and len(tools) == 14
     first = without_descriptions(tools[:7])
     status, = (tool for tool in first if tool["name"] == "get_all_ranks_status")
     assert status["inputSchema"]["properties"].pop("cursor") == {"type": "string"}
@@ -189,7 +189,8 @@ def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_jo
             assert not differences(replies[request["id"]], mcp_server.call_tool(source, request["id"], request["params"]))
     assert replies[10]["error"]["message"] == (
         "Unknown tool: 'pause_run'. The tools are: list_incidents, get_incident, get_series, get_all_ranks_status,"
-        " list_runs, compare_runs, get_step_context, get_expert_load, get_run_summary, get_guide.")
+        " list_runs, compare_runs, get_step_context, get_expert_load, get_run_summary, get_guide,"
+        " list_measurements, get_measurement, list_outputs, get_output.")
     added = [request["params"]["name"] for request in WIRE["requests"][19:]]
     assert added[:4] == [TOOL] * 4 and set(added[4:7]) == {"get_run_summary"} and added[7:] == ["get_guide"] * 2
 

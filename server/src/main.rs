@@ -196,6 +196,13 @@ enum Command {
     /// Print the protocol number and exit: one whole number on a line of its own. The Python SDK
     /// runs a binary only when this is the number it was built for.
     Protocol,
+    #[command(hide = true)]
+    McpReader {
+        #[arg(long)]
+        run: PathBuf,
+        #[arg(long)]
+        rank: Option<String>,
+    },
 }
 
 /// A number of seconds the server can hold as a duration: finite, zero or more, and at most ten
@@ -1443,6 +1450,9 @@ async fn start_main() -> ExitCode {
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
             written => written.map_err(|error| format!("cannot write to standard output: {error}").into()),
         },
+        Some(Command::McpReader { run, rank }) => {
+            tensorquill_server::read::offline_measurements(&run, rank.as_deref()).await
+        }
         None => run(args, listen_given, ingest_flags).await,
     };
     match outcome {

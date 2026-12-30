@@ -225,6 +225,7 @@ class Source:
 
     def __init__(self, path: str | Path, records: str | Path | None = None, runs: str | Path | None = None) -> None:
         self.path = Path(path)
+        self.reader = None
         self.records_path = Path(records) if records is not None else None
         self.runs_path = Path(runs) if runs is not None else None
         self._kept: dict[Any, tuple[Any, Any]] = {}

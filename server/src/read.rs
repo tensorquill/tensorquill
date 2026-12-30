@@ -46,6 +46,7 @@ mod discovery;
 mod error;
 mod hold;
 mod json;
+mod offline;
 mod query;
 mod rank_view;
 mod router_counts;
@@ -65,6 +66,7 @@ pub(crate) use discovery::DISCOVERY_WORK;
 pub use error::ReadError;
 pub use hold::{RowsPrepared, SeriesPrepared, SortHold, KEEP_BYTES, POINT_BYTES, SMALL_PART, SORTED_POINT_BYTES};
 pub use json::{Json, Pieces, PIECE};
+pub use offline::offline_measurements;
 pub use query::{parse_rank, possible_run_id, Query};
 pub use router_counts::{RouterPrepared, RouterQuery, ROUTER_CELLS, ROUTER_EXPERTS};
 pub use rows::RowsQuery;
@@ -145,6 +147,8 @@ pub struct StoreReader {
     /// What the log was told of documents that cannot be read (`say_once`).
     said: Arc<Mutex<HashSet<String>>>,
     discovery: Arc<Mutex<discovery::Cache>>,
+    /// A local reader rooted directly at a run, optionally restricted to one rank.
+    offline: Option<Arc<offline::Source>>,
 }
 
 impl StoreReader {
@@ -154,6 +158,7 @@ impl StoreReader {
             root,
             said: Arc::default(),
             discovery: Arc::default(),
+            offline: None,
         }
     }
 
@@ -183,6 +188,9 @@ impl StoreReader {
     }
 
     fn run_dir(&self, run_id: &str) -> Path {
+        if self.offline.is_some() {
+            return Path::default();
+        }
         self.runs_dir().join(run_id)
     }
 

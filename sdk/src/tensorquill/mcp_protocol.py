@@ -25,12 +25,13 @@ from typing import Any, Callable, Mapping
 
 from . import evidence_common as _ev_common
 from . import manifest as _manifest
+from . import mcp_access
 from .jsontext import loads as _json_loads
 from . import evidence_records as _ev_records
 from .mcp_source import ToolError, Source, _CALL
 from .mcp_series import get_series
 from .mcp_incidents import get_incident, list_incidents
-from .mcp_tools import TOOLS, _HANDLERS
+from .mcp_tools import ACCESS_HANDLERS, TOOLS, _HANDLERS
 from .mcp_render import incident_notes, with_notes
 from .mcp_context import get_step_context
 from .mcp_expert_load import get_expert_load
@@ -423,7 +424,8 @@ def call_tool(source: Source, request_id: Any, params: Mapping[str, Any], margin
     beside it are those of the answer as cut (`fit`'s `turn`); `get_series` and `get_expert_load` are handed the
     measure of an answer as it is sent, cleaned, so that a series thins its points and the expert load cuts its page
     between routers only, and `get_run_summary` the measure and the cleaning, so that it cuts in its own order what it
-    measures as sent. An error's words are cleaned before they are cut: a failure inside a tool shows 1,000 characters
+    measures as sent. Measurement and output tools filter before exact sizing and refuse an oversized part
+    instead of calling the summary fitter. An error's words are cleaned before they are cut: a failure inside a tool shows 1,000 characters
     of them, read from the first `_ERROR_READ` without the word that limit may have split, and writes on standard
     error its frames and then its type with those same words, never the words as raised nor those of an error chained
     to it. While it answers, this thread can only read (`_refuse_changes`)."""
@@ -481,6 +483,21 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
                        None if turn is None else lambda count: _private(_strict(with_notes(turn(count))), own, names),
                        status=None if status is None else lambda shown: _private(status(shown), own, names))
 
+        if name in ACCESS_HANDLERS:
+            def clean(value: Any) -> Any:
+                return _private(_strict(value), (), names)
+
+            try:
+                answer = handler(source, arguments, fits, clean)
+                if not fits(answer):
+                    raise ToolError(mcp_access._SIZE)
+                return _tool_reply(request_id, _text(answer), False)
+            except (ToolError, _ev_records._SelectionChanged) as error:
+                # Reader errors can include configured paths, even relative ones.
+                message = str(error)
+                if message not in mcp_access.PUBLIC_ERRORS:
+                    message = mcp_access.UNAVAILABLE
+                return _tool_error(request_id, message, margin)
         if handler is list_incidents or handler is get_all_ranks_status:
             return _tool_reply(request_id, _text(handler(source, arguments, fitted)), False)
         if handler is get_step_context or handler is get_incident:
@@ -497,8 +514,11 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
                   if handler is get_series else handler(source, arguments))
         return _tool_reply(request_id, _text(fitted(answer)), False)
     except (ToolError, _ev_records._SelectionChanged) as error:
-        return _tool_error(request_id, _private_words(name, str(error), _own_paths(source), names), margin)
+        own = () if name in ACCESS_HANDLERS else _own_paths(source)
+        return _tool_error(request_id, _private_words(name, str(error), own, names), margin)
     except (Exception, SystemExit) as error:
+        if name in ACCESS_HANDLERS:
+            return _tool_error(request_id, mcp_access.UNAVAILABLE, margin)
         traceback.print_tb(error.__traceback__, file=sys.stderr)
         words = str(error)
         if len(words) > _ERROR_READ:

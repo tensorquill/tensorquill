@@ -3192,3 +3192,6 @@ async fn host_integer_fields_survive_projection_without_trusting_float_identitie
     seen.sort_unstable();
     assert_eq!(seen, (0..12).collect::<Vec<_>>());
 }
+
+#[path = "mcp_reader.rs"]
+mod mcp_reader;

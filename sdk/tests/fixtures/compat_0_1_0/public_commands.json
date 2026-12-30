@@ -115,6 +115,45 @@
     "id"
    ]
   },
+  "get_measurement": {
+   "properties": {
+    "attempt": "integer",
+    "cursor": "string",
+    "field": "string",
+    "generation": "string",
+    "id": "string",
+    "index": "integer",
+    "mode": "string",
+    "ordinal": "integer",
+    "rank": "integer",
+    "resolution": "string",
+    "seq": "integer",
+    "step": "integer"
+   },
+   "required": [
+    "generation",
+    "id",
+    "mode",
+    "rank",
+    "step"
+   ]
+  },
+  "get_output": {
+   "properties": {
+    "attempt": "integer",
+    "cursor": "string",
+    "from_step": "integer",
+    "generation": "string",
+    "id": "string",
+    "limit": "integer",
+    "rank": "integer",
+    "to_step": "integer"
+   },
+   "required": [
+    "generation",
+    "id"
+   ]
+  },
   "get_run_summary": {
    "properties": {
     "include_config": "boolean",
@@ -161,6 +200,28 @@
     "limit": "integer",
     "offset": "integer",
     "order": "string",
+    "rank": "integer"
+   },
+   "required": []
+  },
+  "list_measurements": {
+   "properties": {
+    "attempt": "integer",
+    "cursor": "string",
+    "limit": "integer",
+    "q": "string",
+    "rank": "integer",
+    "recovery": "boolean",
+    "training": "boolean"
+   },
+   "required": []
+  },
+  "list_outputs": {
+   "properties": {
+    "attempt": "integer",
+    "cursor": "string",
+    "limit": "integer",
+    "q": "string",
     "rank": "integer"
    },
    "required": []

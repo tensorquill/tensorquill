@@ -4,7 +4,7 @@
 
 `PATH` is an `evidence.json`, a `.jsonl` capture from `tensorquill.init`, or a run folder in a
 `tensorquill-server` store (`runs/<run_id>`). The server speaks the Model Context Protocol
-over stdio and offers ten tools:
+over stdio and offers fourteen tools:
 
     list_incidents         what the detectors found, with the run state and what was not checked
     get_incident           one incident in full
@@ -17,6 +17,10 @@ over stdio and offers ten tools:
     get_expert_load        each MoE router's expert load over the recorded steps, a page of whole routers
     get_run_summary        the run's report with incidents in brief and optional provenance
     get_guide              the guide to reading these answers, by topic, for the exception; it reads no run
+    list_measurements      the measurements in a saved run, with their coverage and selectors
+    get_measurement        a measurement at one step and occurrence
+    list_outputs           the outputs available from this source
+    get_output             a selected output and its supporting evidence
 
 The first four and the three after the comparison answer about the run at `PATH`; get_guide gives the same text on
 any path (the files under `tensorquill/guide/`; `AGENT_INSTRUCTIONS.md` is a copy of the topic `core`), and the
@@ -25,12 +29,11 @@ compare_runs read the folder that run is kept in (`--runs` names another): the f
 of the store for a run folder. They take run IDs and names found there and never a path, so a
 tool argument cannot point the server at another part of the disk.
 
-It reads the path again at every call, so it follows a run that is still going. It writes no
-file, starts no process and opens no connection, and nothing in it can pause, stop or change a
-run: while a tool call is answered, an audit hook refuses any of that on the answering thread, and
-the hook stays in the server's process. An answer is at most `MAX_ANSWER_BYTES` long: a series is
-thinned to `DEFAULT_POINTS` points with the stride reported, and anything else that is too long is
-cut, with a note of where, the incidents last. The tool list is never cut, and it passes that length
+For a saved run folder the server starts one packaged read-only measurement reader over private
+pipes before accepting calls. Without it the other tools remain available. An audit hook refuses
+file writes, process launches and network connections on the thread answering a tool call.
+Each tool answer fits in `MAX_ANSWER_BYTES`. A series is thinned to `DEFAULT_POINTS` points with the
+stride reported. Other oversized legacy replies are cut, with a note of where, the incidents last. The tool list is never cut, and it passes that length
 when its request id is longer than about 39,000 characters. What a run recorded as a signed URL, a credential or
 a private path is not shown.
 
@@ -61,6 +64,7 @@ from . import compare as _compare
 from . import manifest as _manifest
 from . import runs as _runs
 from . import mcp_skill as _mcp_skill
+from . import mcp_reader as _mcp_reader
 from .kind_support import PROVEN_WORDS, proven
 from .jsontext import loads as _json_loads
 from .identity import MalformedRecordError, check as check_identity, in_file, is_scalar_record
@@ -554,7 +558,8 @@ def serve(source: Source) -> list[Any]:
     interrupt = threading.current_thread() is threading.main_thread()
     previous = signal.signal(signal.SIGINT, lambda number, frame: _stop_now()) if interrupt else None
     try:
-        anyio.run(run)
+        with _mcp_reader.session(source):
+            anyio.run(run)
     finally:
         if interrupt:
             signal.signal(signal.SIGINT, previous)
@@ -587,7 +592,8 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog=None if Path(sys.argv[0]).name.startswith("tensorquill-mcp") else "python -m tensorquill.mcp_server",
         description="A read-only MCP server (stdio) over one run's TensorQuill evidence, and the runs kept beside it: "
-        "ten tools, no write action. Needs the mcp package (pip install 'tensorquill[mcp]').",
+        "fourteen tools including measurement and output discovery and inspection, no write action. "
+        "Needs the mcp package (pip install 'tensorquill[mcp]').",
     )
     parser.add_argument(
         "path", type=Path,

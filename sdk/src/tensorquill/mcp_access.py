@@ -23,6 +23,12 @@ _INVALID = "invalid_selection: Use the selectors returned by discovery."
 _STALE = "stale_continuation: Rediscover and restart the query."
 _SIZE = "reply_too_large: The exact reply cannot fit. No progress was made."
 
+STALE_SELECTION = "stale_selection: Rediscover this source and generation."
+RESTART = "restart_required: Discard the partial scan and start again."
+NO_READER = "unavailable: Measurements need the packaged reader and a saved run. Restart the MCP session."
+UNAVAILABLE = "unavailable: Could not read this selection."
+PUBLIC_ERRORS = frozenset((_INVALID, _STALE, _SIZE, STALE_SELECTION, RESTART, NO_READER))
+
 _SCOPE = {"rank", "attempt", "limit"}
 _READ = _SCOPE | {"id", "generation", "from_step", "to_step"}
 _DISCOVERY = {"list_measurements": "get_measurement", "list_outputs": "get_output"}
@@ -79,7 +85,7 @@ class Query:
         if self.tool not in _DISCOVERY:
             _identity(arguments.get("id"))
             if arguments.get("generation") != self.snapshot.version:
-                raise ToolError("stale_selection: Rediscover this source and generation.")
+                raise ToolError(STALE_SELECTION)
         for name, value in arguments.items():
             if name in ("id", "generation"):
                 continue
@@ -238,7 +244,7 @@ def resume(snapshot: Snapshot, record: Continuation | None, fits: Fits, tool: To
     if record._cached is not None:
         return _bounded(json.loads(record._cached), fits)
     if interrupted and arguments.get("mode") in ("point", "overview"):
-        raise ToolError("restart_required: Discard the partial scan and start again.")
+        raise ToolError(RESTART)
     return record.position
 
 

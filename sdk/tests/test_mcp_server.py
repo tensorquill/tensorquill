@@ -52,7 +52,8 @@ SRC = Path(tensorquill.__file__).resolve().parents[1]
 SDK = Path(__file__).resolve().parents[1]
 # The first four answer about the run at PATH; the last two (C4) about the runs kept beside it.
 TOOLS = ["list_incidents", "get_incident", "get_series", "get_all_ranks_status", "list_runs", "compare_runs",
-         "get_step_context", "get_expert_load", "get_run_summary", "get_guide"]
+         "get_step_context", "get_expert_load", "get_run_summary", "get_guide",
+         "list_measurements", "get_measurement", "list_outputs", "get_output"]
 GATE_1 = ["seeded"]
 RUN = "two-ranks"
 
@@ -337,20 +338,31 @@ def test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwi
     assert client.close() == 0
 
 
-def test_the_module_can_only_read():
-    """Nothing in the module's text writes a file, starts a process or opens a connection."""
-    text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(Path(mcp_server.__file__).parent.glob("mcp_*.py")))
-    # The one place such words stand is the table of what a tool call is refused, which names them to refuse them.
-    start = text.index("_CHANGES = (")
-    table = text[start:text.index(")\n", start) + 2]
-    assert "os.remove" in table and text.count(table) == 1
-    text = text.replace(table, "")
-    for word in ("subprocess", "socket", "urllib", "http", "write_text", "write_bytes", "write_evidence",
-                 "os.replace", "os.remove", "os.system", "unlink", "rmtree", "mkdir", "Popen", "watch(",
-                 "flight_recorder=str", "open("):
-        assert word not in text.replace(".open(", "").replace("def open(", ""), word
-    # The reply stream is the MCP SDK's since Dec 4, 2026 (its stdio transport): the module opens none of its own.
-    assert "fdopen" not in text and "dup2" not in text
+def test_the_module_can_only_read(tmp_path, monkeypatch):
+    """A tool cannot launch another reader, open a network connection or change its source."""
+    path = tmp_path / "saved"
+    path.write_text("unchanged")
+    blocked = []
+
+    def probe(source, arguments):
+        for event, action in [
+            ("read", source.path.read_text),
+            ("write", lambda: source.path.write_text("changed")),
+            ("remove", source.path.unlink),
+            ("launch", lambda: subprocess.run([sys.executable, "-B", "-c", "pass"], check=True)),
+            ("connect", lambda: sys.audit("socket.connect", None, ("127.0.0.1", 1))),
+            ("listen", lambda: sys.audit("socket.bind", None, ("127.0.0.1", 1))),
+        ]:
+            try:
+                action()
+            except PermissionError:
+                blocked.append(event)
+        return {"value": source.path.read_text()}
+
+    monkeypatch.setitem(mcp_server._HANDLERS, "list_runs", probe)
+    reply = mcp_server.call_tool(mcp_server.Source(path), 1, {"name": "list_runs"})
+    assert json.loads(reply["result"]["content"][0]["text"]) == {"value": "unchanged"}
+    assert blocked == ["write", "remove", "launch", "connect", "listen"]
 
 
 def test_a_session_changes_no_file(start, store, tmp_path):

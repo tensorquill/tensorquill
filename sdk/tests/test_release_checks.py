@@ -801,7 +801,7 @@ def _mcp_step(tmp_path: Path, guide: Path, module=None) -> str:
 def test_the_installed_package_check_calls_get_guide_and_reads_the_installed_topic(tmp_path):
     guide = SDK / "src" / "tensorquill" / "guide"
     said = _mcp_step(tmp_path, guide)
-    assert "lists 10 tools" in said and "get_guide" in said and f"{guide / 'kinds.md'}" in said, said
+    assert "lists 14 tools" in said and "get_guide" in said and f"{guide / 'kinds.md'}" in said, said
 
 
 def test_the_installed_package_check_fails_when_get_guide_gives_other_text_than_the_installed_file(tmp_path):
