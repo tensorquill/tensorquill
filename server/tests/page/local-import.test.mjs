@@ -454,6 +454,9 @@ export const tests = {
           input.listeners.change[0]();
           assert.equal(input.value, "");
         };
+        await new Promise(setImmediate);
+        const catalogs = requested.filter(path => path.includes("/measurements?"));
+        assert.deepEqual(catalogs.map(path => new URLSearchParams(path.split("?")[1]).get("q")).sort(), ["backward", "training"]);
         const before = requested.length;
         choose();
         reads[0].onload();

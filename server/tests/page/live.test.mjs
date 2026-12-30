@@ -677,13 +677,14 @@ export const tests = {
   "a busy report waits for server advice even when the summary is polled": onOpenPage(async (page) => {
     const run = "advised-report";
     const timers = page.hold();
-    const answer = runAnswers(run, { state: "finished" });
+    page.serve(runAnswers(run, { state: "finished" }));
+    const fetch = globalThis.fetch;
     let reports = 0;
     globalThis.fetch = async (path) => {
       if (path.endsWith("/report") && ++reports === 1) {
         return new Response('{"error":{"code":"busy"}}', { status: 503, headers: { "Retry-After": "25" } });
       }
-      return new Response(JSON.stringify(answer(path)));
+      return fetch(path);
     };
     const { shell } = await atFixedClock(1000000, () => page.open({ view: "run", run }));
     assert.equal(timers.waits(), "25000");

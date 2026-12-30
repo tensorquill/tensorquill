@@ -429,9 +429,9 @@ export function participants(item) {
 }
 
 // A previous read dates only members that were actually in its retained report.
-/** @param {Incident} item @param {Scope} scope @param {boolean} ready @param {RunData} data @param {boolean} stale
+/** @param {Incident} item @param {Scope} scope @param {boolean} ready @param {RunData} data
  * @returns {{source: "current" | "historical" | "pending", at?: number | null}} */
-function memberSource(item, scope, ready, data, stale) {
+function memberSource(item, scope, ready, data) {
   const n = item.rank;
   if (n != null) {
     const previous = scope.earlier.get(n);
@@ -454,7 +454,7 @@ function memberSource(item, scope, ready, data, stale) {
   } else if (scope.ambiguous || !ready && !LIVENESS_KINDS.includes(item.kind)) {
     return { source: "historical" };
   }
-  return stale || data.old ? { source: "historical", at: data.readAt } : { source: "current" };
+  return { source: "current" };
 }
 
 /** @param {Incident} item */
@@ -498,9 +498,12 @@ function countGroups(row, scope, ready, data, stale) {
     const occurrences = groups.get(key) ?? new Set();
     const { steps, note } = occurrenceFacts(item);
     for (const step of steps) occurrences.add(step);
-    const { source, at } = memberSource(item, scope, ready, data, stale);
+    const match = memberSource(item, scope, ready, data);
+    const aged = match.source === "current" && (stale || data.old);
+    const source = aged ? "historical" : match.source;
+    const at = aged ? data.readAt : match.at;
     const age = source === "current" ? "" : detectorStates[source] + (at == null ? "" : " · " + utcText(at));
-    row.members.push({ item, source, age, note });
+    row.members.push({ item, basis: match.source, source, age, note });
     groups.set(key, occurrences);
   }
   row.historical = row.members.length > 0 && row.members.every(m => m.source === "historical");

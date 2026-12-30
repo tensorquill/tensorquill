@@ -638,7 +638,7 @@ export const tests = {
     const shell = makeShell({ main, crumbs: element("ol"), forRoute: () => run, visible: () => false, clock: () => "8:00:00 PM" });
     const token = await shell.show({ view: "run", run: "r" });
     const lead = () => token.target.querySelector("h1").textContent;
-    check(lead().startsWith("Observations only"), lead());
+    check(lead().startsWith("Pending confirmation · Observations only"), lead());
     server.down = true;
     await shell.refresh();
     check(lead().startsWith("Last known"), "stale after a failed read: " + lead());
@@ -649,7 +649,7 @@ export const tests = {
     check(lead().startsWith("Last known"), "still last known after a tick");
     server.down = false;
     await shell.refresh();
-    check(lead().startsWith("Observations only"), "drawn whole again: " + lead());
+    check(lead().startsWith("Pending confirmation · Observations only"), "drawn whole again: " + lead());
     check(token.trouble.hidden && token.trouble.textContent === "", "the trouble line cleared");
     shell.leave();
   },
@@ -923,7 +923,7 @@ export const tests = {
     check(document.activeElement !== link && document.activeElement.getAttribute("href") === href, "focus on the same incident after the last-known rebuild");
     server.down = false;
     await shell.refresh();
-    check(token.target.querySelector("h1").textContent.startsWith("Observations only"), "drawn whole again");
+    check(token.target.querySelector("h1").textContent.startsWith("Pending confirmation · Observations only"), "drawn whole again");
     check(document.activeElement.getAttribute("href") === href && token.target.contains(document.activeElement), "focus on the same incident after recovery");
     // An element with no address that is gone: the focus goes to the view, never to the body.
     const button = element("button");

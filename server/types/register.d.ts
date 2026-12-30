@@ -3,6 +3,8 @@ import type { CheckParts, Incident, IncidentClass } from "./evidence";
 export type DetectorState = "checked" | "warming" | "not_configured" | "unavailable" | "unknown" | "pending"
   | "partial" | "stale" | "incompatible" | "historical";
 
+type MemberSource = "current" | "historical" | "pending";
+
 export interface DetectorRow {
   kind: string;
   name: string;
@@ -18,7 +20,7 @@ export interface DetectorRow {
   groupsTotal: number | null;
   occurrences: number | null;
   findings: Incident[];
-  members: { item: Incident; source: "current" | "historical" | "pending"; age: string; note: string }[];
+  members: { item: Incident; basis: MemberSource; source: MemberSource; age: string; note: string }[];
   local: string[];
   localGroups: number;
   localOccurrences: number | null;

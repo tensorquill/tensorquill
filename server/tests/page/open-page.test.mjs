@@ -187,7 +187,7 @@ export const tests = {
     };
     left[1] = older(2, { attempt: 1, last_step: 4 });
     const { text } = await page.open({ view: "run", run: "resized-nan" }, { polls: false });
-    equal(text(".verdict"), "Unhealthy: 2 invariants broken, the first at step 3.");
+    equal(text(".verdict"), "Previous findings · Unhealthy: 2 invariants broken, the first at step 3.");
   }),
 
   "an open page reads a run again while one of its ranks is live or can still come back, and before its first status, so that later news reaches it": onOpenPage(async (page) => {

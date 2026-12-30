@@ -244,17 +244,45 @@ function statusName(state) {
   return state && Object.hasOwn(STATE_WORDS, state) ? STATE_WORDS[state] ?? "Unknown" : "Unknown";
 }
 
-/** @param {RunData} data @param {boolean} stale @returns {Section} */
-function serverHealth(data, stale) {
+/** @param {RunData} data @param {boolean} stale */
+export function judgmentScope(data, stale) {
   const { status, old, ranks, source, notRead } = data;
   const scope = reportScope(data);
-  const { members, absent, retry } = rankMembership({ status, old, ranks, source, notRead, token: null, byClock: false });
+  const membership = rankMembership({ status, old, ranks, source, notRead, token: null, byClock: false });
+  const { members, absent, retry } = membership;
+  const changing = data.stepsChanged || retry;
+  const past = stale || old || status?.summary === "server_stopped" || status?.server_running === false;
+  const byRank = new Map(ranks.map(r => [r.rank, r]));
+  /** @param {number} n */
+  function judgment(n) {
+    const rank = byRank.get(n);
+    const entry = members.get(n);
+    const report = rank?.report;
+    const through = report?.last_step;
+    const matched = rank && entry && !scope.ambiguous && isIncidentStep(rank.attempt) && entry.attempt === rank.attempt;
+    const verified = matched && !entry.capture_stopped && entry.state !== "capture_stopped" &&
+      scope.verified.has(n) && !changing && isIncidentStep(through) && isIncidentStep(rank.last_step) &&
+      through <= rank.last_step && report?.attempt === rank.attempt;
+    const state = absent.has(n) ? "Missing rank" : !matched ? "Attempt unverified" :
+      entry.capture_stopped || entry.state === "capture_stopped" ? "Capture stopped" :
+      scope.failed.has(n) ? data.reading?.limited?.includes(n) ? "Read limit" : "Read failed" :
+      scope.earlier.has(n) ? "Previous read" : !report ? "Absent" :
+      partsChanged(rank) || report.attempt !== rank.attempt ? "Superseded" :
+      !verified ? data.pending || changing || data.reading?.pending ? "Pending" : "Unverified" :
+      past ? "At last read" : through < Number(rank.last_step) ? "Behind" : "Matched";
+    return { rank, entry, matched, through: verified ? through : null, state };
+  }
+  return { scope, membership, members, changing, past, judgment };
+}
+
+/** @param {RunData} data @param {boolean} stale @returns {Section} */
+function serverHealth(data, stale) {
+  const { status, old, notRead } = data;
+  const { scope, members, changing, past, judgment } = judgmentScope(data, stale);
   const at = status?.written_at_ms;
   const watcher = !status || scope.ambiguous ? "Watchdog unavailable" :
     status.summary === "server_stopped" || status.server_running === false ? "Watchdog stopped" :
     old ? "Watchdog stale" : status.server_running === true ? "Watchdog running at cutoff" : "Watchdog state unknown";
-  const changing = data.stepsChanged || retry;
-  const past = stale || old || status?.summary === "server_stopped" || status?.server_running === false;
   const facts = [
     (stale ? "Stale snapshot · " : "") + watcher + (validTime(at) ? " · " + utcText(at) : " · cutoff unknown"),
     "— means unavailable. Observed steps come from the watchdog. Check Ranks for confirmed storage.",
@@ -290,25 +318,10 @@ function serverHealth(data, stale) {
     tables.push({ title: "Ingest counts", columns: ["Rank", "Refused batches", "Dropped rows (max)", "Rows not newer",
       "Scalars not newer", "Late steps (min)", "Superseded rows", "Lines skipped", "Lines left out"], rows: counters });
   }
-  const byRank = new Map(ranks.map(r => [r.rank, r]));
   if (scope.expected.length) tables.push({ title: "Judge progress", columns: ["Rank", "Attempt", "Judged through", "Report"],
     rows: scope.expected.map(n => {
-      const rank = byRank.get(n);
-      const entry = members.get(n);
-      const report = rank?.report;
-      const through = report?.last_step;
-      const matched = rank && entry && !scope.ambiguous && isIncidentStep(rank.attempt) && entry.attempt === rank.attempt;
-      const verified = matched && !entry.capture_stopped && entry.state !== "capture_stopped" &&
-        scope.verified.has(n) && !changing && isIncidentStep(through) && isIncidentStep(rank.last_step) &&
-        through <= rank.last_step && report?.attempt === rank.attempt;
-      const state = absent.has(n) ? "Missing rank" : !matched ? "Attempt unverified" :
-        entry.capture_stopped || entry.state === "capture_stopped" ? "Capture stopped" :
-        scope.failed.has(n) ? data.reading?.limited?.includes(n) ? "Read limit" : "Read failed" :
-        scope.earlier.has(n) ? "Previous read" : !report ? "Absent" :
-        partsChanged(rank) || report.attempt !== rank.attempt ? "Superseded" :
-        !verified ? data.pending || changing || data.reading?.pending ? "Pending" : "Unverified" :
-        past ? "At last read" : through < Number(rank.last_step) ? "Behind" : "Matched";
-      return [count(n), count(rank?.attempt), verified ? through : "—", state];
+      const { rank, through, state } = judgment(n);
+      return [count(n), count(rank?.attempt), through ?? "—", state];
     }) });
   return { title: "Service health", facts, tables };
 }

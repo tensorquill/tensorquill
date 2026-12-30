@@ -114,6 +114,7 @@ export interface WorkspaceState {
 }
 
 export interface Place {
+  preview?: { open: boolean; json: boolean; scrollTop: number; scrollLeft: number };
   modelFinding?: import("../ui/js/views/model-detail.js").ModelPlace;
   recovery?: boolean;
   detectors?: import("./register").DetectorFilter;

@@ -121,7 +121,7 @@ function isReport(doc) {
 }
 
 /** @param {LocalDocument} input @returns {LocalAggregate} */
-function aggregate(input) {
+export function aggregate(input) {
   const doc = input.summary ?? input;
   /** @type {LocalAggregate} */
   const data = {

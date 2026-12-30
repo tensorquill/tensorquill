@@ -409,6 +409,34 @@ table.runs .failed-read { color: var(--anomaly); }
 }
 .finding-lead:hover { text-decoration: underline; text-decoration-thickness: 1px; }
 .finding-lead + .verdict { font-size: var(--s-body); font-weight: 500; color: var(--secondary); line-height: 1.45; }
+.recent-readings {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 24px; margin-top: 16px;
+  color: var(--secondary); font-size: var(--s-small); overflow-wrap: anywhere;
+}
+.recent-readings strong { margin-left: 4px; color: var(--ink); font-size: var(--s-body); font-weight: 600; }
+.overview-report { margin-top: 16px; padding-block: 16px 8px; border-block: 1px solid var(--rule); }
+.report-links, .report-controls, .report-controls [role="group"], .overview-report nav {
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+}
+.report-links { justify-content: space-between; }
+.overview-report button { min-height: 44px; }
+.overview-report ul { list-style: none; padding: 0; margin: 8px 0; }
+.overview-report li + li { margin-top: 4px; color: var(--secondary); font-size: var(--s-small); }
+.overview-report nav { gap: 0 20px; }
+.overview-report nav a { display: inline-flex; align-items: center; min-height: 40px; text-decoration-color: var(--edge); }
+.overview-report nav a:hover { text-decoration-color: currentColor; }
+.report-controls { margin-top: 12px; }
+.report-controls [aria-pressed="true"], .report-toggle[aria-expanded="true"] {
+  background: var(--selected); text-decoration: underline; text-underline-offset: .2em;
+}
+.report-status { flex: 1; color: var(--secondary); font-size: var(--s-small); }
+.overview-report pre {
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--s-small);
+  overflow: auto; max-height: min(28rem, 52vh); padding: 16px;
+  margin: 12px 0 8px; background: var(--surface); border-radius: 4px;
+}
+
+.overview-report pre.report-markdown { white-space: pre; }
 .inspection { display: grid; gap: 32px; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); margin-top: 20px; }
 .inspection > .part { margin-top: 0; }
 .observation-facts {

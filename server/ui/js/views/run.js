@@ -2,10 +2,12 @@ import { command, h, incidentHref, on, s, SHAPE_WORDS } from "../dom.js";
 import {
   AREAS, areaEvidence, batchDisplay, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, findingLead, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, liveCoverage, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
-  notchWords, runLabel, storedFact, thresholdLines, unwatchedLine, utcText, verdictLines, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
+  notchWords, runLabel, storedFact, thresholdLines, unwatchedLine, utcText, judgeHint, judgedRanks, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { captureSignature, incidentSignature, incidentStepLabel } from "../logic/incidents.js";
-import { detectorRegister, displayIncident } from "../logic/register.js";
+import { displayIncident } from "../logic/register.js";
+import { overviewFrame, overviewSignature, overviewVerdict } from "../logic/overview-report.js";
+import { enterOverview, leaveOverview, recentView, refreshReadings, reportView } from "./overview.js";
 import { serviceHealth, serviceSignature } from "../logic/service-health.js";
 import { table } from "./local.js";
 import { registerView } from "./register.js";
@@ -165,13 +167,14 @@ export async function render(target, route, ctx, again) {
     recovery.get(target)?.refresh();
   }
   data.readsOn = data.capture.retry || readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
+  if (route.view === "run") refreshReadings(target, data, ctx);
   if (again && unchanged(target, "run/" + route.run, signature(data, route.view))) {
     if (lastDrawn?.target === target) lastDrawn.data = data;
     ctx.read(data.readsOn, undefined, data.readAt);
     return;
   }
   if (!again) unchanged(target, "run/" + route.run, signature(data, route.view));
-  ctx.redraw(() => draw(target, data, route, null, again ? null : ctx.place?.disclosed, again ? undefined : ctx.place?.service));
+  ctx.redraw(() => draw(target, data, route, null, again ? null : ctx.place?.disclosed, again ? undefined : ctx.place?.service, again ? undefined : ctx.place?.preview));
   ctx.read(data.readsOn, undefined, data.readAt);
 }
 
@@ -198,14 +201,16 @@ function follow(target, route, ctx) {
     });
   }
   if (route.view === "run" && ctx.place) {
+    enterOverview(target, ctx.place);
     /** @type {Context["place"]["focus"]} */
     let focused;
     on(target, "focusin", e => {
       const node = e.target;
-      focused = node instanceof HTMLElement && node.id && node.closest(".service-health")
+      focused = node instanceof HTMLElement && node.id && (node.closest(".service-health") || node.closest(".overview-report"))
         ? { id: node.id, tag: node.tagName.toLowerCase(), href: null, cls: null } : null;
     });
     ctx.onTeardown(() => {
+      if (focused?.id?.startsWith("report-") && document.activeElement?.closest(".areas")) ctx.place.focus = focused;
       ctx.place.service = new Map();
       for (const fold of target.querySelectorAll(".service-health details")) {
         const controls = servicePages.get(fold);
@@ -217,6 +222,7 @@ function follow(target, route, ctx) {
     });
   }
   ctx.onTeardown(() => {
+    leaveOverview(target, ctx.place);
     if (lastDrawn?.target === target) lastDrawn = null;
   });
   ctx.onTeardown(listenReads(route.run, () => {
@@ -243,8 +249,8 @@ function registerState(target, filter = {}) {
   return state;
 }
 
-/** @param {HTMLElement} target @param {RunData} data @param {AreaRoute} route @param {Stale | null} stale @param {Set<string | null> | null} [restored] @param {Context["place"]["service"]} [saved] */
-export function draw(target, data, route, stale, restored, saved) {
+/** @param {HTMLElement} target @param {RunData} data @param {AreaRoute} route @param {Stale | null} stale @param {Set<string | null> | null} [restored] @param {Context["place"]["service"]} [saved] @param {Context["place"]["preview"]} [returned] */
+export function draw(target, data, route, stale, restored, saved, returned) {
   const known = lastKnown(stale, Date.now());
   if (known.stale) models.get(target)?.stale();
   catalogs.get(target)?.grid.update(known.stale ? { ...data, old: true } : data);
@@ -260,8 +266,14 @@ export function draw(target, data, route, stale, restored, saved) {
   const restore = panel?.parameters.keepScroll();
   const restoreHistory = recovery.get(target)?.keepPosition();
   const service = route.view === "run" ? serviceView(target, serviceHealth(data, known.stale, supplied.get(target)), expanded, saved) : null;
-  const content = build(data, route, live, known, expanded, catalogs.get(target), panel, training.get(target), recovery.get(target)?.element, route.view === "incidents" ? registerState(target) : undefined, service?.sections);
+  const content = build(target, data, route, live, known, expanded, catalogs.get(target), panel, training.get(target), recovery.get(target)?.element, route.view === "incidents" ? registerState(target) : undefined, service?.sections);
+  const preview = target.querySelector(".overview-report pre");
+  const position = preview ? { scrollTop: preview.scrollTop, scrollLeft: preview.scrollLeft } : returned;
   target.replaceChildren(...content);
+  if (position) {
+    const next = target.querySelector(".overview-report pre");
+    if (next) { next.scrollTop = position.scrollTop; next.scrollLeft = position.scrollLeft; }
+  }
   service?.restore();
   restore?.();
   if (typeof data.readAt === "number") {
@@ -326,7 +338,7 @@ export function signature(data, view) {
   const { status } = data;
   return [data.runId, data.summary.run_id, data.listed?.run_id, data.summary.state, data.progress, data.noSteps, data.first, data.last, data.storedRank, data.judged, data.incidents.map(incidentSignature),
     data.old, data.summary.world_size, data.summary.ranks_omitted,
-    view === "run" && serviceSignature(data),
+    view === "run" && [serviceSignature(data), overviewSignature(data)],
     status && [status.run_id, status.summary, status.run_state, status.world_size, status.server_running, status.abandoned,
       status.missing_ranks, status.missing_ranks_omitted, status.cross_rank_unread, status.replica, status.ranks_compared, status.duplicate_batches,
       status.ranks?.map(rank => [rank.rank, rank.state, rank.attempt, rank.last_step, rank.severity, rank.stopped_as, rank.liveness,
@@ -340,23 +352,24 @@ export function signature(data, view) {
     data.readsOn, data.pending, data.stepsChanged, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old), data.notRead];
 }
 
-/** @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog @param {ReturnType<typeof modelPanels> | undefined} model @param {ReturnType<typeof trainingPanel> | undefined} trainingView @param {HTMLDetailsElement | undefined} checkpoints
+/** @param {HTMLElement} target @param {RunData} data @param {AreaRoute} route @param {boolean} live @param {Known} known @param {Set<string | null>} expanded @param {Panels | undefined} catalog @param {ReturnType<typeof modelPanels> | undefined} model @param {ReturnType<typeof trainingPanel> | undefined} trainingView @param {HTMLDetailsElement | undefined} checkpoints
  * @param {RegisterState} [state] @param {HTMLElement[]} [service] */
-function build(data, route, live, known, expanded, catalog, model, trainingView, checkpoints, state, service) {
-  const register = detectorRegister(data, known.stale, state?.local);
+function build(target, data, route, live, known, expanded, catalog, model, trainingView, checkpoints, state, service) {
+  const local = state?.local ?? supplied.get(target);
+  const { register, report } = overviewFrame(data, known.stale, local, route.view === "run");
   const { parts, pending } = register;
   /** @type {HTMLElement[]} */
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
-  const verdict = verdictLines({ incidents: data.incidents, noSteps: data.noSteps, parts, first: data.first, last: data.last, ranks: judgedRanks(data.ranks, data.reports),
+  const verdict = overviewVerdict(report, { incidents: data.incidents, noSteps: data.noSteps, parts, first: data.first, last: data.last, ranks: judgedRanks(data.ranks, data.reports),
     status: data.status, notRead: data.notRead, omitted: data.summary.ranks_omitted, reading: data.reading, old: data.old, pending });
   if (route.view && route.view !== "run") {
     out.push(h("h1", { class: "headline" }, AREAS[route.view]));
     out.push(h("p", { class: "run-verdict" }, known.lead(verdict.lead)));
   } else {
-    const item = data.incidents[0];
+    const item = report?.leadIndex == null ? undefined : data.incidents[report.leadIndex];
     if (item) {
       const href = LIVENESS_KINDS.includes(item.kind) ? routeHash({ view: "ranks", run: route.run }) : incidentHref(route.run, incidentKey(item));
-      out.push(h("a", { class: "finding-lead", href }, markShape(known, classOf(item), null), known.lead(findingLead(displayIncident(item)))));
+      out.push(h("a", { class: "finding-lead", href }, markShape(known, classOf(item), null), report?.leadLabel, known.lead(findingLead(displayIncident(item)))));
     }
     out.push(h("h1", { class: "verdict" }, known.lead(verdict.lead)));
   }
@@ -378,8 +391,8 @@ function build(data, route, live, known, expanded, catalog, model, trainingView,
     const details = h("div", null);
     checkNotes(details, parts, data, known);
     out.push(registerView(route.run, register, state.filter, details));
-  } else if (route.view === "run") {
-    out.push(h("a", { class: "all-incidents", href: routeHash({ view: "incidents", run: route.run }) }, "Browse detectors and coverage"));
+  } else if (report) {
+    out.push(recentView(target, data, known.stale), reportView(target, route.run, report));
   }
   if (service) out.push(...service);
   out.push(...areaParts({ ...data, pending }, route, known, expanded, parts));

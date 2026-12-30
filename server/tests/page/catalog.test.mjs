@@ -156,14 +156,16 @@ export const tests = {
       if (!path.includes("/measurements")) return answer(path);
       const params = new URL(path, "http://localhost").searchParams;
       const mode = params.get("mode");
-      if (!mode) return result([scalar], { generation: revision });
+      if (!mode) return result(params.has("q") ? [] : [scalar], { generation: revision });
       const seq = params.get("seq");
       const items = mode === "point" ? rows.filter((row) => row.seq === seq) : rows;
       return { generation: revision, id: scalar.id, mode, rank: 0, descriptor: scalar, items, actual: { from_step: "7", to_step: "8" },
         status: "available", resolution: "exact", history: "resolved", complete: true, omitted: 0, projection_omitted: 0 };
     });
     const { main, shell } = await page.open({ view: "run", run }, { polls: false });
-    assert(!paths.some((path) => path.includes("/measurements")));
+    await new Promise(setImmediate);
+    assert.deepEqual(paths.filter(path => path.includes("/measurements")).sort(), ["backward", "training"].map(
+      family => "./v1/runs/" + run + "/measurements?rank=0&attempt=1&q=" + family + "&limit=100"));
     await shell.show({ view: "curves", run });
     assert(main.querySelector(".catalog"));
     await page.until(() => main.querySelector(".metric-key"), () => "no scoped measurement");
