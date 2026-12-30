@@ -2993,3 +2993,121 @@ async fn routing_entropy_token_support_requires_an_integer() {
         assert_eq!(result["items"][0]["status"], status);
     }
 }
+
+#[tokio::test]
+async fn device_snapshot_preserves_separate_clocks_order_and_failures_without_raw_ids() {
+    let store = store();
+    for (step, id) in [(1, 98127), (2, 98129), (3, 98127)] {
+        extra(
+            &store,
+            7,
+            step,
+            json!({"ts":110.5,"system":{
+            "cuda":{"device":0,"allocator_backend":"native","reserved":4294967296u64,"inactive_split_bytes":1073741824},
+            "nvml":{"read_at":109.5,"power_w":150,"temperature_c":62,"xid":[31],"throttle":["sw_thermal"],
+                "metric_unavailable":{"power_limit_w":"denied","private":"private"},
+                "activity":{"version":1,"source":"nvml","scope":"shared","clock":"unix_seconds","observed_at":109.75,
+                    "device":"aaaaaaaaaaaaaaaaaaaaaaaa","sample_id":id,"gpu_busy_pct":0,"memory_activity_pct":25,
+                    "counters":{"version":1,"observed_at":110,"poll_id":9,"lifetime":2,"energy_mj":9007199254740993u64,
+                        "throttle_ns":{"sw_thermal":2000000,"private":22},"throttle_at_us":{"sw_thermal":109000000},
+                        "unavailable":{"memory_clock_mhz":"unsupported"}}}},
+            "unknown":"private"}}),
+        )
+        .await;
+    }
+    extra(
+        &store,
+        7,
+        4,
+        json!({"system":{"activity_version":1,"cuda":{"allocator_backend":"private"},
+        "nvml":{"unavailable":"private","throttle":["private"],"xid":["private"]}}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "q=device_snapshot", 200).await;
+    let q = selector(&page, "device_snapshot");
+    let result = read(address, &format!("{q}&mode=point&step=1"), 200).await;
+    let value = &result["items"][0]["value"];
+    assert_eq!(value["step_ts"], 110.5);
+    assert_eq!(
+        value["cuda"],
+        json!({"device":0,"backend":"native","reserved":4294967296u64,"inactive_split_bytes":1073741824})
+    );
+    assert_eq!(
+        value["nvml"],
+        json!({"read_at":109.5,"power_w":150,"temperature_c":62,"xid":[31],
+        "throttle":["sw_thermal"],"unavailable":{"power_limit_w":"denied"}})
+    );
+    assert_eq!(value["activity"]["gpu_busy_pct"], 0);
+    assert_eq!(value["activity"]["observed_at"], 109.75);
+    assert_eq!(
+        value["activity"]["counters"],
+        json!({"observed_at":110,"poll_id":9,"lifetime":2,
+        "energy_mj":"9007199254740993","throttle_ns":{"sw_thermal":2000000},"throttle_at_us":{"sw_thermal":109000000},
+        "unavailable":{"memory_clock_mhz":"unsupported"}})
+    );
+    let mut query = format!("{q}&mode=rows&limit=1");
+    let mut orders = std::collections::BTreeMap::new();
+    loop {
+        let rows = read(address, &query, 200).await;
+        let body = rows["items"].to_string();
+        assert!(!["private", "sample_id", "98127", "98129"]
+            .iter()
+            .any(|s| body.contains(s)));
+        let row = &rows["items"][0];
+        let sample = &row["value"];
+        if row["step"] == "4" {
+            assert_eq!(sample["nvml"]["status"], "unavailable");
+            assert!(sample["cuda"]["backend"].is_null());
+        } else {
+            orders.insert(
+                row["step"].as_str().unwrap().to_owned(),
+                sample["activity"]["order"].clone(),
+            );
+        }
+        let Some(token) = rows["next_page_token"].as_str() else {
+            break;
+        };
+        query = format!("{q}&mode=rows&limit=1&page_token={token}");
+    }
+    assert_eq!(orders["1"], "1");
+    assert_eq!(orders["2"], "2");
+    assert_eq!(orders["3"], "1");
+    read(address, &format!("{q}&mode=overview&buckets=5"), 400).await;
+}
+
+#[tokio::test]
+async fn device_snapshot_keeps_completed_fields_when_the_worker_times_out() {
+    let store = store();
+    extra(&store, 7, 1, json!({"system":{"activity_version":1}})).await;
+    extra(
+        &store,
+        7,
+        2,
+        json!({"ts":102.0,"system":{"activity_version":1,"nvml":{
+        "read_at":101.5,"xid":[79],"temperature_c":71,"ecc_uncorrected":4,
+        "unavailable":"the first NVML reading, which opens NVML, took over 10 s; NVML is off for this session",
+        "metric_unavailable":{"power_w":"unsupported","private":"private"},
+        "activity":{"version":1,"source":"nvml","scope":"shared","clock":"unix_seconds","observed_at":102,
+            "device":"aaaaaaaaaaaaaaaaaaaaaaaa","sample_id":88124,
+            "unavailable":{"gpu_busy_pct":"timeout","memory_activity_pct":"timeout"}}}}}),
+    )
+    .await;
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let page = request(address, "q=device_snapshot", 200).await;
+    let q = selector(&page, "device_snapshot");
+    let result = read(address, &format!("{q}&mode=point&step=2"), 200).await;
+    let value = &result["items"][0]["value"];
+    assert_eq!(
+        value["nvml"],
+        json!({"status":"unavailable","read_at":101.5,"xid":[79],"temperature_c":71,
+        "ecc_uncorrected":4,"unavailable":{"power_w":"unsupported"}})
+    );
+    assert_eq!(
+        value["activity"]["unavailable"],
+        json!({"gpu_busy_pct":"timeout","memory_activity_pct":"timeout"})
+    );
+    assert_eq!(value["activity"]["observed_at"], 102);
+    let marker = read(address, &format!("{q}&mode=point&step=1"), 200).await;
+    assert_eq!(marker["items"][0]["value"]["activity"], json!({"status":"no_sample"}));
+}

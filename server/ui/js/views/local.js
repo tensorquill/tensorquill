@@ -335,7 +335,9 @@ export function localEvidence(run) {
         ...model.tables.map((item, index) => table(item, !index)),
         h("details", null, h("summary", null, "Preview aggregate summary"), h("pre", null, model.preview),
           copy("Copy aggregate summary", () => model.preview, "local-copy", () => selected === subject)));
-      if (audits.length) stopWidths = tableWidths(evidence);
+      const devices = !!subject && "source_kind" in subject && subject.source_kind === "devices";
+      evidence.classList.toggle("device-results", devices);
+      if (audits.length || devices) stopWidths = tableWidths(evidence);
     }
   }
 

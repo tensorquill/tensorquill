@@ -25,13 +25,7 @@ fn precision(value: &Value) -> &'static str {
     }
 }
 
-pub(super) fn item(
-    key: &Key,
-    pos: Position,
-    facts: super::records::Facts,
-    q: &Selection,
-    signing: &aws_lc_rs::hmac::Key,
-) -> Value {
+pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &Selection, run: &super::Run) -> Value {
     let mut out = pos.json();
     out["attempt"] = json!(key.scope.unwrap().attempt.to_string());
     out["ordinal"] = json!(pos.ordinal.map(|n| n.to_string()));
@@ -43,7 +37,7 @@ pub(super) fn item(
             status = "omitted";
         }
     }
-    if key.family == "system" && key.version == Some(1) {
+    if key.family == "system" && key.version == Some(1) && key.name != "device_snapshot" {
         let activity =
             matches!(key.name.as_str(), "gpu_busy_pct" | "memory_activity_pct") && matches!(q.mode, "point" | "rows");
         if activity {
@@ -111,7 +105,7 @@ pub(super) fn item(
             json!(facts.skipped)
         }
         "training" if key.kind == "scalar" => row.clone(),
-        "training" if name == "boundary" => super::training::boundary(row, &mut out, signing),
+        "training" if name == "boundary" => super::training::boundary(row, &mut out, &run.signing),
         "training" if name == "weight_dtypes" => {
             if !weight_dtypes(&row[name]) {
                 out["status"] = json!("unreadable");
@@ -241,6 +235,7 @@ pub(super) fn item(
             }
             call
         }
+        "system" if name == "device_snapshot" => super::snapshot::snapshot(row, run, key.scope.unwrap()),
         "system" if key.version == Some(1) => {
             let activity = &row["system"]["nvml"]["activity"];
             let counters = &activity["counters"];
@@ -477,7 +472,7 @@ fn fields(value: &Value, out: &mut Value, mut accept: impl FnMut(&str, &Value) -
     Value::Object(kept)
 }
 
-fn throttle(flag: &str) -> bool {
+pub(super) fn throttle(flag: &str) -> bool {
     if let Some(hex) = flag.strip_prefix("0x") {
         return u64::from_str_radix(hex, 16)
             .is_ok_and(|mask| mask != 0 && mask & 0x1ff == 0 && format!("{mask:#x}") == flag);

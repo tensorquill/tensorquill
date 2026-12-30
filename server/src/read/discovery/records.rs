@@ -128,6 +128,15 @@ pub(super) fn read(
                     launch.merge(super::Launch::Seen(tag.as_ref().try_into().unwrap()));
                 }
             }
+            if key.family == "system" && key.name == "device_snapshot" {
+                if let Some(id) = facts.value["system"]["nvml"]["activity"]["sample_id"]
+                    .as_i64()
+                    .filter(|n| *n > 0)
+                {
+                    entries.polls.push(id);
+                    entries.bytes += super::index::POLL_BYTES;
+                }
+            }
             let unknown = matches!(key.family, "measurement" | "clipping") && facts.omitted.is_none();
             entries.add(key, pos, part.cut, unknown);
             if entries.bytes > super::index::CACHE_BYTES {
@@ -1124,7 +1133,12 @@ fn wanted(key: &Key, name: &str) -> bool {
         "training" if key.name == "boundary" => name == "data_json",
         "training" => name == key.name || name.strip_suffix("_json") == Some(&key.name),
         "system" => {
-            name == "system_json" || name == "ts" && matches!(key.name.as_str(), "gpu_busy_pct" | "memory_activity_pct")
+            name == "system_json"
+                || name == "ts"
+                    && matches!(
+                        key.name.as_str(),
+                        "gpu_busy_pct" | "memory_activity_pct" | "device_snapshot"
+                    )
         }
         "probe" => matches!(name, "probe_json" | "probe_maps" | "probe_histograms"),
         "router" => matches!(name, "moe_counts" | "moe_top_k" | "moe_stats"),

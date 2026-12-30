@@ -2,7 +2,7 @@
 use super::{Key, Position, Scope, Time};
 use serde_json::{json, Value};
 
-fn failure(v: &Value) -> &'static str {
+pub(super) fn failure(v: &Value) -> &'static str {
     [
         "unavailable",
         "unsupported",
@@ -19,6 +19,15 @@ fn failure(v: &Value) -> &'static str {
 }
 
 pub(super) fn collect(system: &Value, scope: Scope, pos: Position, mut add: impl FnMut(Key, Position)) {
+    if ["cuda", "nvml", "activity_version"]
+        .iter()
+        .any(|field| system.get(*field).is_some())
+    {
+        let mut key = Key::new(scope, "system", "device_snapshot");
+        key.kind = "summary";
+        key.version = Some(1);
+        add(key, pos);
+    }
     for source in ["cuda", "nvml"] {
         let data = &system[source];
         if data.is_null() {

@@ -6,14 +6,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::inventory::{listing, Inventory, Listing, Part};
-use super::{changed, hmac, records, Entries, Key, ReadError, Samples, Search, StoreReader, Views};
+use super::{changed, hmac, records, Entries, Key, ReadError, Samples, Scope, Search, StoreReader, Views};
 use crate::storage::new_store_id;
 
 pub(super) const CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
 
 type Summary = BTreeMap<(Samples, Option<Samples>), Vec<Arc<Key>>>;
-type Saved = Result<(Summary, super::Launch), &'static str>;
+// Charge the part's observations and the run's sorted lookup, including repeats.
+pub(super) const POLL_BYTES: usize = size_of::<i64>() + size_of::<(Scope, i64)>();
+type Saved = Result<(Summary, super::Launch, Box<[i64]>), &'static str>;
 pub(super) type Register = BTreeMap<Arc<Key>, Views>;
 
 pub(super) struct Run {
@@ -26,6 +28,7 @@ pub(super) struct Run {
     pub(super) gaps: Vec<Value>,
     pub(super) missing: usize,
     charged: usize,
+    polls: Vec<(Scope, i64)>,
 }
 
 impl Samples {
@@ -45,7 +48,7 @@ fn compatible(old: &Part, part: &Part, saved: &Saved) -> bool {
     }
     saved
         .as_ref()
-        .is_ok_and(|(groups, _)| part.cut == old.cut || !groups.keys().any(|(all, _)| all.straddles(part.cut)))
+        .is_ok_and(|(groups, _, _)| part.cut == old.cut || !groups.keys().any(|(all, _)| all.straddles(part.cut)))
 }
 
 fn charge(groups: &Summary, register: &Register) -> usize {
@@ -90,6 +93,7 @@ impl Run {
             sorted: Register::new(),
             gaps: Vec::new(),
             charged: 0,
+            polls: Vec::new(),
             missing: 0,
         })
     }
@@ -98,12 +102,18 @@ impl Run {
         self.charged + self.inventory.cost() + self.parts.len() * 512
     }
 
+    pub(super) fn sample_order(&self, scope: Scope, id: i64) -> Option<usize> {
+        let at = self.polls.binary_search(&(scope, id)).ok()?;
+        Some(at + 1 - self.polls.partition_point(|(writer, _)| *writer < scope))
+    }
+
     fn reset(&mut self, now: Listing) -> Result<(), ReadError> {
         self.generation = new_store_id().map_err(ReadError::internal)?;
         self.parts
             .retain(|p, (_, read)| read.is_ok() && now.get(p) == self.inventory.listing.get(p));
         self.inventory.reset(now);
         self.sorted.clear();
+        self.polls = Vec::new();
         self.gaps.clear();
         self.missing = 0;
         Ok(())
@@ -181,7 +191,7 @@ impl Run {
                 .map_or_else(|| Arc::new(key), |(k, _)| k.clone());
             groups.entry((v.all, prefix)).or_default().push(shared);
         }
-        Ok((groups, launch))
+        Ok((groups, launch, entries.polls.into_boxed_slice()))
     }
 
     async fn advance(&mut self, reader: &StoreReader) -> Result<(), ReadError> {
@@ -198,8 +208,8 @@ impl Run {
                 if !compatible(old, part, saved) {
                     return false;
                 }
-                if let Ok((groups, _)) = saved {
-                    self.charged += charge(groups, &self.sorted);
+                if let Ok((groups, _, polls)) = saved {
+                    self.charged += charge(groups, &self.sorted) + polls.len() * POLL_BYTES;
                     merge(&mut self.sorted, groups, part);
                 }
                 true
@@ -216,8 +226,8 @@ impl Run {
             }
             bytes += part.size.min(MAX_PART_BYTES);
             let mut read = self.load(reader, path, part).await;
-            if let Ok((groups, _)) = &read {
-                let cost = charge(groups, &self.sorted);
+            if let Ok((groups, _, polls)) = &read {
+                let cost = charge(groups, &self.sorted) + polls.len() * POLL_BYTES;
                 if self.charged + cost > CACHE_BYTES {
                     read = Err("limit")
                 } else {
@@ -238,10 +248,20 @@ impl Run {
             }
         }
         if !self.scanning() {
+            let count = self
+                .parts
+                .values()
+                .filter_map(|(_, s)| s.as_ref().ok())
+                .map(|(_, _, ids)| ids.len())
+                .sum();
+            self.polls = Vec::with_capacity(count);
             for (part, read) in self.parts.values() {
+                if let Ok((_, _, ids)) = read {
+                    self.polls.extend(ids.iter().map(|id| (part.scope, *id)));
+                }
                 if read
                     .as_ref()
-                    .is_ok_and(|(groups, _)| groups.values().flatten().any(|k| k.family == "column"))
+                    .is_ok_and(|(groups, _, _)| groups.values().flatten().any(|k| k.family == "column"))
                 {
                     self.missing += 1;
                     if self.gaps.len() < 100 {
@@ -251,6 +271,8 @@ impl Run {
                     }
                 }
             }
+            self.polls.sort_unstable();
+            self.polls.dedup();
             self.inventory.add_requests(
                 &reader.run_dir(&self.name),
                 &self.name,

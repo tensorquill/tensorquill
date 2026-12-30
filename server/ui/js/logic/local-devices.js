@@ -147,3 +147,31 @@ function validateDevices(doc) {
 }
 
 export { validateDevices };
+
+/** @param {LocalDevices} doc @returns {import("../../../types/local").LocalTable[]} */
+export function deviceTables(doc) {
+  const columns = ["Physical device", "Source", "Window (ns)", "Observer / attempt / step", "Session"];
+  const traffic = [];
+  const kernels = [];
+  for (const row of doc.payload) {
+    const source = row.tool === "ncu" ? "Nsight Compute " + row.version :
+      "DCGM " + row.version + (row.link == null ? " · GPU" : " · Link " + row.link);
+    const identity = [row.device + (row.shared ? " · shared" : " · unshared"), source,
+      "Clock " + row.clock + " · [" + row.start_ns + ", " + row.end_ns + ")",
+      [row.rank, row.attempt, row.step].join(" / "), row.session];
+    /** @param {string} key */
+    const reading = (key) => {
+      const field = row.result[key];
+      if (typeof field?.value === "bigint") return String(field.value);
+      return field?.value ?? field?.reason?.replaceAll("_", " ") ?? "—";
+    };
+    if (row.tool === "ncu") kernels.push([...identity, row.action, reading("dram_bandwidth")]);
+    else traffic.push([...identity, ...[...metrics.values()].map(reading)]);
+  }
+  return [
+    { title: "Device activity and physical rates · headers and payload", columns: [...columns,
+      "SM active (%)", "Tensor Core active (%)", "DRAM active (%)", "PCIe TX (B/s)", "PCIe RX (B/s)",
+      "NVLink TX (B/s)", "NVLink RX (B/s)"], rows: traffic },
+    { title: "Kernel DRAM bandwidth · measured bytes per kernel duration", columns: [...columns, "Kernel action", "DRAM bandwidth (B/s)"], rows: kernels },
+  ].filter((table) => table.rows.length);
+}

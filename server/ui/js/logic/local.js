@@ -5,7 +5,8 @@ import { parameterResearch } from "./parameters.js";
 import { validateTraces } from "./local-traces.js";
 import { validateResearch } from "./local-research.js";
 import { validateOperations } from "./local-operations.js";
-import { validateDevices } from "./local-devices.js";
+import { memoryPeers } from "./devices.js";
+import { deviceTables, validateDevices } from "./local-devices.js";
 import { validateReport } from "./local-report.js";
 import { field, localJSON, reference, same } from "./local-json.js";
 import { AREAS, publicIncident, routeHash, runLocator } from "./routes.js";
@@ -215,6 +216,7 @@ function summaryTables(input) {
   }
   if (!isReport(doc)) {
     if (doc.source_kind === "devices") {
+      tables.push(...deviceTables(doc));
       table("Device coverage", ["Rank", "DCGM", "Nsight Compute"], doc.coverage.map((r) => [r.rank, words(r.dcgm), words(r.ncu)]));
     } else {
       const research = doc.source_kind === "research";
@@ -239,6 +241,8 @@ function summaryTables(input) {
   const report = doc.basis ?? doc;
   if (isReport(report)) {
     const c = report.coverage;
+    table("Process memory peaks in scope", ["Rank", "Attempt", "Step", "Peak allocated (GiB)"],
+      memoryPeers(report).map((row) => [row.rank, row.attempt ?? "—", row.step ?? "—", row.peak ?? words(row.reason ?? "Unavailable")]));
     table("Source findings", ["Index", "Finding", "Representative rank", "Attempt", "Step", "Basis", "Original members", "In scope"], report.payload.findings.map((f) =>
       [f.index, words(f.kind), f.rank ?? "Unassigned", f.attempt ?? "—", f.step ?? "Undated", words(f.basis),
         f.members.join(", ") || "—", f.in_scope.join(", ") || "—"]));

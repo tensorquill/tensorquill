@@ -14,6 +14,7 @@ export type TrainingSource = {
   withheld: Map<string,TrainingPosition|null>; gaps: {first:string,last:string}[];
 };
 export type TrainingTrace = {
+  otherWindow?: ReadonlySet<string>;
   coverage?: TrainingCoverage;
   metric: "scale" | "logged" | "loss" | "lr"; key: string; label: string; rank: number; attempt: string;
   pending?: boolean; occurrences?: TrainingTrace["items"];

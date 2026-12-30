@@ -102,6 +102,44 @@ export const tests = {
     }
   },
 
+  async "physical counters retain device scope, directional rates and independent gaps at their measured window"() {
+    const doc = report();
+    const common = { rank: 0, attempt: "15", step: "7", device: "abcdef1234567890abcdef12", shared: true,
+      session: 1, clock: 4, permission: "granted", state: "observed" };
+    const rate = (value, reason = null) => ({ unit: "B/s", value, reason });
+    const ratio = (value, reason = null) => ({ unit: "%", value, reason });
+    const dcgm = { ...common, tool: "dcgm", version: "4.8.0", start_ns: "1", end_ns: "100", link: null,
+      data: { accounting: "headers_and_payload", supported: [1002,1004,1009,1010,1011,1012],
+        fields: [[1002,.4],[1004,.25],[1009,120],[1010,80],[1011,90]].map(([id,value]) =>
+          ({ id, unit: id < 1009 ? "ratio" : "B/s", state: "observed", value })) },
+      result: { sm_active: ratio(40), tensor_active: ratio(25), dram_active: ratio(null,"unsupported"),
+        pcie_tx: rate(120), pcie_rx: rate(80), nvlink_tx: rate(90), nvlink_rx: rate(null,"missing") } };
+    const kernel = { ...common, tool: "ncu", version: "2026.2.1", start_ns: "100", end_ns: "100000100", action: 2,
+      data: { supported: true, dram_bytes: "1000000000", duration_ns: "100000000" },
+      result: { dram_bandwidth: rate(10000000000) } };
+    const link = { ...dcgm, link: 3, data: { ...dcgm.data, supported: [1011,1012], fields: [
+      { id: 1011, unit: "B/s", state: "unreliable", value: null },
+      { id: 1012, unit: "B/s", state: "observed", value: 0 }] },
+      result: { nvlink_tx: rate(null,"unreliable"), nvlink_rx: rate(0) } };
+    const paused = { ...kernel, action: 3, state: "paused", start_ns: "100000100", end_ns: "200000100",
+      result: { dram_bandwidth: rate(null, "paused") } };
+    Object.assign(doc, { source_kind: "devices", coverage: [{ rank: 0, dcgm: "observed", ncu: "observed" }],
+      omissions: [], payload: [dcgm, link, kernel, paused] });
+    const { tables, preview } = localPanel({ subject: await inspect(doc), match: "separate" }, { run: "trial", view: "ranks" });
+    const traffic = tables.find((t) => t.columns.includes("PCIe TX (B/s)"));
+    assert.deepEqual(traffic.rows[0], [common.device + " · shared", "DCGM 4.8.0 · GPU", "Clock 4 · [1, 100)", "0 / 15 / 7", 1,
+      40, 25, "unsupported", 120, 80, 90, "missing"]);
+    assert.equal(traffic.rows[1][1], "DCGM 4.8.0 · Link 3");
+    assert.deepEqual(traffic.rows[1].slice(-2), ["unreliable", 0]);
+    const kernels = tables.find((t) => t.columns.includes("DRAM bandwidth (B/s)"));
+    assert.deepEqual(kernels.rows.map((row) => row.slice(-2)), [[2,10000000000],[3,"paused"]]);
+    assert.ok(!preview.includes(common.device));
+    dcgm.data.fields[0] = { id: 1002, unit: "ratio", state: "unreliable", value: null };
+    dcgm.result.sm_active = ratio(null, "unreliable");
+    const limited = localPanel({ subject: await inspect(doc), match: "separate" }, { run: "trial", view: "ranks" });
+    const gpu = limited.tables.find((t) => t.columns.includes("SM active (%)")).rows[0];
+    assert.deepEqual(gpu.slice(5, 10), ["unreliable", 25, "unsupported", 120, 80]);
+  },
   "a fused gap preserves the observed nonfinite output but supplies no trace transition"() {
     const row = { rank: 0, step: "4", attempt: "1", kind: "operations", state: "observed", cycle: 2,
       backend: "eager", version: "2.6.0", device: "cpu", device_index: 0, start: "0", end: "9", unit: "ms",
@@ -494,7 +532,8 @@ export const tests = {
     const finding = { index: 1, kind: "memory_imbalance", rank: null, basis: "run", members: [], in_scope: [],
       attempt: null, step: "7", training_rows: null, occurrences: null, memory };
     doc.payload.findings = [finding];
-    await inspect(doc);
+    const { tables } = localPanel({ subject: await inspect(doc), match: "separate" }, { run: "trial", view: "ranks" });
+    assert.deepEqual(tables.find((t) => t.columns.includes("Peak allocated (GiB)")).rows, [[0,"15","7",1],[1,"15","7",3]]);
     doc.payload = { total: 0, findings: [] };
     await assert.rejects(inspect(doc));
     doc.coverage.memory_inputs[1].peak_allocated = peaks[1] = "3221225471";

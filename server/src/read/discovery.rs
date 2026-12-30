@@ -347,6 +347,7 @@ impl Views {
 #[derive(Default)]
 struct Entries {
     values: BTreeMap<Key, Views>,
+    polls: Vec<i64>,
     bytes: usize,
 }
 
@@ -460,7 +461,9 @@ impl Search {
                     _ => false,
                 };
         }
-        let include = if self.training {
+        let include = if key.family == "system" && key.name == "device_snapshot" {
+            !self.training && self.q == key.name
+        } else if self.training {
             match key.family {
                 "backward" | "scalar" => true,
                 "training" => matches!(key.name.as_str(), "boundary" | "step_skipped" | "lr" | "grad_scale"),
@@ -519,7 +522,7 @@ impl Run {
             let (_, launch) = ordered
                 .entry((part.scope.rank, part.order))
                 .or_insert((part.scope, Launch::Unknown));
-            if let Ok((_, reported)) = saved {
+            if let Ok((_, reported, _)) = saved {
                 launch.merge(*reported);
             }
         }

@@ -107,6 +107,7 @@ export function trainingReading(point, trace) {
   const item = trainingTraceReading(point, trace);
   const plotted = trace.items.find((candidate) => candidate.step === point.sample.step);
   const known = trace.coverage ? trainingCovers(trace.coverage,point.sample.step) : !trace.pending;
+  if (!item && !plotted && trace.otherWindow?.has(point.sample.step)) return { label: label + "In another window", amount: null };
   if (!item) return { label: label + (plotted ? "Other occurrence" : known ? "No sample" : "Unresolved"), amount: null };
   return { label: label + item.text, amount: item.value, alternate: item !== plotted ? item : undefined };
 }

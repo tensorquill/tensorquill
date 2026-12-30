@@ -14,7 +14,7 @@ import { trainingPlots, tableWidths } from "./training-plots.js";
  * @typedef {Parameters<typeof trainingReports>[0]} Reports
  * @typedef {import("./training-plots.js").PlotView} PlotView
  * @typedef {import("./training-plots.js").Bind} Bind
- * @typedef {Pick<Inspection,"watch"|"current"|"hover"|"choose">} Controls
+ * @typedef {Pick<Inspection,"watch"|"current"|"hover"|"choose"> & {readOnly?:()=>boolean}} Controls
  * @typedef {{group?:string, plot?:PlotView, control?:string, attachment?:string}} Saved
  * @typedef {Pick<import("../../../types/app.js").WorkspaceContext,"current"|"inspect"|"onTeardown"> & {
  *   place:{y?:number, focus?:{href?:string|null,cls?:string|null}|null, training?:boolean, trainingTables?:Map<string,TableState>, trainingView?:Saved}
@@ -29,7 +29,7 @@ function button(label, action) {
 }
 
 /** @param {TrainingTable} table @param {string} run @param {Controls} inspect @param {TableState} state @param {Bind} bind */
-function records(table, run, inspect, state, bind, pinned = false) {
+export function records(table, run, inspect, state, bind, pinned = false) {
   const { title, columns, rows } = table;
   const id = (pinned ? "detail/" : "history/") + title;
   const body = h("tbody");
@@ -76,6 +76,7 @@ function records(table, run, inspect, state, bind, pinned = false) {
           const marker = trainingMarker(selection, target, peers);
           row.classList.toggle("training-selected", !!marker);
           pick?.setAttribute("aria-pressed", String(marker === "pin"));
+          if (inspect.readOnly) pick?.setAttribute("aria-disabled", String(inspect.readOnly()));
         });
       }
       if (incident) links.append(h("a", { class: pinned ? "training-pin-link" : "training-link",

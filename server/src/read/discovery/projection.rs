@@ -2,6 +2,7 @@
 use super::{changed, inventory, records, Key, Position, Query, ReadError, Run, StoreReader};
 mod envelope;
 mod extract;
+mod snapshot;
 mod training;
 pub(super) use extract::precise;
 use serde::Serialize;
@@ -134,9 +135,10 @@ impl<'a> Selection<'a> {
         if scope.rank != self.rank || self.attempt.is_some_and(|a| a != scope.attempt) {
             return Err(invalid());
         }
-        if key.family == "training"
-            && key.name == "boundary"
-            && (!matches!(self.mode, "point" | "rows") || self.field.is_some())
+        if matches!(
+            (key.family, key.name.as_str()),
+            ("training", "boundary") | ("system", "device_snapshot")
+        ) && (!matches!(self.mode, "point" | "rows") || self.field.is_some())
         {
             return Err(invalid());
         }
@@ -411,7 +413,7 @@ fn training_offsets(run: &Run, key: &Key) -> Vec<Option<u64>> {
     let mut offsets = vec![None; run.parts.len()];
     let mut start = 0;
     for (i, (_, (_, saved))) in parts {
-        let Ok((groups, _)) = saved else { break };
+        let Ok((groups, _, _)) = saved else { break };
         let rows: u64 = groups
             .iter()
             .map(|((all, _), fields)| {
@@ -537,7 +539,7 @@ pub(super) async fn read(
         if !q.eligible(key, part) {
             continue;
         }
-        let Ok((groups, _)) = saved else {
+        let Ok((groups, _, _)) = saved else {
             if q.mode == "point" {
                 result.gap(part, part.scalar.then_some(part.last));
             }
@@ -607,7 +609,7 @@ pub(super) async fn read(
                     result.ambiguous = true;
                     return Ok(q.latest);
                 }
-                let mut item = extract::item(&k, p, row, &q, &run.signing);
+                let mut item = extract::item(&k, p, row, &q, run);
                 item["displaced"] = json!(part.cut.is_some_and(|c| p.step >= c));
                 if let Some(offsets) = &offsets {
                     item["training_index"] = json!(offsets[i].map(|first| (first + idx as u64).to_string()));
