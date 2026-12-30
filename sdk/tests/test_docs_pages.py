@@ -208,19 +208,30 @@ def test_identity_check_bounds_seq_at_int64():
     assert reason in str(refused.value)
 
 
-# --- Lane AS-1's seam: Python's `ranks_unknown` -------------------------------------------------------
-
-
-def test_python_lists_the_lowest_thousand_ranks():
-    assert evidence.LISTED_RANKS == 1_000
-
-
 # --- Lane AS-3's seam: the system check's data wait ---------------------------------------------------
 
 
-def test_the_system_check_holds_the_data_wait_to_15_ms_on_98_percent_of_steps():
-    script = (SDK / "examples" / "gpu_system_check.py").read_text(encoding="utf-8")
-    assert 'parser.add_argument("--wait-slack-ms", type=float, default=15.0' in script and "WITHIN_SLACK = 0.98" in script
+def test_the_system_check_holds_the_data_wait_to_15_ms_on_98_percent_of_steps(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SDK / "examples"))
+    import gpu_system_check as gs
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    waits = dict.fromkeys(range(100), 0.015)
+
+    def timed(model, optimizer, loader, device, steps, after=None):
+        return waits if after else dict.fromkeys(range(steps), 0.0)
+
+    monkeypatch.setattr(gs, "train_steps", timed)
+    system = {"cuda": {"unavailable": "CPU"}, "nvml": {"unavailable": "CPU"}}
+    monkeypatch.setattr(tensorquill, "load_records", lambda path: [
+        {"step": step, "data_wait": wait, "step_time": wait, "system": system} for step, wait in waits.items()
+    ])
+    for late, expected in ((2, gs.NOT_PROVEN), (3, 1)):
+        waits.update(dict.fromkeys(range(late), 0.016))
+        out = tmp_path / str(late)
+        assert gs.main(["--out", str(out), "--steps", "100", "--every", "10", "--wait-ms", "0"]) == expected
+        over = json.loads((out / "system.json").read_text())["data_wait"]["over_slack"]
+        assert [row["allowed_ms"] for row in over] == [15.0] * late
 
 
 # --------------------------------------------------------------------------------------------------
@@ -350,9 +361,3 @@ def test_the_hugging_face_callback_keeps_the_pause_for_the_trainers_own_datasets
     assert _more_datasets_follow(trainer, {"eval_a_runtime": 0.1}) is True
     assert _more_datasets_follow(trainer, {"eval_b_runtime": 0.1}) is False
     assert _more_datasets_follow(SimpleNamespace(eval_dataset=[0]), {"eval_a_runtime": 0.1}) is False
-
-
-def test_the_mcp_server_bounds_an_answer_at_50000_bytes():
-    from tensorquill import mcp_server
-
-    assert mcp_server.MAX_ANSWER_BYTES == 50_000

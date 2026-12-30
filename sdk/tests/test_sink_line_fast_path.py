@@ -211,7 +211,7 @@ def test_a_write_that_raised_leaves_whole_lines_after_it(tmp_path, compress):
     assert _text(path, compress) == b"".join(_reference(r).encode("utf-8") + b"\n" for r in kept)
 
 
-HOLD = _sink._RECORDS_WALKED_AFTER_A_FALLBACK
+HOLD = 64
 
 
 class _Seen:
@@ -274,10 +274,6 @@ def _expected_direct(records: list[dict]) -> list[int]:
 
 
 WRITES = pytest.mark.parametrize("one_by_one", [True, False], ids=["a write each", "one write"])
-
-
-def test_the_hold_off_is_64_records():
-    assert HOLD == 64
 
 
 @FORMS

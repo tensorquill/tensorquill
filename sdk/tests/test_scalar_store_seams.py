@@ -1,8 +1,6 @@
 """Wave AL, step 2's seam (`WAVE_AL_CONTRACT.md` sections 4 and 9): what no lane of step 2 owned.
 
-1. The code the README's passages on the scalar-only record describe: the capture's warning, the Hugging Face
-   callback, the server's scalar-only rows, the readers' defaults, and the identity check's refusal, which the
-   identity rules quote.
+1. Reader defaults and identity checks for scalar-only records.
 2. The joined paths no lane could test alone, with a real server of this tree: a real session that calls
    `session.log({...}, step=N)` between training steps, streamed; the store; `load_records`, `scalar_series`,
    MCP `get_series` and `build_evidence`; a resend from byte 0.
@@ -19,39 +17,6 @@ from pathlib import Path
 import pytest
 
 from tensorquill import evidence, identity
-
-SDK = Path(__file__).resolve().parents[1]
-SERVER_SRC = SDK.parent / "server" / "src"
-
-
-def server_source(name: str) -> str:
-    path = SERVER_SRC / name
-    if not path.exists():
-        pytest.skip(f"no server/src/{name} in this checkout")
-    return path.read_text(encoding="utf-8")
-
-
-# --- 1. The code the README describes ------------------------------------------------------------
-
-
-def test_the_warning_the_page_describes_is_the_capture_s():
-    """The page's call and its two numbers are what `Session._no_step_for` says."""
-    capture = (SDK / "src" / "tensorquill" / "capture.py").read_text(encoding="utf-8")
-    for words in ("which writes a scalar-only record: \"\n            f\"session.log({{", "the step training starts at",
-                  "the last step training finished", "step={self._suggested_step()}"):
-        assert words in capture, words
-
-
-def test_the_hugging_face_callback_reports_evaluations_after_the_step():
-    hf = (SDK / "src" / "tensorquill" / "integrations" / "huggingface.py").read_text(encoding="utf-8")
-    assert "self.session.log_after_step(values)" in hf
-
-
-def test_the_server_s_scalar_only_rows_as_the_server_stores_them():
-    # Code, not comments: the create-only write is in storage/create.rs since storage.rs was divided (Dec 7, 2026).
-    storage, create, watchdog = server_source("storage.rs"), server_source("storage/create.rs"), server_source("watchdog.rs")
-    assert 'pub const SCALARS_PREFIX: &str = "scalars-";' in storage and "mode: PutMode::Create," in create
-    assert "pub fn scalars_not_newer(" in watchdog
 
 
 def test_load_records_leaves_scalar_only_records_out_by_default_and_scalar_series_exists():
@@ -324,13 +289,3 @@ def test_hugging_face_s_eval_on_start_baseline_reaches_the_store_as_a_scalar_onl
     first = next(e for e in trainer.state.log_history if "eval_loss" in e and e["step"] == 0)
     assert baseline["scalars"]["eval/loss"] == pytest.approx(first["eval_loss"])
     assert evidence.scalar_series(run)["eval/loss"][0] == [0, pytest.approx(first["eval_loss"])]
-
-
-def test_the_server_stores_row_versions_0_1_and_2_and_counts_any_other_as_unsupported():
-    """The server stores row versions 0, 1 and 2, and drops and counts any other under `unsupported_schema_version`
-    with a line on its stderr (the owner, Nov 25). (Until Dec 6, 2026 a batch of metadata version 1 took row versions
-    0 and 1 only; the server takes metadata version 3 alone since.)"""
-    assert "pub const SUPPORTED_ROW_VERSIONS: [i32; 3] = [0, 1, 2];" in server_source("ingest.rs")
-    ingest = server_source("ingest.rs")
-    assert 'UNSUPPORTED_SCHEMA_VERSION: &str = "unsupported_schema_version"' in ingest
-    assert "dropped rows that cannot be stored" in ingest

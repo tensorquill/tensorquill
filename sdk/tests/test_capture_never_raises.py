@@ -27,7 +27,7 @@ from torch.optim.optimizer import (
 
 import tensorquill
 from tensorquill import capture, capture_step, datawait
-from tensorquill.distributed import FINGERPRINT_WIDTH
+from tensorquill.distributed import _fingerprint_table
 from tensorquill.flight import record_to_row, row_to_record
 
 
@@ -632,8 +632,9 @@ def test_a_refused_router_and_steps_of_another_model_do_not_raise_under_warnings
 
 
 def test_projected_fingerprints_and_the_flag_take_32_bytes_per_parameter():
-    gathered = (FINGERPRINT_WIDTH + 1) * 8  # float64 fingerprints and the flag column (`_fingerprint_table`)
-    assert gathered == 32
+    table, _ = _fingerprint_table([torch.ones(3), torch.ones(2, 4)], projection=True)
+    assert table.shape[0] == 2
+    assert table.element_size() * table.shape[1] == 32
 
 
 def test_the_writer_thread_is_named_once_per_open_session():

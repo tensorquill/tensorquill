@@ -237,7 +237,10 @@ def test_a_process_group_decides_over_the_launchers_variables(clean, tmp_path):
         dist.destroy_process_group()
 
 
-def test_the_slurm_world_size_is_the_steps_task_count():
-    """The one place the SLURM world size is read: `SLURM_STEP_NUM_TASKS`, which srun sets for
-    each task of a step and sbatch and salloc do not set (srun(1), sbatch(1), salloc(1))."""
-    assert tracker._LAUNCHERS[1] == ("SLURM_PROCID", "SLURM_STEP_NUM_TASKS")
+def test_the_slurm_world_size_is_the_steps_task_count(clean):
+    env = {"SLURM_PROCID": "1", "SLURM_STEP_NUM_TASKS": "2", "SLURM_NTASKS": "8"}
+    session, said = _init(env, clean, run_id="r", sink=MemorySink())
+    try:
+        assert (session.run.rank, tracker._world_size(), said) == (1, 2, [])
+    finally:
+        session.close()

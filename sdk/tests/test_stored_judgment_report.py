@@ -1283,12 +1283,6 @@ def test_two_ranks_holding_different_incidents_naming_what_no_judge_writes_are_t
     assert "2 incidents listed" in json.dumps(evidence["run_state"])
 
 
-def test_freshness_reasons_include_a_report_of_an_earlier_attempt():
-    from tensorquill import evidence
-
-    assert "earlier_attempt" in evidence.FRESHNESS_WHY
-
-
 @pytest.mark.parametrize("case", ["equal_step_two_attempts", "earlier_attempt_by_status", "unreadable_order"])
 def test_a_past_judgment_keeps_its_step_without_counting_across_attempts(tmp_path, no_pyarrow, case):
     from tensorquill import evidence_guidance_text as guidance

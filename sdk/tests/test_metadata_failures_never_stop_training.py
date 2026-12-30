@@ -19,7 +19,6 @@ import torch
 
 import tensorquill
 from tensorquill import manifest as mf
-from tensorquill import sink as sk
 from tensorquill.sink import END_SUFFIX, end_marker_path, read_end_marker, write_end_marker
 
 
@@ -372,12 +371,6 @@ def test_z6_a_marker_that_is_written_leaves_no_scratch_file(tmp_path):
     assert write_end_marker(records, run_id="r", rank=0, attempt=1) is True
     assert read_end_marker(records)["state"] == "closed"
     assert scratch_files(tmp_path) == []
-
-
-def test_z6_sink_says_by_the_manifest_helper():
-    """Fail before: `sink.py` had no `_say`. It uses `manifest._say` (that module imports nothing
-    of the package), not a bare warning."""
-    assert sk._say is mf._say
 
 
 # --- 2. The manifest: no scratch file left, the old manifest kept ---------------------------

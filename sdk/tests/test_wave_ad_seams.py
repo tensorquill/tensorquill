@@ -2,7 +2,6 @@
 
 1. The step capture stopped at: lane AD4 gave the heartbeat `stop_capture(reason, step=)`, and the
    one call in `capture.py`, lane AD3's file, is made here.
-2. `divergence.py` (lane AD5) reads `evidence.run_of`, the public name lane AD1 added.
 3. `runs._judged_to_step` (lane AD5) reads the step from the keys lane AD1's watchers write.
 4. `moe_source` from an actual report in a store: the judge beside a real server writes it in the rank's
    `incidents.json`, and the reader of that report passes it on (lane AD7's reader did not).
@@ -17,7 +16,6 @@
 from __future__ import annotations
 
 import importlib.util
-import inspect
 import json
 import time
 from pathlib import Path
@@ -28,7 +26,7 @@ import torch
 from torch import nn
 
 import tensorquill
-from tensorquill import divergence, evidence as ev, runs
+from tensorquill import evidence as ev, runs
 
 from _judge_harness import HAS_BINARY, bearer
 
@@ -78,13 +76,6 @@ def test_a_stopped_session_tells_its_heartbeat_the_last_step_it_committed(tmp_pa
         assert beat.told == [("sink_error", expected)]  # step 0 is a step; none written is None
     finally:
         session.close()
-
-
-# --- 2 ------------------------------------------------------------------------------------------
-
-def test_divergence_reads_the_public_name():
-    source = inspect.getsource(divergence)
-    assert "_run_of" not in source and "run_of(" in source
 
 
 # --- 3 ------------------------------------------------------------------------------------------

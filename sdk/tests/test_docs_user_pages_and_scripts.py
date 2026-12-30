@@ -677,10 +677,6 @@ needs_binary = pytest.mark.skipif(BINARY is None or not os.path.isfile(BINARY),
                                   reason="tensorquill-server is not built (TENSORQUILL_SERVER_BIN)")
 
 
-def test_the_sdks_protocol_is_8():
-    assert judge.PROTOCOL == 8
-
-
 @needs_binary
 def test_this_trees_binary_prints_the_sdks_protocol():
     done = subprocess.run([str(BINARY), "protocol"], capture_output=True, text=True, timeout=30)

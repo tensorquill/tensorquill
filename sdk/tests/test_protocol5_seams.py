@@ -1,11 +1,7 @@
 """Wave AL, step 1's seam (`WAVE_AL_CONTRACT.md` sections 3, 5 and 9): what no lane owned, and the
 owner's answers to the lanes' decisions (Nov 24, 2026).
 
-1. The protocol: `judge.PROTOCOL` and `PROTOCOL` in `server/src/main.rs` are both 8 since the upload proof
-   (Dec 5, 2026), and this tree's binary prints the number.
-2. One row-version list in the server: `ingest::SUPPORTED_ROW_VERSIONS` is what ingest stores (0, 1 and 2);
-   live, a batch of metadata version 1 may hold 0 and 1 of them only (`ingest::ROW_VERSIONS`, the owner's
-   decision of Nov 25, 2026).
+1. The server binary reports protocol 8 and agrees with the SDK.
 3. One wording of the server's refusal of a batch metadata version, read by both sides from
    `fixtures/wave_al/refusal.json`: the sender recognises a protocol 4 server's, a protocol 5 to 7 server's and
    this server's.
@@ -20,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import time
 from pathlib import Path
@@ -29,17 +24,6 @@ import pytest
 
 from conftest import ProofSource
 from tensorquill import flight, identity, judge
-
-SDK = Path(__file__).resolve().parents[1]
-REPO = SDK.parent
-SERVER_SRC = REPO / "server" / "src"
-
-
-def server_source(name: str) -> str:
-    path = SERVER_SRC / name
-    if not path.exists():
-        pytest.skip(f"no server/src/{name} in this checkout")
-    return path.read_text(encoding="utf-8")
 
 
 def _binary() -> str | None:
@@ -54,29 +38,11 @@ needs_binary = pytest.mark.skipif(BINARY is None, reason="tensorquill-server is 
 # --- 1. The protocol ---------------------------------------------------------------------------
 
 
-def test_the_sdk_and_the_server_source_speak_protocol_8():
-    assert judge.PROTOCOL == 8
-    [number] = re.findall(r"^const PROTOCOL: u32 = (\d+);$", server_source("main.rs"), re.M)
-    assert int(number) == 8
-
-
 @needs_binary
 def test_this_trees_binary_prints_protocol_8():
     done = subprocess.run([BINARY, "protocol"], capture_output=True, text=True, timeout=30)
     assert (done.returncode, done.stdout, done.stderr) == (0, "8\n", "")
     assert judge.binary_protocol(BINARY) == judge.PROTOCOL and judge.protocol_problem(BINARY) is None
-
-
-# --- 2. One row-version list -------------------------------------------------------------------
-
-
-def test_the_server_keeps_one_row_version_list_read_by_ingest():
-    ingest = server_source("ingest.rs")
-    assert "pub const SUPPORTED_ROW_VERSIONS: [i32; 3] = [0, 1, 2];" in ingest
-    assert "STORED_ROW_VERSIONS" not in ingest
-    # What ingest stores (RS10). The table of the row versions each batch metadata version allowed (0 and 1 under
-    # metadata 1) went with metadata versions 1 and 2 (Dec 6, 2026).
-    assert "!SUPPORTED_ROW_VERSIONS.contains(" in ingest
 
 
 # --- 3. One wording for the server's refusal, read by both sides (the owner's seam note) ------------

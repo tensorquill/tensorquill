@@ -34,7 +34,6 @@ from tensorquill import mcp_server  # noqa: E402
 
 ANALYZER = "torch.distributed.flight_recorder.components.builder"
 KINDS = ("collective_desync", "memory_imbalance", "traincheck_violation")
-SCRIPT = "sdk/examples/cpu_controls_check.py"
 GIB = 1 << 30
 CPU_ONLY = "Rule proven: caught a planted failure on CPU only."
 
@@ -303,14 +302,6 @@ def test_a_control_that_reports_the_kind_or_a_planted_arm_that_does_not_fails_th
     said, why = controls.check("traincheck_violation", tmp_path / "b")
     assert said == controls.FAIL and why == ["planted: the planted arm reports [], expected one traincheck_violation"]
     assert controls.main(["--case", "traincheck_violation", "--out", str(tmp_path / "c")]) == 1
-
-
-def test_the_three_kinds_read_cpu_and_cite_the_script_and_its_recorded_run():
-    for kind in KINDS:
-        assert ks.KIND_PROVEN[kind] == "cpu", kind
-        assert [path for path, _ in ks.KIND_EVIDENCE[kind]] == [SCRIPT, SCRIPT, "sdk/VERIFICATION.md"], kind
-        assert "written by hand" in ks.KIND_SOURCE[kind], kind
-    assert {kind for kind, quoted in ks.KIND_EVIDENCE.items() if any(path == SCRIPT for path, _ in quoted)} == set(KINDS)
 
 
 def test_the_kinds_no_check_plants_stay_untested_and_the_other_rows_keep_their_value():

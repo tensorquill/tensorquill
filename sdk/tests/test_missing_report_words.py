@@ -83,11 +83,16 @@ def _said(pattern: re.Pattern, text: str, ago: int | None = None) -> None:
         assert not any(word in found.group(0) for word in PRESENT) and "python -m tensorquill serve" not in found.group(0)
 
 
-def test_the_sentences_say_nothing_of_a_process_now():
-    for sentence in (ev.MISSING_JUDGE_PENDING, ev.MISSING_SERVER_STOPPED):
-        assert "{written}" in sentence and not any(word in sentence for word in PRESENT)
-        assert "python -m tensorquill serve" not in sentence
-    assert "python -m tensorquill serve" in ev.MISSING_NO_JUDGE
+def test_the_sentences_say_nothing_of_a_process_now(tmp_path):
+    for case, (words, summary, pattern) in CASES.items():
+        store = _store(tmp_path / case, words, summary)
+        reason = ev.read_server_report(store / "runs" / "r" / "rank=0")["reason"]
+        if pattern is NO_JUDGE:
+            assert "python -m tensorquill serve" in reason
+        else:
+            assert re.search(AGO, reason)
+            assert not any(word in reason for word in PRESENT)
+            assert "python -m tensorquill serve" not in reason
 
 
 @pytest.mark.parametrize("case", list(CASES))

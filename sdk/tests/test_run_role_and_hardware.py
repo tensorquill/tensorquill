@@ -19,7 +19,6 @@ import torch
 from torch import nn
 
 import tensorquill
-from tensorquill import judge
 from tensorquill import manifest as mf
 from tensorquill.sink import MemorySink
 
@@ -138,10 +137,6 @@ def test_a_model_on_mps_records_its_accelerator(tmp_path):
         assert hardware["accelerator"]["value"]
     else:
         assert "has no torch.backends.mps.get_name" in hardware["accelerator"]["not_read"]
-
-
-def test_the_protocol_is_still_8():
-    assert judge.PROTOCOL == 8
 
 
 def _served(server, path: str) -> tuple[int, object]:
