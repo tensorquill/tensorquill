@@ -29,8 +29,8 @@ def test_every_supported_execution_is_required(monkeypatch):
 
     cells = coverage.inventory()
     assert {name: len(passes) for name, (passes, _) in cells.items()} == {
-        "cpu-3.11-2.6": 21390, "cpu-3.14-2.16": 21602, "extras": 22407,
-        "server": 22888, "frameworks": 81, "olmo-core": 289, "trackers": 21, "torchtitan": 72}
+        "cpu-3.11-2.6": 21397, "cpu-3.14-2.16": 21609, "extras": 22414,
+        "server": 22895, "frameworks": 81, "olmo-core": 289, "trackers": 21, "torchtitan": 72}
     case = "tests/test_ui_page.py::test_the_page_s_pure_functions_pass_their_tests"
     assert case in cells["server"][0]
     expected = ({case}, {})
@@ -90,6 +90,16 @@ def test_the_gate_needs_every_coverage_job():
         if name:
             assert f"{name}: failure" in done.stdout
             statuses[name]["result"] = "success"
+
+    statuses["changes"]["outputs"]["docs_only"] = "true"
+    for name in needs:
+        if name != "changes":
+            statuses[name]["result"] = "skipped"
+    for result in ("success", "failure", "cancelled", "skipped"):
+        statuses["docs"]["result"] = result
+        done = subprocess.run([sys.executable, "-c", script], env=dict(os.environ, NEEDS=json.dumps(statuses)),
+                              text=True, capture_output=True)
+        assert done.returncode == int(result != "success"), done.stdout + done.stderr
 
 
 def test_native_runners_require_every_named_pass(tmp_path, monkeypatch):

@@ -286,9 +286,9 @@ def decide(tmp_path, **env):
     script = job("changes").split("        id: decide\n", 1)[1].split("        run: |\n", 1)[1]
     output = tmp_path / "decided"
     output.write_text("")
+    base = {k: v for k, v in os.environ.items() if not k.endswith("_INPUT") and not k.startswith(("GH_", "GITHUB_"))}
     done = subprocess.run([sys.executable, "-c", textwrap.dedent(script)], cwd=tmp_path, capture_output=True, text=True,
-                          env={**{k: v for k, v in os.environ.items() if not k.endswith("_INPUT")}, "GITHUB_OUTPUT": str(output),
-                               "RUN_NUMBER": "41", **env})
+                          env={**base, "GITHUB_OUTPUT": str(output), "RUN_NUMBER": "41", **env})
     return done, dict(line.split("=", 1) for line in output.read_text().splitlines())
 
 
@@ -327,6 +327,108 @@ def test_a_scheduled_job_is_not_among_the_gate_s_needs_and_runs_only_on_the_sche
     # Its artifacts are named apart from the ids-* and pytest-log-* that shards-check reads.
     artifacts = re.findall(r"\n          (?:name|pattern): (\S+)", text.split("\n    steps:\n", 1)[1])
     assert all(a.startswith("scheduled-") or a == "tensorquill-server-debug" for a in artifacts), artifacts
+
+
+@pytest.fixture
+def gate_history(tmp_path, monkeypatch):
+    import json
+
+    for key in list(os.environ):
+        if key.startswith(("GIT_", "GH_", "GITHUB_")):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.org", *args],
+                                       cwd=tmp_path, text=True).strip()
+
+    git("init", "--template=", "-q")
+    gh = tmp_path / "gh"
+    gh.write_text("""#!/bin/sh
+test "$*" = 'api repos/org/project/actions/workflows/ci.yml/runs?event=push&status=success&per_page=100' || exit 1
+echo "$RESPONSE"
+exit "${API_STATUS:-0}"
+""")
+    gh.chmod(0o755)
+
+    def commit(*paths):
+        for name in paths:
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a") as out:
+                out.write("change\n")
+            git("add", "--", name)
+        git("commit", "--allow-empty", "-qm", "change")
+        return dict(head_sha=git("rev-parse", "HEAD"), head_branch="gate/green", event="push", status="completed",
+                    conclusion="success", path=".github/workflows/ci.yml", head_repository={"full_name": "org/project"})
+
+    def route(*runs, **env):
+        inputs = dict(EVENT="push", GITHUB_REF="refs/heads/gate/test", GITHUB_SHA=git("rev-parse", "HEAD"),
+                      GITHUB_REPOSITORY="org/project", GH_TOKEN="unused", PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                      RESPONSE=json.dumps({"workflow_runs": runs}))
+        done, outputs = decide(tmp_path, **(inputs | env))
+        assert done.returncode == 0, done.stderr
+        return outputs["docs_only"]
+
+    return commit, route, git
+
+
+def test_gate_push_can_run_docs_for_readmes_since_the_last_green_push(gate_history, tmp_path):
+    commit, route, _ = gate_history
+    paths = ("README.md", "server/README.md", "server/fuzz/README.md")
+    older = commit(*paths, "sdk/README.md")
+    green = commit("sdk/example.py")
+    commit("README.md")
+    commit(*paths[1:])
+    assert route(older, green) == "true"
+    assert route(green, GITHUB_REF="refs/heads/main") == "false"
+    assert route(green, GITHUB_SHA=older["head_sha"]) == "false"
+    assert route(green, API_STATUS="1") == "false"
+    assert route(green, GH_TOKEN="") == "false"
+    assert route(green, PATH=str(tmp_path)) == "false"
+    assert route() == route(RESPONSE="invalid") == route(RESPONSE="{}") == "false"
+    same_tree = commit()
+    assert route(green) == "false"
+    commit("sdk/README.md")
+    assert route(same_tree) == "false"
+    assert route(green) == "false"
+    assert route(EVENT="pull_request", PR_BASE=same_tree["head_sha"]) == "true"
+
+
+def test_gate_push_keeps_code_jobs_for_an_untested_parent_even_after_a_readme_edit(gate_history):
+    commit, route, git = gate_history
+    green = commit("README.md")
+    parent = commit("sdk/example.py")
+    sibling = git("commit-tree", "HEAD^{tree}", "-p", green["head_sha"], "-m", "sibling")
+    commit("README.md")
+    assert route(parent) == "true"
+    for other in (dict(head_sha=sibling), dict(event="workflow_dispatch"), dict(event="pull_request"),
+                  dict(conclusion="failure"), dict(status="in_progress"), dict(head_branch="work"),
+                  dict(path=".github/workflows/other.yml"), dict(head_repository={"full_name": "fork/project"})):
+        assert route(parent | other, green, BEFORE=parent["head_sha"]) == "false", other
+
+
+@pytest.mark.parametrize("other", ["experiments/README.md", "guide.md", ".github/chart.svg", "sdk/code.py"])
+def test_gate_push_requires_every_changed_file_to_be_a_supported_readme(gate_history, other):
+    commit, route, git = gate_history
+    green = commit("README.md", other)
+    commit("README.md", other)
+    assert route(green) == "false"
+    git("update-ref", "refs/remotes/origin/main", green["head_sha"])
+    expected = "true" if other == "guide.md" else "false"
+    assert route(EVENT="pull_request", PR_BASE=green["head_sha"]) == expected
+    assert route(EVENT="workflow_dispatch") == expected
+    assert route(EVENT="workflow_dispatch", FULL_INPUT="true") == "false"
+    assert route(EVENT="schedule") == "false"
+
+
+def test_a_readme_rename_does_not_shorten_a_gate_push(gate_history):
+    commit, route, git = gate_history
+    green = commit("README.md", "server/example.py")
+    git("mv", "README.md", "server/README.md")
+    commit()
+    assert route(green) == "false"
 
 
 def test_a_push_decides_the_same_jobs_and_cells_as_before_and_starts_no_scheduled_job(tmp_path):

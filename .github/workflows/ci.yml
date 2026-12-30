@@ -50,8 +50,9 @@ defaults:
 # What runs when (Dec 3, 2026). The changes job decides, for every trigger alike: a push, a pull request, a run
 # started by hand (`gh workflow run ci.yml --ref <branch>`, where a `paths:` filter would not apply) and the nightly
 # schedule.
-# - A push to a gate/ branch always counts as code: it is pushed so that the required check is made by a push, not
-#   a run started by hand. A push to main starts no run (see `on:`).
+# - A gate/ push runs the docs job for root and server README edits alone since a successful first-parent gate push.
+#   The SDK README needs the olmo-core job to run its example.
+#   An identical-tree child or an unknown base runs the code jobs. The required gate runs on every push to gate/.
 # - A change of documents only, in a pull request or a run started by hand (every file the tip changes ends in .md,
 #   and none is under experiments/, which other jobs' tests read): only the docs job runs, the tests that read
 #   the pages, on one Python. The tip is compared with the pull request's base or, for a run started by hand, with
@@ -234,6 +235,9 @@ jobs:
     name: What changed, and which jobs run
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       docs_only: ${{ steps.decide.outputs.docs_only }}
       full: ${{ steps.decide.outputs.full }}
@@ -257,7 +261,7 @@ jobs:
           SEEDS_INPUT: ${{ inputs.seeds }}
           RUN_NUMBER: ${{ github.run_number }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
-          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: |
           import datetime, json, os, subprocess
 
@@ -316,14 +320,51 @@ jobs:
               return subprocess.run(["git", *args], capture_output=True, text=True)
 
 
+          def push_readmes():
+              """Only ordinary edits since a green gate push. A new branch's before SHA is usually all zeros."""
+              if not os.environ.get("GITHUB_REF", "").startswith("refs/heads/gate/") or not os.environ.get("GH_TOKEN"):
+                  return None
+              history = git("rev-list", "--first-parent", "--max-count=1001", "HEAD")
+              commits = history.stdout.splitlines()
+              if history.returncode or not commits or commits[0] != os.environ.get("GITHUB_SHA"):
+                  return None
+              # A separate commit with its parent's tree requests another run of the code jobs.
+              if git("diff", "--quiet", "HEAD^", "HEAD", "--").returncode != 1:
+                  return None
+              repo = os.environ["GITHUB_REPOSITORY"]
+              url = f"repos/{repo}/actions/workflows/ci.yml/runs?event=push&status=success&per_page=100"
+              data = subprocess.check_output(["gh", "api", url], stderr=subprocess.PIPE, timeout=30)
+              green = {run["head_sha"] for run in json.loads(data)["workflow_runs"]
+                       if run["event"] == "push" and run["status"] == "completed" and run["conclusion"] == "success"
+                       and run["path"] == ".github/workflows/ci.yml" and run["head_repository"]["full_name"] == repo
+                       and run["head_branch"].startswith("gate/")}
+              base = next((sha for sha in commits[1:] if sha in green), None)
+              if not base:
+                  return None
+              print(f"Comparing against successful gate push {base}")
+              diff = git("diff", "--raw", "--no-renames", "--no-relative", "--ignore-submodules=none", base, "HEAD", "--")
+              if diff.returncode:
+                  return None
+              files = []
+              for line in diff.stdout.splitlines():
+                  info, _, name = line.partition("\t")
+                  if not info.startswith(":100644 100644 ") or not info.endswith(" M"):
+                      return None
+                  if name not in {"README.md", "server/README.md", "server/fuzz/README.md"}:
+                      return None
+                  files.append(name)
+              return files
+
+
           def changed():
               """The files the tip changes, or None where that cannot be told (then the change counts as code)."""
               if event == "pull_request":
                   base = os.environ.get("PR_BASE", "")
               elif event == "push":
-                  # A push (to a gate/ branch) counts as code whatever it holds. Judged by its own commits alone, a
-                  # README fix pushed after a code commit would pass the gate with the code untested.
-                  return None
+                  try:
+                      return push_readmes()
+                  except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+                      return None
               elif event == "workflow_dispatch":
                   found = git("merge-base", "origin/main", "HEAD")
                   base = found.stdout.strip() if found.returncode == 0 else ""
@@ -361,8 +402,6 @@ jobs:
               out.write("seeds=" + json.dumps(seeds) + "\n")
 
   docs:
-    # A change of documents only: the tests that read the pages, and no other job. Every test file that names one
-    # of the pages runs, found by name at run time, so a page test added later is taken too.
     name: Pages and packaging, for a change of documents only
     needs: changes
     if: ${{ needs.changes.outputs.docs_only == 'true' }}
@@ -380,11 +419,10 @@ jobs:
           pip install "torch==2.16.*" --index-url https://download.pytorch.org/whl/cpu
           # The flight extra too: a page test that needs pyarrow would otherwise be skipped here and run nowhere.
           pip install -e '.[dev,torch,flight]'
-      - name: The tests that read the pages
-        run: |
-          pages=$(grep -lE 'README\.md|RUN_ON_YOUR_JOB|AGENT_INSTRUCTIONS|CHANGELOG|BREAKING' tests/test_*.py)
-          echo "$pages"
-          pytest -ra tests/test_docs_*.py tests/test_packaging.py $pages
+      - name: Run the examples and check the packaged guides
+        run: >-
+          python -m pytest -ra tests/test_docs_*.py tests/test_packaging.py tests/test_mcp_guide.py
+          tests/test_example_scripts.py::test_x09_a_step_megatron_did_not_apply_is_recorded_as_such
 
   cpu:
     name: CPU, Python ${{ matrix.python }}, PyTorch ${{ matrix.torch }}, shard ${{ matrix.shard }} of ${{ matrix.shards }}
