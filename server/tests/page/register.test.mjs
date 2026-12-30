@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { groupNotChecked } from "../../ui/js/logic/checked.js";
 import { detectorRegister, filterDetectors } from "../../ui/js/logic/register.js";
 import * as detectors from "../../ui/js/logic/register.js";
 import { incidentEvidence } from "../../ui/js/logic/incidents.js";
@@ -623,5 +624,142 @@ export const tests = {
     data.pending = false;
     data.status.replica.columns_not_read = {1:{extra_json:{records:1}}};
     assert.match(get(stub).reasons.join(" "),/counts unknown/);
+  },
+  "the packed first-token requirement keeps its detector and rank scope alongside other coverage gaps"() {
+    const data = read();
+    const kind = "packed_first_token_supervised";
+    const needs = "declared packed first-token targets";
+    const reason = "needs " + needs;
+    const peer = "target eligibility is missing";
+    for (const report of data.reports) report.kind_checks[kind] = {value:"not_configured", needs};
+    const summary = model => model.parts.notChecked.find(entry => entry.kind === kind)?.reason;
+    let model = detectorRegister(data);
+    assert.equal(summary(model), reason);
+    assert.deepEqual(row(model,kind).reasons, ["Ranks 0, 1 · " + reason]);
+    data.reports[1].kind_checks[kind] = {value:"unavailable",reason:peer};
+    model = detectorRegister(data,true);
+    assert.equal(summary(model), reason + "; " + peer);
+    assert.ok(row(model,kind).reasons.includes("Rank 0 · " + reason));
+    assert.ok(row(model,kind).reasons.includes("Rank 1 · " + peer));
+    data.reports[1].kind_checks[kind].reason = "token=private";
+    assert.equal(summary(detectorRegister(data)), reason + "; Private detail withheld.");
+    data.reports[1].kind_checks[kind].reason = peer;
+    const item = {kind,rank:1,attempt:2,step:7};
+    data.incidents = data.reports[1].incidents = [item];
+    model = detectorRegister(data);
+    const fired = model.parts.fired.find(entry => entry.kind === kind);
+    assert.ok(fired.reason.includes("Rank 0 · " + reason));
+    assert.ok(fired.reason.includes(peer));
+    data.reports[1].kind_checks[kind] = {value:"unavailable",needs};
+    assert.equal(detectorRegister(data).parts.fired[0].reason, reason + "; Ranks 0, 1 · " + reason);
+  },
+
+  "standard packed and token inputs preserve their exact requirement and private reason precedence"() {
+    const data = read(1);
+    const requirements = {
+      packed_position_mismatch: "declared packed positions",
+      packed_padding_supervised: "declared packed padding targets",
+      loss_mask_empty: "data with token and loss-mask counts (batch_stats=True)",
+      routing_entropy_collapse: "token_entropy (token_entropy=True on a router read from its logits)",
+    };
+    for (const [name,needs] of Object.entries(requirements)) data.reports[0].kind_checks[name] = {value:"not_configured",needs};
+    const kind = "packed_first_token_supervised";
+    data.reports[0].kind_checks[kind] = {value:"unavailable",needs:"declared packed first-token targets",reason:"token=private"};
+    const model = detectorRegister(data);
+    for (const [name,needs] of Object.entries(requirements)) {
+      assert.equal(model.parts.notChecked.find(e => e.kind === name).reason, "needs " + needs);
+      assert.deepEqual(row(model,name).reasons,["Rank 0 · needs " + needs]);
+    }
+    assert.equal(model.parts.notChecked.find(e => e.kind === kind).reason,"Private detail withheld.");
+    assert.deepEqual(row(model,kind).reasons,["Private detail withheld."]);
+  },
+
+  "private variants of a public packed requirement stay withheld in both coverage lists and the register"() {
+    const kind = "packed_first_token_supervised";
+    const needs = "declared packed first-token targets";
+    for (const [name, text] of [
+      [kind, needs + " "], [kind, "extra " + needs], [kind, needs + " /home/private/path"],
+      [kind, needs + "; token=hidden"], [kind, needs + "\u202eprivate"], [kind, needs + "\nBearer private-value"],
+      [kind, "declared packed first-token targetsExtra"], ["packed_padding_supervised",needs], ["other",needs],
+    ]) {
+      const data = read(1);
+      data.reports[0].kind_checks[name] = {value:"unavailable",needs:text};
+      const model = detectorRegister(data);
+      const off = model.parts.notChecked.find(entry => entry.kind === name);
+      assert.equal(off.reason,"Private detail withheld.");
+      assert.deepEqual(row(model,name).reasons, name === "other" ? ["Unregistered detector."] : ["Private detail withheld."]);
+      if (name !== kind) continue;
+      data.incidents = data.reports[0].incidents = [{kind,step:2,rank:0,attempt:1}];
+      assert.equal(detectorRegister(data).parts.fired[0].reason,"Private detail withheld.");
+    }
+  },
+
+  "a rank can report separate packed requirements and private gaps without cancelling its other reasons"() {
+    const kind = "packed_first_token_supervised";
+    const needs = "declared packed first-token targets";
+    const required = "needs " + needs;
+    const peer = "target eligibility is missing";
+    const second = "records not retained";
+    const hidden = "Private detail withheld.";
+    const only = read(1);
+    only.reports[0].kind_checks[kind] = {value:"unavailable",needs};
+    only.reports[0].not_checked = [{kinds:[kind],reason:peer}];
+    const single = detectorRegister(only);
+    assert.deepEqual(row(single,kind).reasons,["Rank 0 · " + required, "Rank 0 · " + peer]);
+    assert.equal(single.parts.notChecked.find(entry => entry.kind === kind).reason,required + "; " + peer);
+    for (const reversed of [false,true]) {
+      const data = read(2);
+      const [one,two] = data.reports;
+      one.kind_checks[kind] = reversed ? {value:"unavailable",reason:peer} : {value:"unavailable",needs};
+      two.kind_checks[kind] = {value:"not_configured",needs};
+      one.not_checked = [reversed ? required : peer, second, peer, required + "; token=hidden", "token=hidden"]
+        .map(reason => ({kinds:[kind],reason}));
+      if (reversed) data.reports.reverse();
+      const model = detectorRegister(data);
+      const lines = row(model,kind).reasons;
+      assert.deepEqual([...lines].sort(), ["Ranks 0, 1 · " + required, "Rank 0 · " + peer, "Rank 0 · " + second, hidden].sort());
+      const off = model.parts.notChecked.filter(e => e.kind === kind);
+      const summary = [required,peer,second,hidden].join("; ");
+      assert.equal(off[0].reason,summary);
+      assert.equal(groupNotChecked(off)[0].reason,summary);
+      data.incidents = one.incidents = [{kind,step:2,rank:0,attempt:1}];
+      const fired = detectorRegister(data);
+      assert.deepEqual(row(fired,kind).reasons,lines);
+      assert.ok(fired.parts.fired[0].reason.startsWith(summary));
+      assert.ok(fired.parts.fired[0].reason.includes("Ranks 0, 1 · " + required));
+      assert.doesNotMatch(fired.parts.fired[0].reason,/hidden/);
+    }
+  },
+
+  "private and oversized check values never escape through a degraded diagnostic or its fallback"() {
+    const data = read(2);
+    const kind = "grad_spike";
+    data.reports[1].kind_checks[kind] = {value:"unavailable",reason:"measurements missing"};
+    const group = (value,reason) => {
+      data.reports[0].kind_checks[kind] = {value,reason};
+      const off = detectorRegister(data).parts.notChecked.filter(e => e.kind === kind);
+      const [result] = groupNotChecked(off);
+      assert.equal(result.heading,"Could not be checked");
+      assert.match(result.reason,/measurements missing/);
+      assert.doesNotMatch(off[0].reason + result.reason,/hidden|secret|\/Users\/|privateToken/);
+      assert.ok(result.reason.length <= 160);
+      return result.reason;
+    };
+    for (const value of ["access_token_hidden", "auth=hidden", "host=hidden", "/Users/hidden", {token:"hidden"}, {nested:[{privateToken:"hidden"}]},
+      {token_ids:["hidden"]}, {nested:["cookie=hidden"]},
+      {nested:["/Users/hidden"]}, {nested:["Bearer hidden"]}, {sample_ids:["hidden"]}]) {
+      assert.match(group(value),/withheld/);
+      assert.equal(group(value,"evidence missing"),"evidence missing; measurements missing (check value withheld)");
+    }
+    assert.match(group({schema:2,detail:["old",false]},"token=hidden"),/the check reads {"schema":2,"detail":\["old",false\]}/);
+    let deep = "hidden";
+    for (let i=0;i<10000;i++) deep = [deep];
+    for (const value of [deep, Array(20000).fill("item"), Array(32).fill("named"), "x".repeat(10000)]) {
+      assert.match(group(value),/withheld/);
+    }
+    const long = groupNotChecked([{kind,value:"half_checked",reason:"old record ".repeat(60)}])[0].reason;
+    assert.ok(long.length <= 160);
+    assert.match(long,/… \(the check reads "half_checked"\)/);
+    assert.match(group("half_checked"),/half checked; measurements missing \(the check reads "half_checked"\)/);
   },
 };

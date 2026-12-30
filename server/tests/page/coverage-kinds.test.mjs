@@ -147,4 +147,36 @@ export const tests = {
     equal(said("checked", "insufficient"), [["Not checked yet", [["not enough records yet", ["grad_spike"]]]]], "a known value as before");
     equal(said("not_configured", undefined), [["Could not be checked", [["not configured; not checked (the check gives no value)", ["grad_spike"]]]]], "no value beside a known one");
   },
+
+  "grouping unknown values protects the original spelling and the diagnostic separately"() {
+    const kind = "grad_spike";
+    for (const value of ["access_token_hidden", {detail:[{cookie:"hidden"}]}, {detail:["/Users/hidden"]}]) {
+      const report = {rank:0, kind_checks:{[kind]:{value}}};
+      const [group] = L.groupNotChecked(L.checkedParts([report], [], null).notChecked);
+      equal(group.heading, "Could not be checked");
+      check(group.reason.includes("withheld") && !group.reason.includes("hidden"), group.reason);
+    }
+    const report = {rank:0, kind_checks:{[kind]:{value:"half_checked",reason:"/Users/hidden"}}};
+    const [group] = L.groupNotChecked(L.checkedParts([report], [], null).notChecked);
+    equal(group.reason,'Private detail withheld. (the check reads "half_checked")');
+  },
+
+  "coverage previews count supplementary characters in both the reason and the diagnostic"() {
+    const kind = "packed_first_token_supervised";
+    const need = "needs declared packed first-token targets";
+    for (const [value, shown] of [
+      ["x".repeat(70), '"' + "x".repeat(70) + '"'],
+      ["😀".repeat(70), '"' + "😀".repeat(70) + '"'],
+      ["a😀".repeat(48), '"' + "a😀".repeat(47) + "…"],
+    ]) {
+      const preview = reason => L.groupNotChecked([{ kind, reason, value }])[0].reason;
+      const suffix = " (the check reads " + shown + ")";
+      equal(preview(need), need + suffix);
+      const room = 160 - Array.from(suffix).length;
+      for (const letter of ["r", "𐐷"]) {
+        equal(preview(letter.repeat(room)), letter.repeat(room) + suffix);
+        equal(preview(letter.repeat(160)), letter.repeat(room - 1) + "…" + suffix);
+      }
+    }
+  },
 };

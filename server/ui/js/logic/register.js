@@ -2,11 +2,11 @@
 /** @import { LocalState } from "../../../types/local.js" */
 /** @import { DetectorRow, DetectorRegister, DetectorState, DetectorFilter } from "../../../types/register.js" */
 
-/** @import { Replica, Report, KindCheck, CheckParts, Incident } from "../../../types/evidence.js" */
+/** @import { Replica, Report, KindCheck, Incident } from "../../../types/evidence.js" */
 /** @typedef {ReturnType<typeof checkFacts>} Facts */
 /** @typedef {ReturnType<typeof reportScope>} Scope */
 import { reportName, capital, formatStep, rankList, utcText, hasPrivateName } from "./words.js";
-import { checkFacts, judgedRanks } from "./checked.js";
+import { boundedReason, checkFacts, judgedRanks, publicNeed } from "./checked.js";
 import { evidenceFields, evidencePreview as preview } from "./guidance.js";
 import { probeBlockCount, members as peers, probeParticipants, detectorIdentity, ownAttempt, isIncidentStep, LIVENESS_KINDS, rankText, sameFinding } from "./incidents.js";
 import { classOf, fieldLabel, fieldRole, numericEvidence, KIND_CLASS, kindWords, PLAN_KIND } from "./kinds.js";
@@ -196,13 +196,13 @@ function rankCoverage(row, scope, facts) {
     const value = fact?.value;
     /** @type {DetectorState} */
     let state = "unknown";
-    let why = fact?.reason;
+    let gaps = fact?.reasons;
     if (check?.value === "checked" && !sufficient(check, facts, kind) && value !== "not_finished") {
       const history = check.enough_history !== false ? "History not stated" :
         Number.isSafeInteger(check.records) && Number.isSafeInteger(check.records_needed) ?
           check.records + " of " + check.records_needed + " records" : "Still warming up";
       if (value !== "checked") note(history, n);
-      else why = history;
+      else gaps = new Set([history]);
     }
     if (check && value === "checked") {
       if (sufficient(check, facts, kind)) {
@@ -214,9 +214,17 @@ function rankCoverage(row, scope, facts) {
     else if (value === "not_checked") state = check?.value === "checked" ? "partial" : "unavailable";
     else if (value === "not_finished") state = "pending";
     states.add(state);
-    if (state !== "checked") note(why || detectorStates[state], n);
+    if (state !== "checked") {
+      if (gaps?.size) for (const why of gaps) note(why, n);
+      else note(detectorStates[state], n);
+    }
   }
-  for (const [why, ranks] of reasons) row.reasons.push(capital(rankList(ranks)) + " · " + why);
+  let declared;
+  for (const [why, ranks] of reasons) {
+    const line = capital(rankList(ranks.sort((a, b) => a - b))) + " · " + why;
+    if (publicNeed(kind, why)) declared = line;
+    row.reasons.push(line);
+  }
   const sufficientPrefix = states.size === 1 && states.has("checked") && scope.qualified;
   row.reasons.push(...scope.scope, ...scope.gaps);
   if (scope.conflict) row.state = "incompatible";
@@ -229,7 +237,7 @@ function rankCoverage(row, scope, facts) {
   } else if (states.size === 1) row.state = [...states][0];
   else if (states.has("warming") && states.size === 2 && states.has("checked")) row.state = "warming";
   else row.state = "partial";
-  return sufficientPrefix;
+  return { sufficientPrefix, declared };
 }
 
 /** @param {DetectorRow} row @param {RunData} data @param {Scope} scope */
@@ -666,18 +674,20 @@ export function suppliedCoverage(kind, local, detail = false) {
   return row;
 }
 
-/** @param {DetectorRow[]} rows @param {CheckParts} parts @param {Set<string>} qualified */
-function checkedSummary(rows, parts, qualified) {
+/** @param {DetectorRow[]} rows @param {Facts} facts @param {Set<string>} qualified */
+function checkedSummary(rows, facts, qualified) {
+  const { parts } = facts;
   const byKind = new Map(rows.map(row => [row.kind, row]));
   for (const entry of parts.fired) {
     const row = byKind.get(entry.kind);
     if (row && !row.registered) entry.kind = row.name;
-    if (row?.reasons.length) entry.reason = [...new Set([entry.reason && preview(entry.reason), ...row.reasons].filter(Boolean))].join("; ");
+    if (entry.reason) entry.reason = boundedReason(entry.reason);
+    if (row?.reasons.length) entry.reason = [...new Set([entry.reason, ...row.reasons].filter(Boolean))].join("; ");
   }
   for (const entry of parts.notChecked) {
+    entry.reason = boundedReason(entry.reason);
     const row = byKind.get(entry.kind);
     if (row && !row.registered) entry.kind = row.name;
-    entry.reason = preview(entry.reason);
   }
   parts.clear = parts.clear.filter(kind => {
     const row = byKind.get(kind);
@@ -716,12 +726,15 @@ export function detectorRegister(data, stale = false, local) {
       expected: ranks, state: "not_configured", through: null,
       historical: false, local: [], localAffected: [], localOccurrences: 0, localGroups: 0, reasons: [] };
     countGroups(row, scope, ready, data, stale);
+    /** @type {string | undefined} */
+    let declared;
     if (!row.registered) {
       row.state = "unknown";
       row.reasons.push("Unregistered detector.");
     } else if (serverKind(kind)) {
-      const sufficientPrefix = rankCoverage(row, scope, facts);
-      if (sufficientPrefix && !data.old && kind !== "replica_drift") qualified.add(kind);
+      const coverage = rankCoverage(row, scope, facts);
+      declared = coverage.declared;
+      if (coverage.sufficientPrefix && !data.old && kind !== "replica_drift") qualified.add(kind);
       const pending = new Set(row.members.filter(m => m.source === "pending").map(m => m.item.rank));
       if (pending.size) {
         row.eligible = row.eligible.filter(n => !pending.has(n));
@@ -743,14 +756,14 @@ export function detectorRegister(data, stale = false, local) {
       row.state = "stale";
       row.reasons.unshift("Last read " + utcText(data.readAt));
     }
-    row.reasons = [...new Set(row.reasons.map(text => preview(text)))];
+    row.reasons = [...new Set(row.reasons.map(text => text === declared ? text : preview(text)))];
     rows.push(row);
   }
   rows.sort((a, b) => Number(hasFindings(b)) - Number(hasFindings(a)));
   const pending = Boolean(data.pending || rows.some(row => !row.groups && hasServerFindings(row) ||
     row.members.some(member => member.source === "pending")));
   const groupsTotal = rows.reduce((n, row) => n + (row.groupsTotal ?? NaN), 0);
-  return { rows, ranks: sorted([...ranks, ...rows.flatMap(row => [...row.affected, ...row.localAffected])]), total: registered.length, parts: checkedSummary(rows, facts.parts, qualified),
+  return { rows, ranks: sorted([...ranks, ...rows.flatMap(row => [...row.affected, ...row.localAffected])]), total: registered.length, parts: checkedSummary(rows, facts, qualified),
     pending, checked: scope.stated && !pending && !stale && !data.old ? rows.filter(row => row.state === "checked").length : null,
     fired: rows.filter(row => row.registered && hasServerFindings(row)).length,
     groups: rows.reduce((n, row) => n + row.groups, 0), groupsTotal: Number.isSafeInteger(groupsTotal) ? groupsTotal : null,

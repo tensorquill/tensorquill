@@ -10,7 +10,7 @@ import { trainingEvidence } from "./training.js";
 import { trainingWindow } from "./training-window.js";
 import { completeTargets, countsLaunches, relatedLabel } from "./related-label.js";
 import { fieldLabel } from "./kinds.js";
-import { checkFacts } from "./checked.js";
+import { boundedReason, checkFacts, summaryReason } from "./checked.js";
 import { evidencePreview } from "./guidance.js";
 import { reportMatches } from "./reports.js";
 import { object } from "./recovery-components.js";
@@ -280,8 +280,8 @@ export function relatedCoverage(item, data, report) {
   if (!rank || report.rank !== rank.rank || report.run_id !== data.runId ||
       !reportMatches(report, rank.report, rank.rank, rank.last_step)) return [];
   const checks = checkFacts([report], [item], null);
-  const reason = checks.kinds.get(item.kind)?.values.get(rank.rank)?.reason;
-  return reason ? ["Rank " + rank.rank + " coverage · " + evidencePreview(reason)] : [];
+  const reasons = checks.kinds.get(item.kind)?.values.get(rank.rank)?.reasons;
+  return reasons?.size ? ["Rank " + rank.rank + " coverage · " + boundedReason(summaryReason(item.kind, reasons))] : [];
 }
 
 /** @param {Incident} item @param {RecoveryEvidence} history @returns {Facts} */

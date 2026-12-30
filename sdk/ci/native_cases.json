@@ -3273,6 +3273,13 @@
     "a settled Overview finishes an active measurement read with independent bounded retries",
     "Overview leads with a confirmed observation and keeps a pending detector qualified below a watchdog stop",
     "Overview previews one format before copying and drops stale controls after a new judgment",
-    "report downloads use the previewed bytes and closed controls cannot start another file"
+    "report downloads use the previewed bytes and closed controls cannot start another file",
+    "grouping unknown values protects the original spelling and the diagnostic separately",
+    "coverage previews count supplementary characters in both the reason and the diagnostic",
+    "the packed first-token requirement keeps its detector and rank scope alongside other coverage gaps",
+    "standard packed and token inputs preserve their exact requirement and private reason precedence",
+    "private variants of a public packed requirement stay withheld in both coverage lists and the register",
+    "a rank can report separate packed requirements and private gaps without cancelling its other reasons",
+    "private and oversized check values never escape through a degraded diagnostic or its fallback"
   ]
 }

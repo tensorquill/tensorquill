@@ -2,12 +2,13 @@
 /** @import { RunData, Stale, WorkspaceData } from "../../../types/app.js" */
 /** @import { BatchPlan, CheckParts, Fired, FirstThresholds, Incident, IncidentClass, JoinedRank, KindCheck, LossWeighting, NotChecked, Report, Thresholds } from "../../../types/evidence.js" */
 
-/** @typedef {{kind: string, values: Map<number, {value: unknown, reason: string}>}} KindValues */
+/** @typedef {{value: unknown, reasons: Set<string>}} RankCheck */
+/** @typedef {{kind: string, values: Map<number, RankCheck>}} KindValues */
 /** @typedef {string | {kind: string}} ByName */
 /** @typedef {{heading: string, reason: string, kinds: {kind: string, ranks: number[] | null}[]}} CheckGroup */
 
-import { capital, formatStep, plural, rankList, utcText } from "./words.js";
-import { visibleText } from "./guidance.js";
+import { capital, formatStep, plural, privateField, privateReportLabel, rankList, utcText } from "./words.js";
+import { evidencePreview, visibleText } from "./guidance.js";
 import { lastKnown } from "./freshness.js";
 import { isLive, neverConnected } from "./ranks.js";
 import { CLASSES, classOf, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
@@ -67,6 +68,41 @@ const VALUE_WORDS = {
   unavailable: "unavailable",
   insufficient: "not enough records yet",
 };
+
+// The SDK's complete input requirement is public only for its owning rule.
+// Keep separate reasons separate until private report text has been screened.
+const firstTokenNeed = "needs declared packed first-token targets";
+
+/** @param {string} kind @param {string} text */
+export function publicNeed(kind, text) {
+  return kind === "packed_first_token_supervised" && text === firstTokenNeed;
+}
+
+/** @param {string} kind @param {Iterable<string>} reasons */
+export function summaryReason(kind, reasons) {
+  const shown = new Set();
+  let declared = false;
+  for (const reason of reasons) {
+    if (publicNeed(kind, reason)) declared = true;
+    else shown.add(evidencePreview(reason, Infinity));
+  }
+  return [...(declared ? [firstTokenNeed] : []), ...shown].join("; ");
+}
+
+/** @param {string} text @param {number} [limit] */
+export function boundedReason(text, limit = 160) {
+  const chars = Array.from(text);
+  return chars.length > limit ? chars.slice(0, limit - 1).join("") + "…" : text;
+}
+
+/** @param {RankCheck} entry */
+function checkReasons({value, reasons}) {
+  if (reasons.size) return [...reasons];
+  if (typeof value !== "string") return ["not checked"];
+  if (Object.hasOwn(VALUE_WORDS, value)) return [VALUE_WORDS[value]];
+  if (!KNOWN_VALUES.includes(value) && !safeDiagnostic(value)) return ["Private detail withheld."];
+  return [value.replace(/_/g, " ")];
+}
 
 /** @param {NotChecked} entry */
 function reasonOf(entry) {
@@ -223,8 +259,9 @@ export function checkFacts(reports, incidents, status, pending) {
     }
     const prior = entry.values.get(rank);
     if (!prior || value !== "checked") {
-      if (prior?.reason && prior.reason !== reason) reason = [prior.reason, reason].filter(Boolean).join("; ");
-      entry.values.set(rank, { value, reason });
+      const reasons = prior?.reasons ?? new Set();
+      if (reason) reasons.add(reason);
+      entry.values.set(rank, { value, reasons });
     }
   };
   reports.forEach((report, at) => {
@@ -242,7 +279,7 @@ export function checkFacts(reports, incidents, status, pending) {
         const gaps = planGaps(report, check, plan);
         for (const gap of gaps) planOpen.add(gap);
         if (gaps.length) {
-          note(kind, rank, check.value === "checked" ? "not_finished" : check.value, gaps.join("; "));
+          for (const gap of gaps) note(kind, rank, check.value === "checked" ? "not_finished" : check.value, gap);
           continue;
         }
       }
@@ -274,7 +311,7 @@ export function checkFacts(reports, incidents, status, pending) {
       const state = kinds.get(kind)?.values.get(rank);
       if (state?.value === "checked") note(kind, rank, "partial", reasonOf(layerGap));
       else if (state?.value === "unavailable" || state?.value === "not_checked") {
-        state.reason = [state.reason, reasonOf(layerGap)].filter(Boolean).join("; ");
+        note(kind, rank, state.value, reasonOf(layerGap));
       }
     }
   });
@@ -301,25 +338,27 @@ export function checkFacts(reports, incidents, status, pending) {
   /** @type {CheckParts["notChecked"]} */
   const notChecked = [];
   const ranksSeen = reports.filter(Boolean).length;
-  for (const { kind, values } of kinds.values()) {
+  for (const facts of kinds.values()) {
+    const { kind, values } = facts;
     const cls = firedKinds.get(kind);
     if (cls) {
       /** @type {Fired} */
       const entry = { kind, cls };
-      if (kind === "non_finite" && lossGaps.size) entry.reason = [...lossGaps].join("; ");
+      if (kind === "non_finite" && lossGaps.size) entry.reason = summaryReason(kind, lossGaps);
       if (kind === "non_finite" && laterLosses.length) entry.detail = laterLosses.join("; ");
-      if (kind === mismatch && weightGaps.size) entry.reason = [...weightGaps].join("; ");
-      if (packedGaps.has(kind)) entry.reason = [.../** @type {Set<string>} */ (packedGaps.get(kind))].join("; ");
-      if (kind === PLAN_KIND && planOpen.size) entry.reason = [...planOpen].join("; ");
+      if (kind === mismatch && weightGaps.size) entry.reason = summaryReason(kind, weightGaps);
+      const packed = packedGaps.get(kind);
+      if (packed) entry.reason = summaryReason(kind, packed);
+      if (kind === PLAN_KIND && planOpen.size) entry.reason = summaryReason(kind, planOpen);
       if (activationKinds.includes(kind)) {
         const gaps = [...values.values()].filter(v => typeof v.value === "string" && ["partial", "unavailable", "not_checked"].includes(v.value));
-        if (gaps.length) entry.reason = [...new Set(gaps.map(v => v.reason || VALUE_WORDS[String(v.value)] || "not checked"))].join("; ");
+        if (gaps.length) entry.reason = summaryReason(kind, gaps.flatMap(checkReasons));
       }
       fired.push(entry);
       continue;
     }
     if (kind === PLAN_KIND && plan && jobOpen.length) {
-      notChecked.push({ kind, reason: [...planOpen].join("; "), value: plan.not_checked.length ? "unavailable" : "not_finished", ranks: null });
+      notChecked.push({ kind, reason: summaryReason(kind, planOpen), value: plan.not_checked.length ? "unavailable" : "not_finished", ranks: null });
       continue;
     }
     const off = [...values.entries()].filter(([, entry]) => entry.value !== "checked");
@@ -328,7 +367,7 @@ export function checkFacts(reports, incidents, status, pending) {
       else clear.push(kind);
       continue;
     }
-    const reasons = [...new Set(off.map(([, entry]) => entry.reason || VALUE_WORDS[String(entry.value)] || (typeof entry.value === "string" ? entry.value.replace(/_/g, " ") : "not checked")))];
+    const reasons = off.flatMap(([, entry]) => checkReasons(entry));
     if (kind === "non_finite") for (const reason of lossGaps) if (!reasons.includes(reason)) reasons.push(reason);
     if (kind === mismatch) for (const reason of weightGaps) if (!reasons.includes(reason)) reasons.push(reason);
     for (const reason of packedGaps.get(kind) || []) if (!reasons.includes(reason)) reasons.push(reason);
@@ -336,7 +375,7 @@ export function checkFacts(reports, incidents, status, pending) {
     // The most severe standing of the ranks' values, so that one rank's optional gap never hides another's failed check, and
     // of that standing a value the page does not know, so that it is said.
     const value = off.map(([, entry]) => entry).sort((a, b) => standingOf(a.value) - standingOf(b.value) || Number(KNOWN_VALUES.includes(a.value)) - Number(KNOWN_VALUES.includes(b.value)))[0].value;
-    notChecked.push({ kind, reason: reasons.join("; "), value, ranks: ranks.length < ranksSeen ? ranks : null });
+    notChecked.push({ kind, reason: summaryReason(kind, reasons), value, ranks: ranks.length < ranksSeen ? ranks : null });
   }
   /** @param {ByName} a @param {ByName} b */
   const byName = (a, b) => (typeof a === "string" ? a : a.kind).localeCompare(typeof b === "string" ? b : b.kind);
@@ -367,14 +406,35 @@ function standingOf(value) {
   return value === "not_configured" ? 2 : NOT_YET.includes(value) ? 1 : 0;
 }
 
+// Bound traversal before serializing a value from a newer or malformed report.
+/** @param {unknown} value */
+function safeDiagnostic(value) {
+  let budget = 160;
+  /** @param {string} text */
+  const safeText = text => (budget -= text.length) >= 0 && !privateField(text) && !privateReportLabel(text) && evidencePreview(text) === visibleText(text);
+  /** @param {unknown} item @returns {boolean} */
+  function safe(item) {
+    if (--budget < 0) return false;
+    if (typeof item === "string") return safeText(item);
+    if (!item || typeof item !== "object") return true;
+    if (Array.isArray(item)) return item.length <= budget && item.every(safe);
+    for (const key in item) if (Object.hasOwn(item, key)) {
+      if (!safeText(key) || !safe(/** @type {Record<string, unknown>} */ (item)[key])) return false;
+    }
+    return true;
+  }
+  return safe(value);
+}
+
 /** @param {CheckParts["notChecked"]} notChecked */
 export function groupNotChecked(notChecked) {
   /** @type {Map<string, CheckGroup>} */
   const groups = new Map();
   for (const entry of notChecked) {
     const odd = Object.hasOwn(entry, "value") && !KNOWN_VALUES.includes(entry.value);
-    const reason = (entry.reason || "not checked") + (!odd ? "" : entry.value === undefined ? " (the check gives no value)"
-      : " (the check reads " + visibleText(JSON.stringify(entry.value)) + ")");
+    const diagnostic = !odd ? "" : entry.value === undefined ? " (the check gives no value)"
+      : safeDiagnostic(entry.value) ? " (the check reads " + evidencePreview(JSON.stringify(entry.value), 96) + ")" : " (check value withheld)";
+    const reason = boundedReason(entry.reason || "not checked", 160 - Array.from(diagnostic).length) + diagnostic;
     const heading = NOT_CHECKED_HEADINGS[standingOf(entry.value)];
     const key = heading + "\n" + reason;
     if (!groups.has(key)) groups.set(key, { heading, reason, kinds: [] });
