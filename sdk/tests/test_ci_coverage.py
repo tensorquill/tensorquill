@@ -29,8 +29,8 @@ def test_every_supported_execution_is_required(monkeypatch):
 
     cells = coverage.inventory()
     assert {name: len(passes) for name, (passes, _) in cells.items()} == {
-        "cpu-3.11-2.6": 21510, "cpu-3.14-2.16": 21722, "extras": 22527,
-        "server": 23009, "frameworks": 81, "olmo-core": 289, "trackers": 21, "torchtitan": 72}
+        "cpu-3.11-2.6": 21560, "cpu-3.14-2.16": 21772, "extras": 22577,
+        "server": 23063, "frameworks": 81, "olmo-core": 289, "trackers": 21, "torchtitan": 72}
     case = "tests/test_ui_page.py::test_the_page_s_pure_functions_pass_their_tests"
     assert case in cells["server"][0]
     expected = ({case}, {})
@@ -64,7 +64,7 @@ def test_only_reviewed_exceptions_and_collections_are_accepted(monkeypatch):
     assert case in check({case: rows}, collectors)
     rows[1]["outcome"] = "passed"
     assert case in check({case: rows}, collectors)
-    assert sum(len(exceptions) for _, exceptions in coverage.inventory().values()) == 3713 + 74 + 18 + 263 + 3 + 28 + 6 + 3 + 44 + 348 + 123 + 69 + 30 + 12 + 12 + 3 + 21 + 3 + 9 + 3 + 3 + 3 + 6 + 3 + 3 + 9 + 12 + 9 + 16 + 3 + 15 + 6 - 21 + 9 + 1 + 2 + 48 + 8 + 58 + 3 + 3 + 35 + 6 + 27 + 3 + 3 + 76 + 3 + 12 + 3 + 3 + 3 + 2 + 3 + 5 + 3 + 9 + 3 + 3 + 3 + 9 + 6 + 24 + 186 + 6 + 3 + 3 + 3 + 1 + 309 + 3 + 3 + 2 + 8 + 3 + 3 + 12 + 13 + 3 + 72 + 3 + 57 + 3 + 3 + 12 + 159 + 6 + 16 + 3 + 4 + 3 + 3 + 24 + 3 + 18 + 3 + 3 - 4 + 3
+    assert sum(len(exceptions) for _, exceptions in coverage.inventory().values()) == 3713 + 74 + 18 + 263 + 3 + 28 + 6 + 3 + 44 + 348 + 123 + 69 + 30 + 12 + 12 + 3 + 21 + 3 + 9 + 3 + 3 + 3 + 6 + 3 + 3 + 9 + 12 + 9 + 16 + 3 + 15 + 6 - 21 + 9 + 1 + 2 + 48 + 8 + 58 + 3 + 3 + 35 + 6 + 27 + 3 + 3 + 76 + 3 + 12 + 3 + 3 + 3 + 2 + 3 + 5 + 3 + 9 + 3 + 3 + 3 + 9 + 6 + 24 + 186 + 6 + 3 + 3 + 3 + 1 + 309 + 3 + 3 + 2 + 8 + 3 + 3 + 12 + 13 + 3 + 72 + 3 + 57 + 3 + 3 + 12 + 159 + 6 + 16 + 3 + 4 + 3 + 3 + 24 + 3 + 18 + 3 + 3 - 4 + 3 + 12
 
 
 def test_the_gate_needs_every_coverage_job():

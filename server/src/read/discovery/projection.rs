@@ -51,6 +51,8 @@ impl<'a> Selection<'a> {
             "to_step",
             "limit",
             "page_token",
+            "fragments",
+            "fragment_token",
             "buckets",
         ])
         .map_err(|_| invalid())?;
@@ -218,6 +220,7 @@ struct Cursor {
     entry: usize,
     serial: u64,
     expert: usize,
+    offset: usize,
 }
 
 impl Cursor {
@@ -245,6 +248,24 @@ impl Cursor {
         }
         Ok(cursor)
     }
+
+    /// The projection is already privacy-filtered JSON. Its only remaining
+    /// escapes in a string are quotes and backslashes, at most two bytes per byte.
+    fn fragment(self, run: &Run, q: &Selection, text: &str, space: usize) -> Option<Value> {
+        let at = Self { offset: 0, ..self };
+        let scope = serde_json::to_vec(&("fragment", q, at, crate::proof::sha256(text.as_bytes()))).unwrap();
+        let identity = hex::encode(super::hmac::sign(&run.signing, &scope).as_ref());
+        let mut end = text.len().min(self.offset + space / 2);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let slice = text.get(self.offset..end).filter(|s| !s.is_empty())?;
+        let next = (end < text.len()).then(|| {
+            let cursor = Self { offset: end, ..at };
+            format!("{identity}{}", cursor.token(run, q))
+        });
+        Some(json!({"identity":identity,"offset":self.offset,"total":text.len(),"text":slice,"next_token":next}))
+    }
 }
 
 #[derive(Default)]
@@ -256,6 +277,7 @@ struct Page {
     omitted: Option<u64>,
     redacted: usize,
     support_gap: Option<Value>,
+    fragment: Option<Value>,
 }
 
 impl Page {
@@ -290,10 +312,18 @@ impl Page {
         *hi = (*hi).max(n + 1);
     }
 
-    fn add(&mut self, mut item: Value, pos: Position, at: Cursor, space: usize) -> bool {
+    fn add(&mut self, mut item: Value, pos: Position, at: Cursor, space: usize, run: &Run, q: &Selection) -> bool {
         extract::precise(&mut item);
         let mut text = serde_json::value::to_raw_value(&item).unwrap();
         if text.get().len() + 1 > space {
+            if run.fragments {
+                if !self.items.is_empty() {
+                    return false;
+                }
+                self.fragment = at.fragment(run, q, text.get(), space);
+                self.observe(&item, pos, at);
+                return true;
+            }
             item = json!({"step":item["step"],"seq":item["seq"],"ordinal":item["ordinal"],"attempt":item["attempt"],
                 "status":"omitted","reason":"byte_limit","projection_omitted":true,"omitted":item["omitted"]});
             text = serde_json::value::to_raw_value(&item).unwrap();
@@ -317,6 +347,9 @@ impl Page {
             "unavailable"
         }));
         reply["next_page_token"] = json!(token);
+        if let Some(fragment) = self.fragment {
+            reply["fragment"] = fragment;
+        }
         reply["omitted"] = json!(self.omitted);
         reply["projection_omitted"] = json!(self.redacted);
         if reply["mode"] == "overview" {
@@ -450,7 +483,26 @@ pub(super) async fn read(
 ) -> Result<String, ReadError> {
     let request = Selection::parse(query, &run.name)?;
     let mut q = request;
-    let start = Cursor::start(query.get("page_token"), run, &q)?;
+    if run.fragments && !matches!(q.mode, "point" | "rows") {
+        return Err(invalid());
+    }
+    let fragment = query
+        .get("fragment_token")
+        .map(|token| {
+            if !run.fragments || query.get("page_token").is_some() || token.len() > 512 {
+                return Err(invalid());
+            }
+            token.split_at_checked(64).ok_or_else(invalid)
+        })
+        .transpose()?;
+    let start = Cursor::start(
+        fragment.map(|(_, token)| token).or_else(|| query.get("page_token")),
+        run,
+        &q,
+    )?;
+    if fragment.is_some() != (start.offset > 0) {
+        return Err(changed());
+    }
     if run.scanning()
         || q.generation != run.generation
         || inventory::listing(reader, &run.name).await? != run.inventory.listing
@@ -577,7 +629,7 @@ pub(super) async fn read(
         };
         records::scan(
             body,
-            &run.name,
+            run,
             part,
             Some((key, skip)),
             |p| {
@@ -605,9 +657,13 @@ pub(super) async fn read(
                 if q.latest && !result.candidate(part, p, &k, &q) {
                     return Ok(true);
                 }
-                if q.mode == "point" && !result.page.items.is_empty() {
+                if q.mode == "point" && (!result.page.items.is_empty() || result.page.fragment.is_some()) {
                     result.ambiguous = true;
                     return Ok(q.latest);
+                }
+                if !aggregate && (result.page.items.len() == q.limit || result.page.fragment.is_some()) {
+                    next = Some(at);
+                    return Ok(false);
                 }
                 let mut item = extract::item(&k, p, row, &q, run);
                 item["displaced"] = json!(part.cut.is_some_and(|c| p.step >= c));
@@ -629,21 +685,29 @@ pub(super) async fn read(
                     at.entry += 1;
                     return Ok(true);
                 }
-                if result.page.items.len() == q.limit || !result.page.add(item, p, at, BODY - overhead) {
+                at.offset = start.offset;
+                if !result.page.add(item, p, at, BODY - overhead, run, &q) {
                     next = Some(at);
                     return Ok(false);
                 }
                 at.entry += 1;
-                Ok(true)
+                Ok(fragment.is_none())
             },
         )
         .map_err(ReadError::store)?;
-        if next.is_some() || (result.ambiguous && !q.latest) {
+        if fragment.is_some() || next.is_some() || (result.ambiguous && !q.latest) {
             break;
         }
     }
     if inventory::listing(reader, &run.name).await? != run.inventory.listing {
         return Err(changed());
+    }
+    if let Some((identity, _)) = fragment {
+        let piece = result.page.fragment.ok_or_else(changed)?;
+        if piece["identity"] != identity {
+            return Err(changed());
+        }
+        return Ok(json!({"generation":run.generation,"fragment":piece}).to_string());
     }
     if let Some(mut cursor) = next.filter(|_| aggregate) {
         pending.serial = pending.serial.wrapping_add(1);

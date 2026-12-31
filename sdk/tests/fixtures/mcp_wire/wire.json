@@ -815,7 +815,7 @@
        "openWorldHint": false,
        "readOnlyHint": true
       },
-      "description": "Read an exact occurrence by step. Use id and generation from discovery. Choose field or index.",
+      "description": "Read a point by step or exact rows in [from_step,to_step). Use field or index. Follow pagination.next_call until null, including empty pages and fragments.",
       "inputSchema": {
        "properties": {
         "id": {
@@ -832,10 +832,22 @@
         "attempt": {
          "type": "integer"
         },
+        "from_step": {
+         "type": "integer"
+        },
+        "to_step": {
+         "type": "integer"
+        },
+        "limit": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 256
+        },
         "mode": {
          "type": "string",
          "enum": [
-          "point"
+          "point",
+          "rows"
          ]
         },
         "step": {
@@ -872,8 +884,7 @@
         "id",
         "generation",
         "rank",
-        "mode",
-        "step"
+        "mode"
        ],
        "type": "object",
        "additionalProperties": false

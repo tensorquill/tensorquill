@@ -56,6 +56,8 @@ _SEARCH = {"q": {"type": "string", "maxLength": 160}, **_SCOPE,
            "limit": {"type": "integer", "minimum": 1, "maximum": 100}}
 _SELECT = {"id": {"type": "string"}, "generation": {"type": "string"}, **_SCOPE}
 _COUNT = {"type": "integer", "minimum": 0}
+_WINDOW = {"from_step": {"type": "integer"}, "to_step": {"type": "integer"},
+           "limit": {"type": "integer", "minimum": 1, "maximum": 256}}
 
 
 TOOLS: tuple[dict[str, Any], ...] = (
@@ -259,17 +261,18 @@ TOOLS: tuple[dict[str, Any], ...] = (
             " Follow pagination.next_call until null.",
             {**_SEARCH, "training": {"type": "boolean"}, "recovery": {"type": "boolean"}}),
     _access("get_measurement",
-            "Read an exact occurrence by step. Use id and generation from discovery. Choose field or index.",
-            {**_SELECT, "mode": {"type": "string", "enum": ["point"]}, "step": {"type": "integer"},
+            "Read a point by step or exact rows in [from_step,to_step). Use field or index."
+            " Follow pagination.next_call until null, including empty pages and fragments.",
+            {**_SELECT, **_WINDOW, "mode": {"type": "string", "enum": ["point", "rows"]},
+             "step": {"type": "integer"},
              "seq": _COUNT, "ordinal": _COUNT, "field": {"type": "string", "maxLength": 64}, "index": _COUNT,
              "resolution": {"type": "string", "enum": ["exact", "latest_scalar"]}},
-            "id", "generation", "rank", "mode", "step"),
+            "id", "generation", "rank", "mode"),
     _access("list_outputs",
             "Find available reports, selectors and evidence coverage for this source.", _SEARCH),
     _access("get_output",
             "Inspect a listed report with its id, generation and applicable selectors. End step excluded.",
-            {**_SELECT, "from_step": {"type": "integer"}, "to_step": {"type": "integer"},
-             "limit": {"type": "integer", "minimum": 1, "maximum": 256}},
+            {**_SELECT, **_WINDOW},
             "id", "generation"),
 )
 

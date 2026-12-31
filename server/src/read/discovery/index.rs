@@ -20,6 +20,7 @@ pub(super) type Register = BTreeMap<Arc<Key>, Views>;
 
 pub(super) struct Run {
     pub(super) name: String,
+    pub(super) fragments: bool,
     pub(super) generation: String,
     pub(super) signing: hmac::Key,
     pub(super) parts: BTreeMap<Path, (Part, Saved)>,
@@ -82,10 +83,11 @@ fn merge(register: &mut Register, groups: &Summary, part: &Part) {
 }
 
 impl Run {
-    pub(super) fn new(name: String) -> Result<Self, ReadError> {
+    pub(super) fn new(name: String, fragments: bool) -> Result<Self, ReadError> {
         let secret = new_store_id().map_err(ReadError::internal)?;
         Ok(Self {
             name,
+            fragments,
             generation: String::new(),
             signing: hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes()),
             inventory: Inventory::default(),
@@ -181,7 +183,7 @@ impl Run {
             .await
             .map_err(|_| "store_unavailable")?;
         let mut entries = Entries::default();
-        let launch = records::read(bytes, &self.name, part, &mut entries, &self.signing)?;
+        let launch = records::read(bytes, self, part, &mut entries)?;
         let mut groups = Summary::new();
         for (key, v) in entries.values {
             let prefix = v.all.straddles(part.cut).then_some(v.resolved);

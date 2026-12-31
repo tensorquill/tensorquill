@@ -412,9 +412,9 @@ impl Search {
             _ => return Err(bad()),
         };
         if recovery {
-            query.only(&["recovery", "limit", "page_token"])
+            query.only(&["recovery", "limit", "page_token", "fragments"])
         } else {
-            query.only(&["q", "training", "rank", "attempt", "limit", "page_token"])
+            query.only(&["q", "training", "rank", "attempt", "limit", "page_token", "fragments"])
         }
         .map_err(|_| bad())?;
         let q = query.get("q").unwrap_or("");
@@ -624,6 +624,11 @@ pub(super) struct Cache(std::collections::VecDeque<Run>, projection::Pending);
 impl StoreReader {
     /// Scan committed parts in bounded increments, then page their union in descriptor order.
     pub(crate) async fn measurements(&self, run: &str, query: &Query, project: bool) -> Result<String, ReadError> {
+        let fragments = match query.get("fragments") {
+            None => false,
+            Some("true") => true,
+            _ => return Err(ReadError::bad_parameter("fragments", "expected true")),
+        };
         let search = if project { None } else { Some(Search::parse(query)?) };
         let query = query.clone();
         let token = query.get("page_token").map(str::to_string);
@@ -637,12 +642,13 @@ impl StoreReader {
                 Err(TryLockError::WouldBlock) => return Err(ReadError::busy(std::time::Duration::from_secs(1))),
                 Err(TryLockError::Poisoned(e)) => e.into_inner(),
             };
-            let pos = cache.0.iter().position(|r| r.name == name);
+            let pos = cache.0.iter().position(|r| r.name == name && r.fragments == fragments);
             let mut run = match pos.and_then(|i| cache.0.remove(i)) {
                 Some(r) => r,
                 None if project || token.is_some() => return Err(changed()),
-                None => Run::new(name)?,
+                None => Run::new(name, fragments)?,
             };
+            let previous = (reader.offline.is_some() && !run.generation.is_empty()).then(|| run.generation.clone());
             let result = match search {
                 Some(search) => handle.block_on(run.read(&reader, &search, token.as_deref())),
                 None => handle.block_on(async {
@@ -652,6 +658,14 @@ impl StoreReader {
                     }
                 }),
             };
+            // A failed discovery can still invalidate the offline caller's cached pages.
+            let result = result.map_err(|error| {
+                if previous.is_some_and(|generation| generation != run.generation || error.code == "run_not_found") {
+                    changed()
+                } else {
+                    error
+                }
+            });
             cache.0.push_front(run);
             while cache.0.len() > 1
                 && (cache.0.len() > 4 || cache.0.iter().map(Run::cost).sum::<usize>() > index::CACHE_BYTES)

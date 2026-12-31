@@ -248,6 +248,15 @@ def resume(snapshot: Snapshot, record: Continuation | None, fits: Fits, tool: To
     return record.position
 
 
+def validate_items(query: Query, items: tuple[Item, ...] | list[Item]) -> None:
+    if query.tool in _DISCOVERY:
+        allowed = _ALLOWED[_DISCOVERY[query.tool]] - {"id", "generation"}
+        if any(not set(item.selectors) <= allowed for item in items):
+            raise ValueError("Unsupported descriptor selectors.")
+    elif any(item.id != query.selectors["id"] for item in items):
+        raise ValueError("Unexpected descriptor in a read.")
+
+
 def part(query: Query, coverage: Coverage, *, provenance: dict, freshness: dict, fits: Fits,
          items: tuple[Item, ...] | list[Item] = (), position: Position = _FIRST,
          following: Continuation | None = None, fragment: Fragment | None = None) -> dict[str, Any]:
@@ -257,13 +266,8 @@ def part(query: Query, coverage: Coverage, *, provenance: dict, freshness: dict,
     The caller must never thin, trim or otherwise change a fitted reply.
     """
     header = query.header()
-    if query.tool in _DISCOVERY:
-        allowed = _ALLOWED[_DISCOVERY[query.tool]] - {"id", "generation"}
-        if any(not set(item.selectors) <= allowed for item in items):
-            raise ValueError("Unsupported descriptor selectors.")
-    elif any(item.id != header["selectors"]["id"] for item in items):
-        raise ValueError("Unexpected descriptor in a read.")
-    if coverage.status == "missing" and (items or fragment):
+    validate_items(query, items)
+    if coverage.status == "missing" and (items or fragment and fragment.target == "item"):
         raise ValueError("A missing result has no value.")
     if coverage.status != "partial" and (coverage.status == "scanning") != (following is not None):
         raise ValueError("Coverage disagrees with continuation.")

@@ -181,3 +181,21 @@ def test_oversized_private_request_is_refused_before_writing(tmp_path, monkeypat
         with pytest.raises(ToolError, match="^invalid_selection:"):
             source.reader.request("list_measurements", {"q": "μ" * 8192})
         assert source.reader.request("list_measurements", {"limit": 1}) == {"limit": 1}
+
+
+def test_session_end_discards_output_cursors_even_without_the_measurement_helper(tmp_path):
+    from tensorquill import mcp_access, mcp_paging
+
+    source = Source(tmp_path / "capture.jsonl")
+    snapshot = mcp_access.Snapshot("capture", "v1")
+
+    def fetch(query, token):
+        return mcp_paging.Page(snapshot, mcp_access.Coverage("scanning"), {}, {}, [], token="private")
+
+    with mcp_reader.session(source):
+        pager = mcp_paging.for_source(source)
+        first = pager.read(snapshot, "list_outputs", {}, lambda _: True, fetch)
+        arguments = first["pagination"]["next_call"]["arguments"]
+        assert arguments["cursor"]
+    with pytest.raises(ToolError, match="stale_continuation"):
+        pager.read(snapshot, "list_outputs", arguments, lambda _: True, fetch)

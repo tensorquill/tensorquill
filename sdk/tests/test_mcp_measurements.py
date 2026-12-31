@@ -68,14 +68,14 @@ def test_catalog_to_exact_point_binds_original_arguments_and_reports_all_coordin
     origin = listed["source"]
     version = origin + "." + GEN
     check_result(listed, source=origin, generation=version, selectors=args, status="complete", items=[
-        dict(id=ID, kind="recorded", precision="float32", payload=DESCRIPTOR | {"modes": ["point"]},
-             selectors=["rank", "mode", "step", "attempt", "ordinal", "resolution", "index"], occurrence={})])
+        dict(id=ID, kind="recorded", precision="float32", payload=DESCRIPTOR | {"modes": ["point", "rows"]},
+             selectors=["rank", "mode", "step", "from_step", "to_step", "limit", "attempt", "ordinal", "resolution", "index"], occurrence={})])
     assert listed["provenance"]["scanned_parts"] == 2
     assert listed["pagination"]["next_call"] is None
-    assert sent == [("list_measurements", dict(rank=0, attempt=9, training=True, q="values", limit=10))]
+    assert sent == [("list_measurements", dict(rank=0, attempt=9, training=True, q="values", limit=10, fragments=True))]
     get = read_call(listed, "get_measurement", ID, mode="point", step=10, rank=0, attempt=9, ordinal=1)
     answer = call(**get)
-    assert sent[-1] == ("get_measurement", get["arguments"] | {"generation": GEN})
+    assert sent[-1] == ("get_measurement", get["arguments"] | {"generation": GEN, "fragments": True})
     assert answer["provenance"]["history"] == "historical"
     assert answer["provenance"]["descriptor"] == DESCRIPTOR
     check_result(answer, source=origin, generation=version, selectors=get["arguments"], status="complete", items=[
@@ -143,7 +143,7 @@ def test_discovery_keeps_rust_tokens_private_and_rejects_changed_or_foreign_curs
     final = call(**next_call)
     assert final["items"][0]["id"] == ID and final["pagination"]["page"] == 1
     assert final["pagination"]["next_call"] is None and final["generation"] == page["generation"]
-    assert sent[-1] == ("list_measurements", dict(limit=1, rank=0, page_token=TOKEN))
+    assert sent[-1] == ("list_measurements", dict(limit=1, rank=0, page_token=TOKEN, fragments=True))
     assert call()["generation"] != page["generation"]
     with pytest.raises(ToolError, match="stale_continuation"):
         call(**next_call)
@@ -161,7 +161,7 @@ def test_changed_upstream_catalog_requires_rediscovery(changed):
 def test_rank_scope_and_typed_refusals_do_not_touch_the_pipe():
     call, sent = session(catalog(DESCRIPTOR), rank=0)
     listing = call()
-    assert sent == [("list_measurements", {"rank": 0, "limit": 10})]
+    assert sent == [("list_measurements", {"rank": 0, "limit": 10, "fragments": True})]
     for args in ({"rank": 1}, {"recovery": True}, {"rank": False}, {"q": "/private/key"}, {"path": "run"}):
         with pytest.raises(ToolError, match="invalid_selection"):
             call(arguments=args)
@@ -181,22 +181,21 @@ def test_recovery_and_response_bounds_after_privacy_filtering():
     sensitive = "/private/hidden/credentials"
     call, sent = session(catalog(run_id="saved", setup={"path": sensitive}, setup_state="available",
                                  spans=[], spans_omitted=2), catalog(DESCRIPTOR),
-                         point(SAMPLE | {"status": "omitted", "reason": "byte_limit"}),
-                         point(status="scanning", next_page_token="private"))
+                         point(SAMPLE | {"status": "omitted", "reason": "byte_limit", "projection_omitted": True}),
+                         point(status="scanning", next_page_token=TOKEN, actual=None, complete=False))
     first = call(arguments={"recovery": True})
-    assert sent == [("list_measurements", {"recovery": True, "limit": 10})]
+    assert sent == [("list_measurements", {"recovery": True, "limit": 10, "fragments": True})]
     assert first["coverage"]["omissions"] == [{"reason": "spans_omitted", "count": 2}]
     assert sensitive not in json.dumps(first) and first["provenance"]["setup"]["path"] != sensitive
     get = read_call(call(), "get_measurement", ID, rank=0, mode="point", step=10)
-    for _ in range(2):
-        with pytest.raises(ToolError, match="reply_too_large"):
-            call(**get)
+    with pytest.raises(ToolError, match="reply_too_large"):
+        call(**get)
+    assert check_next(call(**get), get)["arguments"]["cursor"] != TOKEN
     inspected = []
     call, _ = session(catalog(DESCRIPTOR | {"entity": sensitive}))
     with pytest.raises(ToolError, match="reply_too_large"):
         call(fits=lambda answer: inspected.append(answer))
-    answer, = inspected
-    assert sensitive not in json.dumps(answer)
+    assert inspected and sensitive not in json.dumps(inspected)
 
 
 @pytest.mark.parametrize("damaged", [
@@ -306,7 +305,7 @@ def test_descriptor_selectors_distinguish_record_shapes_and_manifest_requests():
     ]
     call, _ = session(catalog(*(DESCRIPTOR | fields for fields in descriptions)))
     items = call()["items"]
-    base = ["rank", "mode", "step", "attempt", "ordinal", "resolution"]
+    base = ["rank", "mode", "step", "from_step", "to_step", "limit", "attempt", "ordinal", "resolution"]
     assert {item["id"]: item["selectors"] for item in items} == {
         "scalar": [*base, "seq"], "vector": [*base, "index"], "event": [*base, "field"],
         "clip": [*base, "field"], "boundary": base, "device": base, "manifest": [],

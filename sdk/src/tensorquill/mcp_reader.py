@@ -10,7 +10,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import mcp_access
+from . import mcp_access, mcp_paging
 from .jsontext import loads
 from .mcp_source import Source, ToolError, _run_folder
 
@@ -36,7 +36,6 @@ class Reader:
         self.rank = rank
         self.source = secrets.token_hex(16)
         self.generation = None
-        self.tokens = {}
         self.lock = threading.RLock()
         self.serial = 0
 
@@ -52,7 +51,7 @@ class Reader:
             if self.process is None:
                 return
             process, self.process = self.process, None
-            self.tokens.clear()
+            self.generation = None
             try:
                 process.stdin.close()
             except OSError:
@@ -146,6 +145,7 @@ def session(source: Source):
         reader = _start(source.path)
     except (OSError, ValueError, RuntimeError):
         reader = None
+    source.pager = mcp_paging.Pager()
     source.reader = reader
     try:
         yield
@@ -153,3 +153,5 @@ def session(source: Source):
         source.reader = None
         if reader is not None:
             reader.close()
+        source.pager.clear()
+        source.pager = None

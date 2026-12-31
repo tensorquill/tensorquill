@@ -22292,7 +22292,57 @@
       "tests/test_mcp_reader.py::test_one_preopened_reader_serves_guarded_calls_and_stops_on_eof",
       "tests/test_mcp_reader.py::test_oversized_private_request_is_refused_before_writing",
       "tests/test_mcp_reader.py::test_reader_selection_error_does_not_poison_the_channel",
-      "tests/test_mcp_reader.py::test_shutdown_interrupts_a_pending_pipe_request_without_waiting_for_its_timeout"
+      "tests/test_mcp_reader.py::test_shutdown_interrupts_a_pending_pipe_request_without_waiting_for_its_timeout",
+      "tests/test_mcp_measurements_rows.py::test_a_field_omitted_at_the_source_stays_distinct_from_a_transport_limit",
+      "tests/test_mcp_measurements_rows.py::test_a_single_use_point_scan_replays_the_same_response_after_concurrent_retries",
+      "tests/test_mcp_measurements_rows.py::test_all_same_step_rows_in_source_order_across_two_rust_pages_and_wire_parts",
+      "tests/test_mcp_measurements_rows.py::test_an_empty_unavailable_tail_preserves_earlier_rows_and_gaps[False-2]",
+      "tests/test_mcp_measurements_rows.py::test_an_empty_unavailable_tail_preserves_earlier_rows_and_gaps[True-0]",
+      "tests/test_mcp_measurements_rows.py::test_an_empty_unavailable_tail_preserves_earlier_rows_and_gaps[True-2]",
+      "tests/test_mcp_measurements_rows.py::test_corrupt_or_stale_private_fragments_never_supply_an_item[gap]",
+      "tests/test_mcp_measurements_rows.py::test_corrupt_or_stale_private_fragments_never_supply_an_item[generation]",
+      "tests/test_mcp_measurements_rows.py::test_corrupt_or_stale_private_fragments_never_supply_an_item[identity]",
+      "tests/test_mcp_measurements_rows.py::test_corrupt_or_stale_private_fragments_never_supply_an_item[oversize]",
+      "tests/test_mcp_measurements_rows.py::test_corrupt_or_stale_private_fragments_never_supply_an_item[repeat]",
+      "tests/test_mcp_measurements_rows.py::test_corrupt_or_stale_private_fragments_never_supply_an_item[total]",
+      "tests/test_mcp_measurements_rows.py::test_corrupt_or_stale_private_fragments_never_supply_an_item[truncated]",
+      "tests/test_mcp_measurements_rows.py::test_lost_point_read_requires_restart_but_a_row_retry_reuses_its_input",
+      "tests/test_mcp_measurements_rows.py::test_mixed_rows_keep_ordered_refusals_and_count_repeated_catalog_gaps_once",
+      "tests/test_mcp_measurements_rows.py::test_private_item_is_assembled_before_redaction_and_escaped_mcp_fragmentation",
+      "tests/test_mcp_measurements_rows.py::test_row_selection_types_open_bounds_empty_ranges_and_projections",
+      "tests/test_mcp_paging.py::test_a_cursor_binds_tool_source_generation_and_typed_selectors_even_on_replay",
+      "tests/test_mcp_paging.py::test_a_rejected_token_or_snapshot_invalidates_the_whole_chain[generation]",
+      "tests/test_mcp_paging.py::test_a_rejected_token_or_snapshot_invalidates_the_whole_chain[selection]",
+      "tests/test_mcp_paging.py::test_a_rejected_token_or_snapshot_invalidates_the_whole_chain[token]",
+      "tests/test_mcp_paging.py::test_a_terminal_page_can_fit_when_a_shorter_prefix_with_a_next_call_cannot",
+      "tests/test_mcp_paging.py::test_cancelling_a_point_scan_discards_the_consumed_token",
+      "tests/test_mcp_paging.py::test_even_an_unfittable_id_cannot_spend_a_point_token_twice",
+      "tests/test_mcp_paging.py::test_idle_expiry_extends_on_use_and_restart_does_not_read_disk",
+      "tests/test_mcp_paging.py::test_interruption_consumes_a_scan_once_but_repeatable_reads_retry_the_same_token[overview]",
+      "tests/test_mcp_paging.py::test_interruption_consumes_a_scan_once_but_repeatable_reads_retry_the_same_token[point]",
+      "tests/test_mcp_paging.py::test_interruption_consumes_a_scan_once_but_repeatable_reads_retry_the_same_token[rows]",
+      "tests/test_mcp_paging.py::test_interruption_consumes_a_scan_once_but_repeatable_reads_retry_the_same_token[tile]",
+      "tests/test_mcp_paging.py::test_large_headers_then_large_items_reassemble_exactly_once[complete-256]",
+      "tests/test_mcp_paging.py::test_large_headers_then_large_items_reassemble_exactly_once[complete-512]",
+      "tests/test_mcp_paging.py::test_large_headers_then_large_items_reassemble_exactly_once[missing-256]",
+      "tests/test_mcp_paging.py::test_large_headers_then_large_items_reassemble_exactly_once[missing-512]",
+      "tests/test_mcp_paging.py::test_large_headers_then_large_items_reassemble_exactly_once[partial-256]",
+      "tests/test_mcp_paging.py::test_large_headers_then_large_items_reassemble_exactly_once[partial-512]",
+      "tests/test_mcp_paging.py::test_later_complete_page_preserves_prior_gaps_without_recounting_page_omissions",
+      "tests/test_mcp_paging.py::test_one_lru_charges_metadata_and_only_one_page_copy_across_both_families",
+      "tests/test_mcp_paging.py::test_overlapping_calls_and_lost_replies_keep_one_page_and_one_next_handle",
+      "tests/test_mcp_paging.py::test_pending_cursors_charge_their_selectors_and_page_metadata",
+      "tests/test_mcp_paging.py::test_prefix_is_maximal_and_no_token_advances_until_the_page_is_drained[initial0-256]",
+      "tests/test_mcp_paging.py::test_prefix_is_maximal_and_no_token_advances_until_the_page_is_drained[initial0-512]",
+      "tests/test_mcp_paging.py::test_prefix_is_maximal_and_no_token_advances_until_the_page_is_drained[initial1-256]",
+      "tests/test_mcp_paging.py::test_prefix_is_maximal_and_no_token_advances_until_the_page_is_drained[initial1-512]",
+      "tests/test_mcp_paging.py::test_terminal_missing_is_query_wide_across_an_empty_scan[empty]",
+      "tests/test_mcp_paging.py::test_terminal_missing_is_query_wide_across_an_empty_scan[fragmented]",
+      "tests/test_mcp_paging.py::test_terminal_missing_is_query_wide_across_an_empty_scan[whole]",
+      "tests/test_mcp_paging.py::test_the_first_observed_listing_pins_its_generation_and_source_clear_only_drops_its_cursors[list_measurements]",
+      "tests/test_mcp_paging.py::test_the_first_observed_listing_pins_its_generation_and_source_clear_only_drops_its_cursors[list_outputs]",
+      "tests/test_mcp_paging.py::test_unexpected_descriptor_is_rejected_even_for_a_fragment",
+      "tests/test_mcp_reader.py::test_session_end_discards_output_cursors_even_without_the_measurement_helper"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -23424,7 +23474,11 @@
       "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2025-06-18]",
       "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2025-11-25]",
       "tests/test_mcp_skill.py::test_the_tool_list_and_a_guide_answer_are_byte_equal_with_and_without_the_skill[2026-07-28]",
-      "tests/test_mcp_measurements_store.py::test_the_saved_reader_preserves_repeated_points_across_an_attempt_rollback"
+      "tests/test_mcp_measurements_store.py::test_the_saved_reader_preserves_repeated_points_across_an_attempt_rollback",
+      "tests/test_mcp_measurements_store.py::test_a_projection_larger_than_two_mib_is_reassembled_with_its_redactions",
+      "tests/test_mcp_measurements_store.py::test_replacing_the_saved_folder_invalidates_a_replay_and_its_unread_successor[rank]",
+      "tests/test_mcp_measurements_store.py::test_replacing_the_saved_folder_invalidates_a_replay_and_its_unread_successor[run]",
+      "tests/test_mcp_measurements_store.py::test_same_step_rows_keep_their_saved_order_through_rust_and_mcp_pages"
     ]
   },
   "exceptions": [
@@ -26009,7 +26063,11 @@
         "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[lookup]",
         "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[rank]",
         "tests/test_mcp_incident_followup.py::test_the_calls_reach_their_rows_on_a_store_the_real_server_wrote",
-        "tests/test_mcp_measurements_store.py::test_the_saved_reader_preserves_repeated_points_across_an_attempt_rollback"
+        "tests/test_mcp_measurements_store.py::test_the_saved_reader_preserves_repeated_points_across_an_attempt_rollback",
+        "tests/test_mcp_measurements_store.py::test_a_projection_larger_than_two_mib_is_reassembled_with_its_redactions",
+        "tests/test_mcp_measurements_store.py::test_replacing_the_saved_folder_invalidates_a_replay_and_its_unread_successor[rank]",
+        "tests/test_mcp_measurements_store.py::test_replacing_the_saved_folder_invalidates_a_replay_and_its_unread_successor[run]",
+        "tests/test_mcp_measurements_store.py::test_same_step_rows_keep_their_saved_order_through_rust_and_mcp_pages"
       ]
     },
     {
@@ -28368,7 +28426,11 @@
         "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[lookup]",
         "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[rank]",
         "tests/test_mcp_incident_followup.py::test_the_calls_reach_their_rows_on_a_store_the_real_server_wrote",
-        "tests/test_mcp_measurements_store.py::test_the_saved_reader_preserves_repeated_points_across_an_attempt_rollback"
+        "tests/test_mcp_measurements_store.py::test_the_saved_reader_preserves_repeated_points_across_an_attempt_rollback",
+        "tests/test_mcp_measurements_store.py::test_a_projection_larger_than_two_mib_is_reassembled_with_its_redactions",
+        "tests/test_mcp_measurements_store.py::test_replacing_the_saved_folder_invalidates_a_replay_and_its_unread_successor[rank]",
+        "tests/test_mcp_measurements_store.py::test_replacing_the_saved_folder_invalidates_a_replay_and_its_unread_successor[run]",
+        "tests/test_mcp_measurements_store.py::test_same_step_rows_keep_their_saved_order_through_rust_and_mcp_pages"
       ]
     },
     {
@@ -30143,7 +30205,11 @@
         "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[lookup]",
         "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[rank]",
         "tests/test_mcp_incident_followup.py::test_the_calls_reach_their_rows_on_a_store_the_real_server_wrote",
-        "tests/test_mcp_measurements_store.py::test_the_saved_reader_preserves_repeated_points_across_an_attempt_rollback"
+        "tests/test_mcp_measurements_store.py::test_the_saved_reader_preserves_repeated_points_across_an_attempt_rollback",
+        "tests/test_mcp_measurements_store.py::test_a_projection_larger_than_two_mib_is_reassembled_with_its_redactions",
+        "tests/test_mcp_measurements_store.py::test_replacing_the_saved_folder_invalidates_a_replay_and_its_unread_successor[rank]",
+        "tests/test_mcp_measurements_store.py::test_replacing_the_saved_folder_invalidates_a_replay_and_its_unread_successor[run]",
+        "tests/test_mcp_measurements_store.py::test_same_step_rows_keep_their_saved_order_through_rust_and_mcp_pages"
       ]
     },
     {

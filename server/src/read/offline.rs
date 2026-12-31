@@ -46,29 +46,32 @@ impl Request {
         if self.fields.len() != 2 {
             return None;
         }
-        let point = match self.fields.get("op")?.as_str()? {
+        let project = match self.fields.get("op")?.as_str()? {
             "list_measurements" => false,
             "get_measurement" => true,
             _ => return None,
         };
         let mut query = Query::default();
         for (name, value) in self.fields.get("selectors")?.as_object()? {
-            let text = match (point, name.as_str()) {
-                (_, "rank" | "attempt") | (false, "limit") | (true, "step" | "seq" | "ordinal" | "index") => {
-                    value.as_i64()?.to_string()
-                }
-                (_, "page_token") | (false, "q") | (true, "id" | "generation" | "mode" | "field" | "resolution") => {
+            let text = match (project, name.as_str()) {
+                (_, "rank" | "attempt" | "limit")
+                | (true, "step" | "seq" | "ordinal" | "index" | "from_step" | "to_step") => value.as_i64()?.to_string(),
+                (_, "page_token")
+                | (false, "q")
+                | (true, "id" | "generation" | "mode" | "field" | "resolution" | "fragment_token") => {
                     value.as_str()?.to_owned()
                 }
-                (false, "training" | "recovery") if value == true => "true".into(),
+                (_, "fragments") | (false, "training" | "recovery") if value == true => "true".into(),
                 _ => return None,
             };
             query.pairs.push((name.clone(), text));
         }
-        if rank.is_some_and(|r| query.get("rank") != Some(r)) || point && query.get("mode") != Some("point") {
+        if rank.is_some_and(|r| query.get("rank") != Some(r))
+            || project && !matches!(query.get("mode"), Some("point" | "rows"))
+        {
             return None;
         }
-        Some((query, point))
+        Some((query, project))
     }
 }
 
@@ -98,17 +101,16 @@ pub(super) struct Source {
 
 impl Source {
     pub(super) fn checked_prefix(&self) -> Result<&object_store::path::Path, ReadError> {
-        let unavailable = || ReadError::store("saved source changed");
         let current = self.folder.canonicalize().map_err(ReadError::store)?;
         if current != self.folder {
-            return Err(unavailable());
+            return Err(ReadError::view_changed());
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let now = current.metadata().map_err(ReadError::store)?;
             if now.dev() != self.original.dev() || now.ino() != self.original.ino() {
-                return Err(unavailable());
+                return Err(ReadError::view_changed());
             }
         }
         check_tree(&current, 32).map_err(ReadError::store)?;
@@ -156,9 +158,9 @@ pub async fn offline_measurements(folder: &Path, rank: Option<&str>) -> Result<(
         let id = request.request_id;
         let answer = match request.query(rank) {
             None => Err("invalid_selection"),
-            Some((query, point)) => {
+            Some((query, project)) => {
                 let page =
-                    tokio::time::timeout(Duration::from_secs(10), reader.measurements(run, &query, point)).await?;
+                    tokio::time::timeout(Duration::from_secs(10), reader.measurements(run, &query, project)).await?;
                 page.map_err(|e| match e.code {
                     "bad_parameter" => "invalid_selection",
                     "view_changed" => "stale_selection",

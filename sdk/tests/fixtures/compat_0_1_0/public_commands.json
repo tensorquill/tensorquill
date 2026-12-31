@@ -120,22 +120,24 @@
     "attempt": "integer",
     "cursor": "string",
     "field": "string",
+    "from_step": "integer",
     "generation": "string",
     "id": "string",
     "index": "integer",
+    "limit": "integer",
     "mode": "string",
     "ordinal": "integer",
     "rank": "integer",
     "resolution": "string",
     "seq": "integer",
-    "step": "integer"
+    "step": "integer",
+    "to_step": "integer"
    },
    "required": [
     "generation",
     "id",
     "mode",
-    "rank",
-    "step"
+    "rank"
    ]
   },
   "get_output": {

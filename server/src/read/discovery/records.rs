@@ -108,10 +108,9 @@ fn as_views(field: &arrow::datatypes::FieldRef) -> arrow::datatypes::FieldRef {
 
 pub(super) fn read(
     bytes: Bytes,
-    run: &str,
+    run: &super::Run,
     part: &Part,
     entries: &mut Entries,
-    signing: &super::hmac::Key,
 ) -> Result<super::Launch, &'static str> {
     let mut launch = super::Launch::Unknown;
     scan(
@@ -124,7 +123,7 @@ pub(super) fn read(
             if key.family == "training" && key.name == "boundary" {
                 if let Some((_, Some(name))) = training_units(facts.value) {
                     let bytes = serde_json::to_vec(&("training.occurrence", name)).unwrap();
-                    let tag = super::hmac::sign(signing, &bytes);
+                    let tag = super::hmac::sign(&run.signing, &bytes);
                     launch.merge(super::Launch::Seen(tag.as_ref().try_into().unwrap()));
                 }
             }
@@ -178,7 +177,7 @@ impl<'a> Facts<'a> {
 
 pub(super) fn scan(
     bytes: Bytes,
-    run: &str,
+    run: &super::Run,
     part: &Part,
     projection: Option<(&Key, usize)>,
     include: impl Fn(Position) -> Result<bool, &'static str>,
@@ -293,6 +292,7 @@ pub(super) fn scan(
         for at in 0..batch.num_rows() {
             let present = |i: usize| nulls[i].as_ref().is_none_or(|v| v.is_valid(at));
             work.row = 1024 * 1024;
+            let mut list_budget = 4 * 1024 * 1024;
             let num = |name| integer(batch.column_by_name(name)?.as_ref(), at);
             let step = num("step").ok_or("unreadable")?;
             let seq = seq_column
@@ -302,7 +302,7 @@ pub(super) fn scan(
             if part.scalar != seq.is_some()
                 || batch
                     .column_by_name("run_id")
-                    .is_some_and(|a| text(a.as_ref(), at) != Some(run))
+                    .is_some_and(|a| text(a.as_ref(), at) != Some(run.name.as_str()))
                 || batch.column_by_name("rank").is_some() && num("rank") != Some(i64::from(scope.rank))
                 || batch.column_by_name("attempt").is_some() && num("attempt") != Some(scope.attempt)
             {
@@ -334,7 +334,19 @@ pub(super) fn scan(
                 if name.ends_with("_json") {
                     work.take(text(column.as_ref(), at).map_or(0, str::len))?;
                 } else {
+                    // Only the typed string list has a separate allowance. Charge the same
+                    // expanded bytes to the part, even for repeated dictionary entries.
+                    let large_list = run.fragments
+                        && name == "weights_unchanged"
+                        && matches!(field.data_type(), arrow::datatypes::DataType::List(child)
+                            if child.data_type() == &arrow::datatypes::DataType::Utf8View);
+                    if large_list {
+                        std::mem::swap(&mut work.row, &mut list_budget);
+                    }
                     serde_json::to_writer(&mut work, &Cell(column.as_ref(), at)).map_err(|_| "limit")?;
+                    if large_list {
+                        std::mem::swap(&mut work.row, &mut list_budget);
+                    }
                 }
                 if name == "extra_json" {
                     unreadable = !text(column.as_ref(), at).is_some_and(|s| extras(s, &mut extra, &mut wide));

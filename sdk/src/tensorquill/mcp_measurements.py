@@ -1,19 +1,20 @@
-"""Saved measurement discovery and point reads. Rust owns all data selection."""
+"""Saved measurement discovery, point reads and exact rows. Rust owns all data selection."""
 
 from __future__ import annotations
 
-import secrets
+import re
 
-from .mcp_access import Continuation, Coverage, Item, Position, Query, Snapshot, part, resume
+from .jsontext import loads
+from .mcp_access import Coverage, Item, Snapshot, STALE_SELECTION, _STALE
+from .mcp_paging import Page, for_source
 from .mcp_reader import INVALID, TOO_LARGE, UNAVAILABLE
 from .mcp_source import ToolError
 
 
 _CATALOG = {"membership", "scan_complete", "scan_in_progress", "scanned_documents", "scanned_parts",
             "total_parts", "run_id", "spans", "spans_omitted", "setup_state", "setup"}
-_POINT = {"id", "rank", "descriptor", "mode", "resolution", "history", "requested", "actual", "status",
+_PROJECTION = {"id", "rank", "descriptor", "mode", "resolution", "history", "requested", "actual", "status",
           "complete", "thinned", "omitted", "projection_omitted"}
-_STALE = "stale_continuation: Rediscover and restart the query."
 
 
 def _selectors(query, rank):
@@ -28,11 +29,17 @@ def _selectors(query, rank):
                 or args.get("recovery") and args.keys() - {"recovery", "limit"}):
             raise ToolError(INVALID)
     else:
-        if (args["mode"] != "point" or "step" not in args or {"limit", "buckets", "from_step", "to_step"} & args.keys()
-                or "index" in args and "field" in args
-                or args.get("resolution") == "latest_scalar" and {"seq", "ordinal", "field", "index"} & args.keys()):
+        if "buckets" in args or "index" in args and "field" in args:
+            raise ToolError(INVALID)
+        if args["mode"] == "point":
+            if ("step" not in args or {"limit", "from_step", "to_step"} & args.keys()
+                    or args.get("resolution") == "latest_scalar" and {"seq", "ordinal", "field", "index"} & args.keys()):
+                raise ToolError(INVALID)
+        elif (args["mode"] != "rows" or "step" in args or args.get("resolution") == "latest_scalar"
+              or "from_step" in args and "to_step" in args and args["from_step"] > args["to_step"]):
             raise ToolError(INVALID)
         args["generation"] = query.snapshot.generation
+    args["fragments"] = True
     return args
 
 
@@ -41,7 +48,7 @@ def _descriptor(item, rank):
     if rank is not None and item["rank"] != rank:
         raise ValueError
     if item["reader"] == "record":
-        keys = ["rank", "mode", "step", "attempt", "ordinal", "resolution"]
+        keys = ["rank", "mode", "step", "from_step", "to_step", "limit", "attempt", "ordinal", "resolution"]
         if item["attachment"] == "scalar":
             keys.append("seq")
         if item["kind"] in ("vector", "matrix"):
@@ -50,28 +57,31 @@ def _descriptor(item, rank):
               or item["family"] == "measurement" and item["kind"] in ("sample", "span", "event")):
             if (item["family"], item["name"]) not in (("training", "boundary"), ("system", "device_snapshot")):
                 keys.append("field")
-    return Item(item["id"], "recorded", item.get("dtype"), {**item, "modes": ["point"] if keys else []},
+    return Item(item["id"], "recorded", item.get("dtype"), {**item, "modes": ["point", "rows"] if keys else []},
                 selectors=tuple(keys))
 
 
-def _point(query, page, values):
+def _samples(query, page, values):
     args = query.selectors
     resolution = args.get("resolution", "exact")
-    if (page["mode"] != "point" or page["rank"] != args["rank"] or page["thinned"]
+    if (page["mode"] != args["mode"] or page["rank"] != args["rank"] or page["thinned"]
             or page["id"] != args["id"] or page["resolution"] != resolution
             or page["history"] != ("historical" if "attempt" in args else "resolved")
             or page["descriptor"]["rank"] != args["rank"]
             or resolution == "exact" and page["descriptor"]["id"] != args["id"]):
         raise ValueError
-    if len(values) > 1 or not values and page["status"] == "available":
+    point = args["mode"] == "point"
+    if len(values) > (1 if point else args.get("limit", 256)) or not values and page["status"] == "available":
         raise ValueError
     items = []
     for value in values:
-        if value.get("reason") == "byte_limit":
+        if value.get("reason") == "byte_limit" and value.get("projection_omitted"):
             raise ToolError(TOO_LARGE)
         occurrence = {key: value[key] for key in ("attempt", "step", "seq", "ordinal")}
         if (occurrence["attempt"] != page["descriptor"]["attempt"]
-                or value["status"] != page["status"]
+                or point and value["status"] != page["status"]
+                or "from_step" in args and int(value["step"]) < args["from_step"]
+                or "to_step" in args and int(value["step"]) >= args["to_step"]
                 or value["status"] == "available" and not {"precision", "value"} <= value.keys()
                 or any(occurrence[k] != str(args[k]) for k in occurrence.keys() & args.keys())):
             raise ValueError
@@ -80,11 +90,10 @@ def _point(query, page, values):
     return items
 
 
-def _coverage(page, descriptors, gaps, omitted, more, reasons):
+def _coverage(page, values, gaps, omitted, more):
     """A finished scan may contain refusals, lost samples or unrecorded attempt order."""
     omissions = []
-    reasons = list(reasons)
-    reasons.extend(gap["reason"] for gap in gaps)
+    reasons = [gap["reason"] for gap in gaps]
 
     def omission(reason, count, **scope):
         if count not in (0, "0"):
@@ -93,7 +102,13 @@ def _coverage(page, descriptors, gaps, omitted, more, reasons):
 
     omission("missing_omitted", omitted)
     for key in ("spans_omitted", "omitted", "projection_omitted"):
-        omission(key, page.get(key, 0))
+        # Empty, unfinished point scans have no projection count yet.
+        if not (key == "omitted" and page.get("status") == "scanning" and page[key] is None):
+            omission(key, page.get(key, 0))
+    projection = "mode" in page
+    if projection:
+        reasons.extend(value["status"] for value in values if value["status"] != "available")
+    descriptors = (page["descriptor"],) if projection else values
     for descriptor in descriptors:
         status = descriptor["status"]
         reason = descriptor.get("reason")
@@ -105,6 +120,9 @@ def _coverage(page, descriptors, gaps, omitted, more, reasons):
             reasons.append("incomplete")
         if descriptor.get("label_omitted"):
             reasons.append("label_omitted")
+        if projection:
+            # Projection totals are already scoped to this page.
+            continue
         scope = {"id": descriptor["id"], "family": descriptor["family"]}
         omission("omitted", descriptor.get("omitted", 0), **scope)
         if descriptor["kind"] == "omission":
@@ -116,99 +134,104 @@ def _coverage(page, descriptors, gaps, omitted, more, reasons):
         elif type(span.get("order")) is not int or span["order"] < 0:
             reasons.append("order_not_checked")
     status = page.get("status")
-    if status and status != "available":
+    empty_range = page.get("mode") == "rows" and status == "no_sample" and not values
+    if status and status not in ("available", "scanning") and not empty_range:
         reasons.append(status)
     if page.get("setup_state", "available") != "available":
         reasons.append("setup_" + page["setup_state"])
-    if not reasons and (page.get("complete") is False or (
+    if not reasons and (page.get("complete") is False and not more or (
             page.get("scan_complete") is False and not page["scan_in_progress"])):
         reasons.append("incomplete")
     state = "partial" if reasons else "scanning" if more else "complete"
+    if projection and not values and not more and not empty_range:
+        state = "missing"
     return Coverage(state, tuple(dict.fromkeys(reasons)), missing_ranges=tuple(gaps), omissions=tuple(omissions))
 
 
-def _answer(reader, query, position, raw, fits, clean, reasons):
-    token = raw.pop("next_page_token")
-    raw.pop("generation")
+def _assembled(reader, selectors, generation, fragment):
+    """Read a single exact JSON projection before sanitizing or emitting any of it."""
+    data = bytearray()
+    identity = fragment["identity"]
+    total = fragment["total"]
+    if not re.fullmatch("[a-f0-9]{64}", identity) or type(total) is not int:
+        raise ValueError
+    if total > 8 * 1024 * 1024:
+        raise ToolError(TOO_LARGE)
+    while True:
+        if (fragment.keys() != {"identity", "offset", "total", "text", "next_token"}
+                or fragment["identity"] != identity or type(fragment["total"]) is not int or fragment["total"] != total
+                or type(fragment["offset"]) is not int or fragment["offset"] != len(data) or not fragment["text"]):
+            raise ValueError
+        data.extend(fragment["text"].encode())
+        token = fragment["next_token"]
+        if token is None:
+            if len(data) != total:
+                raise ValueError
+            return loads(data)
+        if len(data) >= total or not re.fullmatch("[a-f0-9]{1,512}", token):
+            raise ValueError
+        reply = reader.request("get_measurement", selectors | {"fragment_token": token})
+        if reply.keys() != {"generation", "fragment"}:
+            raise ValueError
+        if reply["generation"] != generation:
+            raise ToolError(STALE_SELECTION)
+        fragment = reply["fragment"]
+
+
+def _fetch(reader, query, token, clean):
+    selectors = _selectors(query, reader.rank)
+    raw = reader.request(query.tool, selectors if token is None else selectors | {"page_token": token})
+    snapshot = Snapshot(reader.source, raw.pop("generation"))
+    listing = query.tool == "list_measurements"
+    if snapshot != query.snapshot and (not listing or token is not None):
+        raise ToolError(STALE_SELECTION)
+    reader.generation = snapshot.generation
+    following = raw.pop("next_page_token")
+    if following is not None and not re.fullmatch("[a-f0-9]{72}" if listing else "[a-f0-9]{66,512}", following):
+        raise ValueError
+    if "fragment" in raw:
+        if listing or raw["items"] != []:
+            raise ValueError
+        raw["items"] = [_assembled(reader, selectors, snapshot.generation, raw.pop("fragment"))]
     page = clean(raw)
     values = page.pop("items")
     gaps = page.pop("missing_ranges")
     omitted = page.pop("missing_omitted")
     if not isinstance(values, list) or not isinstance(gaps, list):
         raise ValueError
-    if query.tool == "list_measurements":
-        if page.keys() - _CATALOG or page["scan_in_progress"] and not token:
+    if listing:
+        if page.keys() - _CATALOG or page["scan_in_progress"] and not following:
             raise ValueError
         items = [_descriptor(value, query.selectors.get("rank", reader.rank)) for value in values]
     else:
-        if token:
-            raise ToolError(TOO_LARGE)
-        if page.keys() - _POINT:
+        if page.keys() - _PROJECTION or page["status"] == "scanning" and (not following or values):
             raise ValueError
-        items = _point(query, page, values)
-    following = None
-    if token is not None:
-        if not isinstance(token, str) or len(token) != 72:
-            raise ValueError
-        following = Continuation(query, secrets.token_hex(16), Position(page=position.page + 1))
-    coverage = _coverage(page, values if query.tool == "list_measurements" else (), gaps, omitted, following, reasons)
-    if not items and query.tool == "get_measurement":
-        coverage = Coverage("missing", coverage.reasons, missing_ranges=coverage.missing_ranges,
-                            omissions=coverage.omissions)
-    answer = part(query, coverage, provenance={"reader": "saved", **page},
-                  freshness={"state": "snapshot", "generation": query.snapshot.version}, fits=fits,
-                  items=items, position=position, following=following)
-    if following:
-        if len(reader.tokens) >= 32:
-            del reader.tokens[next(iter(reader.tokens))]
-        reader.tokens[following.handle] = (following, token, coverage.reasons)
-    return answer
-
-
-def _read(reader, tool, arguments, fits, clean):
-    snapshot = Snapshot(reader.source, reader.generation or "pending")
-    position = Position()
-    reasons = ()
-    if "cursor" in arguments:
-        cursor = arguments["cursor"]
-        held = reader.tokens.get(cursor) if isinstance(cursor, str) else None
-        position = resume(snapshot, held[0] if held else None, fits, tool, arguments)
-        record, token, reasons = held
-        query = record.query
-        selectors = _selectors(query, reader.rank) | {"page_token": token}
-    else:
-        query = Query(tool, snapshot, arguments)
-        selectors = _selectors(query, reader.rank)
-    try:
-        raw = reader.request(tool, selectors)
-    except ToolError as error:
-        if str(error).startswith("stale_selection:"):
-            reader.tokens.clear()
-            reader.generation = None
-            if position.page:
-                raise ToolError(_STALE) from None
-        raise
-    observed = Snapshot(reader.source, raw["generation"])
-    if observed != snapshot:
-        reader.tokens.clear()
-        reader.generation = observed.generation
-        if position.page:
-            raise ToolError(_STALE)
-        if tool == "get_measurement":
-            raise ToolError("stale_selection: Rediscover this source and generation.")
-        query = Query(tool, observed, arguments)
-    return _answer(reader, query, position, raw, fits, clean, reasons)
+        items = _samples(query, page, values)
+    coverage = _coverage(page, values, gaps, omitted, following)
+    return Page(snapshot, coverage, {"reader": "saved", **page},
+                {"state": "snapshot", "generation": snapshot.version}, items, following,
+                cumulative_omissions=("missing_omitted",))
 
 
 def _measurements(source, tool, arguments, fits, clean):
     reader = source.reader
     if reader is None:
         raise ToolError(_STALE if "cursor" in arguments else UNAVAILABLE)
-    with reader.lock:
+
+    def fetch(query, token):
         try:
-            return _read(reader, tool, arguments, fits, clean)
+            return _fetch(reader, query, token, clean)
+        except ToolError as error:
+            if str(error).startswith("stale_selection:"):
+                reader.generation = None
+                raise ToolError(STALE_SELECTION) from None
+            raise
         except (ValueError, TypeError, KeyError, AttributeError):
             raise ToolError(UNAVAILABLE) from None
+
+    with reader.lock:
+        snapshot = Snapshot(reader.source, reader.generation or "pending")
+        return for_source(source).read(snapshot, tool, arguments, fits, fetch)
 
 
 def list_measurements(source, arguments, fits, clean):
