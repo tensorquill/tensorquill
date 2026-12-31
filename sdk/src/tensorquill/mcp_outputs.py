@@ -9,24 +9,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import stat
+from itertools import islice
 
 from . import evidence_report as _ev_report
 from . import evidence_report_store as _ev_store
 from . import mcp_access as _access
 from . import compare, manifest, mcp_summary, runs_find, sink
 from .identity import is_scalar_record
-from .mcp_access import Coverage, Item, Query, Snapshot, part, resume
+from .mcp_access import Coverage, Item, Snapshot
+from .mcp_paging import Page, for_source
+from .mcp_observations import observations
+from . import mcp_outputs_evidence as _investigation
 from .mcp_source import ToolError, _judged_rank
 
 
 _KINDS = {
     "progress": "judgment", "setup": "recorded", "provenance": "recorded",
     "config": "recorded", "evaluations": "recorded", "comparison": "derived",
-    "comparison_setup_config": "derived",
+    "comparison_setup_config": "derived", **_investigation.KINDS,
 }
 _SETUP = ("identity", "versions", "hardware", "automatic_seeds", "numerical_settings", "setup_provenance")
 _WINDOW = ("attempt", "from_step", "to_step")
-_STALE = "stale_selection: Rediscover this source and generation."
+_STALE = _access.STALE_SELECTION
 
 
 def _digest(value):
@@ -88,8 +93,7 @@ def _report(source, selected):
 
     run = report["scope"]["run_id"]
     pair = _pair(source, run)
-    origin = _digest([source.path.absolute(), path.resolve(), source.runs_path and source.runs_path.resolve(),
-                      kind, run, rank])
+    origin = _investigation.report_source(source, kind, path, run, rank)
     # Use the reader's inputs. Both the seal and explanations of status
     # age can change with the clock while the stored evidence stays fixed.
     snapshot = Snapshot(origin, _digest([version, pair]))
@@ -125,8 +129,8 @@ def _evaluations(source, report, query, clean):
             continue
         occurrence = {"rank": row.get("rank", 0), "attempt": event["attempt"], "step": step,
                       "seq": event["seq"], "ordinal": ordinal}
-        items.append(Item(args["id"], "recorded", None, clean({**event, "scalars": row.get("scalars")}),
-                          occurrence=clean(occurrence)))
+        payload = observations({**event, "scalars": row.get("scalars")})
+        items.append(Item(args["id"], "recorded", None, clean(payload), occurrence=clean(occurrence)))
     return items
 
 
@@ -178,11 +182,15 @@ def _comparison_projection(result):
         divergence["detail"] = raw["detail"]
     else:
         divergence["detail"] = f"{raw['state']}. The records for comparison are unavailable."
-    return {**{key: result[key] for key in ("view", "view_version", "written_at_ms", "checked", "incidents", "setup")},
+    return {**{key: result[key] for key in ("view", "view_version", "written_at_ms", "checked", "incidents")},
             "runs": runs, "divergence": divergence}
 
 
-def _comparison(source, query, ids, name, clean):
+def _evidence_facts(facts):
+    return {key: value for key, value in facts.items() if key not in ("config", "git")}
+
+
+def _comparison(source, query, ids, name, clean, protect):
     rank = mcp_summary._readings(source, query.selectors.get("rank"))[0]
     try:
         result = compare.compare_runs(*ids, source=source.runs_folder(), rank=rank, paths=False, read_parts=False)
@@ -192,17 +200,21 @@ def _comparison(source, query, ids, name, clean):
         raise ToolError(_STALE)
     if rank is not None and any(run["read_from"].get("rank") != rank for run in result["runs"]):
         return [], ["comparison_rank_unavailable"], {}
-    result = _comparison_projection(result)
+    setup = result["setup"]
+    result = protect(_comparison_projection(result))
     reads = [run["read_from"] for run in result["runs"]]
     reasons = []
     if name == "comparison_setup_config":
-        setup = result["setup"]
+        # Per-run provenance can carry detector facts alongside arbitrary user configuration.
+        provenance = {side: {**facts, **protect(_evidence_facts(facts))}
+                      for side, facts in setup["provenance"].items()}
+        setup = {**setup, "provenance": provenance}
         runs = [{**run, "read_from": {**run["read_from"], "path": manifest._PRIVATE_PATH}} for run in result["runs"]]
-        payload = {"setup": setup, "summary": compare.summary_text({**result, "runs": runs})}
+        payload = {"setup": setup, "summary": compare.summary_text({**result, "runs": runs, "setup": setup})}
         if setup["not_comparable"] or setup["no_manifest"]:
             reasons.append("setup_not_comparable")
     else:
-        payload = {k: v for k, v in result.items() if k != "setup"}
+        payload = result
     if result["checked"]["not_said_by"]:
         reasons.append("checks_not_stated")
     divergence = result["divergence"]
@@ -222,7 +234,7 @@ def _comparison(source, query, ids, name, clean):
     return [Item(query.selectors["id"], "derived", None, clean(payload))], reasons, scope
 
 
-def _catalog(report, pair, query, clean):
+def _catalog(source, report, pair, query, clean):
     """Resolve only descriptors discoverable in this scope."""
     snapshot, tool, args = query.snapshot, query.tool, query.selectors
     selected = args.get("rank")
@@ -235,16 +247,29 @@ def _catalog(report, pair, query, clean):
         missing["config"] = facts["config"]["reason_code"]
     if report["checkpoints_and_evaluations"]["evaluations"] is None:
         missing["evaluations"] = next(x["reason"] for x in report["source_limitations"] if x["field"] == "evaluations")
+    if "attempts" not in report:
+        missing.update(attempts="not_in_saved_evidence", history="not_in_saved_evidence")
+        if not source.document(source.path).get("kind_checks"):
+            missing["detectors"] = "kind_checks_not_stated"
+    scope = report["scope"]
+    if (scope.get("rank") in scope.get("ranks_stale_or_unjudged", ())
+            or scope.get("ranks_stale_or_unjudged") and not scope["ranks_covered"]):
+        missing["detectors"] = "no_current_report"
+    ranks = report["progress"].get("ranks", ())
+    if ranks and all(row.get("order_unreadable") for row in ranks):
+        for label in ("attempts", "history", "checkpoints"):
+            missing[label] = "attempt_order_unreadable"
     descriptors = {f"{key}_{snapshot.source[:24]}": key for key in _KINDS}
+    filters = {"history": _WINDOW, "evaluations": _WINDOW, "attempts": ("attempt",)}
     if "attempt" in args:
         attempt = args["attempt"]
-        if "evaluations" in missing or not any(r["attempt"] == attempt for r in report["attempts"]):
+        if not any(r["attempt"] == attempt for r in report.get("attempts", ())):
             raise ToolError(_access._INVALID)
-        key = f"evaluations_{snapshot.source[:24]}_{attempt}"
         if tool == "list_outputs":
-            descriptors = {key: "evaluations"}
-        else:
-            descriptors[key] = "evaluations"
+            descriptors.clear()
+        for label in filters:
+            if label not in missing:
+                descriptors[f"{label}_{snapshot.source[:24]}_{attempt}"] = label
     rank = ("rank",) if selected is not None else ()
     if tool == "list_outputs":
         items = []
@@ -257,37 +282,95 @@ def _catalog(report, pair, query, clean):
                 payload["reason"] = missing[label]
             elif label.startswith("comparison"):
                 payload["runs"] = list(ids)
-            window = _WINDOW if label == "evaluations" and label not in missing else ()
+            window = filters.get(label, ()) if label not in missing else ()
             items.append(Item(key, _KINDS[label], None, clean(payload), selectors=rank + window + ("limit",)))
         return None, None, items
     name = descriptors.get(args["id"])
-    if not name or (name != "evaluations" or name in missing) and set(args).intersection(_WINDOW):
+    if not name or not set(args).intersection(_WINDOW).issubset(filters.get(name, ()) if name not in missing else ()):
         raise ToolError(_access._INVALID)
     return name, missing.get(name), []
 
 
+def _observe(source, pager, stamp):
+    """Replace every old rank view together, retaining unrelated measurement calls."""
+    if getattr(source, "_output_stamp", stamp) != stamp:
+        pager.clear(tools=("list_outputs", "get_output"))
+    source._output_stamp = stamp
+
+
 def _answer(source, arguments, fits, clean, tool):
-    if "cursor" in arguments:
-        return resume(Snapshot("outputs", "unknown"), None, fits, tool, arguments)
-    selected = arguments.get("rank")
-    if "rank" in arguments and (type(selected) is not int or not 0 <= selected <= 99999):
-        raise ToolError(_access._INVALID)
-    snapshot, report, pair, verify = _report(source, selected)
-    query = Query(tool, snapshot, arguments)
+    pager = for_source(source)
+    with pager._lock:
+        pager.check_call(tool, arguments)
+        selected = arguments.get("rank")
+        if "rank" in arguments and (type(selected) is not int or not 0 <= selected <= 99999):
+            raise ToolError(_access._STALE if "cursor" in arguments else _access._INVALID)
+        selection = getattr(source, "export_selection", None)
+        try:
+            version = _ev_report._stamp(source.path)
+            target = (source.path.resolve(), version.identity if version and stat.S_ISDIR(version.mode) else version,
+                      source.runs_path and source.runs_path.resolve(), selection)
+        except (OSError, RuntimeError, ValueError):
+            _observe(source, pager, None)
+            raise ToolError(_access._STALE if "cursor" in arguments else _access.UNAVAILABLE) from None
+        held = getattr(source, "_output_stamp", None)
+        if held and held[0] != target:
+            _observe(source, pager, (target, None))
+        try:
+            if selection is not None:
+                from .mcp_outputs_exports import export_reader
+
+                snapshot, read_page = export_reader(source, selection, selected, clean)
+            else:
+                snapshot, report, pair, verify = _report(source, selected)
+
+                def read_page(query, token):
+                    return _report_page(source, report, pair, verify, query, token, clean)
+        except (OSError, RuntimeError, ToolError, ValueError) as error:
+            if str(error) == _STALE:
+                _observe(source, pager, None)
+            if "cursor" in arguments:
+                raise ToolError(_access._STALE) from None
+            if isinstance(error, (OSError, RuntimeError)):
+                raise ToolError(_access.UNAVAILABLE) from None
+            raise
+
+        def fetch(query, token):
+            try:
+                return read_page(query, token)
+            except ToolError as error:
+                # Only the reader observed a change. A mismatched request
+                # never reaches this point and cannot retire another view.
+                if str(error) == _STALE:
+                    _observe(source, pager, None)
+                raise
+
+        _observe(source, pager, (target, snapshot.generation))
+        return pager.read(snapshot, tool, arguments, fits, fetch)
+
+
+def _report_page(source, report, pair, verify, query, token, clean):
+    protect = _investigation.report_cleaner(report, lambda value: value)
+
+    def clean_evidence(value):
+        return clean(protect(value))
+
     args = query.selectors
     scope = report["scope"]
     facts = report["provenance"]
     progress = report["progress"]
     freshness = progress["freshness"]
     provenance = {k: report[k] for k in ("scope", "snapshot", "source_limitations")}
-    name, unavailable, items = _catalog(report, pair, query, clean)
+    name, unavailable, items = _catalog(source, report, pair, query, clean)
     comparing = name in ("comparison", "comparison_setup_config")
-    gaps = clean(report["coverage"]["degraded_required_checks"])
+    gaps = clean_evidence(report["coverage"]["degraded_required_checks"])
     reasons = []
     if gaps:
         reasons.append("not_checked")
     if freshness["current"] is not True:
         reasons.append(freshness["why"] or "freshness_unknown")
+    if scope.get("ranks_stale_or_unjudged"):
+        reasons.append("stale_or_unjudged_ranks")
     if scope.get("ranks_missing"):
         reasons.append("missing_ranks")
     if progress.get("capture_stopped"):
@@ -297,15 +380,23 @@ def _answer(source, arguments, fits, clean, tool):
     omissions = []
     if unavailable:
         reasons.append(unavailable)
+        if unavailable == "attempt_order_unreadable":
+            gaps.extend({"check": "history", "rank": row["rank"], "reason": unavailable}
+                        for row in progress["ranks"])
+    elif name in _investigation.KINDS:
+        items, unavailable = _investigation.investigation(
+            source, report, query, name, reasons, gaps, omissions, clean_evidence)
+        if omissions:
+            reasons.append("omissions")
     elif name == "evaluations":
-        items = _evaluations(source, report, query, clean)
+        items = _evaluations(source, report, query, clean_evidence)
     elif comparing:
-        items, issues, provenance["comparison"] = _comparison(source, query, pair[0], name, clean)
+        items, issues, provenance["comparison"] = _comparison(source, query, pair[0], name, clean, protect)
         reasons.extend(issues)
         freshness = {"report": freshness, "comparison_written_at_ms": provenance["comparison"].get("written_at_ms")}
     elif name:
         if name == "progress":
-            payload = {"progress": progress, "coverage": report["coverage"]}
+            payload = protect({"progress": progress, "coverage": report["coverage"]})
             if report["coverage"]["warming_up_or_pending"]:
                 reasons.append("warming_up_or_pending")
         elif name == "setup":
@@ -314,21 +405,45 @@ def _answer(source, arguments, fits, clean, tool):
         elif name == "config":
             payload = {"config": facts["config"], "git": facts["git"]}
         else:
-            payload = {"provenance": {k: v for k, v in facts.items() if k not in ("config", "git")}}
+            payload = protect({"provenance": _evidence_facts(facts)})
         if name != "progress":
             omissions = [entry for entry in facts["omissions_and_redactions"]
                          if entry["source"].startswith("manifest.config") == (name == "config")]
             if omissions:
                 reasons.append("omissions_and_redactions")
         items = [Item(args["id"], _KINDS[name], None, clean(payload))]
-    if len(items) > args.get("limit", len(items)):
-        raise ToolError(_access._SIZE)
+    # A temporary loss of a rank can shift every subsequent offset, even
+    # without a file change. Never apply an old offset to a different scan.
+    start = int(token.partition(":")[0]) if token else 0
+    limit = args.get("limit", 100 if query.tool == "list_outputs" else 256)
+    page = []
+    size = 0
+    more = False
+    for item in islice(items, start, start + limit + 1):
+        # A large probe can occupy many wire replies by itself. Keep the
+        # serialized page small enough to leave space for retries.
+        size += len(json.dumps(item.payload, ensure_ascii=False, separators=(",", ":")).encode())
+        if len(page) == limit or page and size > 2 * 1024 * 1024:
+            more = True
+            break
+        page.append(item)
+    if not page and name in ("history", "attempts"):
+        unavailable = True
+        if not any(gap.get("check") == "history" for gap in gaps) and "not_in_saved_evidence" not in reasons:
+            reasons.append("no_observations")
+    following = None
+    if token or more:
+        signature = _digest([gaps, report.get("attempts"), scope.get("ranks_covered")])
+        if token and (not page or token.partition(":")[2] != signature):
+            raise ToolError(_access._STALE)
+        if more:
+            following = f"{start + len(page)}:{signature}"
     status = "partial" if reasons else "complete"
     if unavailable or comparing and not items:
         status = "missing"
-    coverage = Coverage(status, tuple(clean(reasons)), tuple(gaps), omissions=tuple(clean(omissions)))
+    coverage = Coverage(status, tuple(clean(reasons)), tuple(gaps), omissions=tuple(clean(omissions)) if not start else ())
     verify(comparing)
-    return part(query, coverage, provenance=clean(provenance), freshness=clean(freshness), items=items, fits=fits)
+    return Page(query.snapshot, coverage, clean_evidence(provenance), clean_evidence(freshness), page, following)
 
 
 def list_outputs(source, arguments, fits, clean):

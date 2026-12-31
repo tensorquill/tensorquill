@@ -80,3 +80,27 @@ def test_missing_source_reports_unavailability_without_exposing_its_location(tmp
         assert "private-team" not in capsys.readouterr().err
     assert ask(source, "list_outputs", {"rank": -1}, error=True).startswith("invalid_selection:")
     assert ask(source, "list_outputs", {"cursor": "unknown"}, error=True).startswith("stale_continuation:")
+
+
+@pytest.mark.parametrize("name", ["list_outputs", "list_measurements"])
+def test_unrecognized_cursor_is_rejected_before_reading_the_source(tmp_path, monkeypatch, name):
+    from threading import RLock
+    from types import SimpleNamespace
+
+    from tensorquill import mcp_measurements, mcp_outputs
+
+    source = mcp_server.Source(tmp_path)
+    source.reader = SimpleNamespace(lock=RLock())
+    reads = []
+
+    def observe(configured, *args):
+        reads.append(configured)
+        raise mcp_server.ToolError("unavailable: no records")
+
+    monkeypatch.setattr(mcp_outputs, "_report", observe)
+    monkeypatch.setattr(mcp_measurements, "_refresh", observe)
+    assert ask(source, name, {}, error=True).startswith("unavailable:")
+    assert reads == [source]
+    reads.clear()
+    assert ask(source, name, {"cursor": "unknown"}, error=True).startswith("stale_continuation:")
+    assert not reads

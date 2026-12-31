@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .jsontext import loads
-from .mcp_access import Coverage, Item, Snapshot, STALE_SELECTION, _STALE
+from .mcp_access import Coverage, Item, Query, Snapshot, STALE_SELECTION, _STALE
 from .mcp_paging import Page, for_source
 from .mcp_reader import INVALID, TOO_LARGE, UNAVAILABLE
 from .mcp_source import ToolError
@@ -90,7 +90,7 @@ def _samples(query, page, values):
     return items
 
 
-def _coverage(page, values, gaps, omitted, more):
+def _coverage(page, values, gaps, omitted, more, skipped):
     """A finished scan may contain refusals, lost samples or unrecorded attempt order."""
     omissions = []
     reasons = [gap["reason"] for gap in gaps]
@@ -101,6 +101,7 @@ def _coverage(page, values, gaps, omitted, more):
             reasons.append(reason)
 
     omission("missing_omitted", omitted)
+    omission("lines_left_out", skipped)
     for key in ("spans_omitted", "omitted", "projection_omitted"):
         # Empty, unfinished point scans have no projection count yet.
         if not (key == "omitted" and page.get("status") == "scanning" and page[key] is None):
@@ -207,10 +208,29 @@ def _fetch(reader, query, token, clean):
         if page.keys() - _PROJECTION or page["status"] == "scanning" and (not following or values):
             raise ValueError
         items = _samples(query, page, values)
-    coverage = _coverage(page, values, gaps, omitted, following)
-    return Page(snapshot, coverage, {"reader": "saved", **page},
+    skipped = reader.capture.skipped if reader.capture else 0
+    coverage = _coverage(page, values, gaps, omitted, following, skipped)
+    provenance = {"reader": "capture", "lines_left_out": skipped} if reader.capture else {"reader": "saved"}
+    return Page(snapshot, coverage, {**provenance, **page},
                 {"state": "snapshot", "generation": snapshot.version}, items, following,
-                cumulative_omissions=("missing_omitted",))
+                cumulative_omissions=("missing_omitted", "lines_left_out"))
+
+
+def _refresh(source, reader, tool, arguments):
+    capture = reader.capture
+    if not capture or capture.current():
+        return
+    capture.stamps = reader.generation = reader.rank = None
+    for_source(source).clear(source=reader.source)
+    if "cursor" in arguments:
+        raise ToolError(_STALE)
+    if tool != "list_measurements":
+        raise ToolError(STALE_SELECTION)
+    _selectors(Query(tool, Snapshot(reader.source, "pending"), arguments), None)
+    try:
+        capture.upload(reader)
+    except (ValueError, RuntimeError, OSError, TypeError, KeyError):
+        raise ToolError(UNAVAILABLE) from None
 
 
 def _measurements(source, tool, arguments, fits, clean):
@@ -230,8 +250,15 @@ def _measurements(source, tool, arguments, fits, clean):
             raise ToolError(UNAVAILABLE) from None
 
     with reader.lock:
+        for_source(source).check_call(tool, arguments)
+        _refresh(source, reader, tool, arguments)
         snapshot = Snapshot(reader.source, reader.generation or "pending")
-        return for_source(source).read(snapshot, tool, arguments, fits, fetch)
+        answer = for_source(source).read(snapshot, tool, arguments, fits, fetch)
+        if reader.capture and not reader.capture.current():
+            for_source(source).clear(source=reader.source)
+            reader.generation = None
+            raise ToolError(_STALE if "cursor" in arguments else STALE_SELECTION)
+        return answer
 
 
 def list_measurements(source, arguments, fits, clean):
@@ -240,3 +267,61 @@ def list_measurements(source, arguments, fits, clean):
 
 def get_measurement(source, arguments, fits, clean):
     return _measurements(source, "get_measurement", arguments, fits, clean)
+
+
+def _scalar_pages(reader, tool, selectors):
+    """Legacy summaries consume every matching observation before choosing display points."""
+    token = None
+    while True:
+        query = Query(tool, Snapshot(reader.source, reader.generation or "pending"), selectors)
+        page = _fetch(reader, query, token, lambda value: value)
+        if page.coverage.status not in ("complete", "scanning"):
+            raise ToolError(UNAVAILABLE)
+        yield from page.items
+        token = page.token
+        if token is None:
+            return
+
+
+def scalar_window(source, name, origin, start, end, attempt):
+    """Training-attached capture scalars only. Legacy bounds include the last step."""
+    reader = getattr(source, "reader", None)
+    if reader is None or not reader.capture or str(reader.capture.path) != origin["records"]:
+        return None
+    scope = {"rank": origin["rank"]}
+    if attempt is not None:
+        scope["attempt"] = attempt
+    catalog = {**scope, "q": name, "limit": 100}
+    bounds = {}
+    if start is not None:
+        bounds["from_step"] = start
+    if end is not None and end != 2**63 - 1:
+        bounds["to_step"] = end + 1
+    try:
+        with reader.lock:
+            stamp = source._capture_stamp(reader.capture.path)
+            _refresh(source, reader, "list_measurements", catalog)
+            if not reader.capture.matches(stamp) or reader.capture.skipped:
+                return None
+            matches = [d.payload for d in _scalar_pages(reader, "list_measurements", catalog)
+                       if d.payload["family"] == "scalar" and d.payload["name"] == name]
+            if (not matches or any(d["attachment"] != "training" for d in matches)
+                    or len({d["attempt"] for d in matches}) != len(matches)):
+                return None
+            recorded = {"first_step": min(int(d["first"]["step"]) for d in matches),
+                        "last_step": max(int(d["last"]["step"]) for d in matches),
+                        "steps": sum(int(d["count"]) for d in matches)}
+            rows = []
+            for descriptor in matches:
+                selectors = {**scope, **bounds, "mode": "rows", "id": descriptor["id"],
+                             "generation": Snapshot(reader.source, reader.generation).version}
+                for item in _scalar_pages(reader, "get_measurement", selectors):
+                    value = item.payload["value"]
+                    if type(value) not in (int, float):
+                        return None
+                    rows.append((int(item.occurrence["step"]), {"value": value}))
+            if rows and reader.capture.current():
+                rows.sort(key=lambda row: row[0])
+                return rows, recorded
+    except (ToolError, ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError, RuntimeError):
+        return None

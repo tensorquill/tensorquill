@@ -108,7 +108,11 @@ pub(super) async fn fetch(reader: &StoreReader, path: &Path, size: u64) -> Resul
 
 pub(super) type Listing = BTreeMap<Path, ObjectMeta>;
 
-pub(super) async fn listing(reader: &StoreReader, run: &str) -> Result<Listing, ReadError> {
+pub(super) async fn listing(reader: Option<&StoreReader>, run: &str) -> Result<Listing, ReadError> {
+    // A sealed capture's immutable chunks have no external listing to refresh.
+    let Some(reader) = reader else {
+        return Ok(Listing::new());
+    };
     let root = reader.run_dir(run);
     let prefix = match &reader.offline {
         Some(source) => source.checked_prefix()?,
@@ -150,6 +154,7 @@ pub(super) async fn listing(reader: &StoreReader, run: &str) -> Result<Listing, 
 #[derive(Default)]
 pub(super) struct Inventory {
     pub listing: Listing,
+    pub capture: BTreeMap<Path, bytes::Bytes>,
     docs: BTreeMap<Path, Document>,
     document_bytes: usize,
     pub parts: BTreeMap<Path, Part>,
@@ -157,6 +162,13 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
+    pub async fn body(&self, reader: Option<&StoreReader>, path: &Path, size: u64) -> Result<bytes::Bytes, ReadError> {
+        match reader {
+            Some(store) => fetch(store, path, size).await,
+            None => self.capture.get(path).cloned().ok_or_else(changed),
+        }
+    }
+
     /// Include claims without rows. Only the recorded sequence may establish a rollback.
     pub fn recovery(&self, root: &Path, run: &str, page: &mut Value) {
         #[derive(Default)]
@@ -167,12 +179,17 @@ impl Inventory {
             order: Option<usize>,
         }
         let mut ranks = BTreeMap::<i32, BTreeMap<i64, Span>>::new();
+        let mut states = BTreeMap::new();
         for part in self.parts.values() {
             let span = ranks
                 .entry(part.scope.rank)
                 .or_default()
                 .entry(part.scope.attempt)
                 .or_default();
+            if !self.capture.is_empty() {
+                states.insert(part.scope.rank, "recorded");
+                span.order = Some(part.order);
+            }
             if part.scalar {
                 span.scalar = true;
             } else {
@@ -180,7 +197,6 @@ impl Inventory {
                 span.last = Some(span.last.unwrap_or(part.last).max(part.last));
             }
         }
-        let mut states = BTreeMap::new();
         for (path, doc) in &self.docs {
             let Document::Order(order) = doc else { continue };
             let Some(Scope { rank, .. }) = scope(root, path) else {
@@ -254,6 +270,9 @@ impl Inventory {
     pub fn membership(&self) -> Option<&'static str> {
         if !self.ready {
             return None;
+        }
+        if !self.capture.is_empty() {
+            return Some("capture");
         }
         let ledger = self.docs.values().any(|d| matches!(d, Document::Ledger(_)));
         let listed = self.parts.values().any(|p| p.rows.is_none());
@@ -454,26 +473,42 @@ impl Inventory {
                 },
             );
         }
+        Self::order(&mut parts, Some(orders));
+        Ok(parts)
+    }
+
+    /// Stored parts follow the attempt ledger, captures follow the original stream.
+    pub fn order(parts: &mut BTreeMap<Path, Part>, mut orders: Option<BTreeMap<i32, AttemptOrder>>) {
         let mut starts = BTreeMap::<i32, BTreeMap<i64, Option<i64>>>::new();
+        let mut observed = BTreeMap::<i32, Vec<i64>>::new();
         for part in parts.values() {
             let first = starts
                 .entry(part.scope.rank)
                 .or_default()
                 .entry(part.scope.attempt)
-                .or_default();
+                .or_insert_with(|| {
+                    if orders.is_none() {
+                        observed.entry(part.scope.rank).or_default().push(part.scope.attempt);
+                    }
+                    None
+                });
             if !part.scalar {
                 *first = Some(first.map_or(part.first, |old| old.min(part.first)))
             }
         }
         let mut cuts = BTreeMap::new();
         for (rank, first) in starts {
-            let stored = first.keys().copied().collect::<Vec<_>>();
-            let mut order = orders
-                .remove(&rank)
-                .unwrap_or_else(|| AttemptOrder::legacy(&stored, None));
-            order.place_unlisted(&stored);
+            let order = if let Some(orders) = &mut orders {
+                let stored = first.keys().copied().collect::<Vec<_>>();
+                let mut order = orders
+                    .remove(&rank)
+                    .unwrap_or_else(|| AttemptOrder::legacy(&stored, None));
+                order.place_unlisted(&stored);
+                order.attempts()
+            } else {
+                observed.remove(&rank).unwrap()
+            };
             let sequence = order
-                .attempts()
                 .into_iter()
                 .map(|a| (a, first.get(&a).copied().flatten()))
                 .collect::<Vec<_>>();
@@ -486,6 +521,5 @@ impl Inventory {
             part.order = cuts[&part.scope].0;
             part.cut = cuts[&part.scope].1.filter(|step| part.scalar || *step <= part.last);
         }
-        Ok(parts)
     }
 }

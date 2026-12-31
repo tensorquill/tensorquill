@@ -690,3 +690,6 @@ async fn a_failed_read_expires_only_an_observed_change() {
     );
     pipe.close(true);
 }
+
+#[path = "mcp_capture.rs"]
+mod capture;

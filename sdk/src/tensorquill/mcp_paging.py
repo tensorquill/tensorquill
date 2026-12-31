@@ -207,10 +207,12 @@ class Pager:
         self._entries = OrderedDict()
         self._bytes = 0
 
-    def clear(self, source=None):
+    def clear(self, source=None, *, tools=None):
         with self._lock:
             for key, (_, entry, _) in list(self._entries.items()):
-                if source is None or entry.record.query.snapshot.source == source:
+                query = entry.record.query
+                if ((source is None or query.snapshot.source == source)
+                        and (tools is None or query.tool in tools)):
                     self._drop(key)
 
     def _drop(self, key):
@@ -241,20 +243,34 @@ class Pager:
             if held.source == snapshot.source and held != snapshot:
                 self._drop(key)
 
+    def _expire(self, now):
+        while self._entries and now - next(iter(self._entries.values()))[0] >= _IDLE:
+            self._drop(next(iter(self._entries)))
+
+    def _lookup(self, handle):
+        if not isinstance(handle, str) or handle not in self._entries:
+            raise ToolError(access._STALE)
+        return self._entries[handle]
+
+    def check_call(self, tool: Tool, arguments: dict) -> None:
+        """Reject unrelated cursors before observing files. Only read() refreshes the idle timer."""
+        if "cursor" in arguments:
+            with self._lock:
+                self._expire(monotonic())
+                _, entry, _ = self._lookup(arguments["cursor"])
+                entry.record.check_call(tool, arguments)
+
     def read(self, snapshot: Snapshot, tool: Tool, arguments: dict, fits: Fits,
              fetch: Callable[[Query, str | None], Page]) -> dict:
         """Pin before dispatch. The adapter supplies the latest observed snapshot."""
         with self._lock:
             self._observe(snapshot)
             now = monotonic()
-            while self._entries and now - next(iter(self._entries.values()))[0] >= _IDLE:
-                self._drop(next(iter(self._entries)))
+            self._expire(now)
             entry = None
             if "cursor" in arguments:
                 handle = arguments["cursor"]
-                if not isinstance(handle, str) or handle not in self._entries:
-                    raise ToolError(access._STALE)
-                _, entry, size = self._entries[handle]
+                _, entry, size = self._lookup(handle)
                 result = access.resume(snapshot, entry.record, fits, tool, arguments)
                 self._entries[handle] = (now, entry, size)
                 self._entries.move_to_end(handle)

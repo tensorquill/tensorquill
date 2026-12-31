@@ -11,6 +11,7 @@ use super::{blocking, Query, ReadError, StoreReader};
 /// The body budget holds this estimate until the blocking worker exits.
 pub(crate) const DISCOVERY_WORK: usize = (64 + 128 + 64 + 256 + 128 + 8) * 1024 * 1024;
 
+pub(super) mod capture;
 mod device;
 mod index;
 mod inventory;
@@ -650,11 +651,11 @@ impl StoreReader {
             };
             let previous = (reader.offline.is_some() && !run.generation.is_empty()).then(|| run.generation.clone());
             let result = match search {
-                Some(search) => handle.block_on(run.read(&reader, &search, token.as_deref())),
+                Some(search) => handle.block_on(run.read(Some(&reader), &search, token.as_deref())),
                 None => handle.block_on(async {
                     tokio::select! {
                         _=cancel.closed()=>Err(changed()),
-                        answer=projection::read(&reader,&run,&query,&mut cache.1,&cancel)=>answer,
+                        answer=projection::read(Some(&reader),&run,&query,&mut cache.1,&cancel)=>answer,
                     }
                 }),
             };

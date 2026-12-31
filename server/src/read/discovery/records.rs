@@ -184,6 +184,45 @@ pub(super) fn scan(
     mut visit: impl FnMut(Key, Position, Facts, usize) -> Result<bool, &'static str>,
 ) -> Result<(), &'static str> {
     let scope = part.scope;
+    if !run.inventory.capture.is_empty() {
+        let skip = projection.map_or(0, |(_, n)| n);
+        let rows = serde_json::Deserializer::from_slice(&bytes).into_iter::<&RawValue>();
+        for (index, raw) in rows.enumerate().skip(skip) {
+            let raw = raw.map_err(|_| "unreadable")?.get();
+            let id: super::capture::Identity = serde_json::from_str(raw).map_err(|_| "unreadable")?;
+            let pos = Position {
+                step: id.step,
+                seq: id.seq,
+                ordinal: None,
+                time: None,
+                omitted: 0,
+            };
+            if !include(pos)? {
+                continue;
+            }
+            let mut fields = Map::new();
+            let mut wide = BTreeSet::new();
+            let unreadable = !extras(raw, &mut fields, &mut wide);
+            if unreadable
+                && !visit(
+                    Key::new(scope, "column", "extra_json").refused("unreadable"),
+                    pos,
+                    Facts::new(&Value::Null),
+                    index,
+                )?
+            {
+                return Ok(());
+            }
+            fields.remove("seq");
+            if let Some(version) = id.schema_version {
+                fields.insert("record_version".into(), json!(version));
+            }
+            if !visit_record(&mut visit, fields, &wide, unreadable, scope, pos, index)? {
+                break;
+            }
+        }
+        return Ok(());
+    }
     let names = [
         "run_id",
         "attempt",
@@ -398,14 +437,7 @@ pub(super) fn scan(
                     row.insert(name, v);
                 }
             }
-            let row = Value::Object(row);
-            let mut more = Ok(true);
-            from_record(&row, &wide, unreadable, scope, pos, &mut |key, position, source| {
-                if more == Ok(true) {
-                    more = visit(key, position, source, index);
-                }
-            });
-            if !more? {
+            if !visit_record(&mut visit, row, &wide, unreadable, scope, pos, index)? {
                 return Ok(());
             }
         }
@@ -414,6 +446,31 @@ pub(super) fn scan(
         return Err("unreadable");
     }
     Ok(())
+}
+
+fn visit_record(
+    visit: &mut impl FnMut(Key, Position, Facts, usize) -> Result<bool, &'static str>,
+    fields: Map<String, Value>,
+    wide: &BTreeSet<String>,
+    unreadable: bool,
+    scope: Scope,
+    pos: Position,
+    index: usize,
+) -> Result<bool, &'static str> {
+    let mut more = Ok(true);
+    from_record(
+        &Value::Object(fields),
+        wide,
+        unreadable,
+        scope,
+        pos,
+        &mut |key, position, source| {
+            if more == Ok(true) {
+                more = visit(key, position, source, index);
+            }
+        },
+    );
+    more
 }
 
 fn population(whole: &Value) -> String {

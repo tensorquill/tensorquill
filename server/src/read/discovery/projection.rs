@@ -415,12 +415,13 @@ impl Accumulator {
     }
 
     /// Match the ordinary scalar series. Only an explicit merge may displace an earlier candidate.
-    fn candidate(&mut self, part: &inventory::Part, p: Position, key: &Key, q: &Selection) -> bool {
+    fn candidate(&mut self, part: &inventory::Part, p: Position, key: &Key, q: &Selection, capture: bool) -> bool {
         let priority = (part.scalar, part.order, p.seq);
         if self.best.is_some_and(|previous| previous > priority) {
             return false;
         }
-        if self.best != Some(priority) {
+        // In a raw capture the final attachment wins a tie, as in merged_scalar_points.
+        if self.best != Some(priority) || capture {
             self.best = Some(priority);
             self.winner = Some(key.id(q.run));
             self.page = Page {
@@ -442,7 +443,9 @@ fn training_offsets(run: &Run, key: &Key) -> Vec<Option<u64>> {
         .enumerate()
         .filter(|(_, (_, (part, _)))| !part.scalar && Some(part.scope) == key.scope)
         .collect();
-    parts.sort_by_key(|(_, (_, (part, _)))| part.first);
+    if run.inventory.capture.is_empty() {
+        parts.sort_by_key(|(_, (_, (part, _)))| part.first);
+    }
     let mut offsets = vec![None; run.parts.len()];
     let mut start = 0;
     for (i, (_, (_, saved))) in parts {
@@ -475,7 +478,7 @@ pub(super) struct Pending {
 }
 
 pub(super) async fn read(
-    reader: &StoreReader,
+    reader: Option<&StoreReader>,
     run: &Run,
     query: &Query,
     pending: &mut Pending,
@@ -619,7 +622,7 @@ pub(super) async fn read(
         if cancel.is_closed() {
             return Err(changed());
         }
-        let body = inventory::fetch(reader, path, part.size).await?;
+        let body = run.inventory.body(reader, path, part.size).await?;
         let skip = if i == start.part { start.row } else { 0 };
         let mut at = Cursor {
             part: i,
@@ -654,7 +657,7 @@ pub(super) async fn read(
                     at.entry += 1;
                     return Ok(true);
                 }
-                if q.latest && !result.candidate(part, p, &k, &q) {
+                if q.latest && !result.candidate(part, p, &k, &q, reader.is_none()) {
                     return Ok(true);
                 }
                 if q.mode == "point" && (!result.page.items.is_empty() || result.page.fragment.is_some()) {

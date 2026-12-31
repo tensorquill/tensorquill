@@ -69,6 +69,7 @@
   "tensorquill-mcp": [
    "--records",
    "--runs",
+   "--selection",
    "path"
   ]
  },

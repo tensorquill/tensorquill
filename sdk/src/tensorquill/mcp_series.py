@@ -9,7 +9,11 @@ defined here. Since Dec 11, 2026 a series read once is kept in the index the sou
 (`mcp_source.SeriesIndex`, `_kept_series`), and a window of it is found by halving: the last ten points of a loss at
 50,000 records took 122 ms on the first query and 0.04 ms on the next (Apple M1 Pro, Python 3.12.3).
 
-Imports: the standard library and, of the package, `compact`, `evidence_whole`, `evidence_common`, `evidence_trends`,
+A session with a private reader can take training scalar windows from validated captures. Scalar-only rows
+need the established sequence merge, and run-level aliases, other families, stores and sampled evidence keep
+their existing extraction rules. A missing reader or an incomplete window also uses the indexed series.
+
+Imports: the standard library and, of the package, `compact`, `mcp_measurements`, `evidence_whole`, `evidence_common`, `evidence_trends`,
 `evidence_activations`, `evidence_moe`, `evidence_records`, `sink`, `mcp_source` and `mcp_render`. It must not import
 `mcp_server`, `mcp_tools` or `mcp_protocol`, which import it.
 """
@@ -24,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from . import compact as _compact
+from . import mcp_measurements as _measurements
 from . import evidence_whole as _ev_whole
 from .sink import is_records_path
 from .evidence_common import ALL_RANKS_VIEW, _router_total
@@ -921,6 +926,7 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
                         + (" this series and its flags are from the detectors run on those records."
                            if evidence is not None else " this series is from those records, with no flags.")
                     )
+    shared = None
     asked = kind
     kind = _resolve(name, kind, names, what)
     also = [k for k in PROBE_KINDS if k != kind and name in names[k]] if asked is None else []
@@ -953,8 +959,16 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
                 made = _merged_scalar_rows(name, made, records, scalar_only)
             return made
 
-        series = _kept_series(index, (kind, name, expert, "records") + ((attempt,) if chosen is not None else ()), (),
-                              from_records, expert)
+        if (kind == "scalar" and held is not None and name not in RUN_LEVEL
+                and getattr(source, "reader", None) is not None
+                and (chosen is None or all(r.get("seq") is None for r in records))
+                and not any(isinstance(r.get("scalars"), Mapping) and name in r["scalars"] for r in scalar_only)):
+            shared = _measurements.scalar_window(source, name, origin, start, end, attempt)
+        if shared is not None:
+            series = _Series(shared[0], (), None)
+        else:
+            series = _kept_series(index, (kind, name, expert, "records") + ((attempt,) if chosen is not None else ()), (),
+                                  from_records, expert)
         if window is not None and kind == "router":
             plain, flags = series, window
 
@@ -993,7 +1007,7 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
     else:
         columns = [column for column in columns if column != "routed_tokens"]
     first, last = rows[0][0], rows[-1][0]
-    inside = series.window(start, end)
+    inside = rows if shared is not None else series.window(start, end)
     if not inside:
         raise ToolError(
             f"the {_word(kind)} {name!r} has no recorded step between {start if start is not None else first} and"
@@ -1002,7 +1016,7 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
         )
     head: dict[str, Any] = {
         "name": name, "kind": kind, **origin,
-        "recorded": {"first_step": first, "last_step": last, "steps": len(rows)},
+        "recorded": shared[1] if shared is not None else {"first_step": first, "last_step": last, "steps": len(rows)},
         "range": {"start": inside[0][0], "end": inside[-1][0], "steps": len(inside)},
     }
     over_range = {column: _over_range(inside, column) for column in columns if column != "largest_expert"}

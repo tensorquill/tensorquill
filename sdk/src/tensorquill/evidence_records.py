@@ -276,13 +276,13 @@ def _read_jsonl(path, receipt=None):
     return records, left_out
 
 
-def _jsonl_lines(path: str | Path, proof=None) -> Iterable[tuple[int, dict[str, Any] | None]]:
+def _jsonl_lines(path: str | Path, proof=None, *, pieces=None) -> Iterable[tuple[int, dict[str, Any] | None]]:
     """Each line of a `.jsonl` capture that is not blank, with its number in the file from 1: the record, or None for
     a line that is not a JSON object. Read a line at a time (`sink.records_lines`), never the file whole, and numbered
     as `bytes.splitlines` numbers the whole text (`sink.read_records`), which ends a line at `\\n`, `\\r\\n` and a lone
     `\\r`: a piece that does not end in `\\n` is held until one does, so `\\r\\n` is never split in two."""
     number = 0
-    for piece in _whole_pieces(records_lines(path)):
+    for piece in _whole_pieces(records_lines(path) if pieces is None else pieces):
         if proof is not None:
             proof.update(piece)
         for line in piece.splitlines() if b"\r" in piece else (piece[:-1] if piece.endswith(b"\n") else piece,):

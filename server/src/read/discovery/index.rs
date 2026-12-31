@@ -127,7 +127,7 @@ impl Run {
 
     pub(super) async fn read(
         &mut self,
-        reader: &StoreReader,
+        reader: Option<&StoreReader>,
         search: &Search,
         token: Option<&str>,
     ) -> Result<String, ReadError> {
@@ -163,23 +163,34 @@ impl Run {
         if let Some(rank) = search.rank {
             if self.inventory.ready
                 && !self.inventory.parts.values().any(|p| p.scope.rank == rank)
-                && !reader.has_rank(&self.name, rank).await?
+                && match reader {
+                    Some(store) => !store.has_rank(&self.name, rank).await?,
+                    None => true,
+                }
             {
                 return Err(ReadError::new(404, "rank_not_found", "No measurements for this rank."));
             }
         }
-        Ok(self.page(search, offset, &reader.run_dir(&self.name)))
+        Ok(self.page(
+            search,
+            offset,
+            &reader.map(|r| r.run_dir(&self.name)).unwrap_or_default(),
+        ))
     }
 
-    async fn load(&self, reader: &StoreReader, path: &Path, part: &Part) -> Saved {
-        let meta = self.inventory.listing.get(path).ok_or("missing")?;
-        if meta.size != part.size {
-            return Err("unreadable");
+    async fn load(&self, reader: Option<&StoreReader>, path: &Path, part: &Part) -> Saved {
+        if reader.is_some() {
+            let meta = self.inventory.listing.get(path).ok_or("missing")?;
+            if meta.size != part.size {
+                return Err("unreadable");
+            }
         }
-        if meta.size > MAX_PART_BYTES {
+        if part.size > MAX_PART_BYTES {
             return Err("limit");
         }
-        let bytes = super::inventory::fetch(reader, path, meta.size)
+        let bytes = self
+            .inventory
+            .body(reader, path, part.size)
             .await
             .map_err(|_| "store_unavailable")?;
         let mut entries = Entries::default();
@@ -196,9 +207,10 @@ impl Run {
         Ok((groups, launch, entries.polls.into_boxed_slice()))
     }
 
-    async fn advance(&mut self, reader: &StoreReader) -> Result<(), ReadError> {
+    async fn advance(&mut self, reader: Option<&StoreReader>) -> Result<(), ReadError> {
         if !self.inventory.ready {
-            self.inventory.prepare(reader, &reader.run_dir(&self.name)).await?;
+            let store = reader.ok_or_else(changed)?;
+            self.inventory.prepare(store, &store.run_dir(&self.name)).await?;
             if !self.inventory.ready {
                 return Ok(());
             }
@@ -276,7 +288,7 @@ impl Run {
             self.polls.sort_unstable();
             self.polls.dedup();
             self.inventory.add_requests(
-                &reader.run_dir(&self.name),
+                &reader.map(|r| r.run_dir(&self.name)).unwrap_or_default(),
                 &self.name,
                 &mut self.sorted,
                 &mut self.gaps,

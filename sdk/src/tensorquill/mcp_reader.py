@@ -10,7 +10,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import mcp_access, mcp_paging
+from . import mcp_access, mcp_capture, mcp_paging
 from .jsontext import loads
 from .mcp_source import Source, ToolError, _run_folder
 
@@ -36,6 +36,7 @@ class Reader:
         self.rank = rank
         self.source = secrets.token_hex(16)
         self.generation = None
+        self.capture = None
         self.lock = threading.RLock()
         self.serial = 0
 
@@ -95,7 +96,10 @@ class Reader:
             self.serial += 1
             data = json.dumps({"request_id": self.serial, "op": op, "selectors": selectors},
                               separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
-            if len(data) > 16_384:
+            if op == "capture_rows":
+                if len(data) > mcp_capture.FRAME_BYTES:
+                    raise ToolError(TOO_LARGE)
+            elif len(data) > 16_384:
                 raise ToolError(INVALID)
             try:
                 reply = self._exchange(data)
@@ -106,28 +110,38 @@ class Reader:
                     raise ToolError(_ERRORS[reply["error"]])
                 if reply.keys() != {"result"} or not isinstance(reply["result"], dict):
                     raise ValueError
+                if op.startswith("capture_") and reply["result"]:
+                    raise ValueError
                 return reply["result"]
             except (OSError, ValueError):
                 self.close()
                 raise ToolError(UNAVAILABLE) from None
 
 
-def _start(path):
+def _start(source):
     from . import judge
 
-    if not path.is_dir():
+    path = source.path
+    capture = mcp_capture.configured(source)
+    if capture is None and not path.is_dir():
         return None
     binary = os.environ.get(judge.BINARY_ENV) or judge._beside_interpreter()
     if not binary:
         return None
-    folder, rank = _run_folder(path)
-    command = [str(Path(binary).absolute()), "mcp-reader", "--run", str(folder)]
-    if rank is not None:
-        if not path.samefile(folder / f"rank={rank}"):
-            return None
-        command.extend(["--rank", str(rank)])
+    command = [str(Path(binary).absolute()), "mcp-reader"]
+    rank = None
+    if capture is not None:
+        command.append("--capture")
+    else:
+        folder, rank = _run_folder(path)
+        command.extend(["--run", str(folder)])
+        if rank is not None:
+            if not path.samefile(folder / f"rank={rank}"):
+                return None
+            command.extend(["--rank", str(rank)])
     child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     reader = Reader(child, rank)
+    reader.capture = capture
     try:
         hello = reader._exchange()
         if hello != {"reader": 1} or type(hello["reader"]) is not int:
@@ -142,8 +156,8 @@ def _start(path):
 def session(source: Source):
     """Start outside the guarded tool worker. Existing tools need no helper."""
     try:
-        reader = _start(source.path)
-    except (OSError, ValueError, RuntimeError):
+        reader = _start(source)
+    except (OSError, ValueError, RuntimeError, ToolError):
         reader = None
     source.pager = mcp_paging.Pager()
     source.reader = reader

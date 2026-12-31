@@ -269,9 +269,10 @@ TOOLS: tuple[dict[str, Any], ...] = (
              "resolution": {"type": "string", "enum": ["exact", "latest_scalar"]}},
             "id", "generation", "rank", "mode"),
     _access("list_outputs",
-            "Find available reports, selectors and evidence coverage for this source.", _SEARCH),
+            "Find reports, investigations and exports. Follow pagination.next_call until null.", _SEARCH),
     _access("get_output",
-            "Inspect a listed report with its id, generation and applicable selectors. End step excluded.",
+            "Read a listed output and its evidence. End step excluded. Follow pagination.next_call until null,"
+            " including fragments.",
             {**_SELECT, **_WINDOW},
             "id", "generation"),
 )

@@ -213,6 +213,10 @@ class Continuation:
     def call(self) -> dict[str, Any]:
         return {"tool": self.query.tool, "arguments": {**self.query.selectors, "cursor": self.handle}}
 
+    def check_call(self, tool: Tool, arguments: Mapping[str, Any]) -> None:
+        if self.query.tool != tool or not _same(arguments, self.call()["arguments"]):
+            raise ToolError(_STALE)
+
     def completed(self, answer: dict[str, Any]) -> Continuation:
         coordinates = {k: answer["pagination"][k] for k in vars(self.position)}
         if (any(answer[k] != v for k, v in self.query.header().items())
@@ -236,11 +240,9 @@ def resume(snapshot: Snapshot, record: Continuation | None, fits: Fits, tool: To
     Pass None for an expired, evicted or invalidated handle. On an interrupted
     upstream read, a point or overview token may have been consumed already.
     """
-    if record is None or record.query.snapshot != snapshot or record.query.tool != tool:
+    if record is None or record.query.snapshot != snapshot:
         raise ToolError(_STALE)
-    expected = record.call()["arguments"]
-    if not _same(arguments, expected):
-        raise ToolError(_STALE)
+    record.check_call(tool, arguments)
     if record._cached is not None:
         return _bounded(json.loads(record._cached), fits)
     if interrupted and arguments.get("mode") in ("point", "overview"):

@@ -1,6 +1,7 @@
 """A read-only MCP server over TensorQuill's evidence files, for a team's coding agent.
 
     python -m tensorquill.mcp_server PATH [--records CAPTURE] [--runs FOLDER]
+    python -m tensorquill.mcp_server EXPORT --selection FILE
 
 `PATH` is an `evidence.json`, a `.jsonl` capture from `tensorquill.init`, or a run folder in a
 `tensorquill-server` store (`runs/<run_id>`). The server speaks the Model Context Protocol
@@ -18,7 +19,7 @@ over stdio and offers fourteen tools:
     get_run_summary        the run's report with incidents in brief and optional provenance
     get_guide              the guide to reading these answers, by topic, for the exception; it reads no run
     list_measurements      the measurements in a saved run, with their coverage and selectors
-    get_measurement        a measurement at one step and occurrence
+    get_measurement        exact occurrences at a step or in a half-open range
     list_outputs           the outputs available from this source
     get_output             a selected output and its supporting evidence
 
@@ -610,7 +611,13 @@ def main(argv: list[str] | None = None) -> None:
         help="the folder of local files or the store that list_runs and compare_runs read (default: the folder "
         "PATH is in, or the runs/ folder of the store for a run folder)",
     )
+    parser.add_argument(
+        "--selection", type=Path, metavar="FILE",
+        help="read PATH as an offline export using an independent JSON selection fixed at startup",
+    )
     args = parser.parse_args(argv)
+    if args.selection is not None and (args.records is not None or args.runs is not None):
+        parser.error("--selection takes an export without --records or --runs")
     problem = mcp_package_problem()
     if problem is None:
         try:
@@ -620,8 +627,16 @@ def main(argv: list[str] | None = None) -> None:
     if problem is not None:
         print(problem, file=sys.stderr)
         raise SystemExit(2)
+    source = Source(args.path, args.records, args.runs)
+    if args.selection is not None:
+        from .mcp_outputs_exports import load_selection
+
+        try:
+            source.export_selection = load_selection(args.selection)
+        except (OSError, ValueError):
+            parser.error("invalid_selection: Supply a readable selection for this export.")
     try:
-        left = serve(Source(args.path, args.records, args.runs))
+        left = serve(source)
     except BaseException as error:
         if isinstance(error, SystemExit) or not _only(error, (BrokenPipeError, KeyboardInterrupt)):
             raise

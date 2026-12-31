@@ -1,8 +1,10 @@
 //! Private, length-prefixed stdio for one local measurement reader. No server startup.
+use super::discovery::capture::{self, Capture};
 use super::{parse_rank, possible_run_id, Query, ReadError, StoreReader};
 use crate::storage::Error;
 use object_store::local::LocalFileSystem;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::Value;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -13,14 +15,14 @@ use std::time::Duration;
 const REQUEST_BYTES: usize = 16 * 1024;
 const RESPONSE_BYTES: usize = 2 * 1024 * 1024 + 1024;
 
-fn receive(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+fn receive(input: &mut impl Read, limit: usize) -> io::Result<Option<Vec<u8>>> {
     let mut length = [0; 4];
     if input.read(&mut length[..1])? == 0 {
         return Ok(None);
     }
     input.read_exact(&mut length[1..])?;
     let n = u32::from_be_bytes(length) as usize;
-    if !(1..=REQUEST_BYTES).contains(&n) {
+    if !(1..=limit).contains(&n) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut data = vec![0; n];
@@ -35,24 +37,29 @@ fn send(output: &mut impl Write, text: &str) -> io::Result<()> {
 }
 
 #[derive(Deserialize)]
-struct Request {
+struct Request<'a> {
     request_id: u64,
+    #[serde(default)]
+    op: Value,
+    #[serde(borrow)]
+    selectors: Option<&'a RawValue>,
     #[serde(flatten)]
-    fields: serde_json::Map<String, Value>,
+    unknown: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
 }
 
-impl Request {
-    fn query(&self, rank: Option<&str>) -> Option<(Query, bool)> {
-        if self.fields.len() != 2 {
+impl Request<'_> {
+    fn query(&self, rank: Option<&str>, size: usize) -> Option<(Query, bool)> {
+        if size > REQUEST_BYTES || !self.unknown.is_empty() {
             return None;
         }
-        let project = match self.fields.get("op")?.as_str()? {
+        let project = match self.op.as_str()? {
             "list_measurements" => false,
             "get_measurement" => true,
             _ => return None,
         };
         let mut query = Query::default();
-        for (name, value) in self.fields.get("selectors")?.as_object()? {
+        let selectors: Value = serde_json::from_str(self.selectors?.get()).ok()?;
+        for (name, value) in selectors.as_object()? {
             let text = match (project, name.as_str()) {
                 (_, "rank" | "attempt" | "limit")
                 | (true, "step" | "seq" | "ordinal" | "index" | "from_step" | "to_step") => value.as_i64()?.to_string(),
@@ -118,9 +125,7 @@ impl Source {
     }
 }
 
-/// Serve a single saved run on private pipes until EOF. The dashboard owns the
-/// discovery cache, continuation and projection rules for both transports.
-pub async fn offline_measurements(folder: &Path, rank: Option<&str>) -> Result<(), Error> {
+fn saved<'a>(folder: &'a Path, rank: Option<&str>) -> Result<(StoreReader, &'a str), Error> {
     let invalid = "invalid saved measurement source";
     let run = folder
         .file_name()
@@ -150,23 +155,52 @@ pub async fn offline_measurements(folder: &Path, rank: Option<&str>) -> Result<(
         original,
         prefix: prefix.into(),
     }));
+    Ok((reader, run))
+}
+
+/// Serve one configured folder or a bounded stream of validated capture records.
+pub async fn offline_measurements(folder: Option<&Path>, rank: Option<&str>) -> Result<(), Error> {
+    let saved = folder.map(|path| saved(path, rank)).transpose()?;
+    let mut capture = Capture::default();
+    let limit = if folder.is_none() {
+        capture::FRAME
+    } else {
+        REQUEST_BYTES
+    };
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     send(&mut output, r#"{"reader":1}"#)?;
-    while let Some(frame) = receive(&mut input)? {
+    while let Some(frame) = receive(&mut input, limit)? {
         let request: Request = serde_json::from_slice(&frame)?;
         let id = request.request_id;
-        let answer = match request.query(rank) {
-            None => Err("invalid_selection"),
-            Some((query, project)) => {
-                let page =
-                    tokio::time::timeout(Duration::from_secs(10), reader.measurements(run, &query, project)).await?;
-                page.map_err(|e| match e.code {
-                    "bad_parameter" => "invalid_selection",
-                    "view_changed" => "stale_selection",
-                    _ => "unavailable",
-                })
+        let answer = if let Some(op) = request
+            .op
+            .as_str()
+            .filter(|op| saved.is_none() && op.starts_with("capture_"))
+        {
+            match request.selectors.filter(|_| request.unknown.is_empty()) {
+                Some(fields) => capture.control(op, fields),
+                None => {
+                    capture = Capture::default();
+                    Err("invalid_selection")
+                }
             }
+        } else if let Some((query, project)) = request.query(rank, frame.len()) {
+            let page = tokio::time::timeout(Duration::from_secs(10), async {
+                match &saved {
+                    Some((reader, run)) => reader.measurements(run, &query, project).await,
+                    None => capture.read(&query, project).await,
+                }
+            })
+            .await?;
+            page.map_err(|e| match e.code {
+                "bad_parameter" => "invalid_selection",
+                "view_changed" => "stale_selection",
+                _ => "unavailable",
+            })
+        } else {
+            capture.interrupt();
+            Err("invalid_selection")
         };
         let reply = match answer {
             Ok(page) if page.len() + 64 <= RESPONSE_BYTES => format!(r#"{{"request_id":{id},"result":{page}}}"#),

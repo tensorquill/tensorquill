@@ -31,7 +31,8 @@ def test_saved_report_without_records_preserves_unknowns(tmp_path, compact):
     report = mcp_summary._sealed(source, None)
     listing = listed(source)
     assert [row["payload"]["name"] for row in listing["items"]] == [
-        "progress", "setup", "provenance", "config", "evaluations", "comparison", "comparison_setup_config"]
+        "progress", "setup", "provenance", "config", "evaluations", "comparison", "comparison_setup_config",
+        "detectors", "incidents", "guidance", "support", "attempts", "history", "checkpoints"]
     assert listing["freshness"]["current"] is None
     assert listing["provenance"]["scope"] == report["scope"]
     assert listing["pagination"]["next_call"] is None
@@ -56,12 +57,18 @@ def test_saved_report_without_records_preserves_unknowns(tmp_path, compact):
     assert provenance["payload"]["provenance"]["hardware"] == report["provenance"]["hardware"]
 
 
+def _user_config(loss):
+    return {"record": {"scalars": {"loss": loss}}, "guidance": {"record": {"scalars": {"score": loss + 0.375}}},
+            "facts": {"source_field": "module", "value": "token_mean"}, "modules": ["first_token"],
+            "trial": "config-only-marker"}
+
+
 def test_config_and_recorded_setup_are_independent_and_private(tmp_path):
     path = records_file(tmp_path, "train", 5)
     manifest = tmp_path / "train.run.json"
     manifest.write_text(json.dumps({
         "schema_version": 1, "run_id": "train", "project": "p", "world_size": 1,
-        "config": {"lr": 0.012345, "note": f"password={SECRET_WORD}", "url": SIGNED,
+        "config": {**_user_config(0.25), "lr": 0.012345, "note": f"password={SECRET_WORD}", "url": SIGNED,
                    "weights": PRIVATE, "git": {"branch": "opted-in-branch"}},
         "hardware": {"cpu_count": {"value": 313}}, "capture": {"mode": "diagnostic"},
     }))
@@ -88,6 +95,7 @@ def test_config_and_recorded_setup_are_independent_and_private(tmp_path):
     assert fact == cleaning(source)(report["provenance"]["config"])
     assert fact["state"] == "declared" and fact["value"]["lr"] == 0.012345
     assert fact["value"]["git"]["branch"] == "opted-in-branch"
+    assert _user_config(0.25).items() <= fact["value"].items()
     assert "hardware" not in answer["items"][0]["payload"]
     manifest.write_text(manifest.read_text().replace("0.012345", "0.012346"))
     with pytest.raises(ToolError, match="stale_selection"):
@@ -133,8 +141,12 @@ def test_evaluations_preserve_written_order_coordinates_and_association(tmp_path
         read(source, dict(args, attempt=42))
     with pytest.raises(ToolError, match="invalid_selection"):
         read(source, dict(args, to_step=3))
-    with pytest.raises(ToolError, match="reply_too_large"):
-        read(source, dict(args, limit=2))
+    first = read(source, dict(args, limit=2))
+    assert first["items"] == expected[:2]
+    more = first["pagination"]["next_call"]
+    second = read(source, more["arguments"])
+    assert second["items"] == expected[2:] and second["pagination"]["next_call"] is None
+    assert read(source, more["arguments"]) == second
 
 
 def test_scoped_ids_and_reader_generation_prevent_retargeting(tmp_path):
@@ -167,9 +179,10 @@ def test_unsupported_cursor_and_short_budget_refuse_without_read_or_cut(tmp_path
             handler(Source(tmp_path / "missing"), dict(selected, cursor="measurement-page"), fitting(margin),
                     cleaning(source))
         with pytest.raises(ToolError, match="reply_too_large"):
-            handler(source, selected, fitting(margin, "x" * 49000), cleaning(source))
-    with pytest.raises(ToolError, match="reply_too_large"):
-        listed(source, limit=1)
+            handler(source, selected, fitting(margin, "x" * 49900), cleaning(source))
+    first = listed(source, limit=1)
+    assert first["items"] == listed(source)["items"][:1]
+    assert first["pagination"]["next_call"]["arguments"]["limit"] == 1
     with pytest.raises(ToolError, match="invalid_selection"):
         listed(source, q=SIGNED)
 
@@ -204,6 +217,11 @@ def test_store_missing_report_retains_judgment_scope_and_rank_gaps(tmp_path, mon
 def test_comparison_uses_configured_runs_and_detects_peer_changes(tmp_path):
     path = records_file(tmp_path, "old", 36)
     other = records_file(tmp_path, "new", 36, spike=(32, "blocks.2.weight", 100.0))
+    for run, loss in (("old", 0.25), ("new", 0.5)):
+        (tmp_path / f"{run}.run.json").write_text(json.dumps({
+            "schema_version": 1, "run_id": run, "world_size": 1,
+            "config": {**_user_config(loss), "note": f"password={SECRET_WORD}", "url": SIGNED, "weights": PRIVATE},
+        }))
     source = Source(path, runs=tmp_path)
     listing = listed(source, rank=0)
     expected = compare.compare_runs("old", "new", rank=0, source=tmp_path, paths=False, read_parts=False)
@@ -218,7 +236,13 @@ def test_comparison_uses_configured_runs_and_detects_peer_changes(tmp_path):
     assert item["payload"]["incidents"]["counts"] == {"A": 0, "B": 1}
     assert str(tmp_path) not in json.dumps(answer)
     setup = read(source, selection(listing, "comparison_setup_config", rank=0))
-    assert setup["items"][0]["payload"]["setup"] == cleaning(source)(expected["setup"])
+    compared = setup["items"][0]["payload"]["setup"]
+    assert compared == cleaning(source)(expected["setup"])
+    for side, loss in (("A", 0.25), ("B", 0.5)):
+        assert _user_config(loss).items() <= compared["provenance"][side]["config"]["value"].items()
+    for result in (listing, answer, setup):
+        no_secret(json.dumps(result))
+    assert all("config-only-marker" not in json.dumps(result) for result in (listing, answer))
     assert setup["coverage"]["status"] == "partial"
     other.write_text(other.read_text().replace("100.0", "110.0"))
     with pytest.raises(ToolError, match="stale_selection"):
@@ -290,7 +314,7 @@ def test_stable_store_inputs_survive_a_report_clock_change(tmp_path, monkeypatch
 
 def test_attempt_discovery_and_unavailable_selection(tmp_path):
     source = _history(tmp_path)
-    listing = listed(source, rank=0, attempt=8)
+    listing = listed(source, rank=0, attempt=8, q="eval")
     descriptor, = listing["items"]
     assert descriptor["payload"]["name"] == "evaluations"
     args = selection(listing, "evaluations", rank=0, attempt=8)
@@ -377,18 +401,45 @@ def test_exact_comparison_keeps_all_65_ranks_or_refuses_the_wire_budget(tmp_path
         assert legacy["runs"][1][key]["ranks_omitted"] == 1
         assert answer["items"][0]["payload"]["runs"][1][key] == full
         assert answer["provenance"]["comparison"]["runs"][1][key] == full
+    split = read(source, args, fits=fitting(512, "x" * 44000))
+    assert split["fragment"] and split["pagination"]["next_call"]
+    chunks = {"header": bytearray(), "item": bytearray()}
+    while True:
+        fragment = split["fragment"]
+        key = fragment["target"]
+        assert split["pagination"]["offset"] == len(chunks[key])
+        chunks[key].extend(fragment["chunk"].encode())
+        if not (following := split["pagination"]["next_call"]):
+            break
+        split = read(source, following["arguments"], fits=fitting(512, "x" * 44000))
+        assert split == read(source, following["arguments"], fits=fitting(512, "x" * 44000))
+    assert json.loads(chunks["header"])["provenance"]["comparison"]["runs"] == answer["provenance"]["comparison"]["runs"]
+    assert json.loads(chunks["item"])["payload"]["runs"] == answer["items"][0]["payload"]["runs"]
     with pytest.raises(ToolError, match="reply_too_large"):
-        read(source, args, fits=fitting(512, "x" * 44000))
+        read(source, args, fits=fitting(512, "x" * 49900))
 
 
 @pytest.mark.parametrize("relative", [True, False])
 def test_comparison_summary_keeps_both_runs_without_local_paths(tmp_path, monkeypatch, relative):
     from pathlib import Path
+    from test_mcp_attempt_series import _write
+    from test_stalled_precision import records_of
+    from _guidance_model_cases import FIRST, replica_records
 
     monkeypatch.chdir(tmp_path)
     folder = Path("private-folder") if relative else tmp_path / "private-folder"
-    path = records_file(folder, "train", 3)
-    records_file(folder, "candidate", 3)
+    folder.mkdir()
+    train = json.loads(json.dumps(replica_records()).replace(FIRST, "rawSampleId_71826"))
+    for rank in (0, 1):
+        _write(folder / f"train.rank{rank}.jsonl", [dict(r, run_id="train") for r in train if r["rank"] == rank])
+    path = folder / "train.rank0.jsonl"
+    rows = records_of("bf16_then_fp32_later_onset")
+    for row in rows:
+        row["run_id"] = "candidate"
+    records = json.dumps(rows).replace('"n"', '"workerToken"').replace('"w"', '"rawSampleId_45299"')
+    _write(folder / "candidate.rank0.jsonl", json.loads(records))
+    (folder / "candidate.run.json").write_text(json.dumps({
+        "schema_version": 1, "run_id": "candidate", "world_size": 1, "config": _user_config(0.25)}))
     source = Source(path, runs=folder)
     listing = listed(source)
     for name in ("comparison", "comparison_setup_config"):
@@ -396,9 +447,24 @@ def test_comparison_summary_keeps_both_runs_without_local_paths(tmp_path, monkey
         assert [r["run_id"] for r in answer["provenance"]["comparison"]["runs"]] == ["train", "candidate"]
         assert "private-folder" not in json.dumps(answer)
         assert ".jsonl" not in json.dumps(answer)
-        if name == "comparison_setup_config":
+        assert "workerToken" not in json.dumps(answer)
+        assert "rawSampleId_45299" not in json.dumps(answer)
+        assert "rawSampleId_71826" not in json.dumps(answer)
+        if name == "comparison":
+            entries = answer["items"][0]["payload"]["incidents"]["entries"]
+            where = {e["kind"]: e["where"] for e in entries}
+            parameter, = where["stalled_weights"]["B"]["parameters"]
+            replica = where["replica_activation_mismatch"]["A"]
+            block, = replica["blocks"]
+            assert block != parameter
+            assert replica["group"] == [0, 1]
+        else:
+            candidate = answer["items"][0]["payload"]["setup"]["provenance"]["B"]
+            assert candidate["config"]["value"] == _user_config(0.25)
+            assert len(candidate["below_precision"]["value"]["parameters"]) == 1
             summary = answer["items"][0]["payload"]["summary"]
             assert "run ID train" in summary and "run ID candidate" in summary
+            assert parameter in summary and block in summary
 
 
 def test_unfinished_peer_files_keep_the_gap_without_revealing_locations(tmp_path, monkeypatch):
@@ -554,3 +620,115 @@ def test_conflicting_history_preserves_order_and_withholds_files(tmp_path, multi
     assert order["attempt_order_reason"] == "conflicting_attempt_order"
     assert answer["coverage"]["status"] == "partial"
     assert "conflicting_attempt_order" in answer["coverage"]["reasons"]
+
+
+def _two_handles(source, **selectors):
+    cached = listed(source, limit=1, **selectors)["pagination"]["next_call"]["arguments"]
+    pending = listed(source, **cached)["pagination"]["next_call"]["arguments"]
+    return cached, pending
+
+
+def _expired(source, handles):
+    for handle in handles:
+        with pytest.raises(ToolError, match="stale_continuation"):
+            listed(source, **handle)
+
+
+def test_changed_target_expires_all_output_views_and_never_revives_a_returned_target(tmp_path):
+    first = records_file(tmp_path / "one", "first", steps=4, ranks=(0, 1))
+    second = records_file(tmp_path / "two", "second", steps=4, ranks=(0, 1))
+    path = tmp_path / "current.rank0.jsonl"
+    path.symlink_to(first)
+    source = Source(path)
+    zero = _two_handles(source, rank=0)
+    one = _two_handles(source, rank=1)
+    _expired(source, (dict(zero[0], rank=1),))
+    assert listed(source, **zero[0])["pagination"]["next_call"]["arguments"] == zero[1]
+    assert listed(source, **one[0])["pagination"]["next_call"]["arguments"] == one[1]
+    path.unlink()
+    path.symlink_to(second)
+    _expired(source, zero)
+    path.unlink()
+    path.symlink_to(first)
+    _expired(source, one + zero)
+
+
+def test_a_changed_peer_observed_on_one_rank_expires_comparison_snapshots_on_other_ranks(tmp_path):
+    primary = records_file(tmp_path, "first", steps=6, ranks=(0, 1))
+    original = records_file(tmp_path / "old", "second", steps=4, ranks=(0, 1))
+    fresh = records_file(tmp_path / "new", "second", steps=5, ranks=(0, 1))
+    peer = tmp_path / original.name
+    peer.symlink_to(original)
+    source = Source(primary)
+    zero = _two_handles(source, rank=0)
+    one = _two_handles(source, rank=1)
+    peer.unlink()
+    peer.symlink_to(fresh)
+    _expired(source, zero)
+    peer.unlink()
+    peer.symlink_to(original)
+    _expired(source, one)
+
+
+def test_store_rank_switch_keeps_other_views_and_replacement_leaves_measurement_cursors_alone(tmp_path):
+    from tensorquill.mcp_paging import for_source
+    from test_mcp_paging import ROWS, _page, _read
+
+    path = status_store(tmp_path)
+    source = Source(path)
+    pager = for_source(source)
+    measurement = _read(pager, ROWS, lambda *_: _page(token="later"))["pagination"]["next_call"]
+    zero = _two_handles(source, rank=0)
+    one = _two_handles(source, rank=1)
+    for cached, pending in (zero, one):
+        assert listed(source, **cached)["pagination"]["next_call"]["arguments"] == pending
+    (path / "rank=0" / "incidents.json").unlink()
+    listed(source, rank=0)
+    _expired(source, one + zero)
+    assert _read(pager, measurement, lambda *_: _page())["pagination"]["next_call"] is None
+
+
+def test_an_unresolvable_source_is_withheld_and_cannot_revive_a_returned_target(tmp_path):
+    original = records_file(tmp_path / "real", steps=3)
+    path = tmp_path / "private-loop.rank0.jsonl"
+    path.symlink_to(original)
+    source = Source(path)
+    handles = _two_handles(source)
+    path.unlink()
+    path.symlink_to(path)
+    _expired(source, handles)
+    with pytest.raises(ToolError, match="^unavailable:") as error:
+        listed(source)
+    assert path.name not in str(error.value)
+    path.unlink()
+    path.symlink_to(original)
+    _expired(source, handles)
+
+
+def test_peer_swap_during_fetch_invalidates_every_rank_including_earlier_cached_replies(tmp_path, monkeypatch):
+    source = Source(records_file(tmp_path, "first", steps=6, ranks=(0, 1)))
+    original = records_file(tmp_path / "old", "second", steps=4, ranks=(0, 1))
+    fresh = records_file(tmp_path / "new", "second", steps=5, ranks=(0, 1))
+    peer = tmp_path / original.name
+    peer.symlink_to(original)
+    zero = _two_handles(source, rank=0)
+    one = _two_handles(source, rank=1)
+    query = selection(listed(source, rank=0), "comparison", rank=0)
+    with pytest.raises(ToolError, match="stale_selection"):
+        read(source, dict(query, generation="incorrect"))
+    assert listed(source, **one[0])["pagination"]["next_call"]["arguments"] == one[1]
+    original_reader = compare.compare_runs
+
+    def changed(*args, **kwargs):
+        result = original_reader(*args, **kwargs)
+        peer.unlink()
+        peer.symlink_to(fresh)
+        return result
+
+    monkeypatch.setattr(compare, "compare_runs", changed)
+    with pytest.raises(ToolError, match="stale_selection"):
+        read(source, query)
+    assert peer.resolve() == fresh.resolve()
+    peer.unlink()
+    peer.symlink_to(original)
+    _expired(source, one + zero)

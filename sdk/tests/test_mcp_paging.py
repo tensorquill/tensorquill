@@ -498,3 +498,20 @@ def test_terminal_missing_is_query_wide_across_an_empty_scan(value, status):
                  status=status, reasons=["gap", "unavailable"], not_checked=[unchecked], missing_ranges=[gap])
     check_replay(final, _read(session, call, fetch))
     assert reads == [None, "empty", "last"]
+
+
+def test_cursor_preflight_neither_consumes_nor_extends_the_idle_deadline(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(paging, "monotonic", lambda: now)
+    session = paging.Pager()
+    initial = _read(session, OUTPUT, lambda q, token: _page(token="private"))
+    call = initial["pagination"]["next_call"]
+    now += 299
+    session.check_call(**call)
+    with pytest.raises(ToolError, match="stale_continuation"):
+        session.check_call("get_output", {**call["arguments"], "rank": False})
+    with pytest.raises(ToolError, match="stale_continuation"):
+        session.check_call("get_measurement", call["arguments"])
+    now += 1
+    with pytest.raises(ToolError, match="stale_continuation"):
+        session.check_call(**call)
