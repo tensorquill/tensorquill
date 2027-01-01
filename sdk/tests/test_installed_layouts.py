@@ -180,9 +180,10 @@ def test_a_wheel_holding_a_file_its_record_does_not_list_fails_the_record_check(
 @needs_posix
 @pytest.mark.parametrize("layout", ["venv", "prefix", "target"])
 def test_torch_imported_at_startup_fails_the_import_check(tmp_path, layout):
-    """The wheel holds a module named torch and a sitecustomize that imports it, so torch is imported before
-    tensorquill is: the import check reads that torch was imported."""
-    wheels = stand_in_wheel(tmp_path / "wheels", extra={"torch/__init__.py": b"", "sitecustomize.py": b"import torch\n"})
+    """Import the stand-in before tensorquill even if the interpreter provides its own sitecustomize.
+    A venv processes .pth files in site-packages. Prefix and target are added through PYTHONPATH."""
+    hook = "startup.pth" if layout == "venv" else "sitecustomize.py"
+    wheels = stand_in_wheel(tmp_path / "wheels", extra={"torch/__init__.py": b"", hook: b"import torch\n"})
     result = layout_check(wheels, tmp_path / "work", layout)
     assert result.returncode == 1
     assert failed(result).startswith(f"installed_layouts: FAILED: layout {layout}, installer pip, check import: "
