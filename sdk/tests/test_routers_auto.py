@@ -1003,3 +1003,53 @@ def test_round_robin_gate_cannot_establish_which_experts_its_parent_chose():
         session.step()
     assert sink.records[0]["moe"] == {"0": [2, 2, 2, 2]}
     assert sink.records[0]["moe_source"]["0"] == {"form": "indices", "point": "requested"}
+
+
+def test_auto_logs_and_refusals_use_the_same_collision_suffixes_as_the_record(caplog):
+    class Router(nn.Module):
+        num_experts, top_k = 2, 1
+
+        def forward(self, x):
+            ids = x.argmax(-1, keepdim=True)
+            return x.gather(1, ids), ids, x > 0
+
+    _named(Router, "torchtitan.models.common.moe.moe.TokenChoiceTopKRouter")
+    ignored, counted, refused = (f"/home/private-user/{name}" for name in ("other", "gate", "invalid"))
+    routers = nn.ModuleDict({ignored: nn.Linear(2, 2), counted: Router(), refused: Router()})
+    model = nn.Sequential(routers)
+    routers[refused].top_k = 3
+    sink = tensorquill.MemorySink()
+    caplog.set_level(logging.INFO, logger="tensorquill")
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        with tensorquill.init(model, routers="auto", sink=sink, every=1, auto_step=False) as session:
+            routers[counted](torch.tensor([[1., 0.]]))
+            session.step()
+    row, = sink.records
+    assert row["moe"] == {"<redacted:private_path> #2": [1, 0]}
+    assert list(row["moe_refused"]) == ["<redacted:private_path> #3"]
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO and 'routers="auto"' in r.getMessage()]
+    assert len(lines) == 1 and "<redacted:private_path> #2" in lines[0]
+    messages = [str(w.message) for w in said]
+    assert any("<redacted:private_path> #3" in text for text in messages)
+    standalone = router_registry.chosen_line(router_registry.resolve(model))
+    assert "private-user" not in str((caplog.messages, messages, standalone, row))
+
+
+def test_registered_router_diagnostics_keep_private_reader_metadata_out_of_labels():
+    model = _named(type("Model", (nn.Module,), {}), "/home/private-user/pkg.Model")()
+    name = "/home/private-user/gate"
+    model.add_module(name, nn.Linear(2, 2))
+    model.experts, model.k = 2, 1
+    layout = router_registry.Layout(name, router_registry.qualified(nn.Linear), router_registry.LOGITS,
+                                    "checked at /home/private-user/work")
+    entry = router_registry.Entry("/home/private-user/family", {router_registry.qualified(type(model)): ""},
+                                  "experts", "k", lambda source: [0], "one gate", [layout], source=None)
+    found = router_registry.resolve(model, router_readers=[entry])
+    assert list(found.routers) == [name]
+    summary = router_registry.chosen_line(found)
+    model.experts = 3
+    failed = router_registry.resolve(model, router_readers=[entry])
+    assert list(failed.refused) == [name]
+    assert "private-user" not in summary and "private-user" not in failed.refused[name]
+    assert "n_experts=2" in summary and "2 rows" in failed.refused[name]

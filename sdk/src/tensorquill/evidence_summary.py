@@ -122,7 +122,7 @@ def _leading_start(seq: list[Mapping[str, Any]]) -> int:
     if not seq or seq[0]["step"] != 0:
         return 0
     leading = 0
-    while leading < len(seq) and _ev_moe._flagged_sample(seq[leading]):
+    while leading < len(seq) and not seq[leading].get("source_changed") and _ev_moe._flagged_sample(seq[leading]):
         leading += 1
     return leading
 

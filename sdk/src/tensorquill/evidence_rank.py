@@ -421,8 +421,6 @@ class RankJudge:
         self.said = {field: _ev_moe._Said(field) for field in ("moe_refused", "update_not_read", "grads_not_read",
                                                        "weights_not_read", "layers_not_read")}
         self.routers_read = _ev_moe._RoutersRead()
-        self.negative = _ev_moe._NegativeCounts()
-        self.moe_source = _ev_moe._MoeSource()
         self.expert_load = _ev_moe._ExpertLoad(self._router_sizes)
         self.slice_words = _ev_whole.SliceWords()
         self.skipped = _ev_steps._SkippedUpdates()
@@ -673,7 +671,7 @@ class RankJudge:
 
     def _feed_rules(self, records: list[dict[str, Any]]) -> None:
         """Feeds the rules kept in states the records that count, in step order."""
-        records = self.negative.feed(records)
+        records = self.moe.inputs.feed(records)
         self.count += len(records)
         for record in records:
             self.max_step = max(self.max_step, int(record["step"]))
@@ -697,7 +695,6 @@ class RankJudge:
             said.feed(records)
         self.routers_read.feed(records)
         self.entropy.feed(records)
-        self.moe_source.feed(records)
         self.expert_load.feed(records)
         self.slice_words.feed(records)
         self.skipped.feed(records)
@@ -829,10 +826,10 @@ class RankJudge:
         unread_routers = _ev_moe.routers_not_read_entry(self.routers_read.read)
         if unread_routers is not None:
             not_checked.append(unread_routers)
-        conflicts = self.moe_source.conflicts()
+        conflicts = self.moe.inputs.sources.conflicts()
         if conflicts:
             not_checked.append({"check": "expert_load", "routers": sorted(conflicts),
-                                "reason": "assignment sources differ across attempts, so counts are not combined"})
+                                "reason": "assignment sources disagree, so counts are not combined"})
         low_traffic = self.starved.entry()
         if low_traffic is not None:
             not_checked.append(low_traffic)
@@ -901,6 +898,8 @@ class RankJudge:
                 not_checked.append({**copy.deepcopy(entry), "compared": counts["numbers"]})
         not_checked.extend(copy.deepcopy(list(self.weighting.omissions.values())))
         not_checked.extend(unread_entries)
+        if conflicts:
+            counts["moe"] = self.moe.longest
         counts["token_entropy"] = self.entropy.judged
         counts["batch_plan"] = batch["records"] if batch is not None else 0
         rank_checks = _ev_checks.kind_checks(counts, not_checked, starve_window=options["starve_window"],
@@ -950,7 +949,7 @@ class RankJudge:
             "trends": self.measurements.weight_trends(),
             "head_trends": self.measurements.head_trends(),
             "memory": self.memory.result(),
-            "moe_source": self.moe_source.result(),
+            "moe_source": self.moe.inputs.sources.result(),
             "slices": self.slice_words.result(),
             "skipped_updates": self.skipped.result(),
             "microbatches": self.microbatches.result(),
@@ -962,7 +961,7 @@ class RankJudge:
             "superseded": self.superseded.late,
             "resume_config": self.resume_config.block(),
             "measurements": {**self.measurements.blocks(), **({"expert_load": load} if (
-                load := self.expert_load.block(self.repeated.steps(), attempts, self.moe_source.conflicts())) else {})},
+                load := self.expert_load.block(self.repeated.steps(), attempts, self.moe.inputs.sources.conflicts())) else {})},
             "steps_judged": bool(self.count),
             "attempt": next(reversed(self.step_attempts), None),
         }

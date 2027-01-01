@@ -473,7 +473,8 @@ function pool(streams, ranks, support, claims, sources, calculated) {
     if (members.length > 1 && declarations.some(ds => ds.length)) {
       const first = declarations[0][0];
       if (declarations.some(ds => ds.length !== 1 || ds[0].status !== "available" || ds[0].label_omitted ||
-          !ds[0].routing_form || ds[0].routing_form === "counts" || ds[0].routing_point === "dispatched" ||
+          !["scores", "indices", "map"].includes(ds[0].routing_form ?? "") ||
+          !["requested", "unknown"].includes(ds[0].routing_point ?? "") ||
           ds[0].routing_form !== first?.routing_form || ds[0].routing_point !== first?.routing_point)) return null;
     }
   }

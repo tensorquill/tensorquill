@@ -32,6 +32,7 @@ export const tests = {
     assert.equal(assignmentLabel(segment, [{ ...source, routing_point: "unknown" }]), "Assignment point unknown · Counts");
     const requested = { ...source, routing_point: "requested", routing_form: "scores" };
     assert.equal(assignmentLabel(segment, [requested]), "Requested · Scores");
+    assert.equal(assignmentLabel(segment, [{ ...requested, routing_point: undefined }]), "Assignment point unknown · Scores");
     for (const values of [[], [{ ...source, attempt: "4" }], [{ ...source, rank: 1 }], [source, requested],
       [{ ...source, routing_form: "scores" }], [{ ...source, routing_point: "secret" }]]) {
       assert.equal(assignmentLabel(segment, values), "Assignment point unknown");

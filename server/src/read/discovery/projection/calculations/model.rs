@@ -1998,9 +1998,10 @@ fn experts(rows: &[&Observation], coverage: &Members<'_>, run: &Run, q: &Request
         let (Some(scope), Some(entity)) = (k.scope, k.entity.as_deref()) else {
             continue;
         };
-        let claim = serde_json::from_str::<Value>(&k.semantics)
-            .ok()
-            .filter(|v| v["routing_form"] != "counts" && v["routing_point"] != "dispatched");
+        let claim = serde_json::from_str::<Value>(&k.semantics).ok().filter(|v| {
+            matches!(v["routing_form"].as_str(), Some("scores" | "indices" | "map"))
+                && matches!(v["routing_point"].as_str(), Some("requested" | "unknown"))
+        });
         declarations
             .entry((scope, entity))
             .and_modify(|v| *v = None)

@@ -84,11 +84,15 @@ class FlexAttentionReader:
         for path, child, owner, field in cls._sites(model, original):
             path = path or "model"
             sites.setdefault((owner, field), set()).add(path)
-            if "forward" in vars(type(child)):
-                scopes.setdefault(type(child), {})[id(child)] = path
+            scope = type(child) if "forward" in vars(type(child)) else owner
+            if isinstance(scope, type) and "forward" in vars(scope):
+                scopes.setdefault(scope, {})[id(child)] = path
         module = sys.modules.get("torch.nn.attention.flex_attention")
-        if explicit and not sites and module is not None and callable(vars(module).get("flex_attention")):
-            yield module, "flex_attention", "flex_attention"
+        if explicit and module is not None and callable(vars(module).get("flex_attention")):
+            if not sites:
+                yield module, "flex_attention", "flex_attention"
+            else:
+                sites.setdefault((module, "flex_attention"), set())
         for owner, targets in scopes.items():
             yield owner, "forward", None, targets
         for (owner, field), paths in sites.items():

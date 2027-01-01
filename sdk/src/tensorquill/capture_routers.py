@@ -32,7 +32,7 @@ import torch
 from torch import nn
 
 from .readers._routers import INDICES, LINEAR, MAP_OR_INDICES, _post_logit_problem, _shipped
-from .router_registry import qualified, _original_class
+from .router_registry import qualified, _original_class, _display_label
 from .capture_stats import (
     _first_tensor,
     _compiled_subclass,
@@ -1057,7 +1057,7 @@ def _entropy_fix(spec: Router) -> str:
 def _custom_family(auto: Any) -> str | None:
     layout = getattr(auto, "layout", None)
     if layout is not None and not _shipped(layout):
-        return auto.entry.family
+        return _display_label(auto.entry.family)
     return None
 
 

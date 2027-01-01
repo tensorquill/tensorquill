@@ -222,3 +222,37 @@ def test_frozen_preflight_checks_reader_eligibility_without_converting():
 
     refused = scope([Broken()])
     assert refused["names"] == ["extra"] and "private payload" not in repr(refused)
+
+
+def test_local_shards_stay_batched_beside_converted_values(one_gloo_rank, monkeypatch):  # noqa: F811
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor, Replicate, Shard
+
+    mesh = init_device_mesh("cpu", (1,))
+    model = nn.Module()
+    for name, placement in (("left", Shard(0)), ("right", Replicate())):
+        weight = DTensor.from_local(torch.tensor([3., 4.]), mesh, [placement], run_check=False)
+        param = nn.Parameter(weight)
+        setattr(model, name, param)
+        grad = DTensor.from_local(torch.tensor([5., 12.]), mesh, [placement], run_check=False)
+        if name == "left":
+            param.grad = grad
+        else:
+            param.main_grad = grad
+    model.packed = nn.Parameter(torch.tensor([16., 30.]).as_subclass(Codes))
+    model.packed.grad = torch.tensor([16., 30.]).as_subclass(Codes)
+    batches = []
+    foreach = torch._foreach_norm
+
+    def observe(tensors, *args, **kwargs):
+        batches.append(len(tensors))
+        return foreach(tensors, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "_foreach_norm", observe)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, weights=1, every=1, auto_step=False, sink=sink, tensor_readers=[Reader()]) as s:
+        s.step()
+    record, = sink.records
+    assert record["weight_norms"] == {"left": 5., "right": 5., "packed": 17.}
+    assert record["grad_norms"] == {"left": 13., "right": 13., "packed": 17.}
+    assert sorted(batches) == [1, 2, 2]

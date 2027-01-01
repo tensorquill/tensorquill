@@ -134,8 +134,9 @@ def test_the_measurements_reach_one_ranks_answers_and_a_run_folders_by_rank(tmp_
     assert all(listed[key] == {**block, "note": listed[key]["note"]} for key, block in blocks.items())
     assert all(listed[key]["note"].endswith(mcp_render.topic("updates")) for key in blocks)
     # A run folder (wave AF, EV-04): each judged rank's block, with its rank, under `<block>_by_rank`.
-    source = {"r": {"form": "scores", "point": "requested"}}
-    folder = store_folder(tmp_path / "store", "run", {0: {**blocks, "moe_source": source}, 1: {}})
+    source = {"r": {"form": "scores", "point": "requested"}, "legacy": {"form": "scores"}}
+    recorded = {**source, "legacy": {"form": "scores", "extra": "private-host"}}
+    folder = store_folder(tmp_path / "store", "run", {0: {**blocks, "moe_source": recorded}, 1: {}})
     for answer in (call(folder, "get_all_ranks_status"), call(folder, "list_incidents")):
         assert answer["gradient_trend_by_rank"] == [{"rank": 0, "gradient_trend": blocks["gradient_trend"]}]
         assert answer["weight_jumps_by_rank"] == [{"rank": 0, "weight_jumps": blocks["weight_jumps"]}]

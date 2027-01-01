@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
 
-from .manifest import sanitize_text as _sanitize_text
+from .capture_names import RecordedNames as _RecordedNames, settled as _display_label
 from .readers import _reader_error
 from .readers._routers import Entry, Layout, INDICES, LOGITS, LINEAR, _Absent, _int, _defaults, _shipped, _module_routers, _MODULE_FAMILIES
 
@@ -155,17 +155,17 @@ def _snapshot(entries) -> tuple[Entry, ...]:
                 or (entry.source is not None and not _name(entry.source))
                 or not _name(entry.scoring) or entry.scoring not in ("softmax", "sigmoid")
                 or not isinstance(entry.layouts, (tuple, list)) or not entry.layouts):
-            raise ValueError(f"invalid router entry for {entry.family}")
+            raise ValueError(f"invalid router entry for {_display_label(entry.family)}")
         heads = dict(entry.heads)
         for head, prefix in heads.items():
             if not _path(head) or "." not in head or type(prefix) is not str or (prefix and (
                     not _name(prefix) or not prefix.endswith(".") or not _path(prefix[:-1]))):
-                raise ValueError(f"invalid class or decoder prefix for {entry.family}")
+                raise ValueError(f"invalid class or decoder prefix for {_display_label(entry.family)}")
             if head in owners:
-                raise ValueError(f"router class {head} registered by both {owners[head]} and {entry.family}")
+                raise ValueError(f"router class {_display_label(head)} registered by both {_display_label(owners[head])} and {_display_label(entry.family)}")
             owners[head] = entry.family
         if entry.family in families:
-            raise ValueError(f"duplicate router reader {entry.family}")
+            raise ValueError(f"duplicate router reader {_display_label(entry.family)}")
         families.add(entry.family)
         layouts = tuple(_checked_layout(layout) for layout in entry.layouts)
         result.append(replace(entry, heads=MappingProxyType(heads), layouts=layouts))
@@ -198,13 +198,9 @@ def is_registered(model: Any, *, router_readers: Sequence[Entry] | None = None) 
     return lookup(type(inner), router_readers=router_readers) is not None
 
 
-def _as_given(name: str) -> str:
-    return name
-
-
 def _looked_for(entry: Entry, prefix: str, first: int, shown: Callable[[str], str]) -> str:
     return " or ".join(
-        f"a {layout.router.rsplit('.', 1)[-1]} at {shown(prefix + layout.path.format(i=first))}"
+        f"a {_display_label(layout.router).rsplit('.', 1)[-1]} at {shown(prefix + layout.path.format(i=first))}"
         for layout in entry.layouts
     )
 
@@ -223,36 +219,36 @@ def _rows(module: Any) -> int | None:
 
 
 def _reason(error: Exception) -> str:
-    text = _sanitize_text(str(error))[:200] if isinstance(error, _Absent) else _reader_error(error)
+    text = _display_label(str(error))[:200] if isinstance(error, _Absent) else _reader_error(error)
     return " ".join(text.split()).replace("; ", ", ").encode("utf-8", "replace").decode()
 
 
 def _source(entry: Entry) -> str:
-    return "its configuration" if entry.source == "config" else f"its {entry.source}" if entry.source else "the model"
+    return "its configuration" if entry.source == "config" else f"its {_display_label(entry.source)}" if entry.source else "the model"
 
 
 def _problem(name: str, module: Any, owner: Any, layout: Layout, entry: Entry, n_experts: int, top_k: int) -> str | None:
     """Why one router of the chosen layout does not fit the model in hand; None when it does."""
-    source = entry.source or "model"
+    source = _display_label(entry.source or "model")
     if _shipped(layout) and (problem := layout._version_problem()):
         return problem
     if module is None:
-        return (f"there is no module {name}, where {_source(entry)} ({entry.layers_from}) puts a "
-                f"{layout.router.rsplit('.', 1)[-1]}")
+        return (f"there is no module {name}, where {_source(entry)} ({_display_label(entry.layers_from)}) puts a "
+                f"{_display_label(layout.router).rsplit('.', 1)[-1]}")
     mod_cls = qualified(_original_class(type(module)))
     if mod_cls != layout.router:
-        return f"{name} is a {mod_cls}, not the {layout.router} the entry reads"
+        return f"{name} is a {_display_label(mod_cls)}, not the {_display_label(layout.router)} the entry reads"
     owner_cls = qualified(_original_class(type(owner))) if owner is not None else ""
     if layout.owner is not None and owner_cls != layout.owner:
-        return f"{name} is held by a {owner_cls}, not the {layout.owner} whose routing the entry read"
+        return f"{name} is held by a {_display_label(owner_cls)}, not the {_display_label(layout.owner)} whose routing the entry read"
     rows = _rows(module)
     if rows != n_experts:
-        return f"the weight of {name} has {rows} rows, not the {n_experts} experts of {source}.{entry.n_experts}"
+        return f"the weight of {name} has {rows} rows, not the {n_experts} experts of {source}.{_display_label(entry.n_experts)}"
     held = getattr(module if layout.owner is None else owner, "top_k", None)
     if held is not None and type(held) is not int:
         return f"the top_k {name} is routed with is not an integer"
     if held is not None and held != top_k:
-        return f"the top_k {name} is routed with is {held}, not {source}.{entry.top_k}={top_k}"
+        return f"the top_k {name} is routed with is {held}, not {source}.{_display_label(entry.top_k)}={top_k}"
     return None
 
 
@@ -260,13 +256,13 @@ def resolve(model: Any, *, router_readers: Sequence[Entry] | None = None) -> Res
     """The routers `routers="auto"` counts in `model`, and those it refuses, from the registry and the
     model's configuration. Reads class names, module paths, configuration attributes and weight
     shapes; calls nothing in the model and changes nothing."""
-    return _resolve(model, router_readers, _as_given)
+    return _resolve(model, router_readers, _display_label)
 
 
 def _refusals_shown(model: Any, shown: Callable[[str], str], *,
                    router_readers: Sequence[Entry] | None = None) -> dict[str, str]:
     """`resolve(model).refused` with each module a reason names given as `shown` gives it (the name the capture
-    records it under). A class a reason names is the code's own class name, not a name the script gave, and stays."""
+    records it under)."""
     return _resolve(model, router_readers, shown).refused
 
 
@@ -283,28 +279,28 @@ def _resolve(model: Any, router_readers: Sequence[Entry] | None, shown: Callable
             return found
     if entry is None:
         found.refused[cls] = (
-            f"routers=\"auto\" found no router: the model's class {cls} is not in TensorQuill's router registry, "
+            f"routers=\"auto\" found no router: the model's class {_display_label(cls)} is not in TensorQuill's router registry, "
             f"which matches a class exactly by its module and name and has entries for "
-            f"{', '.join(e.family for e in entries) or 'no classes'}"
+            f"{', '.join(_display_label(e.family) for e in entries) or 'no classes'}"
         )
         return found
     found.entry = entry
-    matched = f"routers=\"auto\" matched {cls} ({entry.family})"
+    matched = f"routers=\"auto\" matched {_display_label(cls)} ({_display_label(entry.family)})"
     prefix = entry.heads[cls]
-    subject = "the model's configuration" if entry.source == "config" else entry.source or "the model"
+    subject = "the model's configuration" if entry.source == "config" else _display_label(entry.source or "the model")
     try:
         config = inner if entry.source is None else getattr(inner, entry.source, None)
         if config is None:
-            raise _Absent(f"the model has no {entry.source}")
+            raise _Absent(f"the model has no {_display_label(entry.source)}")
         layers = entry.layers(config)
         if (not isinstance(layers, list) or any(type(i) is not int or i < 0 for i in layers)
                 or len(set(layers)) != len(layers)):
             raise _Absent("expected a list of distinct nonnegative layer numbers")
     except Exception as error:
-        found.refused[cls] = f"{matched} but cannot name its routers: {_reason(error)} (read for {entry.layers_from})"
+        found.refused[cls] = f"{matched} but cannot name its routers: {_reason(error)} (read for {_display_label(entry.layers_from)})"
         return found
     if not layers:
-        found.refused[cls] = f"{matched} but {_source(entry)} puts a router in no layer ({entry.layers_from})"
+        found.refused[cls] = f"{matched} but {_source(entry)} puts a router in no layer ({_display_label(entry.layers_from)})"
         return found
     modules = dict(model.named_modules())
 
@@ -333,7 +329,7 @@ def _resolve(model: Any, router_readers: Sequence[Entry] | None, shown: Callable
         n_experts = _int(config, entry.n_experts, 1, subject)
         top_k = _int(config, entry.top_k, 1, subject)
         if top_k > n_experts:
-            raise _Absent(f"{subject} has {entry.top_k}={top_k} above {entry.n_experts}={n_experts}")
+            raise _Absent(f"{subject} has {_display_label(entry.top_k)}={top_k} above {_display_label(entry.n_experts)}={n_experts}")
     except Exception as error:
         absent = _reason(error)
         for name, _, _ in resolved_paths:
@@ -361,25 +357,32 @@ def _resolve(model: Any, router_readers: Sequence[Entry] | None, shown: Callable
                 and qualified(_original_class(type(module))) == layout.router
             ):
                 found.refused[name] = (
-                    f"{matched} but {shown(name)} is in a layer {_source(entry)} gives no router ({entry.layers_from})"
+                    f"{matched} but {shown(name)} is in a layer {_source(entry)} gives no router ({_display_label(entry.layers_from)})"
                 )
     return found
 
 
 def chosen_line(found: Resolution) -> str:
-    """The one line `init` logs for what `resolve` chose."""
+    """Describe the selection using distinct, cleaned router names."""
+    return _chosen_line(found, _RecordedNames(found.routers).recorded)
+
+
+def _chosen_line(found: Resolution, shown: Callable[[str], str]) -> str:
     if found._matches:
         choices = ", ".join(
-            f"{name or '<root>'} ({form}, n_experts={n}, top_k={k})"
+            f"{shown(name) or '<root>'} ({form}, n_experts={n}, top_k={k})"
             for name, (n, k, form) in found.routers.items()
         )
-        return (f'routers="auto": {found.model_class} matched {", ".join(found._matches)} modules. '
+        return (f'routers="auto": {_display_label(found.model_class)} matched {", ".join(found._matches)} modules. '
                 f'Counting {len(found.routers)} router(s): {choices or "none"}')
     entry, layout = found.entry, found.layout
     assert entry is not None and layout is not None
+    path = shown(layout.path) if layout.path in found.routers else _display_label(layout.path)
+    source = _display_label(entry.source or "model")
+    router = _display_label(layout.router).rsplit(".", 1)[-1]
     return (
-        f"routers=\"auto\": {found.model_class} matched the registry entry for {entry.family} "
-        f"({layout.form} form, a {layout.router.rsplit('.', 1)[-1]} at {layout.path}, {layout.checked}). "
-        f"Counting {len(found.routers)} router(s) with n_experts={found.n_experts} ({entry.source or 'model'}.{entry.n_experts}) "
-        f"and top_k={found.top_k} ({entry.source or 'model'}.{entry.top_k}): {', '.join(found.routers) or 'none'}"
+        f"routers=\"auto\": {_display_label(found.model_class)} matched the registry entry for {_display_label(entry.family)} "
+        f"({layout.form} form, a {router} at {path}, {_display_label(layout.checked)}). "
+        f"Counting {len(found.routers)} router(s) with n_experts={found.n_experts} ({source}.{_display_label(entry.n_experts)}) "
+        f"and top_k={found.top_k} ({source}.{_display_label(entry.top_k)}): {', '.join(map(shown, found.routers)) or 'none'}"
     )

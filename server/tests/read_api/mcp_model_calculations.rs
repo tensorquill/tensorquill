@@ -164,6 +164,15 @@ fn expert_pool_requires_exact_membership_and_interior_support() {
             .all(|v| v["type"] != "pooled_window" && v["type"] != "pooled_column"));
         assert_eq!(separate.iter().filter(|v| v["type"] == "expert_window").count(), 2);
     }
+    for source in [json!({"form":"scores"}), json!({"form":"scores","point":"dispatched"})] {
+        let mut unverified = rows.clone();
+        for i in [0, 3] {
+            unverified[i]["moe_source"] = json!({"gate":source});
+        }
+        assert!(read(&unverified, "experts", json!({}))
+            .iter()
+            .all(|v| v["type"] != "pooled_window"));
+    }
     rows[4]["step"] = json!(4);
     let mismatched = read(&rows, "experts", json!({}));
     assert!(mismatched.iter().all(|x| x["type"] != "pooled_window"));

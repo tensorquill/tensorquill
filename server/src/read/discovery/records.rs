@@ -541,6 +541,10 @@ fn from_record(
         k.kind = "summary";
         k.entity = Some(entity.clone());
         match (source["form"].as_str(), source["point"].as_str()) {
+            (Some(form @ ("scores" | "indices" | "map" | "counts")), None) if source.get("point").is_none() => {
+                k.semantics = json!({"routing_form":form}).to_string();
+                add(k, &json!({"form":form}));
+            }
             (Some(form @ "scores"), Some(point @ ("requested" | "unknown")))
             | (Some(form @ ("indices" | "map" | "counts")), Some(point @ ("requested" | "dispatched" | "unknown"))) => {
                 k.semantics = json!({"routing_form":form,"routing_point":point}).to_string();

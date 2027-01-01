@@ -351,6 +351,32 @@ def test_a_balanced_group_from_mirrored_ranks_is_pooled_before_the_ratios():
     assert any(e["check"] == "expert_load" and e["routers"] == ["r"] for e in resumed["not_checked"])
 
 
+def test_only_a_consistent_assignment_population_can_build_a_detector_history():
+    asked = {"r": {"form": "indices", "point": "requested"}}
+    sent = {"r": {"form": "counts", "point": "dispatched"}}
+    for attempt in (1, 2):
+        for source in (asked, sent):
+            rows = [_row(i, [1, 999]) for i in range(49)]
+            rows[0]["moe_source"] = asked
+            rows.append(dict(_row(49, [500, 500], attempt=attempt), moe_source=source))
+            found = ev.build_evidence(rows)
+            matches = source == asked
+            assert any(hit["kind"] == "starved_experts" for hit in found["incidents"]) == matches
+            assert found["kind_checks"]["starved_experts"]["enough_history"] == matches
+            assert ("expert_load" in found) == matches
+            if not matches:
+                peer = ev.build_evidence([dict(r, rank=1) for r in rows])
+                assert "expert_load" not in ev.combine_rank_evidence({0: found, 1: peer})
+
+            history = [_row(i, [100] * 8, top_k=3) for i in range(18)]
+            history[0]["moe_source"] = asked
+            judge = ev.RankJudge()
+            assert judge.feed(history) == "ok"
+            jump = dict(_row(18, [799] + [1] * 7, attempt=attempt, top_k=3), moe_source=source)
+            assert judge.feed([jump]) == "ok"
+            assert any(hit["kind"] == "moe_imbalance" for hit in judge.evidence()["incidents"]) == matches
+
+
 def test_unequal_rank_traffic_is_pooled_not_averaged():
     # [0, 2, 2, 4] (8) + [10, 10, 10, 10] (40) = [10, 12, 12, 14]: mean 12 and maximum 14: 1/6; median 12 and
     # minimum 10: 5/6. Averaging the ranks' ratios would give (1 + 0) / 2 and (0 + 1) / 2.

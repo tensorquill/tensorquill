@@ -195,7 +195,7 @@ export function assignmentLabel(segment, descriptors) {
     const sources = descriptors.filter(d => d.family === "router" && d.name === "moe_source" &&
       d.entity === segment.router && d.rank === rank && d.attempt === attempt);
     if (sources.length !== 1) return unknown;
-    const { status, label_omitted, routing_form: form, routing_point: point } = sources[0];
+    const { status, label_omitted, routing_form: form, routing_point: point = "unknown" } = sources[0];
     if (status !== "available" || label_omitted || typeof form !== "string" || !Object.hasOwn(forms, form) ||
         (point !== "requested" && point !== "dispatched" && point !== "unknown") ||
         (form === "scores" && point === "dispatched")) return unknown;

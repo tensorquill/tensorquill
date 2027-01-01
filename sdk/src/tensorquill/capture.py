@@ -139,7 +139,7 @@ from . import environment as _environment
 from ._batch_plan import BatchNote, SessionPlan, add_note, checked_plan, noted, rows_of, whole
 from .disabled import DisabledSession
 from .capture_tensors import (
-    ACTIVATION_UNREAD, PARTIAL_UNREAD, COMPILED_UNREAD_SUFFIX, GRADIENT_UNREAD, WEIGHT_UNREAD, known_tensor_readers, tensor_values,
+    ACTIVATION_UNREAD, PARTIAL_UNREAD, COMPILED_UNREAD_SUFFIX, GRADIENT_UNREAD, WEIGHT_UNREAD, known_tensor_readers, norm_input,
 )
 from .capture_stats import (
     STATS, _SEEN, _LOW_PRECISION, LayerFilter, _first_tensor, _PLAIN_TYPES, _compiled_subclass, _output_unread,
@@ -2402,9 +2402,7 @@ class Session:
                 self._zero_buffers.pop(self.param_names[index], None)
             try:
                 if type(grad) is not torch.Tensor:
-                    original = grad
-                    grad = tensor_values(grad, self._tensor_readers)
-                    converted = grad is not original
+                    grad, converted = norm_input(grad, self._tensor_readers)
                     if grad is None:
                         sources.pop(index, None)
                         into[index, 1].fill_(2.0)
@@ -3025,7 +3023,7 @@ class Session:
                         del self._unsupported_weights[index]
             data = param
             if not reason:
-                converted = param if type(param) is nn.Parameter else tensor_values(param, self._tensor_readers)
+                converted, materialized = norm_input(param, self._tensor_readers)
                 if converted is None:
                     reason = WEIGHT_UNREAD
                 else:
@@ -3051,7 +3049,7 @@ class Session:
                 continue
             if data.is_complex():
                 data = torch.view_as_real(data.resolve_conj())
-            if converted is not param:
+            if materialized:
                 # A conversion can materialize a full floating copy. Reduce it before converting the next weight.
                 exact = self._exact_weights and data.device.type != "mps"
                 if not exact:
@@ -5184,27 +5182,28 @@ class Session:
         """What `routers="auto"` chose, logged once on the `tensorquill` logger at INFO, and each router it
         refused before any hook, said once in a warning as a refused router is (`_say_router_problems`,
         which then leaves it alone). A class not in the registry is said as such."""
-        label = f"{auto.model_class} ({auto.entry.family})" if auto.entry is not None else auto.model_class
+        model = _router_registry._display_label(auto.model_class)
+        label = f"{model} ({_router_registry._display_label(auto.entry.family)})" if auto.entry is not None else model
         self._auto_chosen = {name: label for name in self._routers}
         self._auto_refused = {name: _auto_refusal(name, why, auto, self._names.recorded(name))
                               for name, why in auto.refused.items()}
         if auto.layout is not None or auto._matches:
             try:
-                _log.info("%s", _router_registry.chosen_line(auto))
+                _log.info("%s", _router_registry._chosen_line(auto, self._names.recorded))
             except Exception:  # noqa: BLE001  # the line is lost, never the session
                 pass
         for name, reason in self._auto_refused.items():
             self._router_problems_said.add(name)
             if name == auto.model_class:
                 _warn(
-                    f"TensorQuill is counting no router for {auto.model_class} (keeping router-only capture): "
+                    f"TensorQuill is counting no router for {model} (keeping router-only capture): "
                     f"{reason}. A hand-written routers= map is required; no expert load is recorded."
                 )
             else:
                 _warn(f"TensorQuill is not counting the router {self._names.recorded(name)!r}: {reason}. Its expert loads are not recorded.")
         if not self._routers and self._auto_refused and auto.model_class not in self._auto_refused:
             _warn(
-                f"TensorQuill is counting no router for {auto.model_class} (keeping router-only capture); "
+                f"TensorQuill is counting no router for {model} (keeping router-only capture); "
                 "a hand-written routers= map is required. No expert load is recorded."
             )
 
@@ -8753,7 +8752,7 @@ def init(
             if gradient_readers is None:
                 matches["gradient"] = [r.name for r in plan.gradient_readers if r.selected and not r.failure]
             if plan.auto and plan.auto.entry:
-                matches["router"] = [plan.auto.entry.family]
+                matches["router"] = [_router_registry._display_label(plan.auto.entry.family)]
             elif plan.auto:
                 matches["router"] = list(plan.auto._matches)
             if checkpoint_readers is None:

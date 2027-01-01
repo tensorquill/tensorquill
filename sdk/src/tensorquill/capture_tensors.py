@@ -96,39 +96,46 @@ def matching_reader(cls: type, readers: tuple) -> TensorReader | None:
 
 
 def tensor_values(tensor: torch.Tensor, readers: tuple, *, strict: bool = False) -> torch.Tensor | None:
-    """Unwrap one outer distribution and one local conversion. No recursive reader chains.
+    """The represented local tensor, or None when it cannot be read."""
+    return norm_input(tensor, readers, strict=strict)[0]
 
+
+def norm_input(tensor: torch.Tensor, readers: tuple, *, strict: bool = False) -> tuple[torch.Tensor | None, bool]:
+    """Return the local tensor and whether a reader converted it.
+
+    A local shard or replica stays in its norm batch. A reader may materialize a floating copy,
+    so reduce its result before converting the next tensor. Never chain reader conversions.
     An unclaimed subclass can still use its eager operations where capture already allowed that.
     A recognized packed format must never fall through to a storage reduction, even on opt-out.
     """
     if type(tensor) in (torch.Tensor, nn.Parameter):
-        return tensor
+        return tensor, False
     if torch.compiler.is_dynamo_compiling():
-        return None
+        return None, False
     try:
         with torch.no_grad():
             if type(tensor) is DTensor:
                 if any(not (p.is_shard() or p.is_replicate()) for p in tensor.placements):
-                    return None
+                    return None, False
                 tensor = tensor.to_local()
                 if type(tensor) in (torch.Tensor, nn.Parameter):
-                    return tensor
+                    return tensor, False
                 strict = True
             if DTensor is not None and isinstance(tensor, DTensor):
-                return None
+                return None, False
             cls = type(tensor)
             reader = matching_reader(cls, readers)
             if reader is not None:
                 if tensor.is_nested or tensor.is_meta or tensor.layout != torch.strided:
-                    return None
+                    return None, False
                 value = reader.to_plain_float(tensor)
                 if (type(value) is not torch.Tensor or value.requires_grad or value.is_nested
                         or value.layout != torch.strided or not value.is_floating_point()
                         or value.shape != tensor.shape or value.device != tensor.device):
-                    return None
-                return value
+                    return None, False
+                return value, True
             if strict or any(r.matches(base) for r in _readers._tensor_defaults() for base in cls.__mro__):
-                return None
-            return tensor
+                return None, False
+            return tensor, False
     except Exception:  # noqa: BLE001
-        return None
+        return None, False

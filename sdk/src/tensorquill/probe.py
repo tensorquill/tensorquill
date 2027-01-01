@@ -84,6 +84,7 @@ class ProbeState:
         self.observing = False
         self.observed: set[str] = set()
         self.attention_scope: str | None = None
+        self.attention_targets: frozenset[str] = frozenset()
         self.attention_owners: dict[str, tuple] = {}
         self.warned: set[str] = set()
         self.blocks: list[tuple[str, nn.Module]] = []
@@ -948,11 +949,13 @@ def _note_attention(state, args, kwargs, binding=None, custom=_NATIVE, failure=N
                 call = _dense_call(q, k, *options)
             elif binding is not None:
                 reader = binding.reader
-                source = (binding.expected, binding.name, binding.kernel)
+                source = (binding.expected, binding.name, binding.kernel, target)
                 if target is not None:
                     name = target
                 elif binding.qualified:
                     name = _target_label(state, name, binding.expected)
+                    if name in state.attention_targets:
+                        name = _target_label(state, name, "standalone")
                 if binding.packed is not None:
                     packed = binding.packed(binding.name, args, kwargs)
                 if failure is not None:
@@ -1024,15 +1027,9 @@ def _observe_call(original, slot):
                         return original(*args, **kwargs)
                     finally:
                         state.attention_scope = prior
-            if binding.sites:
-                if state.attention_scope in binding.sites:
-                    target = state.attention_scope
-                elif len(binding.sites) == 1:
-                    target = binding.sites[0]
-                else:
-                    binding = None
-            if binding is not None:
-                state.observed.add(target or binding.expected)
+            if state.attention_scope in binding.sites:
+                target = state.attention_scope
+            state.observed.add(target or binding.expected)
         state.observing = True
         try:
             result = original(*args, **kwargs)
@@ -1389,13 +1386,15 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                     state.attention_note_failed[choice.shown] = f"its note raised {type(error).__name__}"
                     notes.append(AttentionReader.note)
         state.bindings = MappingProxyType(bindings)
+        state.attention_targets = frozenset(expected)
         yield switch_note_only, notes
-        for name in sorted(expected - state.observed - state.attention_not_read.keys()):
+        for name in sorted(state.attention_targets - state.observed - state.attention_not_read.keys()):
             reason = f"{state.shown(name)}: no call seen through a supported function"
             notes.append(reason)
             state.attention_not_read[name] = reason
     finally:
         state.bindings = {}
+        state.attention_targets = frozenset()
         try:
             undo.close()
         finally:

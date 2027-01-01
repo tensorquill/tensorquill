@@ -189,6 +189,9 @@ def test_mixed_readers_own_the_outer_kernel_and_restore_descriptors(monkeypatch)
     class FlexInnerAttention(nn.Module):
         _compiled_flex_attn = staticmethod(F.scaled_dot_product_attention)
 
+        def forward(self, q, k, v):
+            return FlexInnerAttention.compiled_flex_attn(q, k, v)
+
         @staticmethod
         def compiled_flex_attn(q, k, v):
             return FlexInnerAttention._compiled_flex_attn(q, k, v)
@@ -209,7 +212,7 @@ def test_mixed_readers_own_the_outer_kernel_and_restore_descriptors(monkeypatch)
         m.te(q, k, k, attention_mask=(qmask, kmask), attn_mask_type="padding")
         m.te(q, k, k, core_attention_bias=k)
         flash.flash_attn_func(q, q, q)
-        m.titan.compiled_flex_attn(q, q, q)
+        m.titan(q, q, q)
         m.te(q.transpose(0, 1), k.transpose(0, 1), k.transpose(0, 1), qkv_format="bshd", attn_mask_type="no_mask")
         offsets = torch.tensor([0, 1, 2], dtype=torch.int32)
         packed = dict(qkv_format="thd", attn_mask_type="padding", cu_seqlens_q=offsets, cu_seqlens_kv=offsets)
@@ -225,7 +228,10 @@ def test_mixed_readers_own_the_outer_kernel_and_restore_descriptors(monkeypatch)
 
     readers = [FlashAttentionReader(), TransformerEngineAttentionReader(), FlexAttentionReader()]
     for order in (readers, readers[::-1]):
-        other = lambda s, m: m.other(q, k, k)
+        def other(s, m):
+            m.other(q, k, k)
+            m.titan.compiled_flex_attn(q, q, q)
+
         calls = iter((lambda s, m: (m.te(q, k, k), other(s, m)), other, forward))
         sink = tq.MemorySink()
         with tq.init(model, probe=lambda m: next(calls)(session, m), probe_every=1, auto_step=False,
@@ -234,8 +240,9 @@ def test_mixed_readers_own_the_outer_kernel_and_restore_descriptors(monkeypatch)
                 session.step()
         both, second, result = [row["probe"] for row in sink.records]
         peer = "other.transformer_engine_attention"
-        assert peer in both["attention"] and second["attention"] == {peer: both["attention"][peer]}
-        assert "te.transformer_engine_attention" in second["attention_not_read"]
+        assert peer in both["attention"] and second["attention"][peer] == both["attention"][peer]
+        assert set(second["attention"]) == {peer, "attention.flex_attention"}
+        assert set(second["attention_not_read"]) == {"te.transformer_engine_attention", "titan.flex_attention", "flash_attn"}
         assert vars(FlexInnerAttention)["compiled_flex_attn"] is descriptor and flash.flash_attn_func is _dense
         target = "te.transformer_engine_attention"
         assert set(result["attention_not_read"]) == {
@@ -471,3 +478,56 @@ def test_shared_flex_entry_keeps_each_modules_identity_when_order_changes(monkey
             assert result["attention"]["first.flex_attention"]["max_logit"] == [4.]
             assert result["attention"]["third.flex_attention"]["max_logit"] == [9.]
             assert "attention_not_read" not in result
+
+
+def test_standalone_flex_calls_never_fill_a_modules_missing_target(monkeypatch):
+    import torch.nn.attention.flex_attention as flex
+    from tensorquill.readers.flex_attention import FlexAttentionReader
+
+    def kernel(query, key, value):
+        return query
+
+    monkeypatch.setattr(flex, "flex_attention", kernel)
+    monkeypatch.setitem(globals(), "_flex_alias", kernel)
+
+    class Site(nn.Module):
+        def forward(self, x):
+            return flex.flex_attention(x, x, x)
+
+    class Alias(nn.Module):
+        def forward(self, x):
+            return _flex_alias(x, x, x)
+
+    model = Toy()
+    model.first = Site()
+    q = torch.ones(1, 1, 2, 1)
+    readers = [FlexAttentionReader()]
+    def direct(s, m):
+        return flex.flex_attention(q, q, q)
+
+    first = _record(direct, model, readers)
+    assert list(first["attention"]) == ["attention.flex_attention"]
+    assert list(first["attention_not_read"]) == ["first.flex_attention"]
+
+    model.second = Site()
+
+    def interleaved(s, m):
+        direct(s, m)
+        m.second(q * 2)
+        flex.flex_attention(q * 3, q, q)
+
+    both = _record(interleaved, model, readers)
+    assert {key: value["max_logit"] for key, value in both["attention"].items()} == {
+        "attention.flex_attention": [1.], "second.flex_attention": [4.], "attention.flex_attention.1": [3.]}
+    assert list(both["attention_not_read"]) == ["first.flex_attention"]
+
+    aliases = Toy()
+    aliases.first, aliases.second = Alias(), Alias()
+    mixed = _record(interleaved, aliases, readers)
+    assert mixed["attention"] == both["attention"] and mixed["attention_not_read"] == both["attention_not_read"]
+    collision = Toy()
+    collision.attention = Site()
+    missed = _record(direct, collision, readers)
+    assert list(missed["attention"]) == ["attention.flex_attention.standalone"]
+    assert list(missed["attention_not_read"]) == ["attention.flex_attention"]
+    assert flex.flex_attention is kernel and _flex_alias is kernel

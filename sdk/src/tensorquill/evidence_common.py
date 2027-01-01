@@ -113,9 +113,11 @@ def _routing_source(source: Any) -> dict[str, str]:
     """Only recorded assignment forms and compatible observation points can describe counts."""
     if isinstance(source, Mapping):
         form, point = source.get("form"), source.get("point")
-        if (form in ("counts", "indices", "map", "scores") and point in ("requested", "dispatched", "unknown")
-                and not (form == "scores" and point == "dispatched")):
-            return {"form": form, "point": point}
+        if form in ("counts", "indices", "map", "scores"):
+            if "point" not in source:
+                return {"form": form}
+            if point in ("requested", "dispatched", "unknown") and not (form == "scores" and point == "dispatched"):
+                return {"form": form, "point": point}
     return {}
 
 

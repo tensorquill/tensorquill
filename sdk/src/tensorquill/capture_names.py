@@ -37,7 +37,7 @@ again, and a name the script gives that reads like the recorded name of another 
 session composes from a name is composed from the recorded name where it is made: a router's refusal, also the router
 registry's reasons (given the recorded name by the session), the reason a watched layer was not read, the probe's
 reasons that name a reader or a unit, the declared reason of a frozen change; so are the phase in the beat file and the
-heartbeat, which no writer maps. A warning said only on the training process's console keeps the name the script gave.
+heartbeat, which no writer maps. Router warnings and selection logs also use recorded names. Other console-only warnings can use script names.
 Nothing here runs inside a hook. On the training thread a name already met costs one dictionary lookup, with no
 lock; a name met for the first time costs the lock and the cleaning (measured on an Apple M1 Pro under load, Dec 25,
 2026: about 7 us for a name the cleaning leaves, 30 us for one it changes). The table is built in time linear in the
@@ -71,6 +71,10 @@ def warning(count: int) -> str:
 def settled(name: str) -> str:
     """`name` cleaned until the cleaning leaves it as it is (one pass for every text tried; `_UNREADABLE` for one that
     would not settle in four)."""
+    # A dotted module prefix can precede a private path in a ModuleDict key.
+    if "." in name and ("/" in name or "\\" in name):
+        if _manifest.sanitize_text(name.replace(".", " ")) == _manifest._PRIVATE_PATH:
+            return _manifest._PRIVATE_PATH
     clean = _manifest.sanitize_text(name)
     for _ in range(4):
         if clean == name:

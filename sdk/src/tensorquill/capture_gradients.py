@@ -5,7 +5,7 @@ from typing import Any
 
 import torch
 
-from .capture_tensors import GRADIENT_UNREAD, tensor_values
+from .capture_tensors import GRADIENT_UNREAD, norm_input
 from .distributed import unwrap_local
 from .manifest import sanitize_text
 from .readers import _gradient_defaults, _gradient_policy, _reader_error
@@ -90,8 +90,8 @@ class _Reader:
                 return value if self.shipped else self.refuse(value, prepared)
             if not isinstance(value, torch.Tensor):
                 return self.refuse("expected a tensor, None or a reason")
-            converted = type(value) not in (torch.Tensor, torch.nn.Parameter)
-            value = tensor_values(value, tensor_readers, strict=True)
+            wrapped = type(value) not in (torch.Tensor, torch.nn.Parameter)
+            value, converted = norm_input(value, tensor_readers, strict=True)
             if value is None:
                 self.refuse(GRADIENT_UNREAD, prepared)
                 return GRADIENT_UNREAD
@@ -101,7 +101,7 @@ class _Reader:
                 return self.refuse("expected a dense floating-point gradient")
             local = unwrap_local(param)
             if value.device != local.device or value.shape != local.shape:
-                if converted:
+                if wrapped:
                     self.refuse(GRADIENT_UNREAD, prepared)
                     return GRADIENT_UNREAD
                 return self.refuse("gradient device or shape differs from the weight")

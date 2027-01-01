@@ -186,6 +186,8 @@ class _StarvedMarks:
         window, ratio, layers = self.window, self.ratio, self.layers
         for sample in samples:
             sample["starved"] = []
+            if sample.get("source_changed"):
+                layers.pop(sample["layer"], None)
             if sample.get("missing") or sample["routed_tokens"] <= 0:
                 continue
             recent, sums, tokens = layers.get(sample["layer"], ([], [], 0))
@@ -605,31 +607,47 @@ class _MoeSource:
 
     def __init__(self) -> None:
         self.attempts: dict[str, dict[int, dict[str, str] | None]] = {}
+        self.rejected: set[tuple[int, str]] = set()
+        self.current: dict[str, dict[str, str] | None] = {}
+        self.changed: set[str] = set()
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "_MoeSource":
         for record in records:
-            attempt = record.get("attempt", 0)
-            if type(attempt) is not int:
-                continue
-            for name in _ev_common._object(record, "moe"):
-                self.attempts.setdefault(str(name), {}).setdefault(attempt, None)
-            for name, entry in _ev_common._object(record, "moe_source").items():
-                if not isinstance(entry, Mapping):
-                    continue
-                own = self.attempts.setdefault(str(name), {})
-                if own.get(attempt) is None:
-                    form = entry.get("form")
-                    own[attempt] = ({"form": form} if "point" not in entry and form in ("scores", "map", "indices", "counts")
-                                    else _ev_common._routing_source(entry))
+            self.observe(record)
         return self
 
+    def observe(self, record: Mapping[str, Any]) -> set[str]:
+        """A declaration holds for its attempt. Conflicting redeclarations cannot relabel counts."""
+        attempt = record.get("attempt", 0)
+        if type(attempt) is not int:
+            return set()
+        for name, entry in _ev_common._object(record, "moe_source").items():
+            if not isinstance(entry, Mapping):
+                continue
+            own = self.attempts.setdefault(name, {})
+            source = _ev_common._routing_source(entry)
+            if own.get(attempt) is None:
+                own[attempt] = source
+            elif own[attempt] != source:
+                self.rejected.add((attempt, name))
+        boundaries = set()
+        for name in _ev_common._object(record, "moe"):
+            source = self.attempts.setdefault(name, {}).setdefault(attempt, None)
+            if (attempt, name) in self.rejected:
+                continue
+            if name in self.current and self.current[name] != source:
+                self.changed.add(name)
+                boundaries.add(name)
+            self.current[name] = source
+        return boundaries
+
     def conflicts(self) -> set[str]:
-        return {name for name, attempts in self.attempts.items()
-                if len(attempts) > 1 and any(v != next(iter(attempts.values())) for v in attempts.values())}
+        return self.changed | {name for _, name in self.rejected} | {
+            name for name, attempts in self.attempts.items()
+            if len(attempts) > 1 and any(v != next(iter(attempts.values())) for v in attempts.values())}
 
     def result(self) -> dict[str, dict[str, Any]] | None:
-        conflicts = self.conflicts()
-        return {name: {} if name in conflicts else dict(entry)
+        return {name: {} if name in self.changed or any(v != entry for v in attempts.values()) else dict(entry)
                 for name, attempts in self.attempts.items()
                 if (entry := next((v for v in attempts.values() if v is not None), None)) is not None} or None
 
@@ -746,7 +764,7 @@ NEGATIVE_COUNTS_SHOWN = 8
 
 
 def routers_refused(records: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    """The judge's rule for a router whose expert counts hold a negative number (`_NegativeCounts`), for every reader of
+    """The judge's refusal of negative or inconsistently attributed counts, for every reader of
     a router's counts outside `RankJudge` (the MCP server's series and its check of an evidence file against the
     records, the run comparison), so that they read a router where the judge does and nowhere else. `records` are a
     rank's records that count (`load_records`); the refusal runs in step order. Gives the records in the order given,
@@ -778,15 +796,19 @@ class _NegativeCounts:
     helpers `input_counts` and `routers_not_read_not_checked` read the counts as given (the second keeps its cost of
     one look a record at a router once read); `RankJudge` feeds their states the records this gives back."""
 
-    __slots__ = ("refused",)
-
     def __init__(self) -> None:
         self.refused: dict[str, tuple[int, str]] = {}
+        self.sources = _MoeSource()
+        self.boundaries: dict[int, set[str]] = {}
 
     def feed(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Settle refusals before any reader sees counts. Boundaries belong to this chunk only."""
         refused = self.refused
+        self.boundaries.clear()
         out: list[dict[str, Any]] = []
         for record in records:
+            if changed := self.sources.observe(record):
+                self.boundaries[int(record["step"])] = changed
             moe = record.get("moe")
             if not isinstance(moe, Mapping):
                 out.append(record)
@@ -794,6 +816,11 @@ class _NegativeCounts:
             said: dict[str, str] = {}
             for name, value in moe.items():
                 if str(name) in refused or not isinstance(value, list):
+                    continue
+                if (record.get("attempt", 0), name) in self.sources.rejected:
+                    step = int(record["step"])
+                    said[str(name)] = f"its assignment source changed within an attempt at step {step}"
+                    refused[str(name)] = (step, said[str(name)])
                     continue
                 try:
                     if min(value) >= 0:
@@ -901,7 +928,8 @@ def _moe_samples(
     """The per-step MoE samples as the Python rules judge them: one for every record and
     router, with the experts found overloaded or dead there. `_mark_starved` adds the starved
     `router_top_k` is each router's experts per token until a record gives one (`_MoeSamples`)."""
-    return _MoeSamples(router_sizes, router_top_k, overload_threshold).feed(records)
+    samples = _MoeSamples(router_sizes, router_top_k, overload_threshold)
+    return samples.feed(samples.inputs.feed(sorted(records, key=lambda record: record["step"])))
 
 
 class _MoeSamples:
@@ -917,6 +945,9 @@ class _MoeSamples:
     def __init__(self, router_sizes: Mapping[str, int], router_top_k: Mapping[str, int], overload_threshold: float) -> None:
         self.router_sizes, self.overload_threshold = router_sizes, overload_threshold
         self.router_top_k = dict(router_top_k)
+        self.inputs = _NegativeCounts()
+        self.lengths: dict[str, int] = {}
+        self.longest = 0
         self.history: dict[str, list[tuple[list[int], int, float]]] = {name: [] for name in router_sizes}
         self.samples: list[dict[str, Any]] = []
         self.keep = True
@@ -967,6 +998,7 @@ class _MoeSamples:
         new: list[dict[str, Any]] = []
         for record in sorted(records, key=lambda r: r["step"]):
             step = int(record["step"])
+            boundaries = self.inputs.boundaries.get(step, ())
             for name, k in _top_k_entries(record):
                 router_top_k[name] = k
             moe = record.get("moe")
@@ -976,6 +1008,9 @@ class _MoeSamples:
             if not isinstance(moe_stats, Mapping):
                 moe_stats = {}
             for layer_idx, router_name in enumerate(routers, 1):
+                if router_name in boundaries:
+                    history[router_name].clear()
+                    self.lengths[router_name] = 0
                 expected_experts = router_sizes[router_name]
                 given = _ev_common._router_counts(moe.get(router_name)) if router_name in moe else None
                 if given is None:
@@ -1049,9 +1084,13 @@ class _MoeSamples:
                     "overloaded": overloaded,
                     "dead": dead,
                 }
+                if router_name in boundaries:
+                    sample["source_changed"] = True
                 if missing:
                     sample["missing"] = True
                 else:
+                    self.lengths[router_name] = self.lengths.get(router_name, 0) + 1
+                    self.longest = max(self.longest, self.lengths[router_name])
                     sample["overload_rule"] = rule
                     if tokens > 0 and (overloaded or dead):
                         self.flagged += 1
@@ -1103,6 +1142,8 @@ class _RouterStarts:
                 state = routers[sample.get("layer")] = [sample, 0, 0, sample["step"] == 0, None, None]
             state[1] += 1
             flagged = _flagged_sample(sample)
+            if sample.get("source_changed"):
+                state[3] = False
             if state[3]:
                 if flagged:
                     state[2] += 1
@@ -1373,7 +1414,7 @@ def _group_load(by_rank: Mapping[int, Any], ranks: Iterable[int], world: Any = N
         declared = [_ev_common._routing_source(c) for c in claims]
         # Legacy per-rank counts were local. A new vector may already cover all ranks.
         unsuitable = len(got) > 1 and any(c is not None for c in claims) and (
-            not declared[0] or declared[0]["form"] == "counts" or declared[0]["point"] == "dispatched"
+            "point" not in declared[0] or declared[0]["form"] == "counts" or declared[0]["point"] == "dispatched"
             or any(value != declared[0] for value in declared))
         why = ("rank_missing" if missing_ranks or beyond
                else "ownership_unknown" if unsuitable

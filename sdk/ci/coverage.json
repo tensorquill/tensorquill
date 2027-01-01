@@ -12886,7 +12886,12 @@
       "tests/test_routers_auto.py::test_correction_bias_does_not_qualify_a_logits_only_grouped_gate",
       "tests/test_routers_auto.py::test_round_robin_gate_cannot_establish_which_experts_its_parent_chose",
       "tests/test_tensor_readers.py::test_frozen_preflight_checks_reader_eligibility_without_converting",
-      "tests/test_tensor_readers.py::test_partial_values_invalidate_the_observation_but_not_the_next_one"
+      "tests/test_tensor_readers.py::test_partial_values_invalidate_the_observation_but_not_the_next_one",
+      "tests/test_expert_load.py::test_only_a_consistent_assignment_population_can_build_a_detector_history",
+      "tests/test_probe_attention.py::test_standalone_flex_calls_never_fill_a_modules_missing_target",
+      "tests/test_routers_auto.py::test_auto_logs_and_refusals_use_the_same_collision_suffixes_as_the_record",
+      "tests/test_routers_auto.py::test_registered_router_diagnostics_keep_private_reader_metadata_out_of_labels",
+      "tests/test_tensor_readers.py::test_local_shards_stay_batched_beside_converted_values"
     ],
     "cpu-3.11-2.6 extras server": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x04\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"
