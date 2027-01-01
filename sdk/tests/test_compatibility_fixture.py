@@ -1,5 +1,5 @@
 """The recording kept from 0.1.0 (`fixtures/compat_0_1_0`, written by its own `make_fixture.py`): its files are the
-ones its provenance names, every field it holds is in the frozen field list and a run made now writes exactly those,
+ones its provenance names, every field it holds is in the frozen field list and a current run adds only the tensor reader inventory,
 and today's readers (the records reader, the detectors, the report, the list of runs, the comparison and the MCP
 tools) read it, with what it planted: two attempts, a scalar row with its own step, probes, replica observations,
 a resume that repeats the first batch and restores no RNG and no data position, a manifest whose earlier start
@@ -96,11 +96,12 @@ def made_now(tmp_path_factory):
 
 
 def test_a_run_made_now_writes_exactly_the_frozen_fields(made_now):
-    """On every stack: a field written now that 0.1.0 did not write, or one 0.1.0 wrote that is gone, is named."""
+    """The tensor reader inventory is the only addition to the frozen run. All original fields must remain."""
     now = field_paths(made_now)
     frozen = json.loads((FIXTURE / "fields.json").read_text(encoding="utf-8"))
     for kind in sorted(frozen.keys() | now.keys()):
-        assert sorted(set(now.get(kind, ())) - set(frozen.get(kind, ()))) == [], f"{kind}: written now, not in 0.1.0"
+        added = {"readers.tensor"} if kind == "run.json" else set()
+        assert set(now.get(kind, ())) - set(frozen.get(kind, ())) == added, kind
         assert sorted(set(frozen.get(kind, ())) - set(now.get(kind, ()))) == [], f"{kind}: in 0.1.0, not written now"
 
 

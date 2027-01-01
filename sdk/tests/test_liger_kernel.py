@@ -1155,8 +1155,8 @@ def test_liger_parity_refuses_a_real_graph_more_that_is_not_the_hook_once(fault,
         if sink is not None:
             largest.copy_(output.detach().abs().amax())
 
-    def hidden(output, *, integer):
-        return first(output + 0, integer=integer)
+    def hidden(output, *, integer, tensor_readers=None):
+        return first(output + 0, integer=integer, tensor_readers=tensor_readers)
 
     for sink in (None, tq.MemorySink()):
         torch.manual_seed(42)

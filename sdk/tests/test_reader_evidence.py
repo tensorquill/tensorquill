@@ -814,20 +814,31 @@ def _attention_call_that_raises(text, sink, monkeypatch):
                  probe=PROBE, probe_every=2) as session:
         for _ in range(2):
             session.step()
+    [probe_record] = [row["probe"] for row in sink.records if "probe" in row]
+    assert probe_record["attention"] == {}
+    assert probe_record["attention_not_read"] == {"blocks.0": "SDPA: ValueError", "blocks.1": "SDPA: ValueError"}
 
 
 @pytest.mark.parametrize("planted", sorted(_PLANTED))
 def test_an_attention_calls_own_error_is_kept_by_its_type_alone_in_every_output(tmp_path, monkeypatch, planted):
+    from test_attention_reader import ATTN_KINDS
+
     text, _ = _PLANTED[planted]
     sink = tq.MemorySink()
     with warnings.catch_warnings(record=True) as shown:
         warnings.simplefilter("always")
         _attention_call_that_raises(text, sink, monkeypatch)
-    [probe] = [row["probe"] for row in sink.records if "probe" in row]
-    assert probe["attention"] == {"blocks.0": {"error": "ValueError"}, "blocks.1": {"error": "ValueError"}}
     path = write(tmp_path / "said.rank0.jsonl", sink.records)
     built = tq.build_evidence(sink.records)
-    printed, _ = _cli(path)
+    printed, cli = _cli(path)
+    for report in (built, _fed(sink.records), cli):
+        [unread] = [item for item in report["not_checked"] if item["check"] == "attention_not_read"]
+        assert unread["coverage"] == "none" and unread["modules"] == ["blocks.0", "blocks.1"]
+        assert unread["reason"] == "; ".join(
+            f"the probe read no attention of {block}: SDPA: ValueError" for block in ("blocks.0", "blocks.1"))
+        for kind in ATTN_KINDS:
+            check = report["kind_checks"][kind]
+            assert check["value"] == "unavailable" and check["records"] == 0
     for blob in (json.dumps(sink.records), json.dumps(built), path.parent.joinpath("rank.json").read_text(), printed,
                  " ".join(str(w.message) for w in shown)):
         assert "alice-private" not in blob and "planted-value" not in blob, blob
@@ -838,9 +849,8 @@ def test_an_attention_calls_error_reads_its_type_alone_whatever_its_text(monkeyp
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         _attention_call_that_raises("5-D query;  see\ntorch.topk and data/train.jsonl", sink, monkeypatch)
-    [probe] = [row["probe"] for row in sink.records if "probe" in row]
-    said = {"error": "ValueError"}
-    assert probe["attention"] == {"blocks.0": said, "blocks.1": said}
+    for blob in (json.dumps(sink.records), json.dumps(tq.build_evidence(sink.records))):
+        assert "5-D query" not in blob and "data/train.jsonl" not in blob
 
 
 def _probe_that_raises(text, sink):
