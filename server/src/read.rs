@@ -66,7 +66,7 @@ pub(crate) use discovery::DISCOVERY_WORK;
 pub use error::ReadError;
 pub use hold::{RowsPrepared, SeriesPrepared, SortHold, KEEP_BYTES, POINT_BYTES, SMALL_PART, SORTED_POINT_BYTES};
 pub use json::{Json, Pieces, PIECE};
-pub use offline::offline_measurements;
+pub use offline::{live_measurements, offline_measurements};
 pub use query::{parse_rank, possible_run_id, Query};
 pub use router_counts::{RouterPrepared, RouterQuery, ROUTER_CELLS, ROUTER_EXPERTS};
 pub use rows::RowsQuery;

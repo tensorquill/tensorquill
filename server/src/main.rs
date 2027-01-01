@@ -198,12 +198,16 @@ enum Command {
     Protocol,
     #[command(hide = true)]
     McpReader {
-        #[arg(long, required_unless_present = "capture")]
+        #[arg(long, required_unless_present_any = ["capture", "live_port"])]
         run: Option<PathBuf>,
         #[arg(long, requires = "run")]
         rank: Option<String>,
         #[arg(long, conflicts_with_all = ["run", "rank"])]
         capture: bool,
+        #[arg(long, requires = "run_id", conflicts_with_all = ["run", "rank", "capture"], value_parser = clap::value_parser!(u16).range(1..))]
+        live_port: Option<u16>,
+        #[arg(long, requires = "live_port")]
+        run_id: Option<String>,
     },
 }
 
@@ -1452,6 +1456,11 @@ async fn start_main() -> ExitCode {
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
             written => written.map_err(|error| format!("cannot write to standard output: {error}").into()),
         },
+        Some(Command::McpReader {
+            live_port: Some(port),
+            run_id: Some(id),
+            ..
+        }) => tensorquill_server::read::live_measurements(&id, port).await,
         Some(Command::McpReader { run, rank, .. }) => {
             tensorquill_server::read::offline_measurements(run.as_deref(), rank.as_deref()).await
         }

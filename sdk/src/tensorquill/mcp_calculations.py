@@ -162,6 +162,7 @@ def fetch(reader, query, token, clean):
         state = "missing"
     coverage = Coverage(state, tuple(dict.fromkeys(reasons)), missing_ranges=tuple(gaps), omissions=tuple(omissions))
     reader.generation = snapshot.generation
-    return Page(snapshot, coverage, {"reader": "capture" if reader.capture else "saved", **page},
+    origin = "capture" if reader.capture else "live" if getattr(reader, "live", False) else "saved"
+    return Page(snapshot, coverage, {"reader": origin, **page},
                 {"state": "snapshot", "generation": snapshot.version}, items, following,
                 cumulative_omissions=("missing_omitted", "lines_left_out"))

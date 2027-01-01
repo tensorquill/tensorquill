@@ -303,6 +303,10 @@ def _answer(source, arguments, fits, clean, tool):
         from .mcp_measurements import _measurements
 
         return _measurements(source, tool, arguments, fits, clean)
+    if getattr(source, "live", None) is not None:
+        from . import mcp_live
+
+        return mcp_live.outputs(source, tool, arguments, fits, clean)
     pager = for_source(source)
     with pager._lock:
         pager.check_call(tool, arguments)
@@ -451,7 +455,7 @@ def _report_page(source, report, pair, verify, query, token, clean):
 
 
 def list_outputs(source, arguments, fits, clean):
-    """Discover available report projections at this source and rank."""
+    """Discover saved outputs or sample the selected live run's status and rank progress."""
     return _answer(source, arguments, fits, clean, "list_outputs")
 
 

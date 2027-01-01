@@ -693,3 +693,6 @@ async fn a_failed_read_expires_only_an_observed_change() {
 
 #[path = "mcp_capture.rs"]
 mod capture;
+
+#[path = "mcp_live.rs"]
+mod live;

@@ -342,7 +342,8 @@ def _fetch(reader, query, token, clean):
         items = _samples(query, page, values, following)
     skipped = reader.capture.skipped if reader.capture else 0
     coverage = _coverage(page, values, gaps, omitted, following, skipped)
-    provenance = {"reader": "capture", "lines_left_out": skipped} if reader.capture else {"reader": "saved"}
+    provenance = {"reader": "capture", "lines_left_out": skipped} if reader.capture else {
+        "reader": "live" if getattr(reader, "live", False) else "saved"}
     return Page(snapshot, coverage, {**provenance, **page},
                 {"state": "snapshot", "generation": snapshot.version}, items, following,
                 cumulative_omissions=("missing_omitted", "lines_left_out"))
@@ -367,7 +368,15 @@ def _refresh(source, reader, tool, arguments):
 
 
 def _measurements(source, tool, arguments, fits, clean):
-    reader = source.reader
+    if getattr(source, "live", None) is not None:
+        from . import mcp_live
+
+        with mcp_live.connected(source, arguments) as reader:
+            return _read(source, reader, tool, arguments, fits, clean)
+    return _read(source, source.reader, tool, arguments, fits, clean)
+
+
+def _read(source, reader, tool, arguments, fits, clean):
     if reader is None:
         raise ToolError(_STALE if "cursor" in arguments else UNAVAILABLE)
 

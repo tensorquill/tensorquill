@@ -67,6 +67,8 @@
    "--thresholds"
   ],
   "tensorquill-mcp": [
+   "--live-port",
+   "--live-run",
    "--records",
    "--runs",
    "--selection",

@@ -270,7 +270,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
              "resolution": {"type": "string", "enum": ["exact", "latest_scalar"]}},
             "id", "generation", "rank", "mode"),
     _access("list_outputs",
-            "Find reports, investigations and exports. Set calculations=true for derived measurements."
+            "Find reports, investigations and exports offline, or status and progress live. Set calculations=true for derived measurements."
             " Follow pagination.next_call until null.", {**_SEARCH, "calculations": {"type": "boolean"}}),
     _access("get_output",
             "Read a listed output and its evidence. End step excluded. Follow pagination.next_call until null,"

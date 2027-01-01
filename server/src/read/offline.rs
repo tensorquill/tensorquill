@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod live;
+pub use live::live_measurements;
+
 const REQUEST_BYTES: usize = 16 * 1024;
 const RESPONSE_BYTES: usize = 2 * 1024 * 1024 + 1024;
 

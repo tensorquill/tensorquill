@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -223,8 +224,23 @@ class Source:
     """The path the server was started on. Every call looks at it again; what was read is kept
     only while the file's size and time of change stay the same."""
 
-    def __init__(self, path: str | Path, records: str | Path | None = None, runs: str | Path | None = None) -> None:
+    @property
+    def live(self) -> tuple[int, str] | None:
+        """The fixed (loopback port, run ID) selected at startup for measurement and output tools."""
+        return self._live
+
+    def __init__(self, path: str | Path, records: str | Path | None = None, runs: str | Path | None = None,
+                 *, live: tuple[int, str] | None = None) -> None:
         self.path = Path(path)
+        self._live = None
+        if live is not None:
+            port, run = live
+            if (type(port) is not int or not 1 <= port <= 65535 or not isinstance(run, str)
+                    or not re.fullmatch(r"[A-Za-z0-9._-]{1,255}", run) or run in (".", "..")
+                    or self.path.name.startswith("rank=")
+                    or self.path.parent.name == "runs" and self.path.name != run):
+                raise ValueError("invalid or ambiguous live selection")
+            self._live = port, run
         self.reader = None
         self.pager = None
         self.records_path = Path(records) if records is not None else None

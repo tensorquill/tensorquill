@@ -27,7 +27,10 @@ STALE_SELECTION = "stale_selection: Rediscover this source and generation."
 RESTART = "restart_required: Discard the partial scan and start again."
 NO_READER = "unavailable: Measurements need the packaged reader and a saved run. Restart the MCP session."
 UNAVAILABLE = "unavailable: Could not read this selection."
-PUBLIC_ERRORS = frozenset((_INVALID, _STALE, _SIZE, STALE_SELECTION, RESTART, NO_READER))
+LIVE_RESTART = "unavailable: Restart the live MCP session to verify the selected source."
+LIVE_UNAVAILABLE = "unavailable: Could not verify the live run. Retry the call or check the loopback reader."
+PUBLIC_ERRORS = frozenset((LIVE_RESTART, LIVE_UNAVAILABLE,
+                           _INVALID, _STALE, _SIZE, STALE_SELECTION, RESTART, NO_READER))
 
 _SCOPE = {"rank", "attempt", "limit"}
 _READ = _SCOPE | {"id", "generation", "from_step", "to_step"}

@@ -1,6 +1,7 @@
 """A read-only MCP server over TensorQuill's evidence files, for a team's coding agent.
 
     python -m tensorquill.mcp_server PATH [--records CAPTURE] [--runs FOLDER]
+    python -m tensorquill.mcp_server PATH --live-port PORT [--live-run ID]
     python -m tensorquill.mcp_server EXPORT --selection FILE
 
 `PATH` is an `evidence.json`, a `.jsonl` capture from `tensorquill.init`, or a run folder in a
@@ -18,7 +19,7 @@ over stdio and offers fourteen tools:
     get_expert_load        each MoE router's expert load over the recorded steps, a page of whole routers
     get_run_summary        the run's report with incidents in brief and optional provenance
     get_guide              the guide to reading these answers, by topic, for the exception; it reads no run
-    list_measurements      the measurements in a saved run, with their coverage and selectors
+    list_measurements      measurements, coverage and selectors for the selected source
     get_measurement        exact occurrences at a step or in a half-open range
     list_outputs           the outputs available from this source
     get_output             a selected output and its supporting evidence
@@ -29,6 +30,9 @@ same files are served as one skill, `tensorquill-evidence` (`mcp_skill`), throug
 compare_runs read the folder that run is kept in (`--runs` names another): the folder of a capture or evidence file, or the `runs/` folder
 of the store for a run folder. They take run IDs and names found there and never a path, so a
 tool argument cannot point the server at another part of the disk.
+
+With --live-port the measurement and output tools use a single run through the local loopback
+port. The original ten tools keep their local file scope. Select a run with --live-run or a runs/ID path.
 
 For a saved run folder the server starts one packaged read-only measurement reader over private
 pipes before accepting calls. Without it the other tools remain available. An audit hook refuses
@@ -412,18 +416,22 @@ def _sdk_server(source: Source) -> Any:
 
     tools = [types.Tool.model_validate(tool) for tool in TOOLS]
     envelope: list[int] = []
-    work_queue: queue.Queue[tuple[asyncio.AbstractEventLoop, asyncio.Future[Any], tuple[Any, ...]]] = queue.Queue()
+    work_queue: queue.Queue[tuple[asyncio.AbstractEventLoop, asyncio.Future[Any], tuple[Any, ...],
+                                 _mcp_reader.LiveCall | None]] = queue.Queue()
 
     def _worker() -> None:
         while True:
-            loop, future, args = work_queue.get()
+            loop, future, args, live = work_queue.get()
 
             def settle(outcome: tuple[bool, Any], fut: asyncio.Future[Any] = future) -> None:
                 if not fut.done():
                     fut.set_result(outcome[1]) if outcome[0] else fut.set_exception(outcome[1])
 
             try:
-                outcome: tuple[bool, Any] = (True, call_tool(*args))
+                if live and live.expired():
+                    continue
+                with _mcp_reader.operation(live):
+                    outcome: tuple[bool, Any] = (True, call_tool(*args))
             except KeyboardInterrupt:
                 _stop_now()
             except BaseException as error:
@@ -438,8 +446,21 @@ def _sdk_server(source: Source) -> Any:
     async def on_a_daemon_thread(*args: Any) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[Any] = loop.create_future()
-        work_queue.put((loop, future, args))
-        return await future
+        _, request_id, asked, margin = args
+        live = None
+        if source.live and asked["name"] in ("list_measurements", "get_measurement", "list_outputs", "get_output"):
+            live = _mcp_reader.LiveCall()
+        work_queue.put((loop, future, args, live))
+        if live is None:
+            return await future
+        try:
+            return await asyncio.wait_for(future, live.remaining())
+        except TimeoutError:
+            live.cancel()
+            return _tool_error(request_id, "unavailable: The live read timed out.", margin)
+        except asyncio.CancelledError:
+            live.cancel()
+            raise
 
     async def list_tools(ctx: Any, params: Any) -> Any:
         return types.ListToolsResult(tools=tools)
@@ -472,7 +493,7 @@ def serve(source: Source) -> list[Any]:
     Between the SDK's transport and its server a relay reads each message. A line the transport could not read is
     answered here with its JSON-RPC error where `_refusal` gives one, which it does not for a line the SDK's
     transport has answered already (since mcp 2.4), so a line gets one reply at most. The end of the input is passed on to the
-    SDK only once every request read before it has been answered or cancelled by the client, or once
+    SDK once every request read before it has been answered or cancelled by the client, or once
     `ANSWER_WAIT_SECONDS` have passed: the SDK on its own cancels whatever is still running when the input ends,
     so a client that writes its requests and closes its side at once, as a script piping lines does, lost the
     answers still being worked on (measured on an Apple M1 Pro, Dec 4, 2026: with initialize,
@@ -540,6 +561,9 @@ def serve(source: Source) -> list[Any]:
                             elif isinstance(message, types.JSONRPCNotification) and message.method == "notifications/cancelled":
                                 cross_off(cancelled_request_id_from_params(message.params))
                             await requests_in.send(item)
+                        # Stop the live pipe immediately, then drain local tools and SDK replies.
+                        if source.live and source.reader is not None:
+                            source.reader.close()
                         if unanswered:
                             input_ended.append(anyio.Event())
                             with anyio.move_on_after(ANSWER_WAIT_SECONDS):
@@ -615,9 +639,28 @@ def main(argv: list[str] | None = None) -> None:
         "--selection", type=Path, metavar="FILE",
         help="read PATH as an offline export using an independent JSON selection fixed at startup",
     )
+    parser.add_argument("--live-port", metavar="PORT", action="append",
+                        help="read measurements and outputs from one run through a local loopback port")
+    parser.add_argument("--live-run", metavar="ID", action="append",
+                        help="run ID for --live-port, required unless PATH is runs/ID")
     args = parser.parse_args(argv)
+    live = None
+    if args.live_port or args.live_run:
+        if (not args.live_port or len(args.live_port) != 1 or len(args.live_run or ()) > 1
+                or args.selection is not None):
+            parser.error("choose one --live-port and at most one --live-run, without --selection")
+        port = args.live_port[0]
+        if not port.isascii() or not port.isdecimal() or len(port) > 5:
+            parser.error("--live-port must be a decimal port from 1 through 65535")
+        if not args.live_run and args.path.parent.name != "runs":
+            parser.error("--live-port requires --live-run or a runs/ID path")
+        live = int(port), args.live_run[0] if args.live_run else args.path.name
     if args.selection is not None and (args.records is not None or args.runs is not None):
         parser.error("--selection takes an export without --records or --runs")
+    try:
+        source = Source(args.path, args.records, args.runs, live=live)
+    except ValueError:
+        parser.error("invalid port or ambiguous live run selection")
     problem = mcp_package_problem()
     if problem is None:
         try:
@@ -627,7 +670,6 @@ def main(argv: list[str] | None = None) -> None:
     if problem is not None:
         print(problem, file=sys.stderr)
         raise SystemExit(2)
-    source = Source(args.path, args.records, args.runs)
     if args.selection is not None:
         from .mcp_outputs_exports import load_selection
 
