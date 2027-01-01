@@ -540,6 +540,8 @@ class FrozenWatch:
             if isinstance(data, str):
                 refusal = data
                 why[index] = e.invalid = "unavailable at the previous check"
+                if e.bits is None and self.refused.get(e.name) == refusal:
+                    continue
                 left_out.append((e.name, refusal))
                 for name in (e.name, *e.aliases):
                     self.refused[name] = refusal
@@ -574,7 +576,7 @@ class FrozenWatch:
         if not self.refused_written:
             self.refused_written = True
             if self.refused:
-                meta["refused"] = self.refused
+                meta["refused"] = self.refused.copy()
             if self.unmatched:
                 meta["unmatched"] = list(self.unmatched)
         out: dict[str, Any] = {}

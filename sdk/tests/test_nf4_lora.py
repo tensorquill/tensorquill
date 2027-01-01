@@ -467,6 +467,21 @@ def test_a_base_replaced_after_init_by_the_packed_class_is_refused_by_name_as_at
         assert "Run state: degraded" in printed and "frozen_weights" in printed
     assert replaced[2] == at_init[2] and (at_init[3], replaced[3]) == ([0], [2])
 
+    model = plain_model()
+    sink = tensorquill.MemorySink()
+    with BaseTouches(PackedNF4, "dequantize") as touches, tensorquill.init(
+        model, sink=sink, auto_step=False, every=8, weights=1, frozen_check=True,
+    ) as session:
+        for block in model.blocks:
+            block.weight = nn.Parameter(PackedNF4.pack(block.weight), requires_grad=False)
+            session.step()
+            session.step()
+    assert touches.seen == []
+    assert len(sink.records) == 4
+    assert [row[FROZEN_RECORD].get("refused") for row in sink.records] == [
+        {BASE[0]: sentence}, None, dict.fromkeys(BASE, sentence), None,
+    ]
+
 
 def test_a_tied_base_replaced_after_init_is_refused_under_each_of_its_names_as_at_init(tmp_path):
     def tie(model, weight, linear):
@@ -739,7 +754,13 @@ def test_the_driver_names_capture_that_operates_on_the_base(tmp_path, monkeypatc
     import tensorquill.capture_frozen as frozen
 
     refusal = frozen._refusal
-    monkeypatch.setattr(frozen, "_refusal", lambda p: (p.to(torch.float64) if type(p) is PackedNF4 else p, refusal(p))[1])
+
+    def touch(p, *, converted=False):
+        if type(p) is PackedNF4:
+            p.to(torch.float64)
+        return refusal(p, converted=converted)
+
+    monkeypatch.setattr(frozen, "_refusal", touch)
     result = driver.run_mode("on", tmp_path / "on", nf4=STAND_IN, width=128, device="cpu", dtype=torch.float32)
     assert result["capture_touches"][:1] == ["dequantize"]
     assert driver.verdict(result) == [f"on: capture operated on the base: {result['capture_touches']}"]
