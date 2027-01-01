@@ -51,7 +51,7 @@ def test_the_reader_accepts_only_validated_observations_in_capture_order(tmp_pat
         (argv, _), = started
         assert argv[1:] == ["mcp-reader", "--capture"] and str(path) not in str(argv)
         assert [op for op, _ in sent] == ["capture_begin", "capture_rows", "capture_end", "list_measurements"]
-        assert sent[0][1] == {"run_id": ""} and sent[2][1] == {"count": 3}
+        assert sent[0][1] == {"run_id": ""} and sent[2][1] == {"count": 3, "incomplete_history": True}
         batch = sent[1][1]["rows"]
         assert batch[0] == {"step": 10, "run_id": "", "rank": 0, "attempt": 0,
                             "scalars": {"loss": 2, "wide": 2**60 + 1}}
@@ -248,14 +248,21 @@ def test_measurements_bound_decoded_bytes_including_ignored_fields_without_cachi
 
 def test_private_scalar_values_survive_but_secret_metadata_and_strings_do_not(tmp_path, monkeypatch):
     scalars = {"accessKey": 2.5, "api_key": 2.0, "token": "private-value", "password": "-inf", "loss": 1.0}
+    activity = dict(version=1, source="nvml", scope="shared", clock="unix_seconds", sample_id=3)
     source = Source(write(tmp_path / "raw.jsonl", [{"step": 10, "scalars": scalars,
-                                                    "checkpoint": {"api_key": 98765}}]))
+                                                    "system": {"nvml": {"activity": activity}},
+                                                    "checkpoint": {"api_key": 98765, "sample_id": 1234567}}]))
     _, sent = serve(monkeypatch, catalog())
     with mcp_reader.session(source):
         ask(source, "list_measurements", {})
         row, = sent[1][1]["rows"]
-        assert not any(s in json.dumps(row) for s in ("accessKey", "api_key", "private-value", "98765"))
+        assert not any(s in json.dumps(row) for s in ("accessKey", "api_key", "private-value", "98765", "1234567"))
         assert set(row["scalars"].values()) == {1.0, 2.0, 2.5, "-inf", None}
+        assert row["system"]["nvml"]["activity"]["sample_id"] == 3
+        from tensorquill.mcp_observations import observations
+        for change in ({"version": True}, {"source": "other"}, {"sample_id": True}):
+            invalid = {"system": {"nvml": {"activity": activity | change}}}
+            assert "sample_id" not in observations(invalid, capture=True)["system"]["nvml"]["activity"]
 
 
 def test_bounded_gzip_recovery_counts_a_torn_member_and_uses_the_following_record(tmp_path, monkeypatch):

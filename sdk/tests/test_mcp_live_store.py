@@ -1,5 +1,7 @@
 """A configured loopback reader never gets replaced by the nearby file with the same run ID."""
 
+import json
+
 from _real_server_readers import BINARY, _sent, needs_binary, needs_pyarrow
 from _store_server import Server
 from tensorquill import mcp_reader
@@ -46,6 +48,11 @@ def test_live_measurements_calculations_and_status_use_only_the_configured_reade
             [progress] = status["items"]
             newest = ask(source, "get_output", dict(id=progress["id"], generation=status["generation"], rank=0))
             assert newest["items"][0]["payload"]["last_step"] == 2
+            watchdog = json.loads((run / "watchdog.json").read_text())
+            observed = newest["items"][0]["payload"]["watchdog"]
+            assert observed["stream"] == watchdog["ranks"][0]["stream"]
+            assert newest["provenance"]["watchdog"]["server_running"] is watchdog["server_running"]
+            assert newest["freshness"]["status_written_ms"] == str(watchdog["written_at_ms"])
             server.kill()
             for name, selectors in (("list_measurements", {}), ("list_outputs", {}), ("get_measurement", args)):
                 assert ask(source, name, selectors, error=True).startswith("unavailable:")

@@ -130,6 +130,9 @@ fn poll<'a>(r: &'a Observation, values: &mut Vec<(&'a Observation, Value)>, comp
     let order = positive(&sample["order"]);
     let observed = time(&sample["observed_at"]);
     let mut activity = base(r, "activity", json!(device), observed, sample);
+    // NVML reports percentages without the duration of its preceding sample window.
+    activity["window"] = Value::Null;
+    activity["window_reason"] = json!("driver_window_unknown");
     if matches!(activity["status"].as_str(), Some("pending" | "no_sample")) {
         values.push((r, activity));
         return None;

@@ -248,7 +248,8 @@ def _catalog(source, report, pair, query, clean):
     if report["checkpoints_and_evaluations"]["evaluations"] is None:
         missing["evaluations"] = next(x["reason"] for x in report["source_limitations"] if x["field"] == "evaluations")
     if "attempts" not in report:
-        missing.update(attempts="not_in_saved_evidence", history="not_in_saved_evidence")
+        missing.update(attempts="not_in_saved_evidence", history="not_in_saved_evidence",
+                       clipping_summary="not_in_saved_evidence")
         if not source.document(source.path).get("kind_checks"):
             missing["detectors"] = "kind_checks_not_stated"
     scope = report["scope"]
@@ -257,10 +258,10 @@ def _catalog(source, report, pair, query, clean):
         missing["detectors"] = "no_current_report"
     ranks = report["progress"].get("ranks", ())
     if ranks and all(row.get("order_unreadable") for row in ranks):
-        for label in ("attempts", "history", "checkpoints"):
+        for label in ("attempts", "history", "checkpoints", "clipping_summary"):
             missing[label] = "attempt_order_unreadable"
     descriptors = {f"{key}_{snapshot.source[:24]}": key for key in _KINDS}
-    filters = {"history": _WINDOW, "evaluations": _WINDOW, "attempts": ("attempt",)}
+    filters = {"history": _WINDOW, "evaluations": _WINDOW, "clipping_summary": _WINDOW, "attempts": ("attempt",)}
     if "attempt" in args:
         attempt = args["attempt"]
         if not any(r["attempt"] == attempt for r in report.get("attempts", ())):
@@ -435,7 +436,7 @@ def _report_page(source, report, pair, verify, query, token, clean):
             more = True
             break
         page.append(item)
-    if not page and name in ("history", "attempts"):
+    if not page and name in ("history", "attempts", "clipping_summary"):
         unavailable = True
         if not any(gap.get("check") == "history" for gap in gaps) and "not_in_saved_evidence" not in reasons:
             reasons.append("no_observations")

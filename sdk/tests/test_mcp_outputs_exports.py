@@ -241,6 +241,15 @@ def test_research_record_refusal_is_distinct_from_observed_rank_coverage(tmp_pat
     assert "refused" in coverage["reasons"]
     assert {"check": "save", "rank": 0, "record": 0, "reason": "refused"} in coverage["not_checked"]
 
+    work = dict(**research.refs("model target phase window partition convention"), start_ns="0",
+                end_ns="1000000000", precision="float32", units="2", unit="valid_token",
+                active_experts=1, passes="forward", recomputation=False, flops_per_unit=3)
+    data, selected = research.sample(tmp_path, [research.row("work", work)])
+    gaps, result = _both(configured(tmp_path, "research", data, selected), "research_export")
+    rate, = result["resource_rates"]
+    assert rate["achieved_flops"] == 6 and rate["device_hours"] is rate["mfu"] is None
+    assert gaps["status"] == "partial" and "no_matching_allocation" in gaps["reasons"]
+
 
 def test_operation_history_incomplete_even_with_no_failed_deliveries(tmp_path, monkeypatch):
     report, selected = operations._report(tmp_path)

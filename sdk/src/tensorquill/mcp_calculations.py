@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import re
 
-from .mcp_access import CALCULATION, Coverage, Item, Snapshot, STALE_SELECTION
+from .mcp_access import CALCULATION, FORECAST, Coverage, Item, Snapshot, STALE_SELECTION
 from .mcp_paging import Page
 from .mcp_reader import INVALID
 from .mcp_source import ToolError
 
 
 _FAMILIES = ("host", "device", "phases", "batches", "work_rates", "clipping", "optimizer",
-             "model", "probes", "experts", "replicas")
+             "model", "probes", "experts", "replicas", "recovery")
 _CATALOG = {"calculation_reads", "calculations", "membership", "scan_complete", "scan_in_progress", "scanned_documents",
             "scanned_parts", "total_parts", "run_id", "spans", "spans_omitted", "setup_state", "setup"}
 _RESULT = {"calculation", "rank", "attempt", "history", "status", "reason", "complete"}
@@ -38,8 +38,9 @@ def _descriptor(value):
     if (name not in _FAMILIES or value["kind"] != "derived"
             or value["status"] not in ("available", "unavailable") or type(value["complete"]) is not bool):
         raise ValueError
+    selectors = ("rank", "attempt", "from_step", "to_step", "limit")
     return Item(CALCULATION + name, "derived", None, {**value, "name": name},
-                selectors=("rank", "attempt", "from_step", "to_step", "limit"))
+                selectors=selectors + FORECAST if name == "work_rates" else selectors)
 
 
 def _position(value, args):
@@ -88,9 +89,33 @@ def _result(value, args):
             raise ValueError
     elif not isinstance(value["value"], dict):
         raise ValueError
+    elif value["type"] == "work_rates":
+        forecast = value["value"].get("forecast")
+        if "remaining" in args:
+            if (not isinstance(forecast, dict) or forecast.get("work_unit") != args["work_unit"]
+                    or forecast.get("remaining") != str(args["remaining"]) or forecast.get("assume_stable") is not True):
+                raise ValueError
+            seconds = forecast["seconds"]
+            if forecast["status"] == "conditional":
+                if type(seconds) not in (int, float) or not 0 <= seconds < float("inf") or forecast["reason"] is not None:
+                    raise ValueError
+            elif forecast["status"] != "unavailable" or seconds is not None or not forecast["reason"]:
+                raise ValueError
+        elif forecast is not None:
+            raise ValueError
     # Input references can be attached later than the step being measured.
+    recovery = args["calculation"] == "recovery" and value["type"] == "recovery_component"
+    parent = value["value"].get("parent") if recovery and value["value"] else None
     for ref in value["inputs"]:
-        _position(ref, args)
+        if recovery:
+            _position(ref, {})
+            owner = ref["rank"], ref["attempt"]
+            if owner != (value["rank"], value["attempt"]) and (
+                    not isinstance(parent, dict) or type(parent["rank"]) is not int
+                    or value["value"]["kind"] != "load" or owner != (parent["rank"], parent["attempt"])):
+                raise ValueError
+        else:
+            _position(ref, args)
         if not re.fullmatch("[0-9a-f]{64}", ref["id"]):
             raise ValueError
     step = int(value["step"])
@@ -126,12 +151,13 @@ def fetch(reader, query, token, clean):
         items = [_descriptor(value) for value in values]
         complete = page["scan_complete"]
     else:
+        historical = "attempt" in args or args["calculation"] == "recovery"
         if (page.keys() != _RESULT or page["calculation"] != args["calculation"]
                 or page["rank"] is not None and type(page["rank"]) is not int
                 or page["status"] == "available" and not values
                 or page["rank"] != args.get("rank")
                 or page["attempt"] != (str(args["attempt"]) if "attempt" in args else None)
-                or page["history"] != ("historical" if "attempt" in args else "resolved")
+                or page["history"] != ("historical" if historical else "resolved")
                 or page["status"] not in ("available", "scanning", "unavailable", "no_sample")
                 or page["status"] == "scanning" and (not following or values)):
             raise ValueError

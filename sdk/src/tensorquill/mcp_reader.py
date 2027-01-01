@@ -37,7 +37,7 @@ _LIVE_KEYS = {
                           "recovery", "calculations"},
     "get_measurement": {"rank", "attempt", "limit", "page_token", "fragments", "step", "seq", "ordinal",
                         "index", "buckets", "from_step", "to_step", "id", "generation", "mode", "field",
-                        "resolution", "fragment_token", "calculation", "derived"},
+                        "resolution", "fragment_token", "calculation", "derived", *mcp_access.FORECAST},
 }
 
 

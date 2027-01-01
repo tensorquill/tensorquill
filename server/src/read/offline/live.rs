@@ -168,6 +168,9 @@ impl Connection {
         let Unique(data) = serde_json::from_slice(&response).map_err(|_| UNAVAILABLE)?;
         match (status, data["error"]["code"].as_str()) {
             (200, None) if data.is_object() && !data.as_object().unwrap().contains_key("error") => Ok(data),
+            (404, Some("not_found" | "run_not_found")) if path.ends_with("/status") && path != "/v1/status" => {
+                Ok(Value::Null)
+            }
             (400, Some("bad_parameter")) | (404, Some("rank_not_found")) => Err(INVALID),
             (409, Some("view_changed")) => Err(STALE),
             _ => Err(UNAVAILABLE),
@@ -291,10 +294,22 @@ impl Connection {
                             | "capture_stopped"
                     )
                 });
-                return Ok(
-                    json!({"status":status,"ranks":ranks,"omitted":if wanted.is_some(){0}else{omitted},
-                    "run_state":run_state,"status_written_ms":page["status_written_ms"].as_i64()}),
-                );
+                let mut sample = json!({"status":status,"ranks":ranks,"omitted":if wanted.is_some(){0}else{omitted},
+                    "run_state":run_state,"status_written_ms":page["status_written_ms"].as_i64()});
+                if sample["status_written_ms"].is_i64() {
+                    match self.get(&format!("/v1/runs/{id}/status")).await {
+                        Ok(Value::Null) => (),
+                        Ok(watch) if watch["run_id"] != id => return Err(UNAVAILABLE),
+                        Ok(watch) => {
+                            if attach_watchdog(&mut sample, &watch, wanted.is_none()) == Err(STALE) {
+                                sample["watchdog_gap"] = json!("watchdog_changed");
+                            }
+                        }
+                        Err(LARGE) => sample["watchdog_gap"] = json!("watchdog_too_large"),
+                        Err(error) => return Err(error),
+                    }
+                }
+                return Ok(sample);
             }
             if after > wanted {
                 return Err(INVALID);
@@ -334,6 +349,14 @@ fn project_status(source: &Value) -> Reply {
         return Err(UNAVAILABLE);
     }
     let mut result = json!({"read_api":READ_API,"protocol":source["protocol"],"judge_intake":source["judge_intake"]});
+    let catalog = &source["catalog"];
+    if matches!(catalog["state"].as_str(), Some("ready" | "building" | "off"))
+        && catalog["stale"].is_u64()
+        && (catalog["built_at_ms"].is_null() || catalog["built_at_ms"].is_u64())
+    {
+        result["catalog"] =
+            json!({"state":catalog["state"], "stale":catalog["stale"], "built_at_ms":catalog["built_at_ms"]});
+    }
     if let Some(records) = source.get("records") {
         if !records.is_object() {
             return Err(UNAVAILABLE);
@@ -392,6 +415,196 @@ fn project_rank(source: &Value, after: &mut Option<i32>) -> Reply {
         json!({"rank":rank,"state":state,"severity":severity,"attempt":source["attempt"].as_i64(),
         "last_step":source["last_step"].as_i64(),"end_state":end_state}),
     )
+}
+
+fn phase(name: &str) -> &str {
+    match name {
+        "train" | "eval" | "checkpoint" | "probe" | "not_a_step" => name,
+        _ => "other",
+    }
+}
+
+fn durations(source: &Value, result: &mut Value, keys: &[&str]) {
+    for &key in keys {
+        if source[key].as_f64().is_some_and(|n| n >= 0.0) {
+            result[key] = source[key].clone();
+        }
+    }
+}
+
+fn observation(entry: &Value, rank: &Value) -> Value {
+    let mut result = json!({});
+    if let Some(name) = entry["phase"].as_str() {
+        result["phase"] = json!(phase(name));
+    }
+    if matches!(entry["stream"].as_str(), Some("open" | "finished" | "dropped")) {
+        result["stream"] = entry["stream"].clone();
+    }
+    match entry.get("liveness") {
+        Some(value) if value == "not_checked" => result["liveness"] = json!("not_checked"),
+        None if !matches!(rank["state"].as_str(), Some("finished" | "capture_stopped")) => {
+            result["liveness"] = rank["state"].clone();
+        }
+        _ => (),
+    }
+    if entry["attempt_without_steps"] == true {
+        result["attempt_without_steps"] = json!(true);
+    }
+    if entry["capture_stopped"].is_object() || rank["state"] == "capture_stopped" {
+        result["capture_stopped"] = json!(true);
+        if let Some(step) = entry["capture_stopped"]["step"].as_u64() {
+            result["stop_step"] = json!(step);
+        }
+    }
+    if entry["ended"]["state"] == "closed" && matches!(entry["ended"]["outcome"].as_str(), Some("closed" | "raised")) {
+        result["outcome"] = entry["ended"]["outcome"].clone();
+    }
+    durations(
+        entry,
+        &mut result,
+        &[
+            "phase_seconds",
+            "heartbeat_age_seconds",
+            "seconds_since_progress",
+            "silence_threshold_seconds",
+            "critical_after_seconds",
+        ],
+    );
+    for key in [
+        "refused_batches",
+        "dropped_rows",
+        "rows_not_newer",
+        "scalars_not_newer",
+        "late_steps_confirmed",
+        "superseded_rows",
+        "lines_skipped",
+        "lines_left_out",
+    ] {
+        if let Some(n) = entry[key].as_u64() {
+            result[key] = json!(n);
+        }
+    }
+    result
+}
+
+fn pauses(source: &Value) -> Option<Vec<Value>> {
+    let pauses = source.as_object()?;
+    if pauses.len() > crate::watchdog::PHASES_KEPT + 1 {
+        return None;
+    }
+    pauses
+        .iter()
+        .map(|(name, entry)| {
+            let mut result = json!({"phase":phase(name),"count":entry["count"].as_u64()?});
+            durations(entry, &mut result, &["total_seconds", "max_seconds", "last_seconds"]);
+            (result.as_object()?.len() == 5).then_some(result)
+        })
+        .collect()
+}
+
+// The catalog can lag the stored watchdog. Check the whole selection before attaching
+// anything from a second document, including on an attempt change within one millisecond.
+fn attach_watchdog(sample: &mut Value, source: &Value, all_ranks: bool) -> Result<(), &'static str> {
+    if source["schema_version"] != 1 {
+        return Err(UNAVAILABLE);
+    }
+    if source["written_at_ms"] != sample["status_written_ms"]
+        || source["summary"] != sample["run_state"] && sample["run_state"] != "unknown"
+    {
+        return Err(STALE);
+    }
+    let mut entries = std::collections::BTreeMap::new();
+    for entry in source["ranks"].as_array().ok_or(UNAVAILABLE)? {
+        let rank = entry["rank"].as_i64().filter(|n| rank_taken(*n)).ok_or(UNAVAILABLE)?;
+        if entries.insert(rank, entry).is_some() {
+            return Err(UNAVAILABLE);
+        }
+    }
+    let mut previous = std::collections::BTreeSet::new();
+    if let Some(restart) = source.get("restart") {
+        for entry in restart.as_array().ok_or(UNAVAILABLE)? {
+            if let Some(marker) = entry.get("previous_job") {
+                if marker.as_bool().ok_or(UNAVAILABLE)? {
+                    previous.insert(entry["rank"].as_i64().filter(|n| rank_taken(*n)).ok_or(UNAVAILABLE)?);
+                }
+            }
+        }
+    }
+    let rows = sample["ranks"].as_array_mut().unwrap();
+    for row in rows.iter() {
+        if let Some(entry) = entries.get(&row["rank"].as_i64().unwrap()) {
+            if ["attempt", "last_step", "state"].iter().any(|&k| row[k] != entry[k]) {
+                return Err(STALE);
+            }
+        }
+    }
+    for row in rows {
+        let rank = row["rank"].as_i64().unwrap();
+        if previous.contains(&rank) {
+            row["watchdog"] = json!({"previous_job":true});
+        } else if let Some(entry) = entries.get(&rank) {
+            row["watchdog"] = observation(entry, row);
+        }
+    }
+    let comparison = if source.get("cross_rank_unread").is_some() {
+        "cross_rank_unread"
+    } else if source.get("replica").is_some()
+        || source.get("duplicate_batches").is_some()
+        || source["ranks_compared"]
+            .as_array()
+            .is_some_and(|ranks| !ranks.is_empty())
+    {
+        "unverified"
+    } else {
+        "absent"
+    };
+    let mut watch = json!({"comparison":comparison});
+    if let Some(running) = source["server_running"].as_bool() {
+        watch["server_running"] = json!(running);
+    }
+    durations(
+        source,
+        &mut watch,
+        &[
+            "refresh_seconds",
+            "silent_floor_seconds",
+            "silent_factor",
+            "critical_seconds",
+            "start_seconds",
+            "pause_seconds",
+            "recommended_silent_seconds",
+        ],
+    );
+    if let Some(pauses) = pauses(&source["pauses"]) {
+        watch["pauses"] = json!(pauses);
+    }
+    if all_ranks {
+        if let Some(size) = source["world_size"]
+            .as_i64()
+            .filter(|n| crate::watchdog::world_size_used(*n))
+        {
+            watch["world_size"] = json!(size);
+        }
+        if let Some(missing) = source["missing_ranks"].as_array() {
+            let omitted = source.get("missing_ranks_omitted").map_or(Some(0), Value::as_u64);
+            if missing.len() <= LISTED_RANKS
+                && missing.iter().all(|n| {
+                    n.as_i64().is_some_and(|rank| {
+                        rank_taken(rank) && (!entries.contains_key(&rank) || previous.contains(&rank))
+                    })
+                })
+                && missing.windows(2).all(|pair| pair[0].as_i64() < pair[1].as_i64())
+                && omitted.is_some_and(|n| n <= MAX_RANKS as u64 - missing.len() as u64)
+            {
+                watch["missing_ranks"] = source["missing_ranks"].clone();
+                if source.get("missing_ranks_omitted").is_some() {
+                    watch["missing_ranks_omitted"] = source["missing_ranks_omitted"].clone();
+                }
+            }
+        }
+    }
+    sample["watchdog"] = watch;
+    Ok(())
 }
 
 struct Session<'a> {

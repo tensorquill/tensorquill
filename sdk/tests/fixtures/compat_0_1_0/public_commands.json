@@ -146,6 +146,7 @@
   },
   "get_output": {
    "properties": {
+    "assume_stable": "boolean",
     "attempt": "integer",
     "cursor": "string",
     "from_step": "integer",
@@ -153,7 +154,9 @@
     "id": "string",
     "limit": "integer",
     "rank": "integer",
-    "to_step": "integer"
+    "remaining": "integer",
+    "to_step": "integer",
+    "work_unit": "string"
    },
    "required": [
     "generation",

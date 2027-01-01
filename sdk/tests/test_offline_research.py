@@ -272,6 +272,19 @@ def test_resource_segments_preserve_device_identity_and_unknown_price_or_peak_in
             row("allocation", b | dict(precision=None, peak_flops=None), key="no peak"),
             row("work", work | dict(flops_per_unit=None), key="no work")]
     assert read(tmp_path, *rows) == rows
+    data, occurrence = sample(tmp_path, [*rows[:4], row("work", work, key="replica")])
+    rate, = research.read_research(data, selected=occurrence)["resource_rates"]
+    assert rate["devices"] == 2 and rate["partitions"] == 1 and rate["device_hours"] == 1.5
+    assert rate["cost"] == 4 and rate["currency"] == "USD" and rate["cost_per_billion"] == 2
+    assert rate["achieved_flops"] == 10**10 / 3600 and rate["peak_flops"] == 300
+    assert rate["mfu"] == 10**12 / (3600 * 300) and rate["reasons"] == ["exceeds_capacity"]
+    older = research.read_research(data, selected=occurrence._replace(revision="f" * 64), earlier=(occurrence,))
+    assert older["resource_rates"] == [] and older["resource_reason"] == "historical"
+    data, occurrence = sample(tmp_path, rows)
+    partial, = research.read_research(data, selected=occurrence)["resource_rates"]
+    assert partial["device_hours"] == 1.5 and partial["units"] == "2000000000"
+    assert partial["achieved_flops"] is partial["peak_flops"] is partial["mfu"] is partial["cost"] is None
+    assert {"missing_peak", "missing_price", "missing_flops_per_unit"} <= set(partial["reasons"])
     for changed in (dict(end_ns="0"), dict(start_ns=-1), dict(precision=None),
                     dict(peak_flops=0), dict(hourly_price=-1), dict(currency=None), dict(device=None)):
         with pytest.raises(ValueError):
@@ -703,6 +716,19 @@ def test_verified_progress_belongs_to_one_save_and_the_original_training_history
     assert old["match"] == "historical"
     assert old["payload"][0]["data"]["progress"] == prefix
     assert old["payload"][1]["result"]["linked"]
+    right, last = save("right", 2), save("last", 3)
+    supplied = [row("score", evaluation(mark, score=score(value), target=80), key=i)
+                for i, (mark, value) in enumerate([(last, 85), (right, 85), (left, 79), (None, 99)])]
+    data, occurrence = sample(tmp_path, [rows[0], row("save", right | dict(progress=prefix), key=2),
+                                         row("save", last, key=3), *supplied])
+    series, = research.read_research(data, selected=occurrence)["evaluation_series"]
+    assert series["window"] == dict(count=3, mean=83, median=85, min=79, max=85, change=6)
+    assert series["best"] == [supplied[1]["id"], supplied[0]["id"]]
+    assert series["crossings"] == [dict(target=80, first=supplied[1]["id"], elapsed_ns="0",
+                                         unique_valid_tokens=None)]
+    forged = json.loads(data) | {"evaluation_series": [series]}
+    with pytest.raises(ValueError, match="invalid_research"):
+        research.read_research(encoded(forged), selected=occurrence)
     for changes in (dict(launch=ref("B")), dict(training_history=ref("other")), dict(through_step="8"),
                     dict(verified_from_start=False), dict(verified_from_start=1), dict(elapsed_ns=0),
                     dict(unique_valid_tokens="01"), dict(unique_valid_tokens=str(2**63)), dict(extra=0)):

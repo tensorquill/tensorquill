@@ -51,7 +51,7 @@ export function observe(all, key, name, fields, facts, step) {
     }
   }
   if (facts.inferred ? !("basis_id" in facts) || facts.observed : "basis_id" in facts) return "unreadable";
-  const data = Object.fromEntries(Object.entries(facts).filter(([k]) => !facts.redacted || states.includes(k)).sort());
+  const data = Object.fromEntries(Object.entries(facts).filter(([k]) => !facts.redacted || states.includes(k)));
   const slot = String(fields.slot);
   const id = name + "/" + slot;
   /** @type {Map<string,Observation>} */
@@ -61,7 +61,7 @@ export function observe(all, key, name, fields, facts, step) {
   const part = observations.get(id) ?? { name, slot, scope, reading };
   observations.set(id, part);
   const phase = fields.post_load ? "post" : "facts";
-  if (part[phase] !== undefined && JSON.stringify(part[phase]) !== JSON.stringify(data)) {
+  if (part[phase] !== undefined && !matches(part[phase], data)) {
     part[phase] = null;
     return "conflict";
   }
@@ -69,27 +69,16 @@ export function observe(all, key, name, fields, facts, step) {
   part[fields.post_load ? "after" : "attached"] ??= step;
 }
 
-// Python compares an integer with the exact value of a float. Large integer
-// tokens arrive as decimal strings, while integral float tokens remain numbers.
-/** @param {unknown} a @param {unknown} b */
-function equal(a, b) {
-  if (a === b) return true;
-  return typeof a === "string" && typeof b === "number" && Number.isInteger(b) && BigInt(a) === BigInt(b) ||
-    typeof b === "string" && typeof a === "number" && Number.isInteger(a) && BigInt(a) === BigInt(b);
-}
+/** @typedef {Map<string,Extract<import("../../../types/calculations").DerivedItem, {type:"recovery_component"}>|null>} Comparisons */
 
-/** @param {Observation} item @param {Facts|null|undefined} saved @returns {RecoveryComponent["result"]} */
-function compare({ facts: load, post, scope, reading }, saved) {
-  if (!saved || !load?.loaded || !post || post.loaded === false || load.inferred || load.observed === false) return "unverified";
-  for (const fields of [saved, load, post]) {
-    if (missing.some(name => fields[name]) || fields.present === false || fields.inspected === false) return "unverified";
-  }
-  for (const fields of [saved, post]) {
-    if (!fields.observed || !fields.before_use || !(reading in fields) || !scope.every(k => k in fields)) return "unverified";
-  }
-  if (scope.some(k => saved[k] !== post[k] || k in load && load[k] !== saved[k]) ||
-      reading in load && !equal(load[reading], saved[reading])) return "incompatible";
-  return equal(saved[reading], post[reading]) ? "verified" : "mismatch";
+/** @param {Facts|null|undefined} a @param {Facts|null} b */
+function matches(a, b) {
+  return !!a && !!b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => {
+    if (a[k] === b[k]) return true;
+    const [integer, number] = typeof a[k] === "string" ? [a[k], b[k]] : [b[k], a[k]];
+    return k === "value" && typeof integer === "string" && count(integer) &&
+      typeof number === "number" && Number.isInteger(number) && BigInt(integer) === BigInt(number);
+  });
 }
 
 /** @param {Facts|null|undefined} fields @param {string} reading */
@@ -99,8 +88,8 @@ function summary(fields, reading) {
     ...(reading in fields ? [reading.replaceAll("_", " ") + " " + fields[reading]] : [])].join(" · ") || "No reading";
 }
 
-/** @param {RecoveryRow} row @param {Observations} all @param {boolean} mapped @param {string[]} gaps */
-export function components(row, all, mapped, gaps) {
+/** @param {RecoveryRow} row @param {Observations} all @param {boolean} mapped @param {string[]} gaps @param {Comparisons} results */
+export function components(row, all, mapped, gaps, results) {
   const isLoad = row.kind === "load";
   for (const [id, item] of all.get(row.key) ?? []) {
     const { name, slot, reading, facts, post } = item;
@@ -114,8 +103,23 @@ export function components(row, all, mapped, gaps) {
       const values = [saved, isLoad && facts, isLoad && post].map(v => v && v[field] != null ? String(v[field]) : "—");
       if (values.some(v => v !== "—")) details.push([field.replaceAll("_", " "), isLoad ? values.join(" / ") : values[0]]);
     }
+    /** @type {RecoveryComponent["result"]} */
+    let result = "";
+    if (isLoad) {
+      result = "unverified";
+      const calculation = results.get(row.key + "/" + id);
+      if (mapped && !calculation) gaps.push(row.key + " · Component comparison unavailable");
+      if (mapped && calculation && calculation.status === "available" && calculation.step === row.attached) {
+        const { parent: source, attached_steps: steps, result: answer } = calculation.value;
+        if (source && row.parentKey === "checkpoint/" + source.rank + "/" + source.attempt + "/" + source.event_id &&
+            steps.saved === parent?.attached && steps.loaded === item.attached && steps.post === item.after &&
+            matches(saved, calculation.value.saved) && matches(facts, calculation.value.loaded) && matches(post, calculation.value.post) && answer) {
+          result = answer;
+        } else gaps.push(row.key + " · Unmatched component comparison");
+      }
+    }
     row.components.push({ name, slot, saved: summary(saved, reading), loaded: isLoad ? summary(facts, reading) : "",
-      post: isLoad ? summary(post, reading) : "", result: isLoad ? compare(item, mapped ? saved : null) : "", details });
+      post: isLoad ? summary(post, reading) : "", result, details });
   }
   row.components.sort((a, b) => a.name.localeCompare(b.name, "en") || Number(BigInt(a.slot) - BigInt(b.slot)));
 }

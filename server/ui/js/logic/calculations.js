@@ -24,11 +24,47 @@ function summary(value) {
       ![value.elapsed_ns, value.between_ns, active.active_ns, active.paused_ns].every(n => n === null || amount(n)) ||
       untimed_counts != null && (!object(untimed_counts) || !Object.values(untimed_counts).every(amount))) return false;
   return value.rates.every(r => object(r) && typeof r.unit === "string" && (r.total === null || amount(r.total)) &&
-    optional(r.elapsed_per_second) && optional(r.active_per_second_if_confirmed)) &&
+    optional(r.elapsed_per_second) && optional(r.active_per_second_if_confirmed) &&
+    (r.forecast_reason === null
+      ? typeof r.elapsed_per_second === "number" && r.elapsed_per_second > 0 &&
+        Array.isArray(r.half_rates) && r.half_rates.length === 2 && r.half_rates.every(v => Number.isFinite(v) && v >= 0)
+      : r.half_rates === null && (r.forecast_reason === "insufficient_history" ||
+        r.forecast_reason === "zero_rate" || r.forecast_reason === "missing_input"))) &&
     value.spread.every(s => object(s) && decimal(s.step) && Array.isArray(s.ranks) && s.ranks.every(rank) &&
       optional(s.min_ms) && optional(s.max_ms) && optional(s.percent)) &&
     (timing === null || object(timing) && (timing.source === "span" || timing.source === "step_time") &&
       count(timing.count) && Number.isFinite(timing.p50_ms) && Number.isFinite(timing.p95_ms));
+}
+
+/** @param {unknown} n @param {number} [max] */
+const ratio = (n,max=100) => n === null || typeof n === "number" && n >= 0 && n <= max;
+/** @param {unknown} x */
+const maybeCount = x => x === null || decimal(x);
+/** @param {unknown} x */
+const mix = x => Array.isArray(x) && x.every(v => object(v) && decimal(v.source_id) && amount(v.non_padding));
+
+/** @param {unknown} type @param {Record<string,unknown>} value */
+function batchResult(type,value) {
+  if (type === "batch_distribution") return decimal(value.group) && decimal(value.mb) &&
+    Array.isArray(value.source_counts) && mix(value.source_counts) && value.source_counts.every(s => ratio(s.share_percent)) &&
+    Array.isArray(value.length_histogram) && value.length_histogram.every(d => object(d) && decimal(d.length) && decimal(d.sequences)) &&
+    [value.unknown_source,value.median_length,value.p95_length].every(maybeCount) &&
+    [value.supervised_percent,value.supervised_valid_percent,value.packed_percent,value.unknown_percent].every(n => ratio(n));
+  if (type === "source_drift" || type === "unique_examples") {
+    if (![value.dataset,value.split,value.revision,value.window].every(decimal) || ![value.partition,value.shard].every(maybeCount)) return false;
+    if (type === "source_drift") return maybeCount(value.plan) && decimal(value.baseline_window) &&
+      count(value.baseline_batches) && count(value.batches) && mix(value.source_mix) && mix(value.reference_mix) && ratio(value.total_variation,1);
+    const u = value.uncertainty;
+    return [value.equivalence_id,value.universe,value.algorithm_id].every(maybeCount) &&
+      (value.shard === null) !== (value.equivalence_id === null) && (value.algorithm_id === null) === (u === null) &&
+      (u === null || decimal(u) || typeof u === "number" && Number.isFinite(u) && u >= 0) &&
+      decimal(value.examples) && decimal(value.unique) && ratio(value.unique_share);
+  }
+  return type === "batch_total" && count(value.group) && count(value.microbatches) &&
+    optional(value.supervised_percent) && (value.observed == null || object(value.observed) &&
+      Object.values(value.observed).every(v => object(v) && amount(v.total) && count(v.count) && Number(v.count) > 0 &&
+        Number(v.count) < Number(value.microbatches))) && ["slots","padding","non_padding","eligible","supervised","rows","examples",
+      "min_supervised","max_supervised"].every(k => value[k] === null || amount(value[k]));
 }
 
 const modelTypes = {
@@ -53,17 +89,39 @@ function accepts(family, item) {
   }
   if (!object(item.value)) return false;
   const { type, value } = item;
-  if (family === "optimizer") return type === "optimizer" && validOutcome(value);
+  if (family === "recovery") {
+    const { parent, attached_steps: steps, result } = value;
+    return type === "recovery_component" && decimal(value.event_id) && decimal(value.slot) && typeof value.name === "string" &&
+      (parent === null || object(parent) && typeof parent.rank === "number" && count(parent.rank) &&
+        parent.rank < 2 ** 31 && decimal(parent.attempt) && decimal(parent.event_id)) &&
+      object(steps) && ["saved", "loaded", "post"].every(key => (value[key] === null || object(value[key])) &&
+        (steps[key] === null || decimal(steps[key]))) &&
+      (value.kind === "save" ? result === null : value.kind === "load" &&
+        (result === "verified" || result === "mismatch" || result === "incompatible" || result === "unverified"));
+  }
+  if (family === "optimizer") {
+    if (type === "rate_group") return decimal(value.rate_index) &&
+      (value.group_support === "assigned" ? decimal(value.optimizer) && decimal(value.group_id) :
+        value.group_support === "unassigned" && value.optimizer === null && value.group_id === null);
+    if (type === "optimizer_rates") return typeof value.part === "number" && count(value.part) && value.part > 1 &&
+      typeof value.parts === "number" && count(value.parts) && value.parts >= value.part && optimizerRates(value.optimizer_rates);
+    if (type === "optimizer_window") return item.status === "partial" && value.application == null &&
+      validWindow(value.window,item.step) && value.window.attempted === value.window.unknown;
+    const scaler = value.scaler;
+    return type === "optimizer" && validOutcome(value) && (value.window == null || validWindow(value.window,item.step)) &&
+      (scaler == null || object(scaler) && value.application !== "unknown" &&
+        typeof scaler.consecutive_skips === "number" && count(scaler.consecutive_skips) &&
+        (scaler.application === "skipped" ? value.application === "skipped" && scaler.consecutive_skips > 0 :
+          (scaler.application === "applied" || scaler.application === "partial") && scaler.consecutive_skips === 0));
+  }
   if (family === "work_rates") {
     if (type === "work_rates") return summary(value);
     return type === "work_step" && decimal(value.start_ns) && decimal(value.end_ns) && object(value.counts) &&
       Object.values(value.counts).every(v => v === null || amount(v));
   }
-  if (family === "batches") return type === "batch_total" && count(value.group) && count(value.microbatches) &&
-    optional(value.supervised_percent) && (value.observed == null || object(value.observed) &&
-      Object.values(value.observed).every(v => object(v) && amount(v.total) && count(v.count) && Number(v.count) > 0 &&
-        Number(v.count) < Number(value.microbatches))) && ["slots","padding","non_padding","eligible","supervised","rows","examples",
-      "min_supervised","max_supervised"].every(k => value[k] === null || amount(value[k]));
+  if (family === "batches") return batchResult(type,value) && (item.part == null && item.parts == null ||
+    typeof item.part === "number" && typeof item.parts === "number" && count(item.part) && count(item.parts) &&
+    item.part > 0 && item.part <= item.parts);
   if (item.rank !== value.rank || item.attempt !== value.attempt) return false;
   if (family === "device") return type === "device" && item.step === value.step && object(value.values) &&
     Object.values(value.values).every(optional) && object(value.reasons) && typeof value.stale === "boolean" &&
@@ -92,7 +150,7 @@ function accepts(family, item) {
  * @param {{rank?:string,attempt?:string}} [scope]
  * @returns {page is CalculationPage} */
 export function calculationMatches(page, family, generation, scope) {
-  if (!object(page) || page.generation !== generation || page.calculation !== family || page.history !== (scope?.attempt ? "historical" : "resolved") ||
+  if (!object(page) || page.generation !== generation || page.calculation !== family || page.history !== (family === "recovery" || scope?.attempt ? "historical" : "resolved") ||
       page.rank !== (scope?.rank == null ? null : Number(scope.rank)) || page.attempt !== (scope?.attempt ?? null) || typeof page.complete !== "boolean" ||
       (page.reason !== null && typeof page.reason !== "string") || !Array.isArray(page.missing_ranges) ||
       !page.missing_ranges.every(r => object(r) && typeof r.reason === "string") ||
@@ -201,14 +259,63 @@ export function calculatedDevices(page, expected, resumed) {
 
 /** @param {CalculationPage} page */
 export function calculatedBatches(page) {
-  /** @type {Map<string, import("../../../types/calculations").BatchTotal | null>} */
-  const totals = new Map();
-  if (page.status === "available") for (const item of page.items) {
-    if (item.type !== "batch_total") continue;
-    const id = [item.rank, item.attempt, item.step, item.value.group].join("/");
-    totals.set(id, totals.has(id) || item.status === "unavailable" ? null : item.value);
+  /** @type {import("../../../types/calculations").BatchResults} */
+  const result = { totals:new Map(), distributions:new Map(), drift:[], coverage:[] };
+  if (page.status === "available") for (const [index,item] of page.items.entries()) {
+    const scope = item.rank + "/" + item.attempt;
+    if (item.type === "batch_total") {
+      const id = [scope,item.step,item.value.group].join("/");
+      result.totals.set(id,result.totals.has(id) || item.status === "unavailable" ? null : item.value);
+    } else if (item.type === "batch_distribution") {
+      const id = [scope,item.step,item.value.group,item.value.mb].join("/");
+      result.distributions.set(id,result.distributions.has(id) || item.status === "unavailable" ? null : item.value);
+    } else if (item.status !== "unavailable") {
+      if (item.type === "source_drift" && (item.part ?? 1) === 1) {
+        if (!item.parts) result.drift.push({scope,value:item.value});
+        else if (item.parts <= page.items.length-index) {
+          const value = {...item.value, source_mix:[...item.value.source_mix], reference_mix:[...item.value.reference_mix]};
+          for (let j=1; j<item.parts; j++) {
+            const next = page.items[index+j];
+            if (next.type !== "source_drift" || next.rank !== item.rank || next.attempt !== item.attempt ||
+                next.step !== item.step || next.parts !== item.parts || next.part !== j+1 ||
+                next.value.window !== value.window || next.value.baseline_window !== value.baseline_window) break;
+            value.source_mix.push(...next.value.source_mix);
+            value.reference_mix.push(...next.value.reference_mix);
+            if (j+1 === item.parts) result.drift.push({scope,value});
+          }
+        }
+      }
+      if (item.type === "unique_examples") result.coverage.push({scope,value:item.value});
+    }
   }
-  return totals;
+  return result;
+}
+
+/** @param {unknown} rows @param {unknown} [attempted] */
+function optimizerRates(rows,attempted) {
+  return Array.isArray(rows) && rows.length <= 2048 && rows.every(r => object(r) && decimal(r.optimizer) &&
+    typeof r.known === "number" && count(r.known) && typeof r.skipped === "number" && count(r.skipped) &&
+    typeof r.excluded === "number" && count(r.excluded) && r.skipped <= r.known &&
+    (attempted == null || r.excluded + r.known === attempted) &&
+    (r.known ? r.share_percent !== null && ratio(r.share_percent) : r.share_percent === null));
+}
+
+/** @param {unknown} value @param {unknown} step
+ * @returns {value is import("../../../types/calculations").OutcomeWindow} */
+function validWindow(value,step) {
+  if (!object(value) || !object(value.reported_groups) || !count(step) ||
+      !count(value.first_step) || !count(value.last_step) || !decimal(value.first_step) || !decimal(value.last_step) ||
+      BigInt(value.first_step)>BigInt(step) || BigInt(value.last_step)<BigInt(step)) return false;
+  const g = value.reported_groups;
+  const counts = [value.attempted,value.applied,value.skipped,value.partial,value.unknown,
+    g.groups,g.none_skipped,g.all_skipped,g.some_skipped,g.unknown];
+  if (!counts.every(n => typeof n === "number" && count(n))) return false;
+  const [n,a,s,p,u,r,none,all,some,unknown] = counts;
+  return typeof value.ambiguous === "number" && count(value.ambiguous) && (n > 0 || value.ambiguous > 0) &&
+    optimizerRates(value.optimizer_rates,n) && n === a+s+p+u && r === none+all+some+unknown &&
+    (value.parts == null || value.part === 1 && typeof value.parts === "number" && count(value.parts) && value.parts > 1) &&
+    (value.status === "available" ? value.reason === null && !u && !unknown && !value.ambiguous :
+      value.status === "partial" && typeof value.reason === "string" && !!value.reason);
 }
 
 /** @param {Record<string, unknown>} d */
@@ -223,10 +330,46 @@ function validOutcome(d) {
 export function calculatedOutcomes(page) {
   /** @type {import("../../../types/calculations").OptimizerOutcomes} */
   const decisions = new Map();
+  /** @type {Map<string,import("../../../types/calculations").OutcomeWindow>} */
+  const windows = new Map();
+  const repeated = new Set();
+  decisions.rates = new Map();
+  decisions.scalers = new Map();
   if (page.status === "available") for (const item of page.items) {
     const key = [item.rank, item.attempt, item.step].join("/");
+    const scope = item.rank + "/" + item.attempt;
+    if (item.type === "rate_group") {
+      const group = decisions.rates.get(key) ?? new Map();
+      const index = item.value.rate_index;
+      group.set(index,group.has(index) || item.value.group_support !== "assigned" ? null : item.value);
+      decisions.rates.set(key,group);
+      continue;
+    }
+    if (item.type === "optimizer_rates") {
+      const w = windows.get(scope);
+      if (!w || w.parts !== item.value.parts || !w.part || item.value.part !== w.part+1 ||
+          !optimizerRates(item.value.optimizer_rates,w.attempted)) repeated.add(scope);
+      else {
+        w.part++;
+        w.optimizer_rates.push(...item.value.optimizer_rates);
+      }
+      continue;
+    }
+    if (item.type === "optimizer" && item.value.scaler) decisions.scalers.set(key,item.value.scaler);
+    if ((item.type === "optimizer" || item.type === "optimizer_window") && item.value.window) {
+      if (windows.has(scope)) repeated.add(scope);
+      const w = item.value.window;
+      windows.set(scope,w.parts ? {...w,optimizer_rates:[...w.optimizer_rates]} : w);
+    }
+    if (item.type === "optimizer_window") continue;
+    if (decisions.has(key)) repeated.add(scope);
     decisions.set(key, item.type === "optimizer" && !decisions.has(key) && item.status !== "unavailable"
       ? item.value : {application:"unknown"});
   }
+  for (const [scope,w] of windows) {
+    if (repeated.has(scope) || w.part !== w.parts ||
+        new Set(w.optimizer_rates.map(r=>r.optimizer)).size !== w.optimizer_rates.length) windows.delete(scope);
+  }
+  if (!page.next_page_token && !page.missing_ranges?.length && !Number(page.missing_omitted ?? 0)) decisions.windows = windows;
   return decisions;
 }

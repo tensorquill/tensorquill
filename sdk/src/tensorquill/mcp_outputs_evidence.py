@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import asdict
 
-from . import compare, data_checks
+from . import compare, data_checks, evidence_clipping
 from . import evidence_provenance as _ev_provenance
 from . import evidence_records as _ev_records
 from . import evidence_report as _ev_report
@@ -20,7 +21,7 @@ from .mcp_observations import label, observations, opaque, private_name, scalar_
 
 
 KINDS = {"detectors": "judgment", "incidents": "judgment", "guidance": "derived", "support": "recorded",
-         "attempts": "derived", "history": "recorded", "checkpoints": "recorded"}
+         "attempts": "derived", "history": "recorded", "checkpoints": "recorded", "clipping_summary": "derived"}
 
 
 _METRICS = STEP_METRICS + ("grad_norms", "weight_norms", "update_rms", "layers", "moe", "moe_top_k",
@@ -159,8 +160,7 @@ def _rows(source, report, query, issues):
         yield number, look["attempt_order"], rows
 
 
-def _history(groups, query, clean, timeline):
-    """Each ordinal counts the writes of one attempt at one step on one rank."""
+def _windows(groups, query, timeline):
     args = query.selectors
     start, end = args.get("from_step"), args.get("to_step")
     if start is not None and end is not None and end < start:
@@ -170,18 +170,50 @@ def _history(groups, query, clean, timeline):
         # server already supplied its stored order when selecting parts.
         spans = timeline if timeline is not None else _ev_records._attempt_timeline(rows)[0]
         cutoffs = {s["attempt"]: s["superseded_from_step"] for s in spans if "superseded_from_step" in s}
+        window = (row for row in rows
+                  if ("attempt" not in args or row.get("attempt", 0) == args["attempt"])
+                  and (start is None or row["step"] >= start) and (end is None or row["step"] < end))
+        yield rank, order, window, cutoffs
+
+
+def _clipping(windows, args, reasons):
+    for rank, order, rows, cutoffs in windows:
+        if "attempt" not in args:
+            rows = (row for row in rows if row["step"] < cutoffs.get(row.get("attempt", 0), float("inf")))
+        result = evidence_clipping.clipping_summary(rows)
+        if result.rank is None:
+            continue
+        payload = asdict(result)
+        del payload["run_id"]
+        payload["attempt_order"] = order
+        for key in ("attempted", "applied"):
+            rates = getattr(result, key)
+            payload[key].update(updates=rates.updates, call_fraction=rates.call_fraction,
+                                update_fraction=rates.update_fraction)
+        if (result.attempted.incomplete or result.attempted.unavailable_calls or result.excluded
+                or result.applied.incomplete or result.unknown or result.partial):
+            if "incomplete_clipping" not in reasons:
+                reasons.append("incomplete_clipping")
+        yield access.Item(args["id"], "derived", None, payload, occurrence={"rank": rank})
+
+
+def _history(windows, args, clean):
+    """Each ordinal counts the writes of one attempt at one step on one rank."""
+    for rank, order, rows, cutoffs in windows:
         seen = {}
         for row in rows:
             attempt, step = row.get("attempt", 0), row["step"]
-            if (args.get("attempt", attempt) != attempt or start is not None and step < start
-                    or end is not None and step >= end):
-                continue
             ordinal = seen.get((attempt, step), 0)
             seen[attempt, step] = ordinal + 1
             position = {"rank": rank, "attempt": attempt, "step": step}
             metrics = observations({key: row[key] for key in _METRICS if key in row})
             payload = {"metrics": metrics, "attempt_order": order,
                        "superseded": attempt in cutoffs and step >= cutoffs[attempt]}
+            if "clipping" in row or "clip_grad_norm" in row:
+                update = evidence_clipping.clipping_update(row)
+                if update is not None:
+                    payload["clipping"] = {"kind": "derived", "result": update.result, "omitted": update.omitted,
+                                           "incomplete": update.incomplete}
             if "checkpoint" in row:
                 payload["saves"] = [_ev_provenance._checkpoint(note, "save", position)
                                     for note in data_checks.record_saves(row)]
@@ -274,7 +306,7 @@ def investigation(source, report, query, name, reasons, gaps, omissions, clean):
     if name in ("incidents", "guidance"):
         return _findings(source, report, query, name, reasons, gaps, clean), False
     stored = source.locate()[0] == "store"
-    if name == "history" or stored and name in ("attempts", "checkpoints"):
+    if name in ("history", "clipping_summary") or stored and name in ("attempts", "checkpoints"):
         issues = []
         groups = list(_rows(source, report, query, issues))
         gaps.extend({"check": "history", **issue} for issue in issues)
@@ -286,8 +318,11 @@ def investigation(source, report, query, name, reasons, gaps, omissions, clean):
         return (access.Item(args["id"], "derived", None, clean({"attempt": row}),
                             occurrence={"rank": row.get("rank", rank), "attempt": row["attempt"]})
                 for row in rows if args.get("attempt", row["attempt"]) == row["attempt"]), False
-    if name == "history":
-        return _history(groups, query, clean, None if stored else report["attempts"]), False
+    if name in ("history", "clipping_summary"):
+        windows = _windows(groups, query, None if stored else report["attempts"])
+        if name == "clipping_summary":
+            return list(_clipping(windows, args, reasons)), False
+        return _history(windows, args, clean), False
     if name == "detectors":
         evidence = _evidence(source, rank)
         if not evidence.get("kind_checks"):

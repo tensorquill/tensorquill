@@ -114,11 +114,30 @@ def test_inconsistent_calculation_page_never_claims_a_valid_sample(fault):
     assert ask(source, "get_output", args, error=True).startswith("unavailable:")
 
 
+def test_restore_inputs_can_only_cross_attempts_to_the_named_save():
+    descriptor = calculations()
+    descriptor["items"][0]["id"] = "recovery"
+    page = result(calculation="recovery", attempt="9", history="historical")
+    item, = page["items"]
+    item.update(type="recovery_component", value={"kind": "load", "parent": {"rank": 0, "attempt": "8", "event_id": "1"}})
+    for earlier in ("8", "7"):
+        item["inputs"][1:] = [dict(item["inputs"][0], attempt=earlier)]
+        source, _ = source_with(descriptor, page)
+        listing = ask(source, "list_outputs", {"calculations": True, "q": "rng", "rank": 0})
+        args = dict(id=listing["items"][0]["id"], generation=listing["generation"], rank=0, attempt=9)
+        if earlier == "8":
+            restored, = ask(source, "get_output", args)["items"]
+            assert restored["payload"]["inputs"][1]["attempt"] == "8"
+        else:
+            assert ask(source, "get_output", args, error=True).startswith("unavailable:")
+
+
 def test_scoped_rank_does_not_accept_other_ranks_or_mismatched_attempts():
     source, sent = source_with(calculations(), rank=0)
     assert ask(source, "list_outputs", {"calculations": True, "rank": 1}, error=True).startswith("invalid_selection:")
     args = request(source)
-    for change in ({"id": "calc_other"}, {"from_step": 7, "to_step": 2}, {"rank": 1}):
+    for change in ({"id": "calc_other"}, {"from_step": 7, "to_step": 2}, {"rank": 1},
+                   {"work_unit": "rows", "remaining": 5, "assume_stable": True}):
         assert ask(source, "get_output", args | change, error=True).startswith("invalid_selection:")
     assert len(sent) == 1
 

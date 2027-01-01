@@ -23,6 +23,7 @@ from . import evidence_kinds as _kinds
 from . import evidence_report as _report
 from . import offline as _local
 from .offline import _digest, _int, _keys, _long, _rank, _require
+from .offline_research_rates import resource_rates as _resource_rates
 
 
 def _utc(value):
@@ -118,6 +119,63 @@ def _evaluation(data, rank, step, saves):
         delta = _difference(score["value"], baseline["value"])
         favorable = delta > 0 if score["direction"] == "higher" else delta < 0
     return dict(linked=linked, eligible=eligible, delta=delta, favorable=favorable)
+
+
+def _series(rows):
+    groups = {}
+    progress = {}
+    for row in rows:
+        if row["status"] != "complete":
+            continue
+        data = row["data"]
+        if row["family"] == "save":
+            progress[row["rank"], data["ordinal"]] = data.get("progress", {})
+        elif row["family"] == "score":
+            key = row["rank"], tuple(data["score"][name] for name in _METRIC.split())
+            groups.setdefault(key, []).append(row)
+
+    def ordinal(row):
+        return (row["data"]["checkpoint"] or {}).get("ordinal", "-1")
+
+    def value(row):
+        return row["data"]["score"]["value"]
+
+    for (rank, key), points in groups.items():
+        points.sort(key=lambda r: (int(r["step"]), int(ordinal(r)), r["id"]))
+        metric = dict(zip(_METRIC.split(), key, strict=True))
+        eligible = [p for p in points if p["result"]["eligible"]]
+        values = sorted(map(value, eligible))
+        higher = metric["direction"] == "higher"
+        best = (values[-1] if higher else values[0]) if values else None
+        change = None
+        reasons = []
+        if not eligible:
+            reasons.append("no_eligible_scores")
+        elif len(eligible) > 1:
+            if any(ordinal(p) == ordinal(end) and value(p) != value(end)
+                   for end in (eligible[0], eligible[-1]) for p in eligible):
+                reasons.append("ambiguous_score")
+            else:
+                try:
+                    change = _difference(value(eligible[-1]), value(eligible[0]))
+                except (ValueError, OverflowError):
+                    reasons.append("outside_numeric_range")
+        middle = len(values) // 2
+        window = dict(count=len(values), change=change, mean=statistics.mean(values) if values else None,
+                      median=statistics.mean(values[(len(values)-1)//2:middle+1]) if values else None,
+                      min=values[0] if values else None, max=values[-1] if values else None)
+        crossings = {}
+        for p in points:
+            target = p["data"]["target"]
+            if target is None:
+                continue
+            hit = crossings.setdefault(target, dict(target=target, first=None, elapsed_ns=None, unique_valid_tokens=None))
+            if hit["first"] or not p["result"]["eligible"] or (value(p) < target if higher else value(p) > target):
+                continue
+            at = progress[rank, ordinal(p)]
+            hit.update(first=p["id"], elapsed_ns=at.get("elapsed_ns"), unique_valid_tokens=at.get("unique_valid_tokens"))
+        yield dict(rank=rank, metric=metric, points=[p["id"] for p in points], window=window, reasons=reasons,
+                   best=[p["id"] for p in eligible if value(p) == best], crossings=list(crossings.values()))
 
 
 def _seeds(data):
@@ -540,13 +598,26 @@ def export_research(source: bytes, *, report: bytes, occurrence: _local.Occurren
 
 def read_research(data: bytes, *, selected: _local.Occurrence,
                   earlier: tuple[_local.Occurrence, ...] = ()) -> dict:
-    """Verify an independent selection. Only explicit earlier occurrences may match as historical."""
+    """Verify an independent selection and summarize scores by metric and rank.
+
+    Only explicit earlier occurrences may match as historical. Resource estimates require an
+    exact selection. They use supplied windows and prices, with MFU in percent. Score series
+    refer to payload IDs. Crossings use only the progress attested by the matched save.
+    """
     try:
         doc = _read(data)
     except _INVALID:
         raise ValueError("invalid_research") from None
     basis = _local.read_summary(_encode(doc["basis"]), selected=selected, earlier=earlier)
     doc["match"] = basis["match"]
+    rows = doc["payload"]
+    resources = [r for r in rows if r["family"] in ("allocation", "work")]
+    if resources:
+        doc["resource_rates"] = list(_resource_rates(doc, resources)) if doc["match"] == "exact" else []
+        if not doc["resource_rates"]:
+            doc["resource_reason"] = "historical" if doc["match"] == "historical" else "no_complete_windows"
+    if any(row["family"] == "score" for row in rows):
+        doc["evaluation_series"] = list(_series(rows))
     return doc
 
 

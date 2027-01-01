@@ -61,7 +61,7 @@ const address = value => value.rank + "/" + value.attempt;
 
 /** @typedef {{row:RecoveryRow, group:string, parent:string|null, remapped:boolean}} Event */
 /** @param {RecoveryInput} input @returns {RecoveryEvidence} */
-export function recoveryEvidence({ run, generation, catalog, pages, incompleteIds = [], partial = false }) {
+export function recoveryEvidence({ run, generation, catalog, pages, comparisons, incompleteIds = [], partial = false }) {
   /** @type {RecoveryEvidence} */
   const out = { run, generation, rows: [], spans: [], gaps: [], complete: true,
     setup: { manifest: null, starts: [], comparisons: [], omitted: [], incomplete: true, reason: "not_checked" } };
@@ -84,6 +84,17 @@ export function recoveryEvidence({ run, generation, catalog, pages, incompleteId
   let partialRead = partial || !!catalog.next_page_token || incompleteIds.length > 0 || invalidSpans ||
     !!catalog.missing_omitted || gaps.some(g => g.domain === "step");
   if (partialRead) out.gaps.push("Partial checkpoint window. Restoration cannot be verified.");
+  /** @type {import("./recovery-components.js").Comparisons} */
+  const results = new Map();
+  if (comparisons?.calculation === "recovery" && comparisons.generation === generation &&
+      comparisons.status === "available" && !comparisons.next_page_token) {
+    for (const item of comparisons.items) {
+      if (item.type !== "recovery_component" || item.value.kind !== "load") continue;
+      const { event_id, name, slot } = item.value;
+      const key = identity(item.rank, item.attempt, event_id) + "/" + name + "/" + slot;
+      results.set(key, results.has(key) ? null : item);
+    }
+  }
   const descriptors = new Map(catalog.items.map(d => [d.id, d]));
   for (const d of catalog.items) {
     if (d.status !== "available") {
@@ -242,7 +253,7 @@ export function recoveryEvidence({ run, generation, catalog, pages, incompleteId
     const source = parent && events.get(parent);
     const mapped = row.link === "confirmed" && !!source && (remapped || source.group === group && source.row.rank === row.rank);
     if (row.link === "confirmed") row.details.push(["Membership", mapped ? remapped ? "Remapped" : "Matched" : "Remap required"]);
-    components(row, observations, mapped, out.gaps);
+    components(row, observations, mapped, out.gaps, results);
     out.rows.push(row);
   }
   legacyEvents(legacy, out, incompleteIds);

@@ -130,7 +130,7 @@ export function trainingReader(run, request = chartQueue()) {
       outcomes = calculatedOutcomes(result);
     }
     let batchTotals = cursor?.batchTotals;
-    if (!batchTotals && catalog.calculation_reads && pages.some(p => p.descriptor.name === "microbatch")) {
+    if (!batchTotals && catalog.calculation_reads && pages.some(p => p.descriptor.name === "microbatch" || p.descriptor.name === "coverage")) {
       const batch = await reader.calculate("batches", catalog.generation);
       if (!batch) return;
       batchTotals = calculatedBatches(batch);

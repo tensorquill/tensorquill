@@ -156,6 +156,13 @@ def _checkpoint_link_state(key, parent, facts, events, receipts, conflicts):
     return "confirmed" if receipt == "completed" else receipt
 
 
+def _identified(row):
+    """Continuity requires an explicit producer, even in an otherwise readable legacy row."""
+    run = row.get("run_id")
+    return (type(run) is str and len(run) <= RUN_ID_MAX_BYTES and run_id_problem(run) is None
+            and "rank" in row and "attempt" in row)
+
+
 def read_continuity(records: Iterable[dict]) -> Continuity:
     """Read the training rows of one run, including any historical attempts.
 
@@ -190,8 +197,7 @@ def read_continuity(records: Iterable[dict]) -> Continuity:
         if not entries:
             continue
         run = row.get("run_id")
-        if (type(run) is not str or len(run) > RUN_ID_MAX_BYTES or run_id_problem(run)
-                or "rank" not in row or "attempt" not in row):
+        if not _identified(row):
             missing.append("unreadable")
             continue
         if run_id is not None and run_id != run:

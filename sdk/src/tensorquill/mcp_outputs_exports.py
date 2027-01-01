@@ -89,6 +89,12 @@ def _result_gaps(doc, family, omissions):
             for gap in window["result"]["gaps"]:
                 yield {**where, "check": "trace", "reason": gap}
     elif family == "research":
+        if "resource_reason" in doc:
+            yield {"check": "resource_rates", "reason": doc["resource_reason"]}
+        for key in ("resource_rates", "evaluation_series"):
+            for index, group in enumerate(doc.get(key, ())):
+                for reason in group["reasons"]:
+                    yield {"check": key, "group": index, "reason": reason}
         for index, row in enumerate(payload):
             where = {"check": row["family"], "record": index, "rank": row["rank"]}
             if row["status"] != "complete":

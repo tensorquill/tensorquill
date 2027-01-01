@@ -15,7 +15,7 @@ fn open(rows: &[Value]) -> (Pipe, Value) {
         page = pipe.call(LIST, args.clone());
     }
     assert_eq!(page["calculations"], true);
-    assert_eq!(page["items"].as_array().unwrap().len(), 11);
+    assert_eq!(page["items"].as_array().unwrap().len(), 12);
     (pipe, page)
 }
 fn get_calc(page: &Value, name: &str) -> Value {
@@ -86,8 +86,13 @@ fn clipping_preserves_rounding_and_optimizer_refuses_contradictions() {
         assert_eq!(items[i]["inputs"][0]["ordinal"], (i + 1).to_string());
     }
     let updates = pipe.call(GET, get_calc(&page, "optimizer"));
+    let mut first = updates["items"][0]["value"].clone();
     assert_eq!(
-        updates["items"][0]["value"],
+        first.as_object_mut().unwrap().remove("scaler"),
+        Some(json!({"application":"partial","consecutive_skips":0}))
+    );
+    assert_eq!(
+        first,
         json!({"application":"partial","reporter":"scaler","skipped":1,"of":2})
     );
     assert_eq!(updates["items"][1]["value"]["application"], "unknown");
@@ -95,7 +100,7 @@ fn clipping_preserves_rounding_and_optimizer_refuses_contradictions() {
     let mut q = select(&catalog, "step_skipped", "point");
     assert!(pipe.call(GET, q.clone())["items"][0].get("derived").is_none());
     q["derived"] = json!(true);
-    assert_eq!(pipe.call(GET, q)["items"][0]["derived"], updates["items"][0]["value"]);
+    assert_eq!(pipe.call(GET, q)["items"][0]["derived"], first);
     pipe.close(true);
 }
 
@@ -184,6 +189,136 @@ async fn host_and_wait_intervals_match_the_http_snapshot_and_keep_missing_fields
     pipe.close(true);
 }
 
+#[tokio::test]
+async fn recovery_compares_displaced_save_with_the_named_load_across_readers() {
+    let call =
+        |name: &str, value: Value| json!({"version":1,"source":"continuity","name":name,"kind":"calls","value":value});
+    let mut saved = vec![
+        call("save", json!([{"event_id":1,"ordinal":0,"group":4,"after_step":3}])),
+        call("receipt", json!([{"event_id":1,"success":true}])),
+    ];
+    let mut loaded = vec![call(
+        "load",
+        json!([{"event_id":1,"ordinal":0,"group":4,"before_first":true,
+        "parent_id":1,"parent_rank":0,"parent_attempt":80,"saved_before_first":false,"saved_after_step":3,"remapped":false}]),
+    )];
+    for (name, slot, mut facts, change) in [
+        (
+            "rng",
+            0,
+            json!({"stream_id":1,"algorithm_id":1,"fingerprint_id":i64::MAX}),
+            json!({}),
+        ),
+        (
+            "cursor",
+            0,
+            json!({"dataset_id":1,"sampler_id":2,"epoch":0,"partition_id":0,"unit_id":3,"next_position":42}),
+            json!({"next_position":43}),
+        ),
+        (
+            "rng",
+            1,
+            json!({"stream_id":1,"algorithm_id":1,"fingerprint_id":3}),
+            json!({"stream_id":2}),
+        ),
+        (
+            "rng",
+            2,
+            json!({"stream_id":1,"algorithm_id":1,"fingerprint_id":3}),
+            json!({"redacted":true,"fingerprint_id":123456}),
+        ),
+    ] {
+        facts.as_object_mut().unwrap().extend(
+            json!({"observed":true,"before_use":true,"source_id":2,"boundary_id":8})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let part = |post: bool, value: Value| call(name, json!([{"event_id":1,"slot":slot,"post_load":post},value]));
+        saved.push(part(false, facts.clone()));
+        loaded.push(part(false, json!({"loaded":true})));
+        facts
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        loaded.push(part(true, facts));
+    }
+    for (slot, reading) in [(0, 1_i64), (1, 9_007_199_254_740_993)] {
+        let value = |event_id: i32, post_load: bool, n: Value| {
+            call(
+                "rate",
+                json!([{"event_id":event_id,"slot":slot,"post_load":post_load},
+                {"source_id":2,"boundary_id":8,"observed":true,"before_use":true,"group_id":1,"value":n}]),
+            )
+        };
+        saved.push(value(1, false, json!(reading)));
+        saved.push(value(1, false, json!(reading as f64)));
+        loaded.push(call(
+            "rate",
+            json!([{"event_id":1,"slot":slot,"post_load":false},{"loaded":true}]),
+        ));
+        loaded.push(value(1, true, json!(reading)));
+    }
+    let mut old = row(6, json!(saved));
+    old["attempt"] = json!(80);
+    let rows = [old, row(4, json!(loaded))];
+    let store = store();
+    for r in &rows {
+        extra(
+            &store,
+            r["attempt"].as_i64().unwrap(),
+            r["step"].as_i64().unwrap(),
+            json!({"measurements":r["measurements"]}),
+        )
+        .await;
+    }
+    let address = listen(Api::new(config(), store.store.clone(), "".into())).await;
+    let catalog = request(address, "calculations=true&q=rng", 200).await;
+    assert_eq!(catalog["items"][0]["id"], "recovery");
+    let http = read(
+        address,
+        &format!(
+            "calculation=recovery&generation={}&rank=0&attempt=7",
+            catalog["generation"].as_str().unwrap()
+        ),
+        200,
+    )
+    .await;
+    let (mut pipe, page) = open(&rows);
+    let mut q = get_calc(&page, "recovery");
+    let all = pipe.call(GET, q.clone());
+    assert_eq!(all["history"], "historical");
+    assert_eq!(all["items"].as_array().unwrap().len(), 12);
+    q["rank"] = json!(0);
+    q["attempt"] = json!(7);
+    let raw = pipe.call(GET, q.clone());
+    assert_eq!(raw["items"], http["items"]);
+    assert_eq!(raw["complete"], false);
+    let parts = raw["items"].as_array().unwrap();
+    assert_eq!(parts.len(), 6);
+    assert_eq!(parts[0]["value"]["name"], "cursor");
+    assert_eq!(parts[0]["value"]["result"], "mismatch");
+    assert_eq!(parts[1]["value"]["name"], "rate");
+    assert_eq!(parts[1]["value"]["result"], "verified");
+    assert_eq!(parts[2]["value"]["result"], "unverified");
+    assert_eq!(parts[2]["reason"], "conflict");
+    assert_eq!(parts[3]["value"]["result"], "verified");
+    assert_eq!(parts[3]["value"]["saved"]["fingerprint_id"], i64::MAX.to_string());
+    assert_eq!(parts[4]["value"]["result"], "incompatible");
+    assert_eq!(parts[5]["value"]["result"], "unverified");
+    assert_eq!(parts[5]["value"]["post"], json!({"redacted":true}));
+
+    pipe.call("capture_begin", json!({"run_id":RUN}));
+    pipe.call("capture_rows", json!({"rows":rows}));
+    pipe.call("capture_end", json!({"count":2,"incomplete_history":true}));
+    let page = pipe.call(LIST, json!({"fragments":true}));
+    q["generation"] = page["generation"].clone();
+    let partial = pipe.call(GET, q);
+    assert_eq!(partial["items"][3]["value"]["result"], "unverified");
+    assert_eq!(partial["items"][3]["reason"], "incomplete_history");
+    pipe.close(true);
+}
+
 #[test]
 fn rates_cut_at_restart_and_keep_partial_batches_separate_from_skipped_updates() {
     let mut rows = (0..104).map(|i| work_row(i, 0, 1, 0, 50)).collect::<Vec<_>>();
@@ -216,6 +351,75 @@ fn rates_cut_at_restart_and_keep_partial_batches_separate_from_skipped_updates()
     let batches = pipe.call(GET, get_calc(&page, "batches"));
     assert_eq!(batches["items"][0]["value"]["non_padding"], "50");
     assert_eq!(batches["items"][104]["status"], "partial");
+    let split = (0..10)
+        .map(|i| work_row(i, 0, 1, 0, if i < 5 { 200 } else { 300 }))
+        .collect::<Vec<_>>();
+    upload(&mut pipe, &split);
+    let page = pipe.call(LIST, json!({"fragments":true,"calculations":true}));
+    let mut estimate = get_calc(&page, "work_rates");
+    estimate["work_unit"] = json!("non_padding");
+    estimate["remaining"] = json!(500);
+    estimate["assume_stable"] = json!(true);
+    estimate["limit"] = json!(10);
+    let mut next = estimate.clone();
+    let first = pipe.call(GET, estimate.clone());
+    assert_eq!(first["items"].as_array().unwrap().len(), 10);
+    assert!(first["next_page_token"].is_string());
+    next["page_token"] = first["next_page_token"].clone();
+    for (key, value) in [("work_unit", json!("rows")), ("remaining", json!(501))] {
+        let mut other = next.clone();
+        other[key] = value;
+        reject(&mut pipe, GET, other, "stale_selection");
+    }
+    let final_page = pipe.call(GET, next);
+    let result = &final_page["items"][0];
+    assert_eq!(result["type"], "work_rates");
+    assert_eq!(result["units"]["remaining"], "tokens");
+    assert_eq!(result["units"]["seconds"], "s");
+    assert_eq!(
+        result["value"]["forecast"],
+        json!({"work_unit":"non_padding","remaining":"500","assume_stable":true,
+        "status":"conditional","reason":null,"seconds":10.,"elapsed_per_second":50.,"half_rates":[40.,60.]})
+    );
+    estimate.as_object_mut().unwrap().remove("limit");
+    for (key, value, why) in [
+        ("to_step", json!(9), "insufficient_history"),
+        ("work_unit", json!("supervised"), "zero_rate"),
+        ("work_unit", json!("examples"), "missing_input"),
+    ] {
+        let mut request = estimate.clone();
+        request[key] = value;
+        let result = pipe.call(GET, request);
+        let item = result["items"].as_array().unwrap().last().unwrap();
+        assert_eq!(item["status"], "partial");
+        assert_eq!(item["reason"], why);
+        let absent = &item["value"]["forecast"];
+        assert_eq!(absent["status"], "unavailable");
+        assert_eq!(absent["reason"], why);
+        assert_eq!(absent.get("seconds"), Some(&Value::Null));
+    }
+    for remaining in [0, i64::MAX] {
+        estimate["remaining"] = json!(remaining);
+        let response = pipe.call(GET, estimate.clone());
+        let forecast = &response["items"][10]["value"]["forecast"];
+        assert_eq!(forecast["remaining"], remaining.to_string());
+        assert_eq!(forecast["seconds"], remaining as f64 / 50.);
+    }
+    for (key, value) in [
+        ("assume_stable", json!(false)),
+        ("remaining", json!(-1)),
+        ("work_unit", json!("cycles")),
+        ("calculation", json!("host")),
+    ] {
+        let mut bad = estimate.clone();
+        bad[key] = value;
+        reject(&mut pipe, GET, bad, "invalid_selection");
+    }
+    for key in ["remaining", "assume_stable", "work_unit"] {
+        let mut bad = estimate.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        reject(&mut pipe, GET, bad, "invalid_selection");
+    }
     let mut invalid = work_row(0, 0, 1, 0, 50);
     invalid["measurements"]["entries"][1]["value"][0]["non_padding"] = json!(40);
     upload(&mut pipe, &[invalid]);
@@ -252,6 +456,8 @@ fn device_capacity_and_activity_stay_on_independent_clocks() {
     let activity = get("activity");
     assert_eq!(activity["scope"], "shared");
     assert_eq!(activity["age"], 3.);
+    assert_eq!(activity["window_reason"], "driver_window_unknown");
+    assert_eq!(activity.get("window"), Some(&Value::Null));
     assert_eq!(activity["stale"], true);
     assert_eq!(activity["values"]["gpu_busy_pct"], 42);
     assert_eq!(activity["values"]["memory_activity_pct"], 0);
@@ -392,6 +598,66 @@ fn structured_optimizer_groups_require_known_consistent_owners_and_complete_supp
     assert_eq!(outcomes[2]["value"]["skipped"], 1);
     assert_eq!(outcomes[3]["reason"], "incomplete");
     assert_eq!(outcomes[4]["reason"], "conflict");
+    assert!(outcomes[..4].iter().all(|v| v["value"].get("window").is_none()));
+    let window = &outcomes[4]["value"]["window"];
+    assert_eq!(
+        window,
+        &json!({"first_step":"0","last_step":"4","attempted":5,"applied":1,"skipped":1,
+        "partial":1,"unknown":2,"status":"partial","reason":"incomplete","ambiguous":0,
+        "optimizer_rates":[{"optimizer":"0","known":3,"skipped":2,"excluded":2,"share_percent":200./3.},
+        {"optimizer":"1","known":3,"skipped":1,"excluded":2,"share_percent":100./3.}],
+        "reported_groups":{"groups":5,"none_skipped":1,"all_skipped":1,"some_skipped":2,"unknown":1}})
+    );
+    let mut q = get_calc(&page, "optimizer");
+    q["rank"] = json!(0);
+    q["attempt"] = json!(7);
+    q["from_step"] = json!(1);
+    q["to_step"] = json!(3);
+    q["limit"] = json!(1);
+    let first = pipe.call(GET, q.clone());
+    assert!(first["items"][0]["value"].get("window").is_none());
+    q["page_token"] = first["next_page_token"].clone();
+    let last = pipe.call(GET, q);
+    let w = &last["items"][0]["value"]["window"];
+    assert_eq!(w["status"], "available");
+    assert_eq!(w["first_step"], "1");
+    assert_eq!(w["last_step"], "2");
+    assert_eq!(w["attempted"], 2);
+    assert_eq!(w["partial"], 1);
+    assert_eq!(w["skipped"], 1);
+    assert_eq!(w["reported_groups"]["some_skipped"], 1);
+    upload(&mut pipe, &[training(9, 0, 1.), training(9, 1, 2.)]);
+    let page = pipe.call(LIST, json!({"fragments":true,"calculations":true,"q":"optimizer"}));
+    let mut q = get_calc(&page, "optimizer");
+    q["rank"] = json!(0);
+    q["attempt"] = json!(9);
+    let missing = pipe.call(GET, q);
+    assert_eq!(missing["items"].as_array().unwrap().len(), 1);
+    let item = &missing["items"][0];
+    assert_eq!(item["type"], "optimizer_window");
+    assert_eq!(item["status"], "partial");
+    assert!(item["value"].get("application").is_none());
+    assert_eq!(item["value"]["window"]["unknown"], 2);
+    assert_eq!(item["value"]["window"]["reported_groups"]["groups"], 0);
+    assert_eq!(missing["complete"], false);
+    for mixed in [false, true] {
+        let mut rows = vec![training(9, 0, 1.), training(9, 0, 2.)];
+        if mixed {
+            let mut row = training(9, 1, 1.);
+            row["step_skipped"] = json!(true);
+            rows.push(row);
+        }
+        upload(&mut pipe, &rows);
+        let page = pipe.call(LIST, json!({"fragments":true,"calculations":true}));
+        let response = pipe.call(GET, get_calc(&page, "optimizer"));
+        assert_eq!(response["complete"], false);
+        let item = &response["items"][0];
+        let window = &item["value"]["window"];
+        assert_eq!(window["attempted"], i32::from(mixed));
+        assert_eq!(window["ambiguous"], 1);
+        assert_eq!(window["reason"], "ambiguous");
+        assert_eq!(item["status"], "partial");
+    }
     pipe.close(true);
 }
 
@@ -462,6 +728,59 @@ fn rate_owners_and_native_claims_must_agree_in_history_and_applied_work() {
     assert_eq!(points["items"][1]["value"], false);
     assert_eq!(points["items"][1]["derived"]["application"], "unknown");
     assert_eq!(points["items"][1]["derived"]["reason"], "needs_groups");
+    let mut series = vec![];
+    for step in 0..7 {
+        let mut r = training(if step < 6 { 7 } else { 8 }, step, 1.);
+        if step != 3 {
+            r["step_skipped"] = json!(true);
+        }
+        if step == 1 {
+            r["step_skipped_by"] = json!("caller");
+        }
+        series.push(r);
+    }
+    upload(&mut pipe, &series);
+    let page = pipe.call(LIST, json!({"fragments":true,"calculations":true}));
+    let response = pipe.call(GET, get_calc(&page, "optimizer"));
+    let streaks = response["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["value"]["scaler"]["consecutive_skips"].as_u64())
+        .collect::<Vec<_>>();
+    assert_eq!(streaks, [1, 2, 1, 2, 1]);
+    for (owner, index, expected) in [(0, 0, "assigned"), (1, 0, "unassigned"), (0, 1, "unassigned")] {
+        let entries = [0, 1].map(|group| {
+            json!({"source":"training","version":1,"name":"update","kind":"calls","value":[
+            {"group":group,"observed_step":0,"expected_optimizers":1},
+            {"optimizer":owner*group,"rate_index":index*group,"group_id":7}]})
+        });
+        let mut r = row(0, json!(entries));
+        r["lr"] = json!([0., 0.5]);
+        upload(&mut pipe, &[r]);
+        let page = pipe.call(LIST, json!({"fragments":true,"calculations":true}));
+        let response = pipe.call(GET, get_calc(&page, "optimizer"));
+        let rates = response["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["type"] == "rate_group")
+            .collect::<Vec<_>>();
+        assert_eq!(rates.len(), 2);
+        assert_eq!(rates[0]["value"]["group_support"], expected);
+        assert_eq!(rates[0]["value"]["rate_index"], "0");
+        if expected == "assigned" {
+            assert_eq!(rates[0]["value"]["optimizer"], "0");
+            assert_eq!(rates[0]["value"]["group_id"], "7");
+        } else {
+            assert_eq!(rates[0]["reason"], "conflict");
+            assert_eq!(rates[0]["value"]["optimizer"], Value::Null);
+        }
+        assert_eq!(
+            rates[1]["reason"],
+            if index == 0 { "missing_input" } else { "conflict" }
+        );
+    }
     pipe.close(true)
 }
 
@@ -657,4 +976,87 @@ fn retained_parameter_reports_incomplete_support_without_repeating_the_missing_c
     assert_eq!(retained["reason"], "omitted");
     assert!(retained.get("source_omissions").is_none());
     pipe.close(true)
+}
+
+#[test]
+fn batch_populations_respect_window_support_and_coverage_identity() {
+    let entry =
+        |name: &str, value: Value| json!({"source":"training","kind":"calls","name":name,"version":1,"value":value});
+    let coverage = json!({"dataset":4,"revision":1,"split":0,"window":8,"equivalence_id":9,"authorized":true,"stable":true,"examples":4,"unique":2,"universe":5});
+    let mut rows = vec![];
+    for (step, a, b) in [(0, 6, 2), (1, 4, 4), (2, 4, 3)] {
+        let batch = entry(
+            "microbatch",
+            json!([{"observed_step":step,"consumed":true,"group":0,"mb":0,
+            "dataset":4,"revision":1,"partition":0,"split":0,"window":10-step,"non_padding":8,"slots":10,
+            "padding":2,"packed":true,"boundaries":true,"sequences":2,"shifted":true,"ignore_index":-100,
+            "eligible":6,"supervised":4,"unknown_source":8-a-b},
+            {"length":6,"sequences":1},{"length":2,"sequences":1},
+            {"source_id":5,"non_padding":a},{"source_id":6,"non_padding":b}]),
+        );
+        let mut repeated = batch.clone();
+        repeated["value"].as_array_mut().unwrap()[1..].reverse();
+        let mut r = row(step, json!([batch, repeated, entry("coverage", json!([coverage]))]));
+        r["microbatches"] = json!(1);
+        rows.push(r);
+    }
+    let (mut pipe, page) = open(&rows);
+    let response = pipe.call(GET, get_calc(&page, "batches"));
+    let items = response["items"].as_array().unwrap();
+    let family = |name: &str| items.iter().filter(|i| i["type"] == name).collect::<Vec<_>>();
+    let batches = family("batch_distribution");
+    assert_eq!(batches.len(), 3);
+    let d = &batches[0]["value"];
+    assert_eq!(d["packed_percent"], 80.);
+    assert_eq!(d["supervised_percent"], 66.67);
+    assert_eq!(d["source_counts"][0]["share_percent"], 75.);
+    assert_eq!(d["median_length"], "2");
+    assert_eq!(d["p95_length"], "6");
+    let drift = family("source_drift");
+    assert_eq!(drift.len(), 2);
+    assert_eq!(drift[0]["value"]["baseline_window"], "10");
+    assert_eq!(drift[0]["value"]["total_variation"], 0.25);
+    assert_eq!(drift[1]["reason"], "unknown_source");
+    assert_eq!(drift[1]["value"]["total_variation"], Value::Null);
+    let unique = family("unique_examples");
+    assert_eq!(unique.len(), 1);
+    assert_eq!(unique[0]["inputs"].as_array().unwrap().len(), 3);
+    assert_eq!(unique[0]["value"]["unique_share"], 40.);
+    let mut disputed = rows[0].clone();
+    let facts = &mut disputed["measurements"]["entries"];
+    facts[1]["value"][0]["dataset"] = json!(9);
+    facts[2] = facts[0].clone();
+    upload(&mut pipe, &[disputed]);
+    let page = pipe.call(LIST, json!({"calculations":true,"fragments":true}));
+    let response = pipe.call(GET, get_calc(&page, "batches"));
+    let claims = response["items"].as_array().unwrap();
+    assert_eq!(claims.len(), 3);
+    assert!(claims.iter().all(|i| i["reason"] == "conflict" && i["type"] == "gap"));
+    let mut bad = coverage.clone();
+    bad["unique"] = json!(3);
+    let mut denied = coverage.clone();
+    denied["authorized"] = json!(false);
+    let mut estimate = coverage.clone();
+    estimate["revision"] = json!(2);
+    estimate["algorithm_id"] = json!(0);
+    estimate["uncertainty"] = json!(0.125);
+    estimate.as_object_mut().unwrap().remove("universe");
+    let entries = [coverage, bad, denied, estimate].map(|h| entry("coverage", json!([h])));
+    upload(&mut pipe, &[row(0, json!(entries))]);
+    let page = pipe.call(LIST, json!({"calculations":true,"fragments":true,"q":"coverage"}));
+    assert_eq!(page["items"][0]["id"], "batches");
+    assert_eq!(page["items"][0]["status"], "available");
+    let response = pipe.call(GET, get_calc(&page, "batches"));
+    let items = response["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    for why in ["conflict", "invalid"] {
+        assert!(items
+            .iter()
+            .any(|i| i["type"] == "gap" && i["reason"] == why && i["value"].is_null()));
+    }
+    let estimate = items.iter().find(|i| i["type"] == "unique_examples").unwrap();
+    assert_eq!(estimate["value"]["uncertainty"], 0.125);
+    assert_eq!(estimate["reason"], "missing_universe");
+    assert!(estimate["value"]["unique_share"].is_null());
+    pipe.close(true);
 }

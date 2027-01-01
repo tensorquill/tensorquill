@@ -12,7 +12,7 @@ fn state(key: &str) -> bool {
     )
 }
 
-fn component(name: &str) -> Option<&'static str> {
+pub(super) fn component(name: &str) -> Option<&'static str> {
     Some(match name {
         "model" | "trainable" | "scheduler" | "scaler" => {
             "name_id shape_id dtype_id shard_id algorithm_id fingerprint_id"

@@ -14,6 +14,35 @@ function reading(value) {
   return { value: null, text: value === "nan" || value === "inf" || value === "-inf" ? value : "Unavailable" };
 }
 
+/** @param {TrainingState} state @param {TrainingInput["outcomes"]} decisionsByStep */
+function matchingWindows(state,decisionsByStep) {
+  // The reader summarizes the entire selection. A page still being loaded or
+  // showing a pinned subset must count only its visible boundaries.
+  const shared = new Map(state.closed ? decisionsByStep?.windows : undefined);
+  if (shared.size) {
+    const visible = new Map();
+    for (const {target,groups:reports,conflict} of state.updates.values()) {
+      if (conflict) continue;
+      const id = target.rank + "/" + target.sample.attempt;
+      const row = visible.get(id) ?? { first:target.sample.step, attempts:0, reports:0, members:new Set() };
+      for (const report of reports.values()) for (const entries of [report.outcomes,report.rates]) {
+        for (const member of entries) row.members.add(String(member.optimizer));
+      }
+      row.last = target.sample.step;
+      row.attempts++;
+      row.reports += reports.size;
+      visible.set(id,row);
+    }
+    for (const [id,w] of shared) {
+      const row = visible.get(id);
+      if (!row || w.first_step !== row.first || w.last_step !== row.last || w.attempted !== row.attempts ||
+          w.reported_groups.groups !== row.reports || w.optimizer_rates.length !== row.members.size ||
+          w.optimizer_rates.some(rate => !row.members.has(rate.optimizer))) shared.delete(id);
+    }
+  }
+  return shared;
+}
+
 /** @param {TrainingState} state @param {TrainingInput} input */
 export function objectives(state, input) {
   /** @param {Fact["descriptor"]} d */
@@ -39,20 +68,23 @@ export function objectives(state, input) {
   /** @param {Fact} f */
   const lookup = (f) => [f.target.rank, input.history === "historical" ? f.item.attempt : "",f.item.step,""].join("/");
   const partial = new Map(), local = new Set();
+  const shared = matchingWindows(state,input.outcomes);
   /** @type {Map<string,Map<string,Fields|null>>} */
   const assignments = new Map();
   /** @type {Map<string,Map<string,TrainingSource>>} */
   const groupSources = new Map();
   const mappings = table(state,"curves","Reported rate mappings",["Rank / attempt / step","Group","Optimizer","Rate group","Index"]);
   for (const [id,boundary] of state.updates) {
+    const current = shared.has(boundary.target.rank + "/" + boundary.target.sample.attempt);
     /** @type {Map<string,Fields|null>} */
-    const byIndex = new Map();
+    const byIndex = current ? input.outcomes?.rates?.get(id) ?? new Map() : new Map();
     const byGroup = new Map();
     for (const [group,update] of boundary.groups) for (const rate of update.rates) {
       const index = String(rate.rate_index);
       const key = rate.optimizer + "/" + rate.group_id;
       mappings.push({target:{...boundary.target,entity:"group/"+group},
         cells:[id,group,amount(rate.optimizer),amount(rate.group_id),index]});
+      if (current) continue;
       const prior = byIndex.get(index);
       if (byGroup.has(key) && byGroup.get(key) !== index) {
         byIndex.set(byGroup.get(key),null);
@@ -172,13 +204,13 @@ export function objectives(state, input) {
       occurrence.target.requiresOccurrence = !coverage || !winner || !trainingCovers(coverage,occurrence.step,winner);
     }
   }
-  outcomes(state, input.outcomes);
+  outcomes(state, input.outcomes, shared);
   comparisons(state,input);
   return [...traces.values()];
 }
 
-/** @param {TrainingState} state @param {TrainingInput["outcomes"]} decisionsByStep */
-function outcomes(state, decisionsByStep) {
+/** @param {TrainingState} state @param {TrainingInput["outcomes"]} decisionsByStep @param {ReturnType<typeof matchingWindows>} shared */
+function outcomes(state, decisionsByStep, shared) {
   const scaler = table(state, "curves", "Scaler observations", ["Rank / attempt / step", "Recorded outcome", "Consecutive skips in view"]);
   const counts = table(state, "both", "Update outcomes", ["Rank / attempt", "Source", "Attempts", "Applied", "Skipped", "Partial", "Unknown"]);
   const reportedCounts = decisionsByStep && table(state, "both", "Reported group skips",
@@ -207,8 +239,13 @@ function outcomes(state, decisionsByStep) {
     else if (status === true) reporter = "Scaler (legacy)";
     else if (status === false) reporter = "Recorded";
     if (outcome.application === "partial") reporter += " · " + outcome.skipped + " of " + outcome.of;
-    if (native === 4) streak.delete(address);
-    if (native !== 4 && typeof status === "boolean" && object(extra) && extra.step_skipped_from !== "optimizer") {
+    const current = shared.has(address);
+    if (current) {
+      const confirmed = decisionsByStep?.scalers?.get(key(target));
+      if (confirmed) scaler.push({target,cells:[key(target),confirmed.application === "skipped" ? "Skipped" :
+        confirmed.application === "partial" ? "Partial" : "Applied",String(confirmed.consecutive_skips)]});
+    } else if (native === 4) streak.delete(address);
+    else if (typeof status === "boolean" && object(extra) && extra.step_skipped_from !== "optimizer") {
       const other = extra.step_skipped_by === "caller" || extra.step_skipped_by === "optimizer";
       if (!other || extra.scaler_applied === true) {
         const n = !other && native === 2 ? (streak.get(address) ?? 0) + 1 : 0;
@@ -216,12 +253,13 @@ function outcomes(state, decisionsByStep) {
         scaler.push({target, cells:[key(target),other ? "Applied" : names[native-1],String(n)]});
       }
     }
-    group.native[0]++;
-    group.native[native]++;
-    const decisions = optimizerDecisions(reports);
+    if (!current) {
+      group.native[0]++;
+      group.native[native]++;
+    }
     for (const update of reports.size ? reports.values() : [undefined]) {
       const linked = update ? {...target,entity:"group/" + update.facts.group} : target;
-      for (const rate of update?.rates ?? []) {
+      if (!current) for (const rate of update?.rates ?? []) {
         const id = amount(rate.optimizer);
         if (!group.members.has(id)) group.members.set(id,[0,0]);
       }
@@ -238,7 +276,7 @@ function outcomes(state, decisionsByStep) {
       const expected = update?.facts.expected_optimizers;
       const supplied = !known || known !== Number(expected) ? 4 : skipped === known ? 2 : skipped ? 3 : 1;
 
-      if (update) {
+      if (update && !current) {
         group.supplied[0]++;
         group.supplied[supplied]++;
       }
@@ -248,7 +286,7 @@ function outcomes(state, decisionsByStep) {
         names[supplied - 1], (known ? skipped : "—") + " / " + amount(expected) + " · " + known + " known",
         flush === true ? "Flushed short" : flush === false ? "No" : "Unknown"] });
     }
-    for (const [optimizer,reported] of decisions) {
+    if (!current) for (const [optimizer,reported] of optimizerDecisions(reports)) {
       const stats = group.members.get(optimizer) ?? [0,0];
       if (reported.size === 1 && (!decisionsByStep || outcome.application !== "unknown")) {
         stats[0]++;
@@ -258,11 +296,20 @@ function outcomes(state, decisionsByStep) {
     }
   }
   for (const [scope, g] of groups) {
+    const sharedCounts = shared.get(scope);
+    if (sharedCounts) {
+      const {attempted,applied,skipped,partial,unknown,reported_groups:r} = sharedCounts;
+      g.native = [attempted,applied,skipped,partial,unknown];
+      g.supplied = [r.groups,r.none_skipped,r.all_skipped,r.some_skipped,r.unknown];
+    }
     counts.push({ cells: [scope, decisionsByStep ? "Decision" : "Native", ...g.native.map(String)] });
     if (reportedCounts) {
       if (g.supplied[0]) reportedCounts.push({cells:[scope,...g.supplied.map(String)]});
     } else counts.push({ cells: [scope, "Reported groups", ...g.supplied.map(String)] });
-    for (const [optimizer, [known, skipped]] of g.members) {
+    if (sharedCounts) for (const r of sharedCounts.optimizer_rates) {
+      rates.push({cells:[scope,r.optimizer,String(r.skipped),String(r.known),String(r.excluded),
+        r.share_percent == null ? "Unknown" : r.share_percent + "%"]});
+    } else for (const [optimizer, [known, skipped]] of g.members) {
       rates.push({ cells: [scope, optimizer, String(skipped), String(known), String(g.native[0] - known),
         known ? (100 * skipped / known) + "%" : "Unknown"] });
     }

@@ -22476,7 +22476,9 @@
       "tests/test_mcp_reader_live.py::test_store_change_is_permanent_after_an_unavailable_probe",
       "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[chain]",
       "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[generator]",
-      "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[iterator]"
+      "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[iterator]",
+      "tests/test_mcp_calculations.py::test_restore_inputs_can_only_cross_attempts_to_the_named_save",
+      "tests/test_mcp_live_outputs.py::test_private_or_malformed_watchdog_fields_are_rejected_before_paging"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -23641,7 +23643,9 @@
       "tests/test_mcp_reader_live.py::test_live_deadline_is_for_the_whole_queued_call",
       "tests/test_mcp_reader_live.py::test_live_eof_interrupts_a_read_without_losing_queued_local_tools_or_discovery",
       "tests/test_mcp_reader_live.py::test_sdk_and_pipe_cancellation_target_only_the_active_operation[cancel]",
-      "tests/test_mcp_reader_live.py::test_sdk_and_pipe_cancellation_target_only_the_active_operation[late]"
+      "tests/test_mcp_reader_live.py::test_sdk_and_pipe_cancellation_target_only_the_active_operation[late]",
+      "tests/test_mcp_calculations_reader.py::test_work_forecast_binds_remaining_work_and_assumptions_to_the_sample",
+      "tests/test_mcp_measurements_capture_reader.py::test_restore_requires_explicit_ownership_and_intact_history"
     ]
   },
   "exceptions": [
@@ -26259,7 +26263,9 @@
         "tests/test_mcp_measurements_projection_reader.py::test_overview_field_exposes_baseline_separately_from_an_observed_zero",
         "tests/test_mcp_measurements_projection_reader.py::test_overview_scan_pages_have_no_partial_extrema_and_keep_sparse_nonfinite_support",
         "tests/test_mcp_measurements_projection_reader.py::test_routing_matrix_tiles_keep_fields_and_masks_together_and_reject_other_matrices",
-        "tests/test_mcp_live_store.py::test_live_measurements_calculations_and_status_use_only_the_configured_reader"
+        "tests/test_mcp_live_store.py::test_live_measurements_calculations_and_status_use_only_the_configured_reader",
+        "tests/test_mcp_calculations_reader.py::test_work_forecast_binds_remaining_work_and_assumptions_to_the_sample",
+        "tests/test_mcp_measurements_capture_reader.py::test_restore_requires_explicit_ownership_and_intact_history"
       ]
     },
     {
@@ -28651,7 +28657,9 @@
         "tests/test_mcp_measurements_projection_reader.py::test_overview_field_exposes_baseline_separately_from_an_observed_zero",
         "tests/test_mcp_measurements_projection_reader.py::test_overview_scan_pages_have_no_partial_extrema_and_keep_sparse_nonfinite_support",
         "tests/test_mcp_measurements_projection_reader.py::test_routing_matrix_tiles_keep_fields_and_masks_together_and_reject_other_matrices",
-        "tests/test_mcp_live_store.py::test_live_measurements_calculations_and_status_use_only_the_configured_reader"
+        "tests/test_mcp_live_store.py::test_live_measurements_calculations_and_status_use_only_the_configured_reader",
+        "tests/test_mcp_calculations_reader.py::test_work_forecast_binds_remaining_work_and_assumptions_to_the_sample",
+        "tests/test_mcp_measurements_capture_reader.py::test_restore_requires_explicit_ownership_and_intact_history"
       ]
     },
     {
@@ -30451,7 +30459,9 @@
         "tests/test_mcp_measurements_projection_reader.py::test_overview_field_exposes_baseline_separately_from_an_observed_zero",
         "tests/test_mcp_measurements_projection_reader.py::test_overview_scan_pages_have_no_partial_extrema_and_keep_sparse_nonfinite_support",
         "tests/test_mcp_measurements_projection_reader.py::test_routing_matrix_tiles_keep_fields_and_masks_together_and_reject_other_matrices",
-        "tests/test_mcp_live_store.py::test_live_measurements_calculations_and_status_use_only_the_configured_reader"
+        "tests/test_mcp_live_store.py::test_live_measurements_calculations_and_status_use_only_the_configured_reader",
+        "tests/test_mcp_calculations_reader.py::test_work_forecast_binds_remaining_work_and_assumptions_to_the_sample",
+        "tests/test_mcp_measurements_capture_reader.py::test_restore_requires_explicit_ownership_and_intact_history"
       ]
     },
     {

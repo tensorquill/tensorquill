@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from .mcp_source import SERIES_KINDS
+from .mcp_access import WORK_UNITS
 from .mcp_incidents import CLASS_MEANINGS, DEFAULT_INCIDENTS, MAX_INCIDENTS, ORDERS, list_incidents, get_incident
 from .mcp_series import DEFAULT_POINTS, MAX_POINTS, get_series
 from .mcp_status import get_all_ranks_status
@@ -273,9 +274,11 @@ TOOLS: tuple[dict[str, Any], ...] = (
             "Find reports, investigations and exports offline, or status and progress live. Set calculations=true for derived measurements."
             " Follow pagination.next_call until null.", {**_SEARCH, "calculations": {"type": "boolean"}}),
     _access("get_output",
-            "Read a listed output and its evidence. End step excluded. Follow pagination.next_call until null,"
-            " including fragments.",
-            {**_SELECT, **_WINDOW},
+            "Read a listed output. End step excluded. Follow pagination.next_call until null, including fragments."
+            " For a conditional ETA on work_rates, supply work_unit and remaining only with assume_stable=true"
+            " confirming unchanged model, precision, allocation, price and target.",
+            {**_SELECT, **_WINDOW, "work_unit": {"type": "string", "enum": list(WORK_UNITS)},
+             "remaining": {**_COUNT, "maximum": 2**63 - 1}, "assume_stable": {"type": "boolean", "const": True}},
             "id", "generation"),
 )
 

@@ -28,6 +28,7 @@ pub(super) struct Run {
     pub(super) inventory: Inventory,
     pub(super) gaps: Vec<Value>,
     pub(super) missing: usize,
+    pub(super) incomplete_history: bool,
     charged: usize,
     polls: Vec<(Scope, i64)>,
 }
@@ -97,6 +98,7 @@ impl Run {
             charged: 0,
             polls: Vec::new(),
             missing: 0,
+            incomplete_history: false,
         })
     }
 

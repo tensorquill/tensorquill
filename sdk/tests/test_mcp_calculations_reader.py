@@ -8,6 +8,37 @@ from test_mcp_attempt_series import _row, _write
 
 
 @needs_binary
+def test_work_forecast_binds_remaining_work_and_assumptions_to_the_sample(tmp_path, monkeypatch):
+    monkeypatch.setenv("TENSORQUILL_SERVER_BIN", str(BINARY))
+    rows = []
+    for step in range(10):
+        start = 10**9 * (step + 1)
+        span = dict(rank=0, process=8, batch=step, operation=step, phase="step", observed_step=step,
+                    start_ns=start, end_ns=start + 10**9)
+        entry = dict(source="phases", name="phase", kind="span", version=1, value=span)
+        rows.append(dict(_row(7, step, 1.0), batch_plan={"world_size": 1}, step_skipped=False,
+                         measurements=dict(version=1, entries=[entry], omissions=[], overflow=0)))
+    source = Source(_write(tmp_path / "r.jsonl", rows))
+    with mcp_reader.session(source):
+        listing = ask(source, "list_outputs", {"calculations": True, "q": "work_rates"})
+        rate, = listing["items"]
+        target = dict(work_unit="attempted_updates", remaining=20, assume_stable=True)
+        assert target.keys() <= set(rate["selectors"])
+        args = dict(id=rate["id"], generation=listing["generation"], limit=6, **target)
+        for bad in ({"assume_stable": False}, {"remaining": True}, {"remaining": -1}, {"work_unit": "seconds"}):
+            assert ask(source, "get_output", args | bad, error=True).startswith("invalid_selection:")
+        first = ask(source, "get_output", args)
+        follow = first["pagination"]["next_call"]["arguments"]
+        assert ask(source, "get_output", dict(follow, remaining=21), error=True).startswith("stale_continuation:")
+        last = ask(source, "get_output", follow)
+        assert last == ask(source, "get_output", follow, request_id=19)
+        summary, = [i["payload"] for i in last["items"] if i["payload"]["type"] == "work_rates"]
+        forecast = summary["value"]["forecast"]
+        assert forecast["status"] == "conditional" and forecast["remaining"] == "20"
+        assert forecast["seconds"] == 20 and forecast["half_rates"] == [1, 1]
+
+
+@needs_binary
 def test_clipping_retains_call_order_and_rounded_input_precision_across_replayed_parts(tmp_path, monkeypatch):
     monkeypatch.setenv("TENSORQUILL_SERVER_BIN", str(BINARY))
     calls = [{"ordinal": i, "norm": 10.0, "limit": 1.0, "norm_type": 2, "dtype": dtype,
@@ -38,6 +69,16 @@ def test_clipping_retains_call_order_and_rounded_input_precision_across_replayed
             [sample] = point["items"]
             assert sample["kind"] == "recorded" and derived["kind"] == "derived"
             assert sample["payload"]["value"]["norm"] == calls[i - 1]["norm"]
+        report = ask(source, "list_outputs", {"q": "clipping_summary"})
+        aggregate, = report["items"]
+        total, = ask(source, "get_output", dict(id=aggregate["id"], generation=report["generation"]))["items"]
+        assert total["payload"]["attempted"]["reduced_calls"] == 2
+        assert total["payload"]["attempted"]["call_fraction"] == 1
+        assert total["payload"]["applied"]["call_fraction"] is None
+        history = ask(source, "list_outputs", {"q": "history"})
+        observation, = ask(source, "get_output", dict(id=history["items"][0]["id"],
+                                                       generation=history["generation"]))["items"]
+        assert observation["payload"]["clipping"]["result"] == "reduced"
         _write(path, [dict(row, step=13)])
         assert ask(source, "get_output", follow, error=True).startswith("stale_continuation:")
 

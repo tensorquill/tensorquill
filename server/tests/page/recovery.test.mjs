@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { recoveryReader } from "../../ui/js/recovery-data.js";
 import { recoveryEvidence, recoverySelection } from "../../ui/js/logic/recovery.js";
 
 const span = { rank: 0, attempt: "80", order: 0, order_state: "recorded", first_step: "0", last_step: "15", cutoff: null, scalar: false };
@@ -31,6 +32,30 @@ const load = (event_id, parent_id, overrides = {}) => ["load", [{ event_id, ordi
   after_step: 8, saved_after_step: 4, saved_before_first: false, remapped: false,
   ...(parent_id == null ? {} : { parent_id, parent_attempt: 80, parent_rank: 0 }), ...overrides }]];
 
+// The calculation response is independently bound to one load and its named save.
+function calculated(input, outcomes) {
+  const find = name => input.pages.find(p => p.descriptor.name === name);
+  const page = find("load"), event = page.items[0], id = event.value[0];
+  const items = [];
+  for (const [name, slot, result] of outcomes) {
+    const samples = input.pages.filter(p => p.descriptor.name === name).flatMap(p => p.items)
+      .filter(sample => sample.value[0].slot === slot);
+    const saved = samples.find(v => v.value[0].event_id === id.parent_id);
+    const loaded = samples.find(v => v.value[0].event_id === id.event_id && !v.value[0].post_load);
+    const post = samples.find(v => v.value[0].event_id === id.event_id && v.value[0].post_load);
+    items.push({ type: "recovery_component", kind: "derived", rank: page.rank, attempt: event.attempt, step: event.step,
+      status: result === "unverified" ? "partial" : "available", reason: result === "unverified" ? "unverified" : null,
+      value: { kind: "load", event_id: String(id.event_id), name, slot: String(slot), result,
+        parent: { rank: id.parent_rank, attempt: String(id.parent_attempt), event_id: String(id.parent_id) },
+        saved: saved.value[1], loaded: loaded.value[1], post: post.value[1],
+        attached_steps: { saved: saved.step, loaded: loaded.step, post: post.step } } });
+  }
+  input.comparisons = { calculation: "recovery", history: "historical", generation: input.generation, items,
+    status: "available", next_page_token: null, rank: null, attempt: null, reason: null, complete: true,
+    missing_ranges: [], missing_omitted: 0 };
+  return input;
+}
+
 export const tests = {
   "checkpoint history keeps pre-first and same-step saves in producer order across delayed receipts"() {
     const result = recoveryEvidence(source([save(2), save(1), save(0, 0, null), load(3, 1), load(4), receipt(2, false), receipt(1)]));
@@ -47,7 +72,7 @@ export const tests = {
     assert.equal(unknown.link, "unknown");
     assert.equal(unknown.parentKey, null);
   },
-  "checkpoint components require a compatible parent scope, explicit load and pre-consumption observation"() {
+  async "checkpoint components require a compatible parent scope, explicit load and pre-consumption observation"() {
     const entries = [save(1), load(2, 1), receipt(1)];
     function observe(name, slot, saved, post, loaded = { loaded: true }) {
       const position = { slot, post_load: false };
@@ -68,7 +93,35 @@ export const tests = {
     observe("loss_scale", 1, { ...common, value: 8192 }, { value: 4096 });
     observe("next_step", 0, { ...common, value: 5 }, { redacted: true, value: 123456 });
     observe("settings", 0, { ...common, name_id: 1, algorithm_id: 1, fingerprint_id: 4 }, {}, { refused: true });
-    const result = recoveryEvidence(source(entries));
+    const input = source(entries);
+    assert.equal(recoveryEvidence(input).rows[1].components[2].result, "unverified");
+    calculated(input, [
+      ["cursor", 0, "verified"], ["loss_scale", 1, "mismatch"], ["rng", 1, "verified"],
+      ["counter", 0, "verified"], ["optimizer", 0, "incompatible"], ["trainable", 2, "mismatch"],
+      ["next_step", 0, "unverified"], ["counter", 1, "unverified"], ["model", 1, "unverified"],
+      ["rate", 1, "unverified"], ["settings", 0, "unverified"],
+    ]);
+    const generation = "a".repeat(32);
+    const reader = recoveryReader("demo", async path => {
+      const query = new URL(path, "http://localhost").searchParams;
+      if (query.has("calculation")) {
+        assert.equal(query.get("calculation"), "recovery");
+        assert.equal(query.get("generation"), generation);
+        return input.comparisons;
+      }
+      if (query.has("mode")) return { ...input.pages.find(p => p.id === query.get("id")), generation, missing_omitted: 0 };
+      return { ...input.catalog, generation, run_id: "demo", scan_in_progress: false };
+    });
+    await assert.rejects(reader.load(), { status: 409 });
+    input.comparisons.generation = generation;
+    const result = recoveryEvidence(await reader.load());
+    const other = input.comparisons.items[0].value;
+    other.parent.rank = 100000;
+    assert.equal(recoveryEvidence(await reader.load()).rows[1].components[2].result, "unverified");
+    other.parent.rank = 2 ** 31;
+    await assert.rejects(reader.load(), { status: 409 });
+    other.parent.rank = 0;
+    input.comparisons.generation = input.generation;
     const [, restored] = result.rows;
     assert.deepEqual(restored.components.map(v => [v.name, v.slot, v.result]), [
       ["counter", "0", "verified"], ["counter", "1", "unverified"], ["cursor", "0", "verified"],
@@ -79,6 +132,11 @@ export const tests = {
     assert.match(restored.components[2].post, /42/);
     assert.match(restored.components[9].loaded, /refused/i);
     assert.doesNotMatch(JSON.stringify(result), /123456/);
+    const cursor = input.comparisons.items[0];
+    cursor.value.result = "mismatch";
+    assert.equal(recoveryEvidence(input).rows[1].components[2].result, "mismatch");
+    cursor.value.parent.attempt = "12";
+    assert.equal(recoveryEvidence(input).rows[1].components[2].result, "unverified");
   },
   "checkpoint eligibility follows rank pair remapping and exact event identity through repeated deliveries"() {
     const peer = { ...span, rank: 1, attempt: "11" };
@@ -86,9 +144,9 @@ export const tests = {
     const observation = (event_id, post_load, value, owner) =>
       ["next_step", [{ event_id, slot: 0, post_load }, value], 11, owner];
     function replay(remapped, ...other) {
-      return recoveryEvidence(source([save(1), receipt(1), observation(1, false, saved, span),
+      return recoveryEvidence(calculated(source([save(1), receipt(1), observation(1, false, saved, span),
         [...load(2, 1, { group: 3, remapped }), 9, peer], observation(2, false, { loaded: true }, peer),
-        observation(2, true, saved, peer), ...other], [span,peer]));
+        observation(2, true, saved, peer), ...other], [span,peer]), [["next_step", 0, "verified"]]));
     }
     assert.equal(replay(false).rows[1].components[0].result, "unverified");
     assert.equal(replay(true, save(1)).rows[1].components[0].result, "verified");
@@ -205,13 +263,19 @@ export const tests = {
       ["rate", [{ event_id: 2, slot: 1, post_load: false }, { loaded: true }]],
       ["rate", [{ event_id: 2, slot: 1, post_load: true },
         { source_id: 1, boundary_id: 1, group_id: 1, observed: true, before_use: true, value: 9007199254740992.0 }]]]);
-    const result = recoveryEvidence(input);
+    const samples = input.pages.find(p => p.descriptor.name === "rate").items;
+    const repeated = structuredClone(samples[0]);
+    repeated.value[1].value = 9007199254740992.0;
+    samples.push(repeated);
+    const result = recoveryEvidence(calculated(input, [["rate", 1, "verified"]]));
     assert.equal(result.rows[0].eventId, id);
     assert.equal(result.rows[1].components[0].result, "verified");
     const empty = { ...input.pages[0], complete: false, next_page_token: "next", items: [] };
     input.pages[0].request_token = "next";
     input.pages.unshift(empty);
     assert.equal(recoveryEvidence(input).complete, true);
+    repeated.value[1].value = id;
+    assert.equal(recoveryEvidence(input).rows[1].components[0].result, "unverified");
     const incomplete = source([save(0), receipt(0), load(1,0)]);
     incomplete.pages[1].projection_omitted = 1;
     incomplete.pages[1].complete = false;
@@ -230,7 +294,7 @@ export const tests = {
       input.catalog.scan_complete = false;
       input.catalog.missing_ranges = [{ domain: "attempts", rank: 0, reason: "unreadable" }];
       input.catalog.spans = [{ ...span, order: null, order_state: "read_error" }];
-      const result = recoveryEvidence(input);
+      const result = recoveryEvidence(calculated(input, [["next_step", 0, "verified"]]));
       assert.equal(result.complete, false);
       assert.equal(result.rows[1].components[0].result, expected);
     }
@@ -247,7 +311,7 @@ export const tests = {
       { name_id: 7, unit_id: 1, source_id: 0, boundary_id: 1, value, observed: true, before_use: true }], 13];
     const input = source([save(1), save(2), receipt(1), receipt(2), counter(2, 5), load(3, 1), counter(1, 0),
       ["counter", [{ event_id: 3, post_load: false, slot: 0 }, { loaded: true }]], counter(3, 0, true)]);
-    const output = recoveryEvidence(input);
+    const output = recoveryEvidence(calculated(input, [["counter", 0, "verified"]]));
     assert.equal(output.rows[2].components[0].result, "verified");
     assert.match(output.rows[2].components[0].saved, /value 0/);
     assert.match(output.rows[1].components[0].saved, /value 5/);

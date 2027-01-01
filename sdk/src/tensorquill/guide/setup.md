@@ -11,7 +11,7 @@ python -m tensorquill.mcp_server PATH
 `PATH` is one of:
 
 - an `evidence.json` that `python -m tensorquill` wrote;
-- a `.jsonl` capture that `tensorquill.init` wrote;
+- a `.jsonl` or `.jsonl.gz` capture that `tensorquill.init` wrote;
 - a run folder in a `tensorquill-server` store, `runs/<run_id>`, for a job with several ranks.
 
 Most agent hosts take an entry like this one:
@@ -20,7 +20,11 @@ Most agent hosts take an entry like this one:
 {"mcpServers": {"tensorquill": {"command": "python", "args": ["-m", "tensorquill.mcp_server", "PATH"]}}}
 ```
 
-It reads `PATH` again at every call, so the answers follow a run that is still going. No answer is longer than 50,000 bytes, but the tool list (`tools/list`) when its request id is longer than about 39,000 characters.
+Saved reads are offline by default. Measurement queries use the packaged Rust reader. Replies are bounded at 50,000 bytes. For measurement and output calls follow `pagination.next_call` through the final part, as described in `core`.
+
+**Live reads.** Add `--live-port PORT` for a TensorQuill HTTP reader on loopback. Use a `runs/ID` path or specify `--live-run ID`. Only `list_measurements`, `get_measurement`, `list_outputs` and `get_output` switch sources. Other run tools still need local files. Check `live_progress` for omitted ranks and last known values. A new connection tells you nothing about when a rank last advanced.
+
+**Offline exports.** Start `tensorquill-mcp EXPORT --selection FILE` with independent JSON supplied by the operator. Use `list_outputs` then `get_output`. The selection specifies `family` (summary, operations, research, traces or devices), `selected` (run ID, revision and rank windows) and optionally `earlier` occurrences. Never infer these from the export. Restart to change selection. Omit live flags, `--records` and `--runs`.
 
 The server sends its tools' descriptions and a short paragraph of its own. Its `get_guide` tool gives the core page and these topics, with no argument the list of topics; it reads no run, so its answer carries no run state, `freshness` or `not_checked`. Put the core page (`AGENT_INSTRUCTIONS.md`, the same text as the topic `core`) in the agent's instructions too.
 
@@ -28,7 +32,7 @@ The server sends its tools' descriptions and a short paragraph of its own. Its `
 
 ## What the tools pass on
 
-Each key is in an answer only where the evidence has it, and a rare block that a topic explains carries a `note` that names that topic. Each router's expert load (`expert_load`, and `expert_load_by_rank` for a run folder) is in the evidence file that `python -m tensorquill` writes for a capture or run folder (with `--rank all` for a run folder's group and its ranks), and of the tools only `get_expert_load` gives it. Reading it is not changing it.
+Each key is in an answer only where the evidence has it, and a rare block that a topic explains carries a `note` that names that topic. Each router's expert load (`expert_load`, and `expert_load_by_rank` for a run folder) is in the evidence file that `python -m tensorquill` writes for a capture or run folder (with `--rank all` for a run folder's group and its ranks), and `get_expert_load` gives that block. Reading it is not changing it.
 
 `<redacted:private_path>` or `<redacted:credential>` in an answer or an error stands where the run recorded a private path or a secret, `<redacted:unparseable_uri>` where it recorded a URL that cannot be read as one, and a URL is shown without its credentials and query. Everything after a private path in the same text goes with it, the sentences after it too, a path of the server's own there too, and a query goes without a mark. The server shows no more of it, and a series whose name was replaced cannot be asked for by the mark.
 

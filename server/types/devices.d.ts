@@ -11,6 +11,8 @@ export interface DeviceReading {
   source: "cuda" | "nvml";
   scope: "process" | "shared";
   observed: number | null;
+  window?: null;
+  window_reason?: "driver_window_unknown";
   age: number | null;
   stale: boolean;
   status: string | null;

@@ -8,7 +8,7 @@ export interface WorkStep {
 }
 
 export interface WorkRates {
-  elapsed?: Map<string, number>;
+  byUnit?: Map<string, import("./calculations").WorkSummary["rates"][number]>;
   key: string;
   assertion: string;
   facts: string[];

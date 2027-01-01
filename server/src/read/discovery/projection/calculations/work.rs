@@ -4,7 +4,9 @@
 use super::*;
 use host::Span;
 
-const UNITS: [&str; 9] = [
+mod populations;
+
+pub(super) const UNITS: [&str; 9] = [
     "non_padding",
     "slots",
     "padding",
@@ -75,44 +77,13 @@ impl<'a> Update<'a> {
             && self.batches.keys().all(|(group, _)| self.reports.contains_key(group));
         for (group, report) in &self.reports {
             complete &= self.batches.keys().any(|(g, _)| g == group);
-            let (header, rows) = report.value().as_array()?.split_first()?;
-            let mut reported = BTreeSet::new();
-            let mut indices = BTreeSet::new();
-            let mut rates = BTreeSet::new();
-            for row in rows {
-                let id = number(&row["optimizer"])?;
-                if let Some(index) = row.get("rate_index") {
-                    if row.as_object()?.len() != 3
-                        || !indices.insert(number(index)?)
-                        || !rates.insert((id, number(&row["group_id"])?))
-                    {
-                        return None;
-                    }
-                    continue;
-                }
-                if !indices.is_empty()
-                    || row.get("group_id").is_some()
-                    || !reported.insert(id)
-                    || number(&row["reporter"]).is_some_and(|n| n > 2)
-                    || row.get("cause_id").is_some() && row["skipped"] != true
-                {
+            let group = group_outcomes(report)?;
+            complete &= group.complete;
+            for (id, skip) in group.outcomes {
+                if outcomes.insert(id, skip).is_some_and(|old| old != skip) {
                     return None;
                 }
-                if let Some(skip) = row["skipped"].as_bool() {
-                    if outcomes.insert(id, skip).is_some_and(|old| old != skip) {
-                        return None;
-                    }
-                } else {
-                    complete = false
-                }
             }
-            let expected = number(&header["expected_optimizers"]);
-            let mut owners = reported.clone();
-            owners.extend(rates.iter().map(|(id, _)| *id));
-            if expected.is_some_and(|n| n < owners.len() as u64) {
-                return None;
-            }
-            complete &= !reported.is_empty() && expected == Some(reported.len() as u64);
         }
         let skipped = outcomes.values().filter(|v| **v).count() as u64;
         let total = outcomes.len() as u64;
@@ -168,6 +139,55 @@ impl<'a> Update<'a> {
     }
 }
 
+struct Group {
+    complete: bool,
+    outcomes: BTreeMap<u64, bool>,
+    owners: BTreeSet<u64>,
+    rates: BTreeMap<u64, (u64, u64)>,
+}
+
+fn group_outcomes(report: &Observation) -> Option<Group> {
+    let (header, rows) = report.value().as_array()?.split_first()?;
+    let mut outcomes = BTreeMap::new();
+    let mut reported = BTreeSet::new();
+    let mut indices = BTreeMap::new();
+    let mut rates = BTreeSet::new();
+    for row in rows {
+        let id = number(&row["optimizer"])?;
+        if let Some(index) = row.get("rate_index") {
+            let pair = (id, number(&row["group_id"])?);
+            if row.as_object()?.len() != 3 || indices.insert(number(index)?, pair).is_some() || !rates.insert(pair) {
+                return None;
+            }
+            continue;
+        }
+        if !indices.is_empty()
+            || row.get("group_id").is_some()
+            || !reported.insert(id)
+            || number(&row["reporter"]).is_some_and(|n| n > 2)
+            || row.get("cause_id").is_some() && row["skipped"] != true
+        {
+            return None;
+        }
+        if let Some(skip) = row["skipped"].as_bool() {
+            outcomes.insert(id, skip);
+        }
+    }
+    let expected = number(&header["expected_optimizers"]);
+    let mut owners = reported;
+    owners.extend(rates.iter().map(|(id, _)| *id));
+    if expected.is_some_and(|n| n < owners.len() as u64) {
+        return None;
+    }
+
+    Some(Group {
+        complete: !outcomes.is_empty() && expected == Some(outcomes.len() as u64),
+        outcomes,
+        owners,
+        rates: indices,
+    })
+}
+
 fn numeric(header: &Value, counts: &str, flags: &str) -> bool {
     header.as_object().is_some_and(|m| {
         m.iter().all(|(k, v)| {
@@ -175,7 +195,7 @@ fn numeric(header: &Value, counts: &str, flags: &str) -> bool {
                 v.is_boolean()
             } else if k == "ignore_index" && counts.contains("ignore_index") {
                 v.as_i64().is_some() || v.as_str().is_some_and(|s| s.parse::<i64>().is_ok())
-            } else if k == "weight" && counts.contains("weight") {
+            } else if matches!(k.as_str(), "weight" | "uncertainty") && counts.contains(k.as_str()) {
                 v.is_number() || number(v).is_some()
             } else {
                 counts.split_ascii_whitespace().any(|s| s == k) && number(v).is_some()
@@ -262,6 +282,11 @@ fn batch(header: &Value, details: &[Value]) -> Option<Value> {
     Some(out)
 }
 
+fn same_batch(a: &Value, b: &Value) -> bool {
+    let (a, b) = (a.as_array().unwrap(), b.as_array().unwrap());
+    a.len() == b.len() && a[0] == b[0] && a[1..].iter().all(|d| b[1..].contains(d))
+}
+
 fn draw(f: &Value) -> Option<(u64, u64, u64)> {
     Some((number(&f["loader"])?, number(&f["batch"])?, number(&f["origin_pass"])?))
 }
@@ -278,6 +303,8 @@ fn updates<'a>(
             .or_insert_with(|| Update::new(r));
     }
     let (mut lost, mut reports) = (BTreeSet::new(), BTreeSet::new());
+    let mut disputed = BTreeSet::new();
+    let mut conflicting_groups = BTreeSet::new();
     let mut draws = BTreeMap::<_, Vec<&Value>>::new();
     for r in rows {
         let v = r.value();
@@ -335,13 +362,19 @@ fn updates<'a>(
                         rejected.push((r, step as i64, "invalid"));
                         continue;
                     };
-                    if u.batches
-                        .insert((group, mb), (r, data))
-                        .is_some_and(|(prev, _)| prev.value() != v)
-                    {
-                        u.batch_gap = true;
-                        u.batches.remove(&(group, mb));
+                    let id = (r.scope, step, group, mb);
+                    if disputed.contains(&id) {
                         rejected.push((r, step as i64, "conflict"));
+                    } else if let Some((prev, _)) = u.batches.get(&(group, mb)) {
+                        if !same_batch(prev.value(), v) {
+                            u.batch_gap = true;
+                            disputed.insert(id);
+                            rejected.push((prev, step as i64, "conflict"));
+                            rejected.push((r, step as i64, "conflict"));
+                            u.batches.remove(&(group, mb));
+                        }
+                    } else {
+                        u.batches.insert((group, mb), (r, data));
                     }
                 } else if !numeric(
                     f,
@@ -350,10 +383,16 @@ fn updates<'a>(
                 ) || details
                     .iter()
                     .any(|d| !numeric(d, "optimizer reporter cause_id rate_index group_id", "skipped"))
-                    || u.reports.insert(group, r).is_some_and(|prev| prev.value() != v)
                 {
                     u.report_gap = true;
                     rejected.push((r, step as i64, "invalid"));
+                } else if conflicting_groups.contains(&(r.scope, step, group))
+                    || u.reports.insert(group, r).is_some_and(|prev| prev.value() != v)
+                {
+                    conflicting_groups.insert((r.scope, step, group));
+                    u.reports.remove(&group);
+                    u.report_gap = true;
+                    rejected.push((r, step as i64, "conflict"));
                 }
             }
             _ => (),
@@ -400,6 +439,12 @@ fn sum(members: &[&Value], field: &str) -> Option<u128> {
     members.iter().map(|f| number(&f[field]).map(u128::from)).sum()
 }
 
+fn targets(f: &Value) -> bool {
+    f["shifted"].is_boolean()
+        && (f["loss_mask"] == true || f.get("ignore_index").is_some())
+        && (f["packed"] == false || f["boundaries"] == true)
+}
+
 fn batch_totals(map: &BTreeMap<Target, Update>, q: &Request) -> Vec<Value> {
     let mut result = vec![];
     for ((_, step), u) in map.iter().filter(|((_, step), _)| q.contains(*step)) {
@@ -424,9 +469,7 @@ fn batch_totals(map: &BTreeMap<Target, Update>, q: &Request) -> Vec<Value> {
                 }
             }
             let policy = fields.iter().all(|f| {
-                f["shifted"].is_boolean()
-                    && (f["loss_mask"] == true || f.get("ignore_index").is_some())
-                    && (f["packed"] == false || f["boundaries"] == true)
+                targets(f)
                     && [
                         "ignore_index",
                         "loss_mask",
@@ -600,6 +643,25 @@ fn spread(
         "min_ms":low,"max_ms":high,"percent":low.zip(high).filter(|_|chosen.len()>=2).map(|(l,h)|100.*(h-l)/h)})
 }
 
+// Both halves use the elapsed clock, including any gap immediately
+// before the midpoint in the first half.
+fn forecast_rates(steps: &[Step], unit: &str, total: Option<u128>) -> Result<[f64; 2], &'static str> {
+    if steps.len() < 10 {
+        return Err("insufficient_history");
+    }
+    let n = total.ok_or("missing_input")?;
+    if n == 0 {
+        return Err("zero_rate");
+    }
+    let mid = steps.len() / 2;
+    let split = steps[mid].start;
+    let first = steps[..mid].iter().map(|s| s.counts[unit]).sum::<u128>();
+    Ok([
+        first as f64 * 1e9 / (split - steps[0].start) as f64,
+        (n - first) as f64 * 1e9 / (steps.last().unwrap().end - split) as f64,
+    ])
+}
+
 fn rates(rows: &[Observation], run: &Run, q: &Request, map: &BTreeMap<Target, Update>) -> Vec<Value> {
     let (spans, _, _) = host::spans(rows, run);
     let mut times = Times::new();
@@ -762,11 +824,13 @@ fn rates(rows: &[Observation], run: &Run, q: &Request, map: &BTreeMap<Target, Up
         "process":clock.map(|n|n.to_string()),"first_step":steps.first().map(|s|s.step.to_string()),"last_step":steps.last().map(|s|s.step.to_string()),"count":steps.len(),
         "timing":timing,"spread":spread_rows,"rates":[],"elapsed_ns":null,"timed_ns":null,"between_ns":null,"untimed_counts":untimed,
         "if_pauses_confirmed":{"status":"unavailable","reason":"missing_interval","active_ns":null,"paused_ns":null}});
-    let mut reason = if !current {
-        Some("incomplete_scope")
+    let missing = if current {
+        "missing_interval"
     } else {
-        Some("missing_interval")
+        "incomplete_scope"
     };
+    let mut reason = Some(missing);
+    let mut selected = (None, Err(missing));
     if let Some((first, end)) = steps.first().zip(steps.last()) {
         let elapsed = end.end - first.start;
         let timed = steps.iter().map(|s| s.end - s.start).sum::<u64>();
@@ -796,7 +860,13 @@ fn rates(rows: &[Observation], run: &Run, q: &Request, map: &BTreeMap<Target, Up
         let mut totals = vec![];
         for unit in UNITS {
             let n = steps.iter().map(|s| s.counts.get(unit).copied()).sum::<Option<u128>>();
-            totals.push(json!({"unit":unit,"total":n.map(|n|n.to_string()),"elapsed_per_second":n.map(|n|n as f64*1e9/elapsed as f64),
+            let rate = n.map(|n| n as f64 * 1e9 / elapsed as f64);
+            let halves = forecast_rates(&steps, unit, n);
+            if q.forecast.is_some_and(|(requested, _)| requested == unit) {
+                selected = (rate, halves);
+            }
+            totals.push(json!({"unit":unit,"total":n.map(|n|n.to_string()),"elapsed_per_second":rate,
+                "half_rates":halves.ok(),"forecast_reason":halves.err(),
                 "active_per_second_if_confirmed":n.filter(|_|known&&active>0).map(|n|n as f64*1e9/active as f64),"reason":n.is_none().then_some("missing_input")}));
         }
         reason = if !known {
@@ -816,7 +886,22 @@ fn rates(rows: &[Observation], run: &Run, q: &Request, map: &BTreeMap<Target, Up
             }
         }
     }
-    let mut summary=last.result("work_rates",out,json!({"elapsed_ns":"ns","timed_ns":"ns","between_ns":"ns","active_ns":"ns","paused_ns":"ns","timing":"ms","spread":"%","rates":"units/s"}),reason);
+    let mut units = json!({"elapsed_ns":"ns","timed_ns":"ns","between_ns":"ns","active_ns":"ns","paused_ns":"ns","timing":"ms","spread":"%","rates":"units/s","half_rates":"units/s"});
+    if let Some((unit, remaining)) = q.forecast {
+        let (rate, halves) = selected;
+        let seconds = halves.ok().and(rate).map(|v| remaining as f64 / v);
+        reason = halves.err().or(reason);
+        units["remaining"] = json!(match unit {
+            "attempted_updates" | "applied_updates" => "updates",
+            "rows" | "examples" => unit,
+            _ => "tokens",
+        });
+        units["seconds"] = json!("s");
+        out["forecast"] = json!({"work_unit":unit,"remaining":remaining.to_string(),"assume_stable":true,
+            "status":if seconds.is_some(){"conditional"}else{"unavailable"},"reason":halves.err(),
+            "seconds":seconds,"elapsed_per_second":rate,"half_rates":halves.ok()});
+    }
+    let mut summary = last.result("work_rates", out, units, reason);
     summary["inputs"] = Value::Array(refs);
     steps
         .into_iter()
@@ -827,6 +912,7 @@ fn rates(rows: &[Observation], run: &Run, q: &Request, map: &BTreeMap<Target, Up
 
 fn optimizer(rows: &[Observation], map: &BTreeMap<Target, Update>, q: &Request) -> Vec<Value> {
     let mut results = Vec::new();
+    let mut positions = BTreeMap::new();
     for row in rows
         .iter()
         .filter(|r| q.contains(r.step) && matches!(r.name(), "step_skipped" | "boundary"))
@@ -857,9 +943,229 @@ fn optimizer(rows: &[Observation], map: &BTreeMap<Target, Update>, q: &Request) 
         if !u.reports.is_empty() {
             result["inputs"] = Value::Array(u.references())
         }
+        positions.insert((row.scope, row.step), results.len());
         results.push(result)
     }
+    summarize(rows, map, q, &positions, &mut results);
     results
+}
+
+#[derive(Default)]
+struct CountsByOutcome {
+    applied: usize,
+    skipped: usize,
+    partial: usize,
+    unknown: usize,
+}
+impl CountsByOutcome {
+    fn total(&self) -> usize {
+        self.applied + self.skipped + self.partial + self.unknown
+    }
+}
+
+fn scaler(u: &Update, value: &mut Value, streak: &mut usize) {
+    if value["application"] == "unknown" {
+        *streak = 0;
+        return;
+    }
+    let [reading] = u.skip.as_slice() else { return };
+    let metadata = &reading.item["update"];
+    if metadata["step_skipped_from"] == "optimizer" {
+        return;
+    }
+    let other = matches!(metadata["step_skipped_by"].as_str(), Some("caller" | "optimizer"));
+    if other && metadata["scaler_applied"] != true {
+        return;
+    }
+    let application = if other {
+        "applied"
+    } else {
+        value["application"].as_str().unwrap()
+    };
+    *streak = if application == "skipped" { *streak + 1 } else { 0 };
+    value["scaler"] = json!({"application":application,"consecutive_skips":*streak});
+}
+
+type Pair = (u64, u64);
+
+#[derive(Default)]
+struct Mappings<'a> {
+    by_index: BTreeMap<u64, Option<(Pair, &'a Observation)>>,
+    by_group: BTreeMap<Pair, u64>,
+}
+impl<'a> Mappings<'a> {
+    fn add(&mut self, index: u64, pair: Pair, report: &'a Observation) {
+        if let Some(other) = self.by_group.insert(pair, index).filter(|i| *i != index) {
+            self.by_index.insert(other, None);
+            self.by_index.insert(index, None);
+        } else {
+            let claim = self.by_index.entry(index).or_insert(Some((pair, report)));
+            if claim.is_some_and(|(prior, _)| prior != pair) {
+                *claim = None;
+            }
+        }
+    }
+    fn resolve(&self, r: &Observation, invalid: bool) -> Value {
+        let claim = number(&r.descriptor["entity"]).and_then(|n| self.by_index.get(&n));
+        if r.item["status"] != "available" {
+            return rate_group(r, None, "unreadable");
+        }
+        if invalid || matches!(claim, Some(None)) {
+            return rate_group(r, None, "conflict");
+        }
+        rate_group(r, claim.copied().flatten(), "missing_input")
+    }
+}
+
+fn rate_group(r: &Observation, claim: Option<(Pair, &Observation)>, reason: &str) -> Value {
+    let value = json!({"rate_index":r.descriptor["entity"],"group_support":if claim.is_some(){"assigned"}else{"unassigned"},
+        "optimizer":claim.map(|((id,_),_)|id.to_string()),"group_id":claim.map(|((_,id),_)|id.to_string())});
+    let mut result = r.result("rate_group", value, json!({}), claim.is_none().then_some(reason));
+    if let Some((_, report)) = claim {
+        result["inputs"] = json!([r.reference(), report.reference()]);
+    }
+    result
+}
+
+// Each unambiguous boundary contributes once. Group reports describe their
+// own members, independently of whether the update was verified.
+fn summarize(
+    rows: &[Observation],
+    map: &BTreeMap<Target, Update>,
+    q: &Request,
+    positions: &BTreeMap<Target, usize>,
+    results: &mut Vec<Value>,
+) {
+    let mut rates = BTreeMap::<_, Vec<_>>::new();
+    for r in rows.iter().filter(|r| r.name() == "lr" && q.contains(r.step)) {
+        rates.entry((r.scope, r.step)).or_default().push(r);
+    }
+    let mut scopes = BTreeMap::<_, Vec<_>>::new();
+    for (&(scope, step), u) in map {
+        if q.contains(step) {
+            scopes.entry(scope).or_default().push((step, u));
+        }
+    }
+    for (scope, rows) in scopes {
+        let mut updates = CountsByOutcome::default();
+        let mut groups = CountsByOutcome::default();
+        let mut owner = None;
+        let mut incomplete = false;
+        let mut ambiguous = 0;
+        let mut streak = 0;
+        let mut members = BTreeMap::<u64, (usize, usize)>::new();
+        for &(step, u) in &rows {
+            let measured = rates.remove(&(scope, step)).unwrap_or_default();
+            if u.duplicate {
+                ambiguous += 1;
+                streak = 0;
+                for r in measured {
+                    results.push(rate_group(r, None, "conflict"));
+                }
+                continue;
+            }
+            let known_update = if let Some(&at) = positions.get(&(scope, step)) {
+                owner = Some(at);
+                match results[at]["value"]["application"].as_str() {
+                    Some("applied") => updates.applied += 1,
+                    Some("skipped") => updates.skipped += 1,
+                    Some("partial") => updates.partial += 1,
+                    _ => updates.unknown += 1,
+                }
+                let value = &mut results[at]["value"];
+                scaler(u, value, &mut streak);
+                value["application"] != "unknown"
+            } else {
+                updates.unknown += 1;
+                streak = 0;
+                false
+            };
+            let mut invalid = u.report_gap;
+            let mut decisions = BTreeMap::new();
+            let mut mappings = Mappings::default();
+            for &report in u.reports.values() {
+                let Some(group) = group_outcomes(report) else {
+                    invalid = true;
+                    continue;
+                };
+                if !group.complete {
+                    groups.unknown += 1
+                } else if group.outcomes.values().all(|s| *s) {
+                    groups.skipped += 1
+                } else if group.outcomes.values().any(|s| *s) {
+                    groups.partial += 1
+                } else {
+                    groups.applied += 1
+                }
+                for id in group.owners {
+                    members.entry(id).or_default();
+                }
+                if known_update {
+                    decisions.extend(group.outcomes);
+                }
+                for (index, pair) in group.rates {
+                    mappings.add(index, pair, report);
+                }
+            }
+            incomplete |= invalid;
+            for (id, skipped) in decisions {
+                let stats = members.get_mut(&id).unwrap();
+                stats.0 += 1;
+                stats.1 += usize::from(skipped);
+            }
+            for r in measured {
+                results.push(mappings.resolve(r, invalid));
+            }
+        }
+        let &(last, u) = rows.last().unwrap();
+        incomplete |= updates.unknown > 0 || groups.unknown > 0 || ambiguous > 0;
+        let reason = if ambiguous > 0 { "ambiguous" } else { "incomplete" };
+        let fractions = members
+            .into_iter()
+            .map(|(optimizer, (known, skipped))| {
+                let share = (known > 0).then(|| 100. * skipped as f64 / known as f64);
+                json!({"optimizer":optimizer.to_string(),"known":known,"skipped":skipped,
+                "excluded":updates.total()-known,"share_percent":share})
+            })
+            .collect::<Vec<_>>();
+        let mut window = json!({"first_step":rows[0].0.to_string(),"last_step":last.to_string(),"ambiguous":ambiguous,
+            "attempted":updates.total(),"applied":updates.applied,"skipped":updates.skipped,"partial":updates.partial,"unknown":updates.unknown,
+            "status":if incomplete{"partial"}else{"available"},"reason":incomplete.then_some(reason),
+            "reported_groups":{"groups":groups.total(),"none_skipped":groups.applied,"all_skipped":groups.skipped,
+                "some_skipped":groups.partial,"unknown":groups.unknown}});
+        let item = match owner {
+            Some(at) => &mut results[at],
+            None => {
+                results.push(u.boundary.result(
+                    "optimizer_window",
+                    json!({}),
+                    json!({}),
+                    Some(if ambiguous > 0 { reason } else { "missing_input" }),
+                ));
+                results.last_mut().unwrap()
+            }
+        };
+        item["units"]["window"] = json!({"attempted":"updates","reported_groups":"groups","share_percent":"%"});
+        let parts = fractions.len().div_ceil(2048);
+        window["optimizer_rates"] = json!(&fractions[..fractions.len().min(2048)]);
+        if parts > 1 {
+            window["parts"] = json!(parts);
+            window["part"] = json!(1);
+        }
+        item["value"]["window"] = window;
+        if incomplete && item["status"] == "available" {
+            item["status"] = json!("partial");
+            item["reason"] = json!(reason);
+        }
+        for (i, chunk) in fractions.chunks(2048).enumerate().skip(1) {
+            results.push(u.boundary.result(
+                "optimizer_rates",
+                json!({"part":i+1,"parts":parts,"optimizer_rates":chunk}),
+                json!({"share_percent":"%"}),
+                None,
+            ))
+        }
+    }
 }
 
 pub(super) fn read(rows: &[Observation], run: &Run, q: &Request) -> Vec<Value> {
@@ -867,7 +1173,11 @@ pub(super) fn read(rows: &[Observation], run: &Run, q: &Request) -> Vec<Value> {
     let map = updates(rows, run, &mut rejected);
     let (source, mut results) = match q.family {
         "optimizer" => ("update", optimizer(rows, &map, q)),
-        "batches" => ("microbatch", batch_totals(&map, q)),
+        "batches" => {
+            let mut results = batch_totals(&map, q);
+            populations::append(rows, &map, q, &mut results);
+            ("microbatch", results)
+        }
         _ => return rates(rows, run, q, &map),
     };
     for (r, step, reason) in rejected {

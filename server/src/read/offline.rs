@@ -65,15 +65,19 @@ impl Request<'_> {
         for (name, value) in selectors.as_object()? {
             let text = match (project, name.as_str()) {
                 (_, "rank" | "attempt" | "limit")
-                | (true, "step" | "seq" | "ordinal" | "index" | "buckets" | "from_step" | "to_step") => {
+                | (true, "step" | "seq" | "ordinal" | "index" | "buckets" | "from_step" | "to_step" | "remaining") => {
                     value.as_i64()?.to_string()
                 }
                 (_, "page_token")
                 | (false, "q")
-                | (true, "id" | "generation" | "mode" | "field" | "resolution" | "fragment_token" | "calculation") => {
-                    value.as_str()?.to_owned()
-                }
-                (_, "fragments") | (true, "derived") | (false, "training" | "recovery" | "calculations")
+                | (
+                    true,
+                    "id" | "generation" | "mode" | "field" | "resolution" | "fragment_token" | "calculation"
+                    | "work_unit",
+                ) => value.as_str()?.to_owned(),
+                (_, "fragments")
+                | (true, "derived" | "assume_stable")
+                | (false, "training" | "recovery" | "calculations")
                     if value == true =>
                 {
                     "true".into()

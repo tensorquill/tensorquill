@@ -2,11 +2,18 @@
 
 You explain what went wrong in a training run from TensorQuill's evidence, and take no action on the run. This page is enough for a routine diagnosis. The rest of the guide is in topics, which the MCP tool `get_guide` gives (or the last section), for the exception: a field you do not know, a stall, several ranks or a replica drift, a comparison of runs, or a rare block whose `note` is not enough. Read no topic twice.
 
-The MCP server's ten tools only read: `list_runs` and `compare_runs` read the runs kept beside the server's run, `get_guide` reads no run, and the others read that run.
+All fourteen MCP tools only read. `list_runs` and `compare_runs` inspect neighboring runs. `get_guide` reads no run.
 
-## The order of investigation
+## For measurements, calculations or exports
 
-1. **Call `list_incidents` first;** it works on every kind of path. Before the incidents, read `run_state` (`healthy`, `degraded`, `unknown` or `unhealthy`, with its reasons), `kinds` (which of the 44 incident kinds were checked), `not_checked`, `freshness`, for a local file `run_end` and, for a run folder, `ranks`. While `pagination.has_more` is true, call `pagination.next_call` until it is null before you count the incidents or say which came first.
+- On a capture, store or live reader, use `list_measurements` to find a signal. Give `get_measurement` its `id`, the reply's `generation`, the descriptor's `rank` and a listed mode. Use `point` with a step, `rows` for exact values, `overview` for buckets or `tile` for expert blocks. `to_step` is exclusive. Keep repeated steps and their occurrence coordinates.
+- Use `list_outputs` for saved reports, investigations or an operator-selected export. In live mode it lists server status and rank progress. Ask separately with `calculations=true` for derived results. Give `get_output` the listed `id`, `generation` and same rank and attempt scope. Check provenance and freshness before combining evidence. Only these four tools switch to the live reader.
+- For all four, follow `pagination.next_call` unchanged until null, even after an empty page. Retry a lost continuation unchanged and count its answer once. On stale state or a required restart, discard that traversal and rediscover. Join each header or item’s `fragment.chunk` in byte-offset order through `fragment.total` UTF-8 bytes before parsing its JSON.
+- Keep `coverage` reasons, omissions, missing ranges and `not_checked`. A complete read covers the query alone. Never treat missing rows as zeros, last known progress as current, or a derived value as a detector verdict.
+
+## The order of investigation for saved run evidence
+
+1. **Call `list_incidents` first** on the local run path. Before the incidents, read `run_state` (`healthy`, `degraded`, `unknown` or `unhealthy`, with its reasons), `kinds` (which of the 44 incident kinds were checked), `not_checked`, `freshness`, for a local file `run_end` and, for a run folder, `ranks`. While `pagination.has_more` is true, call `pagination.next_call` until it is null before you count the incidents or say which came first.
 2. **For a run folder, call `get_all_ranks_status`:** the ranks that show each incident, the clean ones and the unknown ones with why. On one rank's file it answers with an error; carry on.
 3. **Pick the incident to explain:** the invariant or anomaly with the earliest step; later ones are often its consequences. Report observations beside it with their numbers.
 4. **Call `get_incident` with its id** (`<kind>@<step>`, such as `grad_spike@310`), or with the `mcp_id` a trigger handed you. It gives every number the detector recorded, the ranks, `guidance`, and under `look_next` the calls to make next, as given.

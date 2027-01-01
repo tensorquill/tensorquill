@@ -259,3 +259,41 @@ def test_private_measurement_labels_match_stored_discovery_points_and_rows(tmp_p
     expected = project(saved_part(tmp_path, "part-00000010-00000010.parquet", table))
     assert project(_write(tmp_path / "r.jsonl", [row])) == expected
     assert project(_write(tmp_path / "r.jsonl.gz", [row], packed=True)) == expected
+
+
+@needs_binary
+def test_restore_requires_explicit_ownership_and_intact_history(tmp_path, monkeypatch):
+    from tensorquill.evidence_continuity import read_continuity
+    from test_resume_inputs import _matched_pair, _observed, _session
+
+    session, checkpoints, sink = _session()
+    with session:
+        _matched_pair(session, checkpoints)
+        checkpoints.observe(5, "next_step", _observed(value=0))
+        checkpoints.observe(6, "next_step", {"loaded": True})
+        checkpoints.observe(6, "next_step", _observed(value=0), post_load=True)
+        session.step()
+    row, = sink.records
+    monkeypatch.setenv("TENSORQUILL_SERVER_BIN", str(BINARY))
+
+    def replay(record, tail=b""):
+        path = _write(tmp_path / "resume.jsonl", [dict(record, scalars={"loss": 2.5})])
+        if tail:
+            path.write_bytes(path.read_bytes() + tail)
+        source = Source(path)
+        with mcp_reader.session(source):
+            listing = ask(source, "list_outputs", {"calculations": True, "q": "recovery"})
+            item, = listing["items"]
+            result = ask(source, "get_output", {"id": item["id"], "generation": listing["generation"]})
+            assert ask(source, "get_series", {"name": "loss"})["values"]["value"] == [2.5]
+            return [i["payload"] for i in result["items"] if i["payload"]["type"] == "recovery_component"]
+
+    _, load = replay(row)
+    assert load["value"]["result"] == read_continuity([row]).events[-1].components[0].result == "verified"
+    for key in ("rank", "attempt", "run_id"):
+        legacy = row.copy()
+        del legacy[key]
+        assert not read_continuity([legacy]).events
+        assert not replay(legacy)
+    _, load = replay(row, b'{"step":')
+    assert load["value"]["result"] == "unverified" and load["reason"] == "incomplete_history"

@@ -312,22 +312,35 @@ export function workRates(run, window, scope, host, confirmed) {
   return result;
 }
 
+/** Only catalogs without calculation reads use the raw interval path.
+ * @param {WorkStep[]} steps @param {string} unit */
+function legacyForecast(steps, unit) {
+  if (steps.length < 10) return { forecast_reason: "insufficient_history" };
+  const n = total(steps, unit);
+  if (!n) return;
+  const end = steps[steps.length-1];
+  const mid = Math.floor(steps.length/2);
+  return {
+    elapsed_per_second: Number(n)*1e9/Number(end.end - steps[0].start),
+    half_rates: [
+      Number(total(steps.slice(0,mid),unit))*1e9/Number(steps[mid].start - steps[0].start),
+      Number(total(steps.slice(mid),unit))*1e9/Number(end.end - steps[mid].start),
+    ],
+  };
+}
+
 /** @param {WorkRates} rates @param {string} unit @param {string} remaining */
-export function forecast({steps, units, elapsed}, unit, remaining) {
+export function forecast({steps, units, byUnit}, unit, remaining) {
   /** @param {string} why */
   const missing = why => ({seconds:null, facts:[], gaps:[why]});
-  if (steps.length < 10) return missing("An estimate needs at least 10 consecutive comparable attempts.");
+  const basis = byUnit ? byUnit.get(unit) : legacyForecast(steps, unit);
+  if (basis?.forecast_reason === "insufficient_history") return missing("An estimate needs at least 10 consecutive comparable attempts.");
   if (!count(remaining)) return missing("Enter the whole number of units remaining at the last observed step.");
-  const n = total(steps, unit);
-  if (!n || !units.includes(unit)) return missing("This unit needs a known, positive elapsed rate.");
+  if (!basis?.elapsed_per_second || !basis.half_rates || !units.includes(unit))
+    return missing("This unit needs a known, positive elapsed rate.");
+  const {elapsed_per_second: rate, half_rates: halves} = basis;
   const end = steps[steps.length-1];
-  const rate = elapsed?.get(unit) ?? Number(n)*1e9/Number(end.end - steps[0].start);
   const seconds = Number(remaining)/rate;
-  const mid = Math.floor(steps.length/2);
-  const halves = [
-    Number(total(steps.slice(0,mid),unit))*1e9/Number(steps[mid].start - steps[0].start),
-    Number(total(steps.slice(mid),unit))*1e9/Number(end.end - steps[mid].start),
-  ];
   const facts = ["Estimated time remaining " + show(seconds) + " s · " + remaining + " " + unit.toLowerCase() +
     ` at ${show(rate)}/s elapsed · steps ${steps[0].step}\u2060–\u2060${end.step}.`,
     "First and second half rates " + halves.map(v => `${show(v)}/s (${v > 0 ? show(Number(remaining)/v) + " s" : "no estimate"})`).join(" and ") + "."];
@@ -499,19 +512,19 @@ function calculatedRates(result, work, scope, confirmed) {
     if (paused) facts.push(show(Number(active.active_ns)/1e9) + " s active · " +
       show(Number(active.paused_ns)/1e9) + " s in pauses or evaluation during steps.");
     else gaps.push("Active rates need confirmed pauses and complete pause and evaluation intervals.");
-    const elapsed = new Map();
+    const readings = new Map();
     const rows = names.map(([unit, name]) => {
       const row = byUnit.get(unit);
       if (row?.total == null || !steps.every(s => s.counts.has(name))) return {cells: [name, "—", "—", "—"]};
       if (row.elapsed_per_second != null) {
         units.push(name);
-        elapsed.set(name, row.elapsed_per_second);
+        readings.set(name, row);
       }
       return { cells: [name, row.total,
         paused && row.active_per_second_if_confirmed != null ? show(row.active_per_second_if_confirmed) : "—",
         row.elapsed_per_second != null ? show(row.elapsed_per_second) : "—"] };
     });
-    result.elapsed = elapsed;
+    result.byUnit = readings;
     facts.push("Processing includes skips. Applied updates require success from every optimizer.");
     if (units.length < rows.length) gaps.push("Missing totals need complete counts, matching data partitions or verified optimizer outcomes.");
     tables.push({ kind:"both", title:"Observed throughput", columns:["Unit","Total","Active / s","Elapsed / s"], rows });

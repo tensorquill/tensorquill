@@ -12,17 +12,21 @@ mod device;
 mod host;
 mod model;
 mod outcomes;
+mod recovery;
 mod work;
 pub(super) use outcomes::annotation;
 
-const FAMILIES: [(&str, &str); 11] = [
+const FAMILIES: [(&str, &str); 12] = [
     ("host", "host_cpu process device_io filesystem step_time data_wait"),
     ("phases", "phase loader wait"),
     (
         "device",
         "device_snapshot cuda nvml gpu_busy_pct memory_activity_pct memory",
     ),
-    ("batches", "microbatch tokens"),
+    (
+        "batches",
+        "microbatch tokens coverage unique examples source mix drift lengths packed occupancy",
+    ),
     ("optimizer", "step_skipped update"),
     ("clipping", "calls factor"),
     ("work_rates", "throughput step_time phase microbatch"),
@@ -30,6 +34,7 @@ const FAMILIES: [(&str, &str); 11] = [
     ("probes", "probe head attention map activation histogram distribution"),
     ("experts", "router counts routing assignments moe heatmap"),
     ("replicas", "replica spread fingerprint cross_rank"),
+    ("recovery", "checkpoint restore continuity rng cursor component"),
 ];
 
 fn family(key: &Key) -> Option<&'static str> {
@@ -42,9 +47,16 @@ fn family(key: &Key) -> Option<&'static str> {
         ("training", "record", "step_skipped") => "optimizer",
         ("training", "record", "boundary") => "work_rates",
         ("measurement", "training", "microbatch") => "batches",
+        ("measurement", "training", "coverage") => "coverage",
+        ("measurement", "record", "coverage") if key.kind == "omission" => "coverage",
         ("measurement", "training", "update") => "update",
         ("measurement", "phases", "phase" | "loader") => "phases",
         ("system", "record", "device_snapshot") => "device",
+        ("measurement", "continuity", name)
+            if key.kind == "omission" || key.kind == "calls" && super::super::recovery::checkpoint_name(name) =>
+        {
+            "recovery"
+        }
         ("clipping", _, _) => "clipping",
         ("measurement", "record", "measurements") | ("column", "record", "extra_json") => "gap",
         ("measurement", "record", "phase" | "loader") if key.kind == "omission" => "phases",
@@ -63,9 +75,14 @@ pub(in crate::read::discovery) fn catalog(run: &Run, search: &Search) -> Vec<Val
         .iter()
         .filter_map(|(k, v)| {
             let scope = k.scope?;
-            (search.rank.is_none_or(|r| r == scope.rank)
-                && search.attempt.map_or(v.resolved.count > 0, |a| a == scope.attempt))
-            .then(|| family(k))?
+            let family = family(k)?;
+            let present = if family == "recovery" {
+                v.all.count
+            } else {
+                v.resolved.count
+            };
+            (search.rank.is_none_or(|r| r == scope.rank) && search.attempt.map_or(present > 0, |a| a == scope.attempt))
+                .then_some(family)
         })
         .collect::<BTreeSet<_>>();
     FAMILIES
@@ -73,7 +90,8 @@ pub(in crate::read::discovery) fn catalog(run: &Run, search: &Search) -> Vec<Val
         .filter(|(id, keywords)| id.contains(&search.q) || keywords.contains(&search.q))
         .map(|(id, _)| {
             let ok = available.contains(id)
-                || id == "optimizer" && available.contains("update")
+                || id == "batches" && available.contains("coverage")
+                || id == "optimizer" && (available.contains("update") || available.contains("work_rates"))
                 || id == "replicas" && available.contains("work_rates");
             json!({
                 "id":id,"kind":"derived",
@@ -94,6 +112,8 @@ struct Request<'a> {
     from: Option<i64>,
     to: Option<i64>,
     limit: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forecast: Option<(&'a str, i64)>,
 }
 impl<'a> Request<'a> {
     fn parse(query: &'a Query) -> Result<Self, ReadError> {
@@ -108,6 +128,9 @@ impl<'a> Request<'a> {
                 "limit",
                 "page_token",
                 "fragments",
+                "work_unit",
+                "remaining",
+                "assume_stable",
             ])
             .map_err(|_| invalid())?;
         let rank = query
@@ -128,8 +151,25 @@ impl<'a> Request<'a> {
             .filter(|g| g.len() == 32 && g.bytes().all(|c| c.is_ascii_hexdigit()))
             .ok_or_else(invalid)?;
         let (from, to) = query.steps().map_err(|_| invalid())?;
+        let forecast = match (
+            query.get("work_unit"),
+            query.get("remaining"),
+            query.get("assume_stable"),
+        ) {
+            (None, None, None) => None,
+            (Some(unit), Some(text), Some("true")) if family == "work_rates" && work::UNITS.contains(&unit) => {
+                let n = text
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| *n >= 0 && n.to_string() == text)
+                    .ok_or_else(invalid)?;
+                Some((unit, n))
+            }
+            _ => return Err(invalid()),
+        };
         Ok(Self {
             family,
+            forecast,
             generation,
             rank,
             attempt,
@@ -141,7 +181,18 @@ impl<'a> Request<'a> {
     fn contains(&self, step: i64) -> bool {
         self.from.is_none_or(|n| step >= n) && self.to.is_none_or(|n| step < n)
     }
+    fn includes(&self, scope: Scope) -> bool {
+        self.rank.is_none_or(|r| r == scope.rank) && self.attempt.is_none_or(|a| a == scope.attempt)
+    }
     fn selects(&self, key: &Key) -> bool {
+        if self.family == "optimizer"
+            && key.attachment == Some("training")
+            && key.family == "training"
+            && key.source == "record"
+            && key.name == "lr"
+        {
+            return true;
+        }
         if matches!(self.family, "model" | "probes" | "experts" | "replicas") {
             return key.attachment == Some("training") && model::selects(self.family, key);
         }
@@ -152,9 +203,9 @@ impl<'a> Request<'a> {
                     matches!(name, "phases" | "gap" | "batches" | "update" | "optimizer")
                         || name == "host" && key.name == "step_time"
                 }
-                "batches" => matches!(name, "gap" | "work_rates"),
+                "batches" => matches!(name, "gap" | "work_rates" | "coverage"),
                 "optimizer" => matches!(name, "work_rates" | "batches" | "update" | "gap"),
-                "host" | "phases" => name == "gap",
+                "host" | "phases" | "recovery" => name == "gap",
                 _ => false,
             }
     }
@@ -235,7 +286,7 @@ fn attach_losses(rows: &[Observation], results: &mut Vec<Value>, q: &Request) {
     let mut losses = BTreeMap::<String, VecDeque<&Observation>>::new();
     for r in rows
         .iter()
-        .filter(|r| q.contains(r.step) && r.item.get("source_omitted").is_some())
+        .filter(|r| q.includes(r.scope) && q.contains(r.step) && r.item.get("source_omitted").is_some())
     {
         losses.entry(r.reference().to_string()).or_default().push_back(r);
     }
@@ -332,7 +383,8 @@ impl Scan {
                 if cancel.is_closed() {
                     return Err("canceled");
                 }
-                Ok(p.seq.is_none() && (q.attempt.is_some() || part.cut.is_none_or(|c| p.step < c)))
+                Ok(p.seq.is_none()
+                    && (q.family == "recovery" || q.attempt.is_some() || part.cut.is_none_or(|c| p.step < c)))
             },
             |mut k, p, facts, _| {
                 k.attachment = Some("training");
@@ -422,6 +474,7 @@ impl Scan {
             "optimizer" | "batches" | "work_rates" => work::read(&rows, run, q),
             "device" => device::read(&rows, run, q),
             "clipping" => outcomes::read(&rows, q),
+            "recovery" => recovery::read(&rows, run, q),
             _ => {
                 let Some(results) = model::read(&rows, run, q) else {
                     self.limited = true;
@@ -507,18 +560,14 @@ pub(super) async fn read(
         Scan::default()
     };
     let mut reply = json!({"calculation":q.family,"generation":q.generation,"rank":q.rank,"attempt":q.attempt.map(|n|n.to_string()),
-        "history":if q.attempt.is_some(){"historical"}else{"resolved"},"missing_ranges":run.gaps,
+        "history":if q.family == "recovery" || q.attempt.is_some(){"historical"}else{"resolved"},"missing_ranges":run.gaps,
         "missing_omitted":run.missing.saturating_sub(run.gaps.len())});
     if !scan.done {
         let mut bytes = 0;
         let mut n = 0;
         for (path, (_, saved)) in run.parts.iter().skip(scan.part) {
             let part = &run.inventory.parts[path];
-            if saved.is_ok()
-                && !part.scalar
-                && q.rank.is_none_or(|r| r == part.scope.rank)
-                && q.attempt.is_none_or(|a| a == part.scope.attempt)
-            {
+            if saved.is_ok() && !part.scalar && (q.family == "recovery" || q.includes(part.scope)) {
                 bytes += part.size;
                 n += 1;
                 if n > crate::read::PARTS_AT_ONCE || bytes > super::super::index::MAX_PART_BYTES {

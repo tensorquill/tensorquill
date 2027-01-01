@@ -32,7 +32,7 @@ def test_saved_report_without_records_preserves_unknowns(tmp_path, compact):
     listing = listed(source)
     assert [row["payload"]["name"] for row in listing["items"]] == [
         "progress", "setup", "provenance", "config", "evaluations", "comparison", "comparison_setup_config",
-        "detectors", "incidents", "guidance", "support", "attempts", "history", "checkpoints"]
+        "detectors", "incidents", "guidance", "support", "attempts", "history", "checkpoints", "clipping_summary"]
     assert listing["freshness"]["current"] is None
     assert listing["provenance"]["scope"] == report["scope"]
     assert listing["pagination"]["next_call"] is None
@@ -46,7 +46,7 @@ def test_saved_report_without_records_preserves_unknowns(tmp_path, compact):
     assert item["payload"]["progress"] == report["progress"]
     assert item["payload"]["coverage"] == report["coverage"]
     assert item["payload"]["progress"]["run_state"]["state"] == "healthy"
-    for name, reason in (("evaluations", "not_in_saved_evidence"), ("config", "manifest_missing"),
+    for name, reason in (("clipping_summary", "not_in_saved_evidence"), ("evaluations", "not_in_saved_evidence"), ("config", "manifest_missing"),
                          ("comparison", "insufficient_runs")):
         result = read(source, selection(listing, name))
         assert not result["items"]

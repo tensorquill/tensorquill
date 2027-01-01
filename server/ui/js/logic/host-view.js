@@ -259,9 +259,9 @@ export function hostModel(run, window, scope, confirmed) {
   const highlights = scope && !scope.mismatched && !partial && series.every(t =>
     scope.ready.has(t.rank) && String(scope.bases.get(t.rank)?.attempt) === t.attempt) ? hostHighlights(series) : [];
   const traces = series.filter(trace => trace.items.some(item => item.value != null));
-  const attempts = rates.elapsed?.get("Attempted updates");
+  const attempts = rates.byUnit?.get("Attempted updates")?.elapsed_per_second;
   const speed = "calculations" in window ? attempts == null ? null :
-    { attempts, tokens: rates.elapsed?.get("Valid tokens") ?? null } : elapsedRates(rates.steps);
+    { attempts, tokens: rates.byUnit?.get("Valid tokens")?.elapsed_per_second ?? null } : elapsedRates(rates.steps);
   const summary = speed && {
     steps: "Steps " + rates.steps[0].step + "–" + rates.steps[rates.steps.length - 1].step,
     attempts: formatNumber(speed.attempts), tokens: speed.tokens == null ? null : formatNumber(speed.tokens),

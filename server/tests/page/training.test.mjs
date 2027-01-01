@@ -1,3 +1,4 @@
+import {calculatedBatches} from "../../ui/js/logic/calculations.js";
 import assert from "node:assert/strict";
 import { trainingEvidence, trainingSelection, trainingAudits } from "../../ui/js/logic/training.js";
 
@@ -85,6 +86,24 @@ export const tests = {
     assert.deepEqual(cells(observed,"Token populations")[2].slice(-3), ["—","—","80%"]);
     assert.deepEqual(cells(observed,"Source drift").map((r) => r.at(-1)), ["0.25","—"]);
     assert.equal(cells(observed,"Sequence lengths")[0].at(-1), "6");
+    const first = { rank:0, attempt:"7", step:"0", status:"available" };
+    const item = {...first, type:"batch_distribution", value:{group:"0", mb:"0", source_counts:[
+      {source_id:"5",non_padding:"6",share_percent:75},{source_id:"6",non_padding:"2",share_percent:25}],
+      unknown_source:"0",unknown_percent:0, length_histogram:[{length:"2",sequences:"1"},{length:"6",sequences:"1"}],
+      median_length:"2",p95_length:"6",supervised_percent:66.67,supervised_valid_percent:50,packed_percent:80}};
+    const drift = {...first, step:"1", type:"source_drift", value:{...scope, baseline_window:"0",window:"1",
+      baseline_batches:1,batches:1,reference_mix:item.value.source_counts,source_mix:[
+        {source_id:"5",non_padding:"4"},{source_id:"6",non_padding:"4"}],total_variation:.25}};
+    const parts = [0,1].map(j=>({...drift, part:j+1,parts:2,value:{...drift.value,
+      source_mix:[drift.value.source_mix[j]],reference_mix:[drift.value.reference_mix[j]]}}));
+    const batchTotals = calculatedBatches({status:"available", items:[item,...parts]});
+    assert.equal(calculatedBatches({status:"available",items:[parts[0]]}).drift.length,0);
+    const projected = evidence([boundaries,page("microbatch",rows)],{batchTotals});
+    for (const name of ["Token populations","Sequence lengths","Source mix","Source drift"])
+      assert.deepEqual(cells(projected,name)[0],cells(observed,name)[0]);
+    assert.deepEqual(cells(projected,"Token populations")[1].slice(-3),["—","—","—"]);
+    assert.equal(cells(projected,"Sequence lengths").length,1);
+    assert.equal(cells(projected,"Source drift").length,1);
     const malformed = structuredClone(rows);
     malformed[0][1][0].supervised = 7;
     malformed[1][1][1].non_padding = 3;
@@ -99,6 +118,11 @@ export const tests = {
       group, { ...group, revision: 2, algorithm_id: 7, uncertainty: .125 },{ ...group, authorized: false }];
     const model = evidence([page("coverage", rows.map((f) => [0,[f]]))]);
     assert.deepEqual(cells(model, "Unique examples").map((r) => r.at(-1)), ["—","—","40%","40%"]);
+    const item = {rank:0,attempt:"7",step:"0",type:"unique_examples",status:"available",value:{...group,unique_share:40}};
+    const batchTotals = calculatedBatches({status:"available",items:[item,{...item,attempt:"8"}]});
+    const projected = evidence([page("coverage",rows.map(f=>[0,[f]]))],{batchTotals});
+    assert.deepEqual(cells(projected,"Unique examples"),[cells(model,"Unique examples")[2]]);
+    assert.equal(projected.complete,false);
     assert.equal(model.complete, false);
   },
   "legacy reply fractions need an observed shift and eligible endings, packed comparisons keep the original batch"() {

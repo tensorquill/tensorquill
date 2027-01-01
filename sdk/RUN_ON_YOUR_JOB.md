@@ -617,7 +617,19 @@ The run folder can also be a `.jsonl` capture or an `evidence.json` on the head 
 - **The run must be on a disk the head node can read.** The server reads `PATH` as a local path. No reader of `s3://` or `gs://` is in `mcp_server.py`, `runs.py`, `evidence.py` or `compare.py`: `s3://bucket/runs/<run_id>` is read as the local folder `s3:/bucket/runs/<run_id>`, which does not exist, and the tools say so. A store the ingest server keeps in S3 or GCS must be copied or mounted onto the head node first. The server reads the path again at every call, so on a disk the job is still writing it follows the run. It has not been run on a network file system.
 - **The head node's Python needs the package.** Install the SDK there as in section 1 with the `mcp` extra. Without it the command prints one line and exits with code 2. Reading a store's Parquet parts requires PyArrow (`pyarrow`), which the SDK installs by default. Both `get_series` and `get_step_context` read those parts on a store. Listing incidents from the saved report alone needs no PyArrow. SSH runs the command in a noninteractive shell, so an environment your interactive shell activates (conda, a module) may be inactive. Name the interpreter by its full path, as above.
 - **SSH must not ask anything.** The client cannot type a password or accept a host key. Use a key your SSH agent holds, and connect once by hand first so that the head node's host key is known. `BatchMode=yes` makes SSH fail at once instead of waiting for an answer nobody gives. SSH joins the words after `<head>` into one command line for the remote shell, so a path with a space or a shell character needs quotes inside its string as well (`"'<store>/my runs/<run_id>'"`).
-- **What was tested, and what was not.** `tests/test_mcp_over_ssh_pipe.py` starts the server as SSH gives it to a client, on one machine: the command handed to `sh -c`, standard input and output as pipes, no terminal, the run folder as an argument. All ten tools answer on a store the real ingest server wrote, the server ends when the client closes its input, and both kinds of start-up text behave as described above. The recipe has not been run on a real cluster. `ssh` itself was not run, and no MCP client was used but the test's own.
+- **What was tested, and what was not.** `tests/test_mcp_over_ssh_pipe.py` starts the server as SSH gives it to a client, on one machine: the command handed to `sh -c`, standard input and output as pipes, no terminal, the run folder as an argument. The test exercises the original ten tools on a store the real ingest server wrote, the server ends when the client closes its input, and both kinds of start-up text behave as described above. The recipe has not been run on a real cluster. `ssh` itself was not run, and no MCP client was used but the test's own.
+
+### Reading live measurements through a tunnel
+
+Keep the TensorQuill HTTP listener on the head node’s loopback interface. For a reader on port 8080, run the following on your machine, replacing `head` with your SSH host.
+
+```sh
+ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 head
+```
+
+While that tunnel is open, configure your local MCP client to start `tensorquill-mcp runs/my-run --live-port 18080`, substituting your run ID for `my-run`. Alternatively, add `--live-port 8080` to the command running on the head node above. Keep SSH configuration outside tool calls.
+
+Use `list_measurements` and `get_measurement` for the selected run. Use `list_outputs` and `get_output` for `live_status` (server scope) and `live_progress` (rank progress), or discover calculations with `calculations=true`. Check the source timestamp, omissions and coverage. A stopped server can leave last known progress. The other run tools still read paths on the machine running MCP. The tunnel does not provide those files.
 
 ### Other tools' results
 

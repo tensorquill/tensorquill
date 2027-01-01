@@ -29,7 +29,7 @@ export type TrainingTrace = {
 };
 export type TrainingInput = TrainingScope & Partial<Pick<RunData, "reports" | "status" | "incidents">> & {
   outcomes?: import("./calculations").OptimizerOutcomes;
-  batchTotals?: Map<string, import("./calculations").BatchTotal | null>;
+  batchTotals?: import("./calculations").BatchResults;
   marks?: {rank:number;basis:TrainingPoint["basis"]}[];
   catalogExhausted?: boolean; catalogGaps?: SamplePage["missing_ranges"]; catalogOmitted?: number;
   catalogComplete?: boolean; limited?: boolean; attachment?: string; rangeComplete?: boolean; partial?: boolean; related?: SamplePage[]; pending?: RowsQuery[]; pages: SamplePage[]; descriptors?: RecordDescriptor[]; complete: boolean;

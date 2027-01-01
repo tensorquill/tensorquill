@@ -10,6 +10,7 @@ import os
 import re
 import zlib
 
+from . import evidence_continuity as _ev_continuity
 from . import evidence_rank as _ev_rank
 from . import evidence_records as _ev_records
 from . import manifest, sink
@@ -53,6 +54,12 @@ def _batches(records, run):
     size = 0
     for record in records:
         row = observations({key: value for key, value in record.items() if key in _FIELDS}, capture=True)
+        block = row.get("measurements")
+        if isinstance(block, dict) and isinstance(block.get("entries"), list) and not _ev_continuity._identified(record):
+            # Keep the attachment ordinal but never assign a legacy default to a checkpoint.
+            for entry in block["entries"]:
+                if isinstance(entry, dict) and entry.get("source") == "continuity":
+                    entry.pop("value", None)
         row.update(run_id=run, rank=record.get("rank", 0), attempt=record.get("attempt", 0))
         if is_scalar_record(record):
             row.update(record="scalars", seq=record["seq"])
@@ -198,7 +205,10 @@ class Capture:
             reader.request("capture_rows", {"rows": batch})
         if proof.digest() != sent.digest() or self._observe(stamps) != stamps:
             raise ToolError(STALE_SELECTION)
-        reader.request("capture_end", {"count": count})
+        end = {"count": count}
+        if skipped:
+            end["incomplete_history"] = True
+        reader.request("capture_end", end)
         if self._observe(stamps) != stamps:
             raise ToolError(STALE_SELECTION)
         reader.rank = rank

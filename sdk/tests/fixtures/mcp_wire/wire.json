@@ -906,7 +906,7 @@
        "openWorldHint": false,
        "readOnlyHint": true
       },
-      "description": "Find reports, investigations and exports. Set calculations=true for derived measurements. Follow pagination.next_call until null.",
+      "description": "Find reports, investigations and exports offline, or status and progress live. Set calculations=true for derived measurements. Follow pagination.next_call until null.",
       "inputSchema": {
        "properties": {
         "q": {
@@ -946,7 +946,7 @@
        "openWorldHint": false,
        "readOnlyHint": true
       },
-      "description": "Read a listed output and its evidence. End step excluded. Follow pagination.next_call until null, including fragments.",
+      "description": "Read a listed output. End step excluded. Follow pagination.next_call until null, including fragments. For a conditional ETA on work_rates, supply work_unit and remaining only with assume_stable=true confirming unchanged model, precision, allocation, price and target.",
       "inputSchema": {
        "properties": {
         "id": {
@@ -973,6 +973,29 @@
          "type": "integer",
          "minimum": 1,
          "maximum": 256
+        },
+        "work_unit": {
+         "type": "string",
+         "enum": [
+          "non_padding",
+          "slots",
+          "padding",
+          "supervised",
+          "rows",
+          "examples",
+          "attempted_updates",
+          "applied_updates",
+          "applied_valid_tokens"
+         ]
+        },
+        "remaining": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9223372036854775807
+        },
+        "assume_stable": {
+         "type": "boolean",
+         "const": true
         },
         "cursor": {
          "type": "string"

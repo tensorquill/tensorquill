@@ -34,12 +34,15 @@ PUBLIC_ERRORS = frozenset((LIVE_RESTART, LIVE_UNAVAILABLE,
 
 _SCOPE = {"rank", "attempt", "limit"}
 _READ = _SCOPE | {"id", "generation", "from_step", "to_step"}
+FORECAST = ("work_unit", "remaining", "assume_stable")
+WORK_UNITS = ("non_padding", "slots", "padding", "supervised", "rows", "examples",
+              "attempted_updates", "applied_updates", "applied_valid_tokens")
 _DISCOVERY = {"list_measurements": "get_measurement", "list_outputs": "get_output"}
 _ALLOWED = {
     "list_measurements": _SCOPE | {"q", "training", "recovery"},
     "list_outputs": _SCOPE | {"q", "calculations"},
     "get_measurement": _READ | {"mode", "step", "seq", "ordinal", "field", "index", "resolution", "buckets"},
-    "get_output": _READ,
+    "get_output": _READ.union(FORECAST),
 }
 
 
@@ -95,6 +98,9 @@ class Query:
             raise ToolError(_INVALID)
         if self.tool == "get_measurement" and not {"rank", "mode"} <= arguments.keys():
             raise ToolError(_INVALID)
+        if not arguments.keys().isdisjoint(FORECAST) and (
+                arguments.get("id") != CALCULATION + "work_rates" or not all(k in arguments for k in FORECAST)):
+            raise ToolError(_INVALID)
         if self.tool not in _DISCOVERY:
             _identity(arguments.get("id"))
             if arguments.get("generation") != self.snapshot.version:
@@ -108,6 +114,10 @@ class Query:
                 valid = value in ("rows", "point", "overview", "tile")
             elif name == "resolution":
                 valid = value in ("exact", "latest_scalar")
+            elif name == "work_unit":
+                valid = value in WORK_UNITS
+            elif name == "assume_stable":
+                valid = value is True
             elif name in ("training", "recovery", "calculations"):
                 valid = type(value) is bool
             elif type(value) is not int:
@@ -119,7 +129,7 @@ class Query:
             elif name == "buckets":
                 valid = 1 <= value <= 1024
             else:
-                minimum = 0 if name in ("seq", "index", "ordinal") else -(2**63)
+                minimum = 0 if name in ("seq", "index", "ordinal", "remaining") else -(2**63)
                 valid = minimum <= value < 2**63
             if not valid:
                 raise ToolError(_INVALID)

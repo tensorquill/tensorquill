@@ -68,7 +68,7 @@ const summary = result("work_rates", { scope: "job", process: "1", world_size: 1
     { unit: "attempted_updates", total: "1", elapsed_per_second: 0.2, active_per_second_if_confirmed: 0.5 },
     { unit: "applied_updates", total: "0", elapsed_per_second: 0, active_per_second_if_confirmed: 0 },
     { unit: "rows", total: null, elapsed_per_second: null, active_per_second_if_confirmed: null },
-  ], timing: {source: "span", count: 1, p50_ms: 5000, p95_ms: 5000}, spread: [],
+  ].map(row => ({...row, forecast_reason: "insufficient_history", half_rates: null})), timing: {source: "span", count: 1, p50_ms: 5000, p95_ms: 5000}, spread: [],
 });
 function scope(attempt = 7, world_size = 1) {
   const ranks = [{rank: 0, attempt, last_step: 3}];
@@ -106,6 +106,21 @@ tests["shared host history preserves delayed attachments and confirms pause-depe
 };
 
 tests["job windows require current rank attempts, a closed scope and all supporting steps"] = async () => {
+  const {forecast} = await import("../../ui/js/logic/work-rates.js");
+  const times = Array.from({length:10}, (_, i) => result("work_step", {
+    start_ns: String(i * 1e9), end_ns: String((i + 1) * 1e9), counts: {non_padding: i < 5 ? "40" : "60"},
+  }, String(i)));
+  const sample = halves => response("work_rates", [...times, result("work_rates", {...summary.value,
+    count: 10, first_step: "0", last_step: "9", elapsed_ns: "10000000000", rates: [{
+      unit: "non_padding", total: "500", elapsed_per_second: 50, active_per_second_if_confirmed: null,
+      forecast_reason: null, half_rates: halves,
+    }]}, "9")]);
+  const model = hostModel("trial", await host(sample([40, 60])), scope(), false);
+  const estimate = forecast(model.rates, "Valid tokens", "500");
+  assert.equal(estimate.seconds, 10);
+  assert.deepEqual(estimate.halves, [40, 60]);
+  for (const bad of [null, [50], [40, -1], ["40", 60]])
+    await assert.rejects(host(sample(bad)), {status: 409});
   const window = await host();
   assert.equal(hostModel("trial", window, scope(), true).rates.steps.length, 1);
   for (const stale of [scope(8),scope(7,2),{...scope(), more:true},{...scope(), ready:new Set()}, {...scope(), mismatched:true}]) {
@@ -193,7 +208,12 @@ tests["shared group totals use observed support and preserve partial field count
     const model = trainingEvidence({...result,run:"trial", history:"resolved"});
     return model.tables.find(t=>t.title==="Counted tokens").rows[0].cells;
   };
+  const unique = { dataset:"3",revision:"0",split:"0",window:"1",partition:null,shard:"0",equivalence_id:null,
+    examples:"2",unique:"1",universe:"5",unique_share:20,algorithm_id:null,uncertainty:null };
   const group = result("batch_total",total,"0");
+  await measured([group,result("unique_examples",unique)]);
+  for (const invalid of [{unique_share:101},{equivalence_id:"1"},{uncertainty:.1}])
+    await assert.rejects(measured([group,result("unique_examples",{...unique,...invalid})]),{status:409});
   assert.deepEqual((await measured([group])).slice(2),["1","60","10","50","Unknown","0","0","0","—"]);
   for (const absent of [[],[{...group,attempt:"8"}],[group,group],[{...group,status:"unavailable"}]]) {
     assert.equal((await measured(absent))[5],"Unknown");
@@ -322,7 +342,18 @@ tests["training and skip history use the same observed optimizer decision while 
     const table=title=>evidence.tables.find(t=>t.title===title)?.rows.map(r=>r.cells);
     return {data,table};
   };
-  const current=await read(replies);
+  const window={ambiguous:0,optimizer_rates:[],first_step:"0",last_step:"2",status:"partial",reason:"incomplete",attempted:3,applied:1,skipped:0,partial:0,unknown:2,
+    reported_groups:{groups:0,none_skipped:0,all_skipped:0,some_skipped:0,unknown:0}};
+  const mapping=result("rate_group",{rate_index:"0",group_support:"assigned",optimizer:"3",group_id:"4"});
+  const current=await read([...replies.slice(0,2),outcome("2","applied",{window,scaler:{application:"applied",consecutive_skips:0}}),mapping]);
+  assert.deepEqual(current.table("Scaler observations"),[["0/7/2","Applied","0"]]);
+  await assert.rejects(read([{...mapping,value:{...mapping.value,group_support:"unassigned"}}]),{status:409});
+  await assert.rejects(read([outcome("2","applied",{window,scaler:{application:"applied",consecutive_skips:1}})]),{status:409});
+  for (const invalid of [{applied:2},{first_step:"3"},{unknown:-2,applied:5},{status:"available",reason:null}])
+    await assert.rejects(read([outcome("2","applied",{window:{...window,...invalid}})]),{status:409});
+  const missing=await read([{...result("optimizer_window",{window:{...window,applied:0,unknown:3}}),status:"partial",reason:"missing_input"}]);
+  assert.deepEqual(missing.table("Update outcomes")[0].slice(-5),["3","0","0","0","3"]);
+  assert.ok(missing.data.rows.every(r=>r[1]==="unknown"));
   assert.ok(current.data);
   assert.deepEqual(current.data.rows.map(r=>r[1]),["unknown","unknown","applied"]);
   assert.equal(current.data.partial,true);
@@ -377,7 +408,16 @@ tests["unverified application excludes a group from optimizer fractions while re
     const view=trainingEvidence({run:"trial",generation,history:"resolved",complete:true,pages:[...reports,update],outcomes});
     return title=>view.tables.find(t=>t.title===title)?.rows.map(r=>r.cells);
   };
-  const known=await load([outcome("0","unknown"),outcome("1","unknown"),outcome("2","applied")]);
+  const rate={optimizer:"0",skipped:0,known:1,excluded:2,share_percent:0};
+  const window={ambiguous:0,optimizer_rates:[rate],first_step:"0",last_step:"2",status:"partial",reason:"incomplete",attempted:3,applied:1,skipped:0,partial:0,unknown:2,
+    reported_groups:{groups:3,none_skipped:2,all_skipped:1,some_skipped:0,unknown:0}};
+  const known=await load([outcome("0","unknown"),outcome("1","unknown"),outcome("2","applied",{window})]);
+  for(const invalid of [{excluded:1},{skipped:2},{share_percent:null}])
+    await assert.rejects(load([outcome("2","applied",{window:{...window,optimizer_rates:[{...rate,...invalid}]}})]),{status:409});
+  const unrelated=await load([outcome("2","applied",{window:{...window,optimizer_rates:[{...rate,optimizer:"7"}]}})]);
+  assert.deepEqual(unrelated("Optimizer skip fractions")[0].slice(1),["0","0","1","2","0%"]);
+  const earlier=await load([outcome("1","unknown",{window:{...window,last_step:"1",attempted:2,unknown:1,optimizer_rates:[]}})]);
+  assert.deepEqual(earlier("Update outcomes")[0].slice(-5),["3","0","0","0","3"]);
   assert.equal(known("Update outcomes").length,1);
   assert.deepEqual(known("Reported group skips")[0].slice(1),["3","2","1","0","0"]);
   assert.deepEqual(known("Reported optimizers").map(r=>r[3]),["Applied","Skipped","Applied"]);

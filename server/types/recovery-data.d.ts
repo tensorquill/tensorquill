@@ -18,7 +18,14 @@ export type RecoveryPage = Omit<SamplePage, "items"> & {
   request_token?: string | null;
   items: (Measurement & { training_index?: string | null })[];
 };
+export type ComponentComparison = {
+  kind: "save" | "load"; name: string; slot: string; event_id: string;
+  parent: { rank: number; attempt: string; event_id: string } | null;
+  result: Exclude<import("./recovery").RecoveryComponent["result"], ""> | null;
+  attached_steps: Record<"saved" | "loaded" | "post", string | null>;
+} & Record<"saved" | "loaded" | "post", Record<string, unknown> | null>;
 export type RecoveryInput = {
+  comparisons?: import("./calculations").CalculationPage;
   run: string; generation: string; catalog: RecoveryCatalog; pages: RecoveryPage[];
   incompleteIds?: string[]; partial?: boolean;
 };

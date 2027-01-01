@@ -30,6 +30,8 @@ struct Rows<'a> {
 #[serde(deny_unknown_fields)]
 struct End {
     count: usize,
+    #[serde(default)]
+    incomplete_history: bool,
 }
 
 #[derive(Deserialize)]
@@ -172,9 +174,14 @@ impl Capture {
                 self.upload = Some(upload);
             }
             "capture_end" => {
-                let End { count } = serde_json::from_str(selectors.get()).map_err(|_| INVALID)?;
+                let End {
+                    count,
+                    incomplete_history,
+                } = serde_json::from_str(selectors.get()).map_err(|_| INVALID)?;
                 let upload = old.filter(|u| count > 0 && u.count == count).ok_or(INVALID)?;
-                self.ready = Some((upload.finish()?, projection::Pending::default()));
+                let mut run = upload.finish()?;
+                run.incomplete_history = incomplete_history || run.name.is_empty();
+                self.ready = Some((run, projection::Pending::default()));
             }
             _ => return Err(INVALID),
         }

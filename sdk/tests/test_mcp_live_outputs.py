@@ -1,6 +1,7 @@
 """Public live calls are isolated from file tools and retain one observation per catalog."""
 
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -46,13 +47,22 @@ def pick(catalog, name):
 def test_live_output_discovery_pins_status_and_rank_progress_without_displacing_legacy_files(tmp_path):
     path = saved_evidence(tmp_path, compact=True)
     before = ask(Source(path), "get_run_summary", {})["progress"]
-    source, calls = configured(path, sample(progress(2, 91), omitted=3, state="server_stopped"),
-                               sample(progress(2, 97), written=1798100010000))
+    written = time.time_ns() // 1_000_000
+    prior = sample(progress(2, 91), omitted=3, state="server_stopped")
+    prior["status"]["catalog"] = dict(state="building", stale=2, built_at_ms=None)
+    active = sample(progress(2, 97), written=written)
+    active["watchdog"] = dict(server_running=True, refresh_seconds=30, comparison="absent",
+                              pauses=[dict(phase="eval", count=2, total_seconds=7, max_seconds=5, last_seconds=2)])
+    active["ranks"][0]["watchdog"] = dict(phase="eval", stream="open", heartbeat_age_seconds=0,
+                                            liveness="active", rows_not_newer=3)
+    source, calls = configured(path, prior, active)
     first = ask(source, "list_outputs", {})
     args = pick(first, "live_progress")
     status = ask(source, "get_output", pick(first, "live_status"))
     [server] = status["items"]
     assert server["payload"]["records"]["bytes_stored"] == 0
+    assert server["payload"]["catalog"] == dict(state="building", stale=2, built_at_ms=None)
+    assert "catalog_stale" in status["coverage"]["reasons"]
     result = ask(source, "get_output", args)
     assert result["generation"] == first["generation"]
     assert result["provenance"]["reader"] == "live"
@@ -71,7 +81,12 @@ def test_live_output_discovery_pins_status_and_rank_progress_without_displacing_
     assert second["items"][0]["payload"]["last_step"] == 97
     assert second["coverage"]["status"] == "complete"
     assert second["freshness"]["progress"] == "reported"
-    assert second["freshness"]["status_written_ms"] == "1798100010000"
+    assert second["freshness"]["status_written_ms"] == str(written)
+    assert second["provenance"]["watchdog"]["pauses"][0]["total_seconds"] == 7
+    assert second["provenance"]["last_step"] == "watchdog_observation"
+    assert second["provenance"]["ingest"] == "rank_across_attempts"
+    assert second["items"][0]["payload"]["watchdog"]["rows_not_newer"] == 3
+    assert second["items"][0]["payload"]["watchdog"]["heartbeat_age_seconds"] == 0
     assert calls == [("live_progress", {}), ("live_progress", {"rank": 2})]
 
 
@@ -119,6 +134,14 @@ def test_live_reader_failure_is_never_answered_by_a_local_source(tmp_path):
     assert len(calls) == 2
 
 
+def test_private_or_malformed_watchdog_fields_are_rejected_before_paging(tmp_path):
+    for fields in (dict(phase="private"), dict(heartbeat_age_seconds=-1), dict(rows_not_newer=True), dict(stack={})):
+        response = sample(dict(progress(0, 1), watchdog=fields))
+        response["watchdog"] = dict(server_running=True, refresh_seconds=1, comparison="absent", pauses=[])
+        source, _ = configured(tmp_path, response)
+        assert ask(source, "list_outputs", {}, error=True).startswith("unavailable:")
+
+
 def test_untrusted_live_selectors_are_rejected_before_reading_and_rank_scope_cannot_be_widened(tmp_path):
     source, calls = configured(tmp_path, sample(progress(3, 17)))
     for args in ({"attempt": 4}, {"rank": True}, {"cursor": "lost"}, {"url": "outside"}):
@@ -149,7 +172,14 @@ def test_live_measurement_and_calculation_catalogs_are_separate_from_operational
 
 
 def test_status_counters_have_server_scope_and_an_empty_run_has_no_rank_progress(tmp_path):
-    source, _ = configured(tmp_path, sample(), sample(progress(2, 0), state="unknown"))
+    old = sample(progress(2, 0), state="degraded", written=1600000000000)
+    old["watchdog"] = dict(server_running=True, refresh_seconds=1, comparison="cross_rank_unread", pauses=[],
+                            world_size=4, missing_ranks=[0, 1, 3])
+    old["ranks"][0]["watchdog"] = dict(liveness="not_checked", stream="dropped", attempt_without_steps=True)
+    bad_time = sample(progress(2, 5), written=1)
+    bad_time["watchdog"] = dict(server_running=True, refresh_seconds=1, comparison="absent", pauses=[])
+    bad_time["ranks"][0]["watchdog"] = dict(stream="open")
+    source, _ = configured(tmp_path, sample(), sample(progress(2, 0), state="unknown"), old, bad_time)
     whole = ask(source, "list_outputs", {})
     none = ask(source, "get_output", pick(whole, "live_progress"))
     assert none["items"] == [] and none["coverage"]["status"] == "missing"
@@ -161,6 +191,51 @@ def test_status_counters_have_server_scope_and_an_empty_run_has_no_rank_progress
     assert progress_view["coverage"]["status"] == "partial"
     assert progress_view["freshness"]["progress"] == "last_known"
     assert "unknown_freshness" in progress_view["coverage"]["reasons"]
+    assert "watchdog_unavailable" in progress_view["coverage"]["reasons"]
+    stale = ask(source, "get_output", pick(ask(source, "list_outputs", {}), "live_progress"))
+    assert stale["freshness"]["progress"] == "last_known"
+    assert {"stale_watchdog", "cross_rank_unread", "missing_progress", "liveness_not_checked", "missing_ranks"} <= set(
+        stale["coverage"]["reasons"])
+    assert stale["items"][0]["payload"]["last_step"] is None
+    bad = ask(source, "get_output", pick(ask(source, "list_outputs", {}), "live_progress"))
+    assert bad["freshness"]["progress"] == "last_known"
+    assert {"unknown_freshness", "liveness_unknown", "heartbeat_unavailable"} <= set(bad["coverage"]["reasons"])
+
+
+    def view(*members, scope=None, state="active", omitted=0, **membership):
+        value = sample(*members, state=state, written=time.time_ns() // 1_000_000, omitted=omitted)
+        value["watchdog"] = dict(server_running=True, refresh_seconds=30, comparison="absent", pauses=[], **membership)
+        current, _ = configured(tmp_path, value)
+        return ask(current, "get_output", pick(ask(current, "list_outputs", scope or {}), "live_progress"))
+
+    live = dict(liveness="active", stream="open", heartbeat_age_seconds=0)
+    first = dict(progress(0, 4), watchdog=live)
+    both = dict(world_size=2, missing_ranks=[])
+    waiting = view(first, **both)
+    assert waiting["coverage"]["status"] == "partial"
+    assert waiting["coverage"]["reasons"] == ["unobserved_ranks"]
+    assert waiting["provenance"]["watchdog"]["unobserved_ranks"] == 1
+    settled = view(first, world_size=2, missing_ranks=[1])
+    assert settled["coverage"]["reasons"] == ["missing_ranks"]
+    assert "unobserved_ranks" not in settled["provenance"]["watchdog"]
+    for unknown in (view(first, world_size=1), view(first, missing_ranks=[]),
+                    view(first, omitted=1, **both), view(first, missing_ranks_omitted=1, **both)):
+        assert "membership_unavailable" in unknown["coverage"]["reasons"]
+        assert "unobserved_ranks" not in unknown["provenance"]["watchdog"]
+    previous = dict(progress(1, 42), watchdog={"previous_job": True})
+    restarted = view(first, previous, **both)
+    assert {"unobserved_ranks", "previous_job"} <= set(restarted["coverage"]["reasons"])
+    old_rank = restarted["items"][1]["payload"]
+    assert old_rank["watchdog"] == {"previous_job": True}
+    assert old_rank["last_step"] is old_rank["state"] is old_rank["attempt"] is None
+    assert view(first, dict(progress(1, 0), watchdog=live), **both)["coverage"]["status"] == "complete"
+    assert "capture_stopped" in view(first, state="capture_stopped", world_size=1, missing_ranks=[])["coverage"]["reasons"]
+    for stopped in (dict(first, watchdog=dict(live, capture_stopped=True, stop_step=3)),
+                    dict(first, state="capture_stopped", watchdog=dict(stream="finished")),
+                    dict(first, end_state="capture_stopped")):
+        stopped_view = view(stopped, scope={"rank": 0})
+        assert stopped_view["coverage"]["reasons"] == ["capture_stopped"]
+        assert stopped_view["items"][0]["payload"]["last_step"] == 4
 
 
 def test_a_replaced_store_retires_unread_measurements_and_operational_replays_together(tmp_path):

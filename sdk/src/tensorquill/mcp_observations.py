@@ -100,6 +100,13 @@ def observations(value, field=None, *, capture=False):
         named = numeric or path in _VECTORS or path in _SUMMARIES or path in _REFUSALS
         for name, data in item.items():
             child = path + (name,)
+            # The NVML poll sequence orders readings within one observer's attempt.
+            if (capture and child == ("system", "nvml", "activity", "sample_id")
+                    and type(data) is int and 0 < data < 2**63
+                    and item.get("source") == "nvml" and item.get("scope") == "shared"
+                    and item.get("clock") == "unix_seconds" and type(item.get("version")) is int and item["version"] == 1):
+                result[name] = data
+                continue
             if not path or path == ("data", "packed", None) and name in _PACKED_CHECKS:
                 result[name] = visit(data, child)
                 continue

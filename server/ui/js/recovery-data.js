@@ -132,7 +132,13 @@ export function recoveryReader(run, request = chartQueue()) {
       }
     }
     const next = offset < catalog.items.length || catalog.next_page_token ? { run, catalog, offset, token } : null;
-    return { run, generation, catalog, pages, incompleteIds: [...incomplete], partial: Boolean(cursor || next || incomplete.size), next };
+    const partial = Boolean(cursor || next || incomplete.size);
+    let comparisons;
+    if (!partial && pages.some(p => p.descriptor.source === "continuity" && p.descriptor.name === "load")) {
+      comparisons = await reader.calculate("recovery", generation).catch(failed);
+      if (!comparisons || obsolete()) return;
+    }
+    return { run, generation, catalog, pages, comparisons, incompleteIds: [...incomplete], partial, next };
   }
 
   /** @param {RecoveryCursor|null} [cursor] @param {string|null} [current] */

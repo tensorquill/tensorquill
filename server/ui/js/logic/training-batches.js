@@ -90,7 +90,7 @@ function total(members, field) {
 /** @param {TrainingState} state @param {Window[]} rows */
 function groupTotal(state, rows) {
   const {target, facts} = rows[0];
-  const group = state.batchTotals?.get(key(target) + "/" + facts.group);
+  const group = state.batchTotals?.totals.get(key(target) + "/" + facts.group);
   return group && Number(group.microbatches) === rows.length ? group : null;
 }
 
@@ -266,6 +266,12 @@ function populations({facts:f, sources, lengths}, details) {
 export function percent(n,d) {
   if (n == null || !d) return "—";
   const p = Number((n * 10000n + d / 2n) / d) / 100;
+  return percentLabel(p,n,d);
+}
+
+/** @param {number|null|undefined} p @param {bigint|null} n @param {bigint|null} d */
+function percentLabel(p,n,d) {
+  if (p == null || n == null || !d) return "—";
   return p === 0 && n ? "<0.01%" : p === 100 && n !== d ? ">99.99%" : p + "%";
 }
 
@@ -278,8 +284,13 @@ function distributions(state, kept) {
   const drift = table(state,"data","Source drift",["Scope","Baseline window","Window","Baseline counts","Current counts","Total variation"]);
   /** @type {Map<string, Map<string, { first: bigint, last: bigint, total: bigint, known: boolean, batches: number, values: Map<string,bigint> }>>} */
   const windows = new Map();
+  const shared = state.batchTotals;
+  const visible = new Map();
   for (const { facts:f, target, sources, lengths } of kept) {
     const label = key(target) + " · " + f.group + "/" + f.mb;
+    const calculated = shared?.distributions.get([key(target),f.group,f.mb].join("/"));
+    if (shared && !calculated && (sources.size || lengths.size || f.unknown_source != null || f.packed || hasTargets(f)))
+      missing(state,"Unavailable batch distribution");
     const shifted = hasTargets(f);
     const stage = !shifted ? "Unknown" : !f.shifted ? "Unshifted" :
       f.caller_shifted === true ? "Caller" : f.caller_shifted === false ? "Model" : "Shifted";
@@ -292,9 +303,15 @@ function distributions(state, kept) {
       supported: !!state.updates.get(key(target))?.support && state.closed,
       policy: hasTargets(f) ? targetPolicy(f) : null, eligible: qty(f.eligible)?.toString() ?? null,
       supervised: qty(f.supervised)?.toString() ?? null };
+    const shares = shared ? [percentLabel(calculated?.supervised_percent,supervised,qty(f.eligible)),
+      percentLabel(calculated?.supervised_valid_percent,supervised,nonpad),percentLabel(calculated?.packed_percent,nonpad,slots)] :
+      [percent(supervised, qty(f.eligible)), percent(supervised, nonpad), percent(f.packed ? nonpad : null, slots)];
     tokens.push({target, tokens: counts, nonPaddingShare, cells:[label,...[f.slots,f.padding,f.non_padding,f.eligible,f.supervised,f.masked].map(amount),
-      stage, f.derived ? "Slots − padding" : nonpad == null ? "—" : "Recorded", percent(supervised, qty(f.eligible)), percent(supervised, nonpad), percent(f.packed ? nonpad : null, qty(f.slots))]});
-    if (lengths.size) {
+      stage, f.derived ? "Slots − padding" : nonpad == null ? "—" : "Recorded", ...shares]});
+    if (calculated?.length_histogram.length) {
+      histogram.push({target,cells:[label,calculated.length_histogram.map(b => b.length + " × " + b.sequences).join(", "),
+        calculated.median_length ?? "—",calculated.p95_length ?? "—"]});
+    } else if (!shared && lengths.size) {
       const orderedBins = [...lengths].sort(([a],[b]) => Number(BigInt(a) - BigInt(b)));
       /** @param {bigint} p */
       function quantile(p) {
@@ -311,11 +328,24 @@ function distributions(state, kept) {
     const data = ["dataset","split","revision"];
     const identity = ids(f,data);
     const head = [label, identity, amount(f.window)];
-    for (const [k,n] of sources) source.push({target, cells:[...head,k,String(n),percent(n,nonpad)]});
     const unknown = qty(f.unknown_source) ?? nonpad;
-    source.push({target, cells:[...head,"Unknown",String(unknown ?? "—"),percent(unknown,nonpad)]});
+    if (calculated) {
+      for (const row of calculated.source_counts) source.push({target,cells:[...head,row.source_id,row.non_padding,
+        percentLabel(row.share_percent,qty(row.non_padding),nonpad)]});
+      source.push({target,cells:[...head,"Unknown",calculated.unknown_source ?? "—",
+        percentLabel(calculated.unknown_percent,qty(calculated.unknown_source),nonpad)]});
+    } else {
+      for (const [k,n] of sources) source.push({target,cells:[...head,k,String(n),shared ? "—" : percent(n,nonpad)]});
+      const share = shared ? (!sources.size && nonpad ? "100%" : "—") : percent(unknown,nonpad);
+      source.push({target,cells:[...head,"Unknown",String(unknown ?? "—"),share]});
+    }
     if (!data.every((name) => count(f[name])) || !count(f.window)) continue;
     const scope = [target.rank,target.sample.attempt,identity,ids(f,["partition","shard","plan"])].join("/");
+    if (shared) {
+      const id = scope + "/" + f.window;
+      visible.set(id, (visible.get(id) ?? 0) + 1);
+      continue;
+    }
     const bucket = windows.get(scope) ?? new Map();
     const step = BigInt(target.sample.step);
     const window = bucket.get(String(f.window)) ?? {first:step,last:step,total:0n,known:true,batches:0,values:new Map()};
@@ -327,6 +357,14 @@ function distributions(state, kept) {
     for (const [k,n] of sources) window.values.set(k,(window.values.get(k) ?? 0n) + n);
     bucket.set(String(f.window),window);
     windows.set(scope,bucket);
+  }
+  if (shared) for (const {scope,value:v} of shared.drift) {
+    const id = scope + "/" + ids(v,["dataset","split","revision","partition","shard","plan"]);
+    if (visible.get(id+"/"+v.baseline_window) !== v.baseline_batches || visible.get(id+"/"+v.window) !== v.batches) continue;
+    /** @param {typeof v.source_mix} mix */
+    const show = mix => mix.map(m=>m.source_id + " = " + m.non_padding).join(", ") || "—";
+    drift.push({cells:[id,v.baseline_window,v.window,show(v.reference_mix),show(v.source_mix),
+      state.closed && v.total_variation != null ? String(v.total_variation) : "—"]});
   }
   for (const [scope,bucket] of windows) {
     const windows = [...bucket].sort((a,b)=>Number(a[1].first-b[1].first));
@@ -354,10 +392,20 @@ function distributions(state, kept) {
 function unique(state, observations) {
   const rows = table(state, "data", "Unique examples", ["Rank / attempt", "Dataset / split / revision", "Window", "Partition",
     "Namespace", "Examples", "Unique", "Universe", "Method", "Coverage"]);
+  const names = [...identity,"window","equivalence_id","algorithm_id"];
+  const shared = state.batchTotals;
+  const projected = new Map(shared?.coverage.map(({scope,value}) => [scope + "/" + ids(value,names),value]));
   /** @type {Map<string,Fields|null>} */
   const values = new Map();
   for (const { name, header:f, target, details } of observations) {
     if (name !== "coverage") continue;
+    const id = [target.rank,target.sample.attempt,ids(f,names)].join("/");
+    if (shared) {
+      const item = projected.get(id);
+      if (!item || !f.authorized || !f.stable || details.length) missing(state,"Unavailable coverage");
+      else values.set(id,item);
+      continue;
+    }
     try {
       validate(f, "dataset split revision window examples unique", "partition shard equivalence_id universe algorithm_id uncertainty",
         "authorized stable");
@@ -366,8 +414,6 @@ function unique(state, observations) {
       requireFact((f.algorithm_id == null) === (f.uncertainty == null) && Number(f.uncertainty ?? 0) >= 0);
       requireFact(seen != null && distinct != null && distinct <= seen && (!seen || distinct || f.algorithm_id != null));
       requireFact(universe == null || distinct <= universe && (!seen || universe));
-      const scope = [target.rank,target.sample.attempt].join("/");
-      const id = scope + "/" + ids(f,[...identity,"window","equivalence_id","algorithm_id"]);
       const prior = values.get(id);
       if (prior === undefined) values.set(id,f);
       else if (prior && ordered(prior) !== ordered(f)) {
@@ -383,7 +429,8 @@ function unique(state, observations) {
     rows.push({ cells:[id.split("/",2).join("/"),ids(f,["dataset","split","revision"]),amount(f.window),amount(f.partition),
       f.shard != null ? "Shard " + f.shard : "Equivalence " + f.equivalence_id,amount(f.examples),amount(f.unique),amount(f.universe),
       f.algorithm_id == null ? "Exact" : "Estimate · method " + f.algorithm_id + " ± " + f.uncertainty + " examples",
-      percent(qty(f.unique),qty(f.universe))] });
+      shared ? percentLabel(projected.get(id)?.unique_share,qty(f.unique),qty(f.universe)) :
+        percent(qty(f.unique),qty(f.universe))] });
   }
 }
 

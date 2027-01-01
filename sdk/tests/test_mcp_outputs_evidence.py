@@ -109,6 +109,10 @@ def test_resume_and_checkpoint_facts_keep_their_original_positions(tmp_path):
     attempts = _items(source, selection(listing, "attempts"))
     assert [a["payload"]["attempt"] for a in attempts] == expected["attempts"]
     assert [a["occurrence"]["attempt"] for a in attempts] == [9, 2]
+    resolved, = _items(source, selection(listing, "clipping_summary", from_step=2, to_step=3))
+    assert resolved["payload"]["attempted"]["updates"] == 1 and resolved["payload"]["excluded"] == 0
+    displaced, = _items(source, selection(listing, "clipping_summary", attempt=9))
+    assert displaced["payload"]["attempted"]["updates"] == 2 and displaced["payload"]["excluded"] == 1
     assert attempts[0]["payload"]["attempt"]["superseded_rows"] == 2
     assert attempts[1]["payload"]["attempt"]["resumed_from_saved_after_step"] == 0
     checkpoints = read(source, selection(listing, "checkpoints"))
@@ -146,7 +150,7 @@ def test_missing_or_unreadable_rank_never_inherits_other_verdicts_or_order(tmp_p
     assert whole["provenance"]["scope"]["ranks_covered"] == [0]
     (path / "rank=0" / "attempts.json").write_text("broken")
     listing = listed(source, rank=0)
-    for name in ("history", "attempts", "checkpoints"):
+    for name in ("history", "attempts", "checkpoints", "clipping_summary"):
         descriptor, = [i["payload"] for i in listing["items"] if i["payload"]["name"] == name]
         assert not descriptor["available"] and descriptor["reason"] == "attempt_order_unreadable"
     history = read(source, selection(listing, "history", rank=0))
@@ -288,7 +292,7 @@ def test_foreign_owner_cannot_supply_history_or_resume_details(tmp_path):
     wrong = [dict(row, run_id="another") for row in _first() + _later(False)]
     source = Source(_store(tmp_path, wrong, [FIRST, LATER]))
     listing = listed(source)
-    for name in ("history", "attempts", "checkpoints"):
+    for name in ("history", "attempts", "checkpoints", "clipping_summary"):
         answer = read(source, selection(listing, name))
         assert not answer["items"]
         assert answer["coverage"]["status"] == "missing"
@@ -305,6 +309,7 @@ def test_scalar_led_order_is_shared_with_rollback_without_attaching_a_scalar_as_
     listing = listed(source)
     attempts = _items(source, selection(listing, "attempts"))
     assert [i["occurrence"]["attempt"] for i in attempts] == [9, 2, 5]
+    assert read(source, selection(listing, "clipping_summary", attempt=5))["coverage"]["status"] == "missing"
     assert attempts[0]["payload"]["attempt"]["superseded_rows"] == 1
     assert attempts[-1]["payload"]["attempt"]["status"] == "scalar_only"
     history = _items(source, selection(listing, "history", limit=1))
