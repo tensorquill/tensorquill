@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import inspect
+import re
 import threading
 import time
 import warnings
@@ -1191,13 +1192,17 @@ def test_delegated_clips_count_once_before_the_budget():
                 result = torch.nn.utils.clip_grad_norm_([model.weight], 1)
                 marker.record(result)
             session.step()
+    version = torch.__version__.split("+", 1)[0]
+    source = {"source": "torch"}
+    if len(version) <= 32 and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version):
+        source["source_version"] = version
     for count, row in zip((33, 1), sink.records, strict=True):
         assert row["clip_grad_norm"] == pytest.approx(2 * count ** 0.5)
         assert row.get("clip_calls", 1) == count
         clipping = row["clipping"]
         assert clipping["omitted"] == count - len(clipping["calls"]) == max(0, count - 32)
         for ordinal, call in enumerate(clipping["calls"], 1):
-            assert call == {"ordinal": ordinal, "source": "torch", "source_version": torch.__version__.split("+")[0],
+            assert call == {"ordinal": ordinal, **source,
                             "algorithm": "norm", "outcome": "completed", "parameters": [0], "scope": "rank",
                             "gradients": "present", "norm_type": 2., "limit": 1., "norm": 2., "dtype": "float32"}
 

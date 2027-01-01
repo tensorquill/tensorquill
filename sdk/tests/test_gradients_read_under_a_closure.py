@@ -149,7 +149,15 @@ def _compiled_run(capture: bool, whole: bool, steps: int = 3):
     def train_step():
         return opt.step(closure)
 
-    step = torch.compile(train_step, backend="eager") if whole else train_step
+    graphs = []
+
+    def backend(graph, inputs):
+        calls = [getattr(node.target, "__name__", node.target) for node in graph.graph.nodes
+                 if node.op.startswith("call_")]
+        graphs.append([op for op in calls if op != "_set_grad_enabled"])
+        return graph.forward
+
+    step = torch.compile(train_step, backend=backend) if whole else train_step
     session = tensorquill.init(model, sink=sink, weights=False, layers=(), heartbeat_seconds=None) if capture else None
     for _ in range(steps):
         step()
@@ -157,7 +165,7 @@ def _compiled_run(capture: bool, whole: bool, steps: int = 3):
     if session is not None:
         session.close()
     seen = {"frames": dict(counters["frames"]), "graph_break": dict(counters["graph_break"]),
-            "recompiles": dict(counters["recompiles"]), "graphs": counters["stats"]["unique_graphs"]}
+            "recompiles": dict(counters["recompiles"]), "graphs": counters["stats"]["unique_graphs"], "ops": graphs}
     torch._dynamo.reset()
     return sink.records, formed, seen, [p.detach().clone() for p in model.parameters()]
 
@@ -172,19 +180,27 @@ def test_a_model_compiled_inside_the_closure_compiles_as_without_capture():
 
 
 def test_a_compiled_step_still_compiles_the_closures_forward():
-    """The whole `opt.step(closure)` inside a compiled function: the closure's forward is compiled into as many graphs
-    as without capture, with no recompile. The capture's global step hooks were graph breaks there before this change
-    too, so Dynamo looks at fewer frames than with no session, and the frame and break counts are not compared with
-    capture off; they must not grow with the steps taken, as a recompile at every step would make them (the closure is
-    wrapped afresh at each step). The first compile in a process looks at more frames, so capture off runs first."""
-    _, _, seen_off, params_off = _compiled_run(False, whole=True)
+    """The entire forward and loss compile together once. Dynamo can fuse the copies after backward into SGD's
+    first and steady-state graphs or compile them separately. No further graphs or frames appear on later steps."""
+    _, formed_off, seen_off, params_off = _compiled_run(False, whole=True)
     records, formed, seen, params = _compiled_run(True, whole=True)
-    _, _, seen_longer, _ = _compiled_run(True, whole=True, steps=12)
-    assert seen["graphs"] == seen_off["graphs"] >= 1
-    assert seen["recompiles"] == seen_off["recompiles"]
+    longer, later, seen_longer, _ = _compiled_run(True, whole=True, steps=12)
+    forward = ["linear", "relu", "linear", "pow", "mean"]
+    for run in (seen_off, seen):
+        assert run["graphs"] == len(run["ops"]) >= 1
+        assert run["ops"].count(forward) == 1
+    if seen["ops"] != seen_off["ops"]:
+        copies = ["copy_"] * len(params)
+        first, copied, *updates = seen["ops"]
+        assert first == forward and copied == copies and updates
+        assert seen_off["ops"] == [forward, *(copies + update for update in updates)]
+    assert seen_longer["recompiles"] == seen["recompiles"] == seen_off["recompiles"]
     assert seen_longer["frames"] == seen["frames"] and seen_longer["graphs"] == seen["graphs"]
+    assert seen_longer["ops"] == seen["ops"]
+    assert formed == formed_off
     _same([r["grad_norms"] for r in records], formed)
-    assert all(torch.equal(a, b) for a, b in zip(params, params_off))
+    _same([r["grad_norms"] for r in longer], later)
+    assert all(torch.equal(a, b) for a, b in zip(params, params_off, strict=True))
 
 
 def _lbfgs_run(capture: bool):

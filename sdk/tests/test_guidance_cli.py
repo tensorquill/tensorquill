@@ -455,16 +455,10 @@ json_values = st.recursive(st.one_of(st.none(), st.booleans(), st.integers(), st
 
 
 def test_a_field_of_any_type_never_raises_and_changes_nothing():
-    reached = Counter()
     keys = ("step", "rank", "attempt", "batch", "scalars", "category", "class", "sentence", "parameters", "ranks",
             "training_loss", "first_step")
 
-    @PROPERTY
-    @given(kind=st.sampled_from(sorted(evidence_kinds.INCIDENT_CLASSES) + ["later_kind"]),
-           fields=st.dictionaries(st.sampled_from(keys), json_values, max_size=6),
-           second=st.dictionaries(st.sampled_from(keys), json_values, max_size=3), all_ranks=st.booleans(),
-           same_step=st.booleans())
-    def run(kind, fields, second, all_ranks, same_step):
+    def check(kind, fields, second, all_ranks, same_step):
         if same_step:
             fields = {**fields, "step": 7}
             second = {key: value for key, value in second.items() if key not in ("step", "ranks")}
@@ -480,14 +474,24 @@ def test_a_field_of_any_type_never_raises_and_changes_nothing():
         before = copy.deepcopy(evidence)
         lines = guidance_lines(evidence)
         assert repr(evidence) == repr(before)
-        assert all(line.isprintable() for line in lines)
-        reached["all ranks" if all_ranks else "one rank"] += 1
-        reached["odd step"] += "step" in fields and type(fields["step"]) is not int
-        reached["referenced"] += any("co_occurring_at_step" in line for line in lines)
+        assert lines and all(line.isprintable() for line in lines)
+        return lines
+
+    for all_ranks in (False, True):
+        for step in (7, "7", None, [], {}):
+            lines = check("non_finite", {"step": step}, {}, all_ranks, False)
+            references = [line for line in lines if "co_occurring_at_step" in line]
+            assert len(references) == (2 if step == 7 else 0)
+
+    @PROPERTY
+    @given(kind=st.sampled_from(sorted(evidence_kinds.INCIDENT_CLASSES) + ["later_kind"]),
+           fields=st.dictionaries(st.sampled_from(keys), json_values, max_size=6),
+           second=st.dictionaries(st.sampled_from(keys), json_values, max_size=3), all_ranks=st.booleans(),
+           same_step=st.booleans())
+    def run(kind, fields, second, all_ranks, same_step):
+        check(kind, fields, second, all_ranks, same_step)
 
     run()
-    assert reached["all ranks"] >= 10 and reached["one rank"] >= 10 and reached["odd step"] >= 5, reached
-    assert reached["referenced"] >= 5, reached
 
 
 def test_incident_summary_keeps_its_one_argument_and_every_line_it_gave():

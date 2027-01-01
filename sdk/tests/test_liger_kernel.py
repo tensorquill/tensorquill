@@ -1151,7 +1151,9 @@ def test_liger_parity_refuses_a_real_graph_more_that_is_not_the_hook_once(fault,
     largest, first, runs = torch.zeros(()), capture_stats._first_tensor, []
 
     def hook(module, args, output):  # by name the capture's own
-        largest.copy_(output.detach().abs().amax())
+        torch._dynamo.graph_break()
+        if sink is not None:
+            largest.copy_(output.detach().abs().amax())
 
     def hidden(output, *, integer):
         return first(output + 0, integer=integer)
@@ -1159,11 +1161,9 @@ def test_liger_parity_refuses_a_real_graph_more_that_is_not_the_hook_once(fault,
     for sink in (None, tq.MemorySink()):
         torch.manual_seed(42)
         model, batches = Split(), _batches()
-        if fault == "another hook":  # Dynamo stops after the blocks, so the capture's hooks are in the model's graph
+        if fault == "another hook":  # break on both runs so only the extra hook work adds a graph
             model = Plain()
-            model.model.norm = Apart(WIDTH, WIDTH, bias=False)
-            if sink is not None:
-                model.model.norm.register_forward_hook(hook)
+            model.model.norm.register_forward_hook(hook)
         elif fault == "other code in it":
             monkeypatch.setattr(capture_stats, "_first_tensor", hidden)
         elif fault == "twice":  # the second block gives FP64, in every run
