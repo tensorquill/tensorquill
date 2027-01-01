@@ -5,6 +5,7 @@
 /** @import { JoinedRank } from "../../../types/evidence" */
 /** @import { RunStatus, StatusRank } from "../../../types/api" */
 import { inspectedHere, displacedBasis, inspectionBasis, trainingRow } from "./selection.js";
+import { metricLabel } from "./catalog.js";
 import { object } from "./training-inputs.js";
 import { validUnits } from "./training-batches.js";
 import { rankReading } from "./freshness.js";
@@ -237,6 +238,49 @@ export function peerLaunch({d, ordinal, generation}, page, step, status) {
   return stamp === null ? null : stamp + "/" + ordinal;
 }
 
+/** @param {RankEvidence} view @param {RankRead} input @param {RankProgress[]} peers */
+function recordedPeers(view, input, peers) {
+  const page = input.replicas;
+  if (page?.status !== "available" || page.generation !== input.catalog?.generation) return;
+  const current = new Map(peers.map(row => [row.rank, row]));
+  const progress = page.items.filter(item => item.type === "rank_progress" && item.status === "available");
+  /** @type {RankTable} */
+  const ranges = { title:"Recorded replica ranges", columns:["Step", "Ranks", "Parameter", "Component", "Min", "Max"], rows:[] };
+  for (const item of page.items) {
+    if (!("inputs" in item) || !item.value || item.status !== "available" ||
+        !item.inputs.some(ref => ref.rank === item.rank && ref.attempt === item.attempt && ref.step === item.step) ||
+        item.inputs.some(ref => String(current.get(ref.rank)?.attempt) !== ref.attempt)) continue;
+    const { members, group, entity } = item.value;
+    if (item.type === "rank_progress" && progress.length === 1 && Array.isArray(members) &&
+        members.length === peers.length && item.inputs.length === peers.length) {
+      const lags = new Map();
+      for (const member of members) {
+        if (!object(member) || typeof member.rank !== "number" || typeof member.lag !== "string" ||
+            !/^(0|[1-9]\d*)$/.test(member.lag) || !isIncidentStep(Number(member.lag))) continue;
+        const row = current.get(member.rank);
+        if (row && String(row.attempt) === member.attempt && String(row.stored) === member.step &&
+            item.inputs.some(ref => ref.rank === row.rank && ref.step === member.step)) lags.set(row.rank, Number(member.lag));
+      }
+      if (lags.size === peers.length) for (const row of peers) row.lag = lags.get(row.rank);
+    }
+    if (item.type !== "replica_comparison" || !Array.isArray(group) || !Array.isArray(item.value.ranges) ||
+        group.length < 2 || new Set(group).size !== group.length || group.length !== item.inputs.length ||
+        !group.every(rank => item.inputs.some(ref => ref.rank === rank && ref.step === item.step &&
+          Number(item.step) <= Number(current.get(rank)?.stored)))) continue;
+    const label = metricLabel(entity) ?? "—";
+    for (const [index, pair] of item.value.ranges.entries()) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isFinite) || pair[0] > pair[1]) continue;
+      if (ranges.rows.length >= 256) {
+        view.notes.push("Showing the first 256 recorded replica ranges.");
+        view.tables.push(ranges);
+        return;
+      }
+      ranges.rows.push([item.step, group.join(", "), label, index + 1, pair[0], pair[1]]);
+    }
+  }
+  if (ranges.rows.length) view.tables.push(ranges);
+}
+
 /** @param {RankEvidence} view @param {RanksData} model @param {RankRead} input */
 export function rankPeers(view, model, input) {
   const { run, samples, pin, catalog } = input;
@@ -285,7 +329,9 @@ export function rankPeers(view, model, input) {
     if (peers.length < 2) continue;
     matched = true;
     const max = Math.max(...peers.map(row => Number(row.stored)));
-    for (const row of peers) row.lag = max - Number(row.stored);
+    if (catalog?.calculation_reads) {
+      if (!model.token && peers.length === status?.world_size) recordedPeers(view, input, peers);
+    } else for (const row of peers) row.lag = max - Number(row.stored);
     const names = peers.map(row => row.rank).join(", ");
     view.summary.push("Matched training launch · ranks " + names + " · " + catalog?.membership);
     const durations = peers.map(row => measuredMs(samples.get(row.rank)?.tip?.rows[0]?.step_time));

@@ -25,7 +25,7 @@ export function expertReader(run, request = chartQueue()) {
   /** @param {Cursor|null} [cursor] @param {string} [known] @param {string} [selected] */
   async function* discover(cursor, known, selected) {
     let reads = 0;
-    let complete = true, generation = cursor?.generation;
+    let complete = true, calculation_reads = false, generation = cursor?.generation;
     /** @type {Map<string,string>} */
     const names = new Map();
     /** @type {Map<string,RecordDescriptor>} */
@@ -50,6 +50,7 @@ export function expertReader(run, request = chartQueue()) {
         if (page.generation === known) return { unchanged: true };
         generation = page.generation;
         complete &&= page.scan_complete;
+        calculation_reads ||= page.calculation_reads === true;
         for (const item of page.items) {
           if (item.reader !== "record") continue;
           if (expertGap(item)) gaps.set(item.id, item);
@@ -77,7 +78,7 @@ export function expertReader(run, request = chartQueue()) {
     const choices = [...names.keys()].sort().map(key => ({ key, name: names.get(key) ?? "" }));
     const key = selected && names.has(selected) ? selected : smallest;
     const items = [...(key === smallest ? first : chosen).values(), ...gaps.values()];
-    return { generation, key, choices, items, complete, next: more ? { generation, after: choices[99].key } : null };
+    return { generation, key, choices, items, complete, calculation_reads, next: more ? { generation, after: choices[99].key } : null };
   }
 
   /** @type {ReturnType<typeof discover>|undefined} */
@@ -94,7 +95,7 @@ export function expertReader(run, request = chartQueue()) {
   }
 
   /**
-   * @param {{generation:string, items:RecordDescriptor[]}} group
+   * @param {{generation:string, items:RecordDescriptor[], calculation_reads?:boolean}} group
    * @param {Attachments} range
    * @param {(item:RecordDescriptor) => "tile" | "rows"} modeFor
    * @param {Calls} [cursor]
@@ -111,7 +112,25 @@ export function expertReader(run, request = chartQueue()) {
     for (;;) {
       const result = await project(group, { first, last }, modeFor, mine, dense, cursor);
       if (mine !== revision || !result) return;
-      if (!result.overflow) return { ...result, range: { first, last } };
+      if (!result.overflow) {
+        let calculations;
+        if (group.calculation_reads && result.pages.length) {
+          let low = 9223372036854775807n, high = -1n;
+          for (const page of result.pages) for (const row of page.items) {
+            const observed = page.descriptor.source === "routing" ? row.metadata?.observed_step : row.step;
+            if (!/^(0|[1-9]\d{0,18})$/.test(String(observed))) continue;
+            const step = BigInt(String(observed));
+            if (step < low) low = step;
+            if (step > high) high = step;
+          }
+          if (high >= low) {
+            calculations = await reader.calculate("experts", group.generation, undefined, {
+              from_step: String(low), ...(high < 9223372036854775807n && { to_step: String(high + 1n) }) });
+            if (!calculations || mine !== revision) return;
+          } else calculations = null;
+        }
+        return { ...result, calculations, range: { first, last } };
+      }
       if (dense) throw new ReadFailure("measurements", 413);
       if (last === first) dense = true;
       else last = first + (last - first) / 2n;

@@ -261,15 +261,17 @@ TOOLS: tuple[dict[str, Any], ...] = (
             " Follow pagination.next_call until null.",
             {**_SEARCH, "training": {"type": "boolean"}, "recovery": {"type": "boolean"}}),
     _access("get_measurement",
-            "Read a point by step or exact rows in [from_step,to_step). Use field or index."
+            "Read a point by step, exact rows, overview buckets or expert tiles in [from_step,to_step)."
             " Follow pagination.next_call until null, including empty pages and fragments.",
-            {**_SELECT, **_WINDOW, "mode": {"type": "string", "enum": ["point", "rows"]},
+            {**_SELECT, **_WINDOW, "mode": {"type": "string", "enum": ["point", "rows", "overview", "tile"]},
+             "buckets": {"type": "integer", "minimum": 1, "maximum": 1024},
              "step": {"type": "integer"},
              "seq": _COUNT, "ordinal": _COUNT, "field": {"type": "string", "maxLength": 64}, "index": _COUNT,
              "resolution": {"type": "string", "enum": ["exact", "latest_scalar"]}},
             "id", "generation", "rank", "mode"),
     _access("list_outputs",
-            "Find reports, investigations and exports. Follow pagination.next_call until null.", _SEARCH),
+            "Find reports, investigations and exports. Set calculations=true for derived measurements."
+            " Follow pagination.next_call until null.", {**_SEARCH, "calculations": {"type": "boolean"}}),
     _access("get_output",
             "Read a listed output and its evidence. End step excluded. Follow pagination.next_call until null,"
             " including fragments.",

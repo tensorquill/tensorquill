@@ -2,6 +2,8 @@
 /** @import { Incident } from "../../../types/evidence" */
 /** @import { ExpertCell, ExpertColumn, ExpertLoss, ExpertModel, ExpertSegment, ExpertSummary, ExpertSupport, Starvation } from "../../../types/experts" */
 
+import { expertCalculations, expertContributor, retryOrder } from "./model-calculations.js";
+/** @typedef {ReturnType<typeof expertCalculations>} Calculated */
 import { supported } from "./experts-support.js";
 
 export const EXPERT_CELLS = 131072;
@@ -62,6 +64,14 @@ function cell(i, value) {
 }
 
 /** @param {ExpertCell[]} cells @returns {ExpertSummary} */
+function unmeasured(cells) {
+  return { cells, assignments:null, peak:null, maxVio:null, min:null, max:null, minOverMedian:null, largestShare:null,
+    dead:null, loadEntropy:null, diversity:null, eligible:null, entropySupport:null, tokenEntropy:null, maskedLogits:null,
+    maxAbsLogit:null, zLoss:null, auxiliary:null, counters:{ excluded:"not_recorded", dropped:"not_recorded",
+      unassigned:"not_recorded", unrouted:"not_recorded", leftOut:"not_recorded" }, issues:[] };
+}
+
+/** @param {ExpertCell[]} cells @returns {ExpertSummary} */
 function load(cells) {
   const active = cells.filter(c => !c.excluded);
   const values = active.flatMap(c => c.count === null ? [] : [BigInt(c.count)]).sort((a, b) => Number(a - b));
@@ -74,15 +84,12 @@ function load(cells) {
     c.share = total ? Number(c.count) / Number(total) : null;
     if (c.share) entropy -= c.share * Math.log(c.share);
   }
-  return { cells, assignments: total?.toString() ?? null, peak, maxVio: peak === null ? null : peak - 1,
+  return { ...unmeasured(cells), assignments: total?.toString() ?? null, peak, maxVio: peak === null ? null : peak - 1,
     min: total ? String(values[0]) : null, max: total ? String(values[n - 1]) : null,
     minOverMedian: medianTwice ? Number(2n * values[0]) / Number(medianTwice) : null,
     largestShare: total ? Number(values[n - 1]) / Number(total) : null,
     dead: total === null ? null : total ? values.filter(v => !v).length : 0,
     loadEntropy: total ? entropy : null, diversity: total ? Math.exp(entropy) / n : null,
-    eligible: null, entropySupport: null, tokenEntropy: null, maskedLogits: null, maxAbsLogit: null, zLoss: null,
-    auxiliary: null, counters: { excluded: "not_recorded", dropped: "not_recorded", unassigned: "not_recorded",
-      unrouted: "not_recorded", leftOut: "not_recorded" },
     issues: total === null ? ["Missing assignment counts"] : [] };
 }
 
@@ -158,13 +165,13 @@ function observations(pages, issues) {
 const finite = x => typeof x === "number" && Number.isFinite(x) ? x :
   typeof x === "string" && position(x) ? Number(x) : null;
 
-/** @param {unknown} owner @param {unknown} kind @param {unknown} sum @param {unknown} support */
-function loss(owner, kind, sum, support) {
+/** @param {unknown} owner @param {unknown} kind @param {unknown} sum @param {unknown} support @param {boolean} shared */
+function loss(owner, kind, sum, support, shared) {
   const id = count(owner), value = finite(sum), weight = finite(support);
   const reduction = kind === 0 ? "sum" : kind === 1 ? "count mean" : kind === 2 ? "weighted mean" : null;
   if (id === null || !reduction || value === null || weight === null || weight < 0 ||
       kind !== 2 && count(support) === null || !weight && value) return null;
-  return { id, reduction, sum: String(sum), support: String(support), mean: weight ? finite(value / weight) : null };
+  return { id, reduction, sum: String(sum), support: String(support), mean: !shared && weight ? finite(value / weight) : null };
 }
 
 const counters = /** @type {const} */ (["excluded", "dropped", "unassigned", "unrouted"]);
@@ -178,7 +185,7 @@ const metadata = ["observed_step", "call", "eligible", ...counters, "invalid_cou
 /** @typedef {{settings: Settings, column: ExpertColumn, claim?: string}} Reading */
 
 /** @param {Observation} row @returns {Reading | null} */
-function routing({ item, sample, values, seen }) {
+function routing({ item, sample, values, seen }, shared = false) {
   const d = item.dimensions, m = sample.metadata;
   if (item.kind !== "matrix" || item.version !== 1 || item.population !== "assignments" ||
       item.dtype !== "number" || item.axes?.join("/") !== "expert/field" || !d || !m ||
@@ -214,16 +221,16 @@ function routing({ item, sample, values, seen }) {
     if (d.loss_id != null) {
       const sum = values[at + width - 2], support = values[at + width - 1];
       if (sum !== null || support !== null) {
-        c.loss = loss(d.loss_id, d.loss_reduction, sum, support);
+        c.loss = loss(d.loss_id, d.loss_reduction, sum, support, shared);
         if (c.count === null || !c.loss || c.count === "0" && Number(support)) return null;
       }
     }
     cells.push(c);
   }
-  const result = load(cells);
+  const result = shared ? unmeasured(cells) : load(cells);
   result.eligible = eligible;
   if (d.auxiliary_id != null || m.auxiliary_sum !== undefined || m.auxiliary_support !== undefined) {
-    result.auxiliary = loss(d.auxiliary_id, d.auxiliary_reduction, m.auxiliary_sum, m.auxiliary_support);
+    result.auxiliary = loss(d.auxiliary_id, d.auxiliary_reduction, m.auxiliary_sum, m.auxiliary_support, shared);
     if (!result.auxiliary) return null;
   }
   const invalid = m.invalid_counters ?? 0;
@@ -253,10 +260,10 @@ function routing({ item, sample, values, seen }) {
       const entropy = finite(m.entropy_sum), z = finite(m.z_loss_sum);
       result.maxAbsLogit = finite(m.max_abs_logit);
       if (entropy === null || entropy < 0 || result.maxAbsLogit === null || result.maxAbsLogit < 0) return null;
-      result.tokenEntropy = entropy / Number(support);
+      if (!shared) result.tokenEntropy = entropy / Number(support);
       if ("z_loss_sum" in m) {
         if (scoring !== "softmax" || z === null || z < 0) return null;
-        result.zLoss = z / Number(support);
+        if (!shared) result.zLoss = z / Number(support);
       }
     }
   }
@@ -280,9 +287,9 @@ function at({ item, sample }) {
 }
 
 /** @param {Observation} row @param {Map<string, Observation>} facts @returns {Reading | null} */
-function legacy({ item, sample, values }, facts) {
+function legacy({ item, sample, values }, facts, shared = false) {
   if (item.kind !== "vector" || !values.length || item.axes?.join("/") !== "expert") return null;
-  const result = load(values.map((x, i) => cell(i, x)));
+  const result = (shared ? unmeasured : load)(values.map((x, i) => cell(i, x)));
   const missed = facts.get("moe_unassigned"), left = facts.get("moe_left_out");
   if (missed) result.counters.unassigned = missed.invalid ? "invalid" : count(missed.sample.value) ?? "invalid";
   if (left) {
@@ -290,7 +297,7 @@ function legacy({ item, sample, values }, facts) {
     if (left.invalid || counts.length !== values.length || counts.includes(null)) result.counters.leftOut = "invalid";
     else {
       result.cells.forEach((c, i) => { c.leftOut = counts[i]; });
-      result.counters.leftOut = sum(counts) ?? "invalid";
+      result.counters.leftOut = shared ? "partial" : sum(counts) ?? "invalid";
     }
   }
   const entropy = facts.get("token_entropy");
@@ -443,10 +450,12 @@ function covered(stream, support) {
 }
 
 /** @param {ExpertSegment[][]} streams @param {number[]} ranks @param {ExpertSupport[]} support
- * @param {Map<ExpertColumn, string>} claims @returns {ExpertSegment[] | null} */
-function pool(streams, ranks, support, claims) {
+ * @param {Map<ExpertColumn, string>} claims @param {Calculated} [calculated] @returns {ExpertSegment[] | null} */
+function pool(streams, ranks, support, claims, calculated) {
   ranks = ranks.toSorted((a, b) => a - b);
-  streams = streams.toSorted(([a], [b]) => Number(a.rank) - Number(b.rank) || a.key.localeCompare(b.key));
+  streams = streams.toSorted(([a], [b]) => Number(a.rank) - Number(b.rank) ||
+    Number(BigInt(a.shard ?? -1) - BigInt(b.shard ?? -1)) ||
+    Number(BigInt(a.replica ?? -1) - BigInt(b.replica ?? -1)) || a.key.localeCompare(b.key));
   const members = streams.map(s => s[0]);
   if (!ranks.length || ranks.length !== new Set(ranks).size ||
       members.some(s => !ranks.includes(Number(s.rank)))) return null;
@@ -471,30 +480,36 @@ function pool(streams, ranks, support, claims) {
     else if (replica === null || copy[0].replica === null ||
         stream.some((s, i) => s.columns.some((c, j) => claims.get(c) !== claims.get(copy[i].columns[j])))) return null;
   }
-  return first.map((segment, index) => {
+  const segments = [];
+  for (const [index, segment] of first.entries()) {
     const peers = distinct.map(s => s[index]);
-    const columns = segment.columns.map((c, i) => {
+    const columns = [];
+    for (const [i, c] of segment.columns.entries()) {
       // Replicas verify the selected observation even though their assignments only count once.
-      const contributors = streams.map(stream => {
-        const { item, sample } = stream[index].columns[i];
-        return { rank: item.rank, attempt: item.attempt, id: item.id, step: sample.step,
-          ordinal: sample.ordinal ?? null, seq: sample.seq ?? null };
-      });
-      return { ...c, ...combine(peers.map(p => p.columns[i]), true), contributors };
-    });
-    const window = combine(peers.flatMap(p => p.window ? [p.window] : []), true);
+      const contributors = streams.map(stream => expertContributor(stream[index].columns[i]));
+      const { retries, ...base } = c;
+      const column = { ...base, contributors };
+      const result = calculated ? calculated([column], false) : combine(peers.map(p => p.columns[i]), true);
+      if (!result || !result.assignments) return null;
+      columns.push({ ...column, ...result });
+    }
+    const window = calculated ? calculated(columns, true) : combine(peers.flatMap(p => p.window ? [p.window] : []), true);
+    if (!window?.assignments) return null;
     const attempt = scope.map(member => member.attempt).join(" / ");
     const scoring = peers.every(s => s.scoring === segment.scoring) ? segment.scoring : null;
     const partialScoring = peers.some(s => s.partialScoring);
-    return { ...segment, rank: null, ranks, members: scope, attempt, shard: null, replica: null, scoring, partialScoring,
-      key: JSON.stringify(streams.map(s => s[index].key)), columns, window };
-  });
+    segments.push({ ...segment, rank: null, ranks, members: scope, attempt, shard: null, replica: null, scoring, partialScoring,
+      key: JSON.stringify(streams.map(s => s[index].key)), columns, window });
+  }
+  return segments;
 }
 
 /** @param {(SamplePage | TilePage)[]} pages @param {boolean} complete
  * @param {Incident[]} [incidents] @param {number[]} [ranks] @param {ExpertSupport[]} [support]
+ * @param {import("../../../types/calculations").CalculationPage|null} [results]
  * @returns {ExpertModel} */
-export function expertValues(pages, complete, incidents = [], ranks = [], support = []) {
+export function expertValues(pages, complete, incidents = [], ranks = [], support = [], results) {
+  const calculated = results === undefined ? undefined : expertCalculations(pages, results);
   /** @type {Map<string, Map<string, Reading | null>>} */
   const streams = new Map();
   /** @type {Set<string>} */
@@ -519,7 +534,7 @@ export function expertValues(pages, complete, incidents = [], ranks = [], suppor
     const { item, sample, invalid } = row;
     if (item.family === "router" && item.name !== "counts") continue;
     const reading = invalid || sample.status !== "available" ? null :
-      item.family === "router" ? legacy(row, facts.get(at(row)) ?? new Map()) : routing(row);
+      item.family === "router" ? legacy(row, facts.get(at(row)) ?? new Map(), !!calculated) : routing(row, !!calculated);
     if (!reading) {
       const scope = item.source === "routing" ? refusal(item.name) : null;
       const detail = [`Rank ${item.rank}`, `attempt ${item.attempt}`, scope?.step && "step " + scope.step,
@@ -539,6 +554,16 @@ export function expertValues(pages, complete, incidents = [], ranks = [], suppor
         seen.claim !== reading.claim) {
       stream.set(column.step, null);
       issues.add("Conflicting routing observations");
+    } else {
+      const kept = seen.column;
+      const {retries, ...prior} = expertContributor(kept);
+      const incoming = expertContributor(column);
+      const earlier = retryOrder(incoming, prior) < 0;
+      (kept.retries ??= []).push(earlier ? prior : incoming);
+      if (earlier) {
+        kept.item = item;
+        kept.sample = sample;
+      }
     }
     streams.set(key, stream);
   }
@@ -557,6 +582,15 @@ export function expertValues(pages, complete, incidents = [], ranks = [], suppor
     const modes = new Set(readings.flatMap(r => r.settings.scoring ?? []));
     const mode = modes.size === 1 ? [...modes][0] : null;
     for (const { settings, column } of readings) {
+      column.retries?.sort(retryOrder);
+      if (calculated) {
+        const result = calculated([column], false);
+        if (result) Object.assign(column, result);
+        else {
+          column.issues.push("Expert calculations unavailable");
+          issues.add("Incomplete router window");
+        }
+      }
       const { rank, attempt } = column.item;
       const scope = JSON.stringify([rank, attempt, { ...settings, scoring: settings.scoring ?? mode }, column.cells.length]);
       if (!segment || previous !== scope || !sameMask(segment.columns[0], column)) {
@@ -582,12 +616,13 @@ export function expertValues(pages, complete, incidents = [], ranks = [], suppor
   }
   for (const segment of segments) {
     if (!issues.size && segment.topK && segment.columns.every(c => c.assignments != null)) {
-      segment.window = combine(segment.columns, false);
+      segment.window = calculated ? calculated(segment.columns, true) : combine(segment.columns, false);
+      if (!segment.window) segment.columns[0].issues.push("Window totals unavailable");
     }
   }
   for (const group of peers.values()) {
     if (group.length === 1 && ranks.length <= 1) continue;
-    const pooled = pool(group, ranks, support, claims);
+    const pooled = pool(group, ranks, support, claims, calculated);
     if (pooled) segments.push(...pooled);
     else issues.add("Pooling unavailable · check ranks, step coverage and routing ownership");
   }

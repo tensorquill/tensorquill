@@ -37,7 +37,12 @@ function rows(name, columns) {
 function detail(plot, ctx, state, active) {
   const { segment, range, origin } = plot;
   const reading = h("p", { class: "expert-reading", role: "status", id: "expert-reading" });
-  const counts = rows("Expert assignments", ["Expert", "Count", "Share", "Score", "Left out", "Loss · sum / support"]);
+  const heat = segment.columns.some(c => c.cells[0]?.heat !== undefined);
+  const counts = rows("Expert assignments", ["Expert", "Count", "Share", "Score", "Left out", "Loss · sum / support",
+    ...(heat ? ["Heat"] : [])]);
+  const scale = heat ? h("p", { id: "expert-heat", class: "small soft" },
+    "Heat measures relative load · log₂(share / equal share) ÷ 3, clipped to −1…1. The map shows counts.") : null;
+  if (scale) counts.table.setAttribute("aria-describedby", "expert-heat");
   const totals = rows("Routing measures", ["Measure", "Step", "Window"]);
   const scroll = h("div", { class: "expert-table local-scroll", tabindex: 0, role: "region", "aria-label": "Exact counts" }, counts.table);
   const issues = h("p", { class: "small" });
@@ -66,7 +71,7 @@ function detail(plot, ctx, state, active) {
   toggle.hidden = !segment.window;
   toggle.setAttribute("aria-pressed", "false");
   const element = h("div", { class: "expert-panel" }, controls, h("div", { class: "expert-split" },
-    h("div", { class: "expert-focus" }, map.element, h("div", { class: "grid-bar" }, reading, toggle), scroll),
+    h("div", { class: "expert-focus" }, map.element, h("div", { class: "grid-bar" }, reading, toggle), scroll, scale),
     h("div", { class: "expert-measures local-scroll", tabindex: 0, role: "region", "aria-label": "Step and window" }, totals.table)), issues);
 
   /** @param {"pin"|"move"|"preview"} action @param {string} step @param {number} expert */
@@ -151,7 +156,7 @@ function detail(plot, ctx, state, active) {
         const pick = button("row-" + cell.expert, String(cell.expert), () => choose("pin", String(step), cell.expert));
         pick.disabled = !column;
         pick.setAttribute("aria-label", "Pin expert " + cell.expert + " at step " + step);
-        const row = h("tr", null, h("th", { scope: "row" }, pick), cellValues(cell).map((value) => h("td", null, value)));
+        const row = h("tr", null, h("th", { scope: "row" }, pick), cellValues(cell, heat).map((value) => h("td", null, value)));
         return on(row, "pointerenter", () => { if (column) choose("preview", String(step), cell.expert); });
       }));
       totals.body.replaceChildren(...measures(column).map(([label, value], i) =>
@@ -375,7 +380,7 @@ export function modelExperts(run, ctx, request) {
       if (state.calls && state.calls.generation !== result.generation) state.calls = undefined;
       const width = state.width ?? group?.width ?? 1n;
       const requested = extent && first != null ? { first, last: first + width > extent.last ? extent.last : first + width - 1n } : null;
-      const win = group && requested ? await reader.window({ ...group, generation: result.generation }, requested, expertMode, state.calls) : null;
+      const win = group && requested ? await reader.window({ ...group, generation: result.generation, calculation_reads: result.calculation_reads }, requested, expertMode, state.calls) : null;
       if (mine !== revision || !valid()) return;
       const range = win?.range ?? null;
       if (range && requested && range.last < requested.last) state.width = range.last - range.first + 1n;
@@ -392,7 +397,7 @@ export function modelExperts(run, ctx, request) {
       const ranks = routingRanks(verified);
       const gaps = routingGaps(result.items, group?.items, range);
       const complete = !!win?.complete && result.complete && !gaps.length;
-      const model = expertValues(win?.pages ?? [], complete, [], group?.split ? [] : ranks, routingSupport(verified));
+      const model = expertValues(win?.pages ?? [], complete, [], group?.split ? [] : ranks, routingSupport(verified), win?.calculations);
       membership = currentMembership();
       view?.close();
       holder.replaceChildren(events);

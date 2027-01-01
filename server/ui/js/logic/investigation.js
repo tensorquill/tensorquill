@@ -89,8 +89,9 @@ function clipIdentity(value) {
     value.parameters.every(clipIndex);
 }
 
-/** @param {readonly SamplePage[]} pages */
-export function investigationEvidence(pages, complete = true) {
+/** @param {readonly SamplePage[]} pages @param {boolean} [complete]
+ * @param {import("../../../types/investigation").Outcome|null} [outcome] */
+export function investigationEvidence(pages, complete = true, outcome) {
   /** @type {CallReading[]} */
   const calls = [];
   /** @type {Count | null} */
@@ -130,7 +131,8 @@ export function investigationEvidence(pages, complete = true) {
         complete = false;
         continue;
       }
-      calls.push(clippingCall(item.value, item.factor_inputs_invalid ?? item.projection_omitted));
+      if (item.derived && "factor" in item.derived) calls.push(item.derived);
+      else calls.push(clippingCall(item.value, item.factor_inputs_invalid ?? item.projection_omitted));
     }
   }
   if (clipGap) complete = false;
@@ -149,7 +151,7 @@ export function investigationEvidence(pages, complete = true) {
   /** @type {"reduced"|"one"|"no_call"|"unknown"} */
   const result = reduced ? "reduced" : complete && empty && !calls.length && aggregate == null ? "no_call" :
     complete && !empty && known && known === calls.length ? "one" : "unknown";
-  return { ...optimizerOutcome(skip), deviceGap, clipGap, samples: deviceSamples(pages), calls, known, reduced, result, aggregate, omitted, complete };
+  return { ...optimizerOutcome(skip, outcome), deviceGap, clipGap, samples: deviceSamples(pages), calls, known, reduced, result, aggregate, omitted, complete };
 }
 
 // Never combine two observers just because they attach at the same step.

@@ -2,6 +2,7 @@ import { knownRanks, isLive } from "./ranks.js";
 import { inspectionBasis, displacedBasis } from "./selection.js";
 import { previousRanks } from "./rank-evidence.js";
 import { elapsedRates, workRates } from "./work-rates.js";
+import { calculatedHost } from "./calculations.js";
 import { hostDescriptor, hostEvidence } from "./host.js";
 import { formatNumber } from "./words.js";
 import { trainingRead } from "./training-plots.js";
@@ -230,8 +231,9 @@ export function hostHighlights(traces) {
 
 /** @param {string} run @param {import("../host-data.js").Window} window @param {Scope|undefined} scope @param {boolean} confirmed */
 export function hostModel(run, window, scope, confirmed) {
-  const { descriptors, pages, generation, complete, catalogGaps, limited } = window;
-  const data = hostEvidence(descriptors, pages.filter(p => hostDescriptor(p.descriptor)), generation, complete, confirmed, catalogGaps);
+  const { generation, complete, limited } = window;
+  const data = "calculations" in window ? calculatedHost(window.calculations, confirmed) :
+    hostEvidence(window.descriptors, window.pages.filter(p => hostDescriptor(p.descriptor)), generation, complete, confirmed, window.catalogGaps);
   const tables = hostTables(run, generation, data);
   const gaps = [...data.gaps];
   if (limited) gaps.push("Earlier pages fell outside the retained window. Refresh to start again.");
@@ -257,7 +259,9 @@ export function hostModel(run, window, scope, confirmed) {
   const highlights = scope && !scope.mismatched && !partial && series.every(t =>
     scope.ready.has(t.rank) && String(scope.bases.get(t.rank)?.attempt) === t.attempt) ? hostHighlights(series) : [];
   const traces = series.filter(trace => trace.items.some(item => item.value != null));
-  const speed = elapsedRates(rates.steps);
+  const attempts = rates.elapsed?.get("Attempted updates");
+  const speed = "calculations" in window ? attempts == null ? null :
+    { attempts, tokens: rates.elapsed?.get("Valid tokens") ?? null } : elapsedRates(rates.steps);
   const summary = speed && {
     steps: "Steps " + rates.steps[0].step + "–" + rates.steps[rates.steps.length - 1].step,
     attempts: formatNumber(speed.attempts), tokens: speed.tokens == null ? null : formatNumber(speed.tokens),

@@ -99,8 +99,8 @@ function displacement(a, b, rms, d, operand) {
   check(gap <= rounding + (spacing(a) + spacing(b) + spacing(rms) * root) / 2);
 }
 
-/** @param {ParameterFacts} d @param {Operand} operand */
-function measurements(d, operand) {
+/** @param {ParameterFacts} d @param {Operand} operand @param {ParameterSample["calculated"]} calculated */
+function measurements(d, operand, calculated) {
   const adjusted = scaled.split(" ").some((key) => Object.hasOwn(d, key));
   if (d.displacement_rms == null && !adjusted) return null;
   let { pre_l2: before, post_l2: after, displacement_rms: rms } = d;
@@ -119,6 +119,10 @@ function measurements(d, operand) {
   check(rms != null && (d.changed == null || Boolean(d.changed) === Boolean(rms)));
   if (after != null) displacement(before, after, rms, d, adjusted ? undefined : operand);
   if (!before || rounded && !adjusted) return null;
+  if (calculated !== undefined) {
+    const value = calculated?.ratio;
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  }
   const product = rms * Math.sqrt(d.count);
   const ratio = Number.isFinite(product) && rms >= 2 ** -1022 ? product / before : rms / before * Math.sqrt(d.count);
   return Number.isFinite(ratio) && (ratio || !rms) ? ratio : null;
@@ -195,15 +199,15 @@ export function optimizerRecord(item, sample, row) {
     row.values.push({ label: "Increment mean", value: operand("increment_mean"), unit: "mean" },
       { label: "Increment RMS", value: operand("increment_rms"), unit: "RMS" });
   } else {
-    showParameter(row, d, operand);
+    showParameter(row, d, operand, sample.calculated);
     row.values.push({ label: "Trainable", value: Number(d.trainable), unit: "1 yes · 0 no" });
   }
   return { row, aliases, group: d.group, applied: "applied" in d ? d.applied : undefined, identity: JSON.stringify([row.rank, row.attempt, row.step, d.group, d.shard, head.mb]),
     matches: JSON.stringify([row.entity, aliases, Object.keys(head).sort().map((k) => [k, head[k]])]) };
 }
 
-/** @param {ParameterRow} row @param {ParameterFacts} d @param {Operand} operand */
-function showParameter(row, d, operand) {
+/** @param {ParameterRow} row @param {ParameterFacts} d @param {Operand} operand @param {ParameterSample["calculated"]} calculated */
+function showParameter(row, d, operand, calculated) {
   row.label = d.replay ? "Optimizer replay" : "Supplied optimizer";
   if (d.optimizer != null || d.group_id != null || d.applied != null || d.predicted_rms != null) {
     check(d.optimizer != null && d.group_id != null);
@@ -241,7 +245,7 @@ function showParameter(row, d, operand) {
       (row.refusals ??= []).push({ label, unit: "RMS", reason });
     }
   }
-  const ratio = measurements(d, operand);
+  const ratio = measurements(d, operand, calculated);
   if (d.displacement_rms != null) row.values.push({ label: "Measured displacement", value: operand("displacement_rms"), unit: "RMS" });
   if (d.predicted_rms != null) row.values.push({ label: "Estimated update", value: operand("predicted_rms"), unit: "RMS" });
   if (ratio != null) row.values.push({ label: "Measured ratio", value: ratio, unit: "×" });

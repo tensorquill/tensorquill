@@ -78,7 +78,7 @@ export function routingPoint({ run, generation, segment }, step, expert) {
     ...(!column && segment.members && { status: "no_sample" }),
     ...(column?.contributors ? { contributors: column.contributors } : { id: column?.item.id }),
     occurrence: JSON.stringify([series, step, expert, column?.contributors ??
-      [column?.sample.step, column?.sample.ordinal, column?.sample.seq]]) };
+      [column?.sample.step, column?.sample.ordinal, column?.sample.seq, ...(column?.retries ?? [])]]) };
 }
 
 /** @param {import("../../../types/experts").ExpertColumn} column */
@@ -203,10 +203,10 @@ function lossLabel(loss) {
   return loss ? loss.sum + " / " + loss.support + " = " + decimal(loss.mean) + " · " + loss.reduction + " · ID " + loss.id : "—";
 }
 
-/** @param {ExpertCell} cell */
-export function cellValues(cell) {
+/** @param {ExpertCell} cell @param {boolean} [heat] */
+export function cellValues(cell, heat = false) {
   return [cell.excluded ? "Excluded" : cell.count ?? "Missing", percentage(cell.share), decimal(cell.score),
-    cell.leftOut ?? "—", lossLabel(cell.loss)];
+    cell.leftOut ?? "—", lossLabel(cell.loss), ...(heat ? [decimal(cell.heat)] : [])];
 }
 
 /** @param {ExpertSummary | null | undefined} summary */

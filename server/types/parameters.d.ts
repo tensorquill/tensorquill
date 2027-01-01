@@ -17,10 +17,12 @@ type PrecisionFields = {
 export type ParameterSample = Measurement & PrecisionFields
 export type ParameterPage = SamplePage & { request_token?: string | null }
 export type ParameterCatalog = {
+  calculation_reads?: boolean;
   generation: string, scan_complete: boolean, optimizerPending?: boolean, trainingPending?: boolean, next_page_token?: string | null,
   items: ParameterDescriptor[]
 }
 export type ParameterInput = {
+  decisions?: import("./calculations").OptimizerOutcomes;
   run: string, generation: string, history?: History, catalog: ParameterCatalog, pages: ParameterPage[],
   reports?: unknown[], whole?: unknown, incompleteIds?: string[], partial?: boolean
 }

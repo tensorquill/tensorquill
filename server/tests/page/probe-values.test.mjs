@@ -409,3 +409,28 @@ tests["matched histogram counts use one scale for both observations including ze
   const empty = {bins:[["[0, 2]",0]], tails:[]};
   assert.equal(matchedCounts(empty,empty)[0].left,0);
 };
+
+tests["occupied bins and tails keep wide integer edges on the correct side of a float64 sample"] = () => {
+  for (const x of [2n**60n,-(2n**60n)]) {
+    const bound = 2n**61n;
+    const read = (edges, counts, underflow, overflow, quantiles=true) => {
+      const fields = {...replay, edges:edges.map(String), dimensions:{...replay.dimensions, d0:1, dtype:3, reader:1}};
+      const metadata = {observed_step:1, order:0, mask_id:0, fingerprint:5, sampled:1, masked:0, zeros:0,
+        ...(quantiles && {p01:Number(x), p50:Number(x), p99:Number(x)})};
+      const value = {edges:fields.edges, counts, finite:1, nan:0, posinf:0, neginf:0, underflow, overflow};
+      return evidence([page(fields,[{step:"2",value,metadata}])]).rows.map(r=>r.summary.distribution);
+    };
+    const next = [-bound,x+1n,bound], previous = [-bound,x-1n];
+    assert.deepEqual(read(next,[1,0],0,0)[0].counts,[1,0]);
+    assert.deepEqual(read(next,[0,1],0,0),[]);
+    assert.equal(read(previous,[0],0,1)[0].overflow,1);
+    assert.deepEqual(read(previous,[1],0,0),[]);
+    assert.equal(read([x+1n,bound],[0],1,0)[0].underflow,1);
+    assert.deepEqual(read([x+1n,bound],[1],0,0),[]);
+    assert.deepEqual(read([-bound,x,bound],[0,1],0,0)[0].counts,[0,1]);
+    assert.deepEqual(read([-bound,x,bound],[1,0],0,0),[]);
+    assert.deepEqual(read([-bound,x],[1],0,0)[0].counts,[1]);
+    assert.deepEqual(read([-bound,x],[0],0,1),[]);
+    assert.deepEqual(read([x+1n,x+2n],[1],0,0,false),[]);
+  }
+};

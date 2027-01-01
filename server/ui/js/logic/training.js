@@ -26,7 +26,7 @@ export function trainingState(input) {
   const window = trainingWindow(input);
   const scope = { run, generation, history };
   /** @type {TrainingState} */
-  const state = { scope, coverage:window.coverage, closed:window.closed, rangeComplete:window.rangeComplete, world: input.status?.world_size, complete: input.complete && window.closed, facts: [], updates: new Map(), missing: new Map(), tables: [], unlinked: [] };
+  const state = { scope, batchTotals:input.batchTotals, coverage:window.coverage, closed:window.closed, rangeComplete:window.rangeComplete, world: input.status?.world_size, complete: input.complete && window.closed, facts: [], updates: new Map(), missing: new Map(), tables: [], unlinked: [] };
   const omitted = new Map();
   const bases = new Map(input.marks?.map((row)=>[row.rank,row.basis]));
   if (window.incompatible) missing(state,"Incompatible read",window.incompatible);

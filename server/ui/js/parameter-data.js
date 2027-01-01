@@ -1,4 +1,6 @@
 import { metricReader } from "./catalog-data.js";
+import { calculatedOutcomes } from "./logic/calculations.js";
+import { modelPages } from "./logic/model-calculations.js";
 import { chartQueue } from "./grid-data.js";
 import { ReadFailure } from "./api.js";
 
@@ -7,7 +9,7 @@ import { ReadFailure } from "./api.js";
  * @typedef {{q:string, page_token?:string}} Search
  * @typedef {import("../../types/measurements.js").RowsQuery} Query
  * @typedef {import("../../types/parameters.js").ParameterCatalog} Catalog
- * @typedef {{catalog:Catalog, pending:Query[], searches:Search[]}} Cursor
+ * @typedef {{catalog:Catalog, pending:Query[], searches:Search[], decisions?:import("../../types/calculations").OptimizerOutcomes}} Cursor
  */
 
 /**
@@ -62,13 +64,14 @@ export function parameterReader(run, sourceQuery, request = chartQueue()) {
       catalog = { ...catalog, scan_complete: complete, items: [...items.values()],
         trainingPending: more.some((search) => search.q === "training"),
         optimizerPending: more.some((search) => search.q === "optimizer") };
-      const generation = catalog.generation;
+      const { generation, calculation_reads } = catalog;
       pending = catalog.items.filter((item) => item.status === "available")
-        .map(({ id, rank }) => ({ id, rank, generation, mode: "rows", limit: 256 }));
+        .map(({ id, rank, name }) => ({ id, rank, generation, mode: "rows", limit: 256,
+          ...(calculation_reads && name === "step_skipped" && { derived: true }) }));
     }
     if (!catalog) return;
     /** @type {import("../../types/parameters.js").ParameterPage[]} */
-    const pages = [];
+    let pages = [];
     const incomplete = new Set(catalog.items.filter((item) => item.status === "available").map((item) => item.id));
     const suffix = pending[0]?.page_token ? pending[0].id : null;
     let bytes = 0, rows = 0;
@@ -87,8 +90,20 @@ export function parameterReader(run, sourceQuery, request = chartQueue()) {
     }
     const partial = Boolean(searches.length || pending.length || cursor);
     const generation = catalog.generation;
-    const next = searches.length || pending.length ? { catalog, pending, searches } : null;
-    return { run, generation, history: /** @type {const} */ ("resolved"), catalog, pages, partial, incompleteIds: [...incomplete], next };
+    if (catalog.calculation_reads && pages.some(page => page.descriptor.name !== "step_skipped")) {
+      const result = await reader.calculate("model", generation);
+      if (!result || mine !== revision) return;
+      pages = modelPages(pages, result);
+    }
+    let decisions = cursor?.decisions;
+    if (!decisions && catalog.calculation_reads && pages.some(p => p.descriptor.source === "optimizer" ||
+        p.descriptor.name === "step_skipped" || p.descriptor.name === "update_rms")) {
+      const result = await reader.calculate("optimizer", generation);
+      if (!result || mine !== revision) return;
+      decisions = calculatedOutcomes(result);
+    }
+    const next = searches.length || pending.length ? { catalog, pending, searches, decisions } : null;
+    return { run, generation, history: /** @type {const} */ ("resolved"), catalog, pages, decisions, partial, incompleteIds: [...incomplete], next };
   }
   // A single catalog response establishes the generation before reading the run,
   // even when full discovery still needs more scan pages.

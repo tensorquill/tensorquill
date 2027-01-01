@@ -207,12 +207,14 @@ class Pager:
         self._entries = OrderedDict()
         self._bytes = 0
 
-    def clear(self, source=None, *, tools=None):
+    def clear(self, source=None, *, reports_only=False):
         with self._lock:
             for key, (_, entry, _) in list(self._entries.items()):
                 query = entry.record.query
-                if ((source is None or query.snapshot.source == source)
-                        and (tools is None or query.tool in tools)):
+                if reports_only and (query.tool not in ("list_outputs", "get_output")
+                                     or access.calculation(query.tool, query.selectors)):
+                    continue
+                if source is None or query.snapshot.source == source:
                     self._drop(key)
 
     def _drop(self, key):
@@ -323,7 +325,7 @@ class Pager:
                 if isinstance(error, ToolError) and str(error) in (access._STALE, access._INVALID):
                     self._invalidate(entry.chain)
                     raise ToolError(access._STALE) from None
-                if query.selectors.get("mode") in ("point", "overview"):
+                if query.single_use:
                     self._invalidate(entry.chain)
                     if isinstance(error, Exception):
                         raise ToolError(access.RESTART) from None

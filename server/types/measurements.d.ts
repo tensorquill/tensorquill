@@ -1,5 +1,5 @@
 import type { ApiPath, JsonValue, ReadOptions } from "./api";
-import type { ClipCall, OptimizerUpdate } from "./investigation";
+import type { ClipCall, CallReading, OptimizerUpdate, Outcome } from "./investigation";
 
 // Unsafe JSON integers retain their original decimal digits.
 export type Count = number | `${bigint}`;
@@ -108,6 +108,7 @@ interface PageMetadata {
 }
 
 export interface CatalogPage extends PageMetadata {
+  calculation_reads?: boolean;
   mode?: never;
   status?: never;
   complete?: never;
@@ -133,6 +134,8 @@ export interface CatalogQuery {
 }
 
 interface MeasurementFields extends Position {
+  calculated?: Record<string, unknown> | null;
+  derived?: Outcome | CallReading;
   attempt: string;
   reason?: string | null;
   displaced?: boolean;
@@ -229,6 +232,7 @@ interface Selector {
 }
 
 export interface PointQuery extends Selector {
+  derived?: boolean;
   mode: "point";
   step: string;
   seq?: string;
@@ -237,6 +241,7 @@ export interface PointQuery extends Selector {
 }
 
 export interface RowsQuery extends Selector {
+  derived?: boolean;
   mode: "rows";
   limit: number;
   from_step?: string;

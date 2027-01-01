@@ -1,4 +1,5 @@
 import { metricReader } from "./catalog-data.js";
+import { calculatedBatches, calculatedOutcomes } from "./logic/calculations.js";
 import { chartQueue } from "./grid-data.js";
 import { ReadFailure } from "./api.js";
 import { trainingDescriptors } from "./logic/training.js";
@@ -6,7 +7,7 @@ import { trainingReadPlan, trainingContinuation, trainingBoundaryQueries } from 
 
 /** @import { CatalogPage, RowsQuery, SamplePage } from "../../types/measurements.js" */
 /** @typedef {{catalog:CatalogPage, catalogEvicted:boolean, pending:RowsQuery[], lookups:RowsQuery[], checked:Set<string>,
- * retained:SamplePage[], related:SamplePage[], limited:boolean, attachment?:string}} Cursor */
+ * outcomes?:import("../../types/calculations").OptimizerOutcomes, batchTotals?:import("../../types/training").TrainingInput["batchTotals"], retained:SamplePage[], related:SamplePage[], limited:boolean, attachment?:string}} Cursor */
 
 const PAGE_LIMIT = 128;
 const ROW_LIMIT = 16384;
@@ -122,14 +123,26 @@ export function trainingReader(run, request = chartQueue()) {
       lookups.length = 0;
     }
     limited ||= full;
+    let outcomes = cursor?.outcomes;
+    if (!outcomes && catalog.calculation_reads && descriptors.some(d => d.name === "boundary")) {
+      const result = await reader.calculate("optimizer", catalog.generation);
+      if (!result) return;
+      outcomes = calculatedOutcomes(result);
+    }
+    let batchTotals = cursor?.batchTotals;
+    if (!batchTotals && catalog.calculation_reads && pages.some(p => p.descriptor.name === "microbatch")) {
+      const batch = await reader.calculate("batches", catalog.generation);
+      if (!batch) return;
+      batchTotals = calculatedBatches(batch);
+    }
     const next = pending.length || lookups.length || catalog.next_page_token
-      ? { catalog, catalogEvicted, pending, lookups, checked, retained: pages, related, limited, attachment } : null;
+      ? { catalog, catalogEvicted, pending, lookups, checked, retained: pages, related, limited, outcomes, batchTotals, attachment } : null;
     const catalogExhausted = !catalogEvicted && !catalog.next_page_token && !catalog.scan_in_progress;
     const catalogComplete = catalogExhausted && catalog.scan_complete;
     const rangeComplete = !limited && !next && catalogComplete;
     const partial = !rangeComplete || attachment != null;
     const complete = !partial && descriptors.every((item) => item.status === "available");
-    return { generation: catalog.generation, complete, pages, related, descriptors, next, partial, limited, rangeComplete, attachment,
+    return { generation: catalog.generation, complete, pages, related, descriptors, next, partial, limited, rangeComplete, attachment, outcomes, batchTotals,
       catalogComplete, catalogExhausted, catalogGaps: catalog.missing_ranges, catalogOmitted: catalog.missing_omitted };
   }
   return { load, cancel: reader.cancel };

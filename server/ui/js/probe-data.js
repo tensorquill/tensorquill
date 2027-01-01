@@ -1,4 +1,5 @@
 import { metricReader } from "./catalog-data.js";
+import { modelPages } from "./logic/model-calculations.js";
 import { chartQueue } from "./grid-data.js";
 import { sampleQuery } from "./logic/catalog.js";
 import { probeWindow } from "./logic/probes.js";
@@ -80,7 +81,7 @@ export function probeReader(run, accepts, request = chartQueue()) {
     }
     if (!catalog) return;
     /** @type {ProbePage[]} */
-    const pages = [];
+    let pages = [];
     const incomplete = new Set(catalog.items.filter((item) => item.status === "available").map((item) => item.id));
     const suffix = pending[0]?.page_token ? pending[0].id : null;
     let bytes = 0, rows = 0;
@@ -99,6 +100,12 @@ export function probeReader(run, accepts, request = chartQueue()) {
     }
     const partial = Boolean(searches.length || pending.length || cursor);
     const generation = catalog.generation;
+    if (catalog.calculation_reads) for (const family of /** @type {const} */ (["model", "probes"])) {
+      if (!pages.some(p => (p.descriptor.family === "layer") === (family === "model"))) continue;
+      const result = await reader.calculate(family, generation);
+      if (!result || mine !== revision) return;
+      pages = modelPages(pages, result);
+    }
     const { carry, ...window } = probeWindow({ run, generation, history: "resolved", catalog, pages,
       incompleteIds: [...incomplete], partial }, cursor?.carry);
     const next = searches.length || pending.length ? { catalog, pending, searches, carry } : null;

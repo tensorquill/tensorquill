@@ -815,7 +815,7 @@
        "openWorldHint": false,
        "readOnlyHint": true
       },
-      "description": "Read a point by step or exact rows in [from_step,to_step). Use field or index. Follow pagination.next_call until null, including empty pages and fragments.",
+      "description": "Read a point by step, exact rows, overview buckets or expert tiles in [from_step,to_step). Follow pagination.next_call until null, including empty pages and fragments.",
       "inputSchema": {
        "properties": {
         "id": {
@@ -847,8 +847,15 @@
          "type": "string",
          "enum": [
           "point",
-          "rows"
+          "rows",
+          "overview",
+          "tile"
          ]
+        },
+        "buckets": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 1024
         },
         "step": {
          "type": "integer"
@@ -899,7 +906,7 @@
        "openWorldHint": false,
        "readOnlyHint": true
       },
-      "description": "Find reports, investigations and exports. Follow pagination.next_call until null.",
+      "description": "Find reports, investigations and exports. Set calculations=true for derived measurements. Follow pagination.next_call until null.",
       "inputSchema": {
        "properties": {
         "q": {
@@ -918,6 +925,9 @@
          "type": "integer",
          "minimum": 1,
          "maximum": 100
+        },
+        "calculations": {
+         "type": "boolean"
         },
         "cursor": {
          "type": "string"

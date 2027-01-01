@@ -1,9 +1,12 @@
 /** @import { UpdateReading } from "../../../types/investigation" */
 
 /** @param {UpdateReading | null | undefined} item
+ * @param {import("../../../types/investigation").Outcome|null} [decision]
  * @returns {{ application: "unknown"|"applied"|"skipped"|"partial", reporter?: string, skipped?: number, of?: number }} */
-export function optimizerOutcome(item) {
+export function optimizerOutcome(item, decision) {
   const unknown = /** @type {const} */ ({ application: "unknown" });
+  if (decision !== undefined) return decision ?? unknown;
+  if (item?.derived) return "application" in item.derived ? item.derived : unknown;
   const update = item?.update;
   if (!update || update.unreadable || typeof item.value !== "boolean") return unknown;
   const { step_skipped_from: from, step_skipped_by: by, step_skipped_part: part, scaler_applied: applied } = update;

@@ -2,6 +2,7 @@
 import { read, ReadFailure } from "./api.js";
 import { metricReader } from "./catalog-data.js";
 import { sampleQuery } from "./logic/catalog.js";
+import { calculatedOutcomes } from "./logic/calculations.js";
 import { investigationEvidence } from "./logic/investigation.js";
 
 const fields = new Set(["clipping.calls", "clipping.no_call", "training.clip_grad_norm", "training.step_skipped",
@@ -25,7 +26,7 @@ export async function loadInvestigation(point, signal, request = read) {
         (BigInt(step) < BigInt(gap.first) || BigInt(step) > BigInt(gap.last)));
   const reader = metricReader(point.run, (path, options) => request(path, { ...options, signal, inspection: true }));
   const changed = () => { throw new ReadFailure("measurements", 409); };
-  let generation = point.generation, complete = true, systemDisabled = false;
+  let generation = point.generation, complete = true, systemDisabled = false, calculations = false;
   /** @type {string | null | undefined} */
   let token;
   const descriptors = [];
@@ -36,6 +37,7 @@ export async function loadInvestigation(point, signal, request = read) {
     signal.throwIfAborted();
     if (!page || page.restarted || generation && generation !== page.generation) return changed();
     generation = page.generation;
+    calculations ||= page.calculation_reads === true;
     complete &&= page.scan_complete || outside(page);
     for (const d of page.items) {
       if (d.reader === "manifest" && d.family === "request" && d.name === "system" && d.requested === false &&
@@ -56,12 +58,22 @@ export async function loadInvestigation(point, signal, request = read) {
     const query = sampleQuery(d, generation, historical, calls ? null : { step });
     const range = calls && { from_step: step, ...(step !== "9223372036854775807" && { to_step: String(BigInt(step) + 1n) }) };
     /** @type {SamplePage | undefined} */
-    const page = await reader.load({ ...query, ...range });
+    const page = await reader.load({ ...query, ...range,
+      ...(calculations && (d.name === "calls" || d.name === "step_skipped") && { derived: true }) });
     signal.throwIfAborted();
     if (!page || page.descriptor.attempt !== attempt || page.descriptor.family !== d.family || page.descriptor.name !== d.name ||
         page.items.some((item) => item.step !== step || item.seq != null || item.displaced && !historical)) return changed();
     if (!page.items.length && page.status === "unavailable" && page.missing_ranges && outside(page)) continue;
     pages.push(page);
   }
-  return { ...investigationEvidence(pages, complete && !token), systemDisabled, generation };
+  let outcome;
+  if (calculations && generation) {
+    const range = { rank: String(rank), ...(historical && {attempt: historical}), from_step: step,
+      ...(step !== "9223372036854775807" && { to_step: String(BigInt(step) + 1n) }) };
+    const result = await reader.calculate("optimizer", generation, undefined, range);
+    signal.throwIfAborted();
+    if (!result) return changed();
+    outcome = calculatedOutcomes(result).get([rank,attempt,step].join("/")) ?? null;
+  }
+  return { ...investigationEvidence(pages, complete && !token, outcome), systemDisabled, generation };
 }

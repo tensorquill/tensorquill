@@ -7,6 +7,8 @@ import { trainingReadPlan, trainingContinuation } from "./logic/training-window.
 
 /** @import { RecordDescriptor, RowsQuery, SamplePage, MeasurementGap } from "../../types/measurements" */
 /** @typedef {ReturnType<typeof workSlices>[number]} Slice */
+/** @import { HostCalculations } from "../../types/calculations" */
+/** @typedef {{generation:string, calculations:HostCalculations}} CalculationCursor */
 /** @typedef {{recent:Slice[]|null, rankPages:SamplePage[], generation:string, token?:string|null, boundaries:boolean, pending:RowsQuery[], descriptors:RecordDescriptor[],
  * pages:SamplePage[], catalogGaps:MeasurementGap[], intact:boolean, limited:boolean}} Cursor */
 
@@ -18,8 +20,24 @@ function relevant(d) {
 /** @param {string} run @param {import("../../types/measurements").MeasurementRequest} [request] */
 export function hostReader(run, request = chartQueue()) {
   const reader = metricReader(run, request);
-  /** @param {Cursor|null} cursor @param {string} [previous] */
+  /** @param {string} generation @param {HostCalculations} [prior] */
+  async function shared(generation, prior) {
+    const host = prior && !prior.host.next_page_token ? prior.host :
+      await reader.calculate("host", generation, prior?.host.next_page_token);
+    if (!host) return;
+    const phases = prior && !prior.phases.next_page_token ? prior.phases :
+      await reader.calculate("phases", generation, prior?.phases.next_page_token);
+    if (!phases) return;
+    const work = prior?.work ?? await reader.calculate("work_rates", generation);
+    if (!work) return;
+    const calculations = { host, phases, work };
+    const next = host.next_page_token || phases.next_page_token ? { generation, calculations } : null;
+    return { generation, calculations, next, complete: !next && !prior, limited: !!prior };
+  }
+
+  /** @param {Cursor|CalculationCursor|null} cursor @param {string} [previous] */
   async function load(cursor, previous) {
+    if (cursor && "calculations" in cursor) return shared(cursor.generation, cursor.calculations);
     let { generation, token, boundaries = false, catalogGaps = [], intact = true, limited = false } = cursor ?? {};
     const pending = cursor?.pending.slice() ?? [];
     let recent = cursor?.recent === null ? null : cursor?.recent.slice() ?? [];
@@ -36,6 +54,7 @@ export function hostReader(run, request = chartQueue()) {
         if (generation && (page.restarted || generation !== page.generation || seen.has(key)))
           throw new ReadFailure("measurements", 409);
         if (!cursor && previous === page.generation) return { unchanged: true };
+        if (!cursor && !seen.size && page.calculation_reads) return shared(page.generation);
         seen.add(key);
         generation = page.generation;
         token = page.next_page_token ?? null;

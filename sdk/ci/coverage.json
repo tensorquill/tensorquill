@@ -22419,7 +22419,39 @@
       "tests/test_mcp_outputs_exports.py::test_scoped_export_replays_its_gaps_once_when_a_peer_rank_is_read_between_fragments",
       "tests/test_mcp_outputs_exports.py::test_selection_rejects_extra_paths_duplicate_keys_and_invalid_windows",
       "tests/test_mcp_outputs_exports.py::test_trace_window_gaps_and_omitted_events_are_charged_once_and_only_in_scope",
-      "tests/test_mcp_paging.py::test_cursor_preflight_neither_consumes_nor_extends_the_idle_deadline"
+      "tests/test_mcp_paging.py::test_cursor_preflight_neither_consumes_nor_extends_the_idle_deadline",
+      "tests/test_mcp_calculations.py::test_calculation_reports_measured_zero_with_exact_input_and_no_report_read",
+      "tests/test_mcp_calculations.py::test_changed_generation_revokes_calculation_replay_without_reissuing_the_scan",
+      "tests/test_mcp_calculations.py::test_derived_omission_scope_survives_fragmentation_and_keeps_unknown_distinct_from_large_counts[9007199254740993]",
+      "tests/test_mcp_calculations.py::test_derived_omission_scope_survives_fragmentation_and_keeps_unknown_distinct_from_large_counts[None]",
+      "tests/test_mcp_calculations.py::test_failed_uncached_calculation_scan_requires_a_fresh_start",
+      "tests/test_mcp_calculations.py::test_inconsistent_calculation_page_never_claims_a_valid_sample[empty]",
+      "tests/test_mcp_calculations.py::test_inconsistent_calculation_page_never_claims_a_valid_sample[no_input_id]",
+      "tests/test_mcp_calculations.py::test_inconsistent_calculation_page_never_claims_a_valid_sample[not_complete]",
+      "tests/test_mcp_calculations.py::test_inconsistent_calculation_page_never_claims_a_valid_sample[other_attempt]",
+      "tests/test_mcp_calculations.py::test_inconsistent_calculation_page_never_claims_a_valid_sample[other_rank]",
+      "tests/test_mcp_calculations.py::test_inconsistent_calculation_page_never_claims_a_valid_sample[step]",
+      "tests/test_mcp_calculations.py::test_misattributed_or_invalid_calculation_omissions_cannot_enter_coverage[bad0]",
+      "tests/test_mcp_calculations.py::test_misattributed_or_invalid_calculation_omissions_cannot_enter_coverage[bad1]",
+      "tests/test_mcp_calculations.py::test_misattributed_or_invalid_calculation_omissions_cannot_enter_coverage[bad2]",
+      "tests/test_mcp_calculations.py::test_misattributed_or_invalid_calculation_omissions_cannot_enter_coverage[bad3]",
+      "tests/test_mcp_calculations.py::test_other_calculation_scope_never_supplies_an_answer[change0]",
+      "tests/test_mcp_calculations.py::test_other_calculation_scope_never_supplies_an_answer[change1]",
+      "tests/test_mcp_calculations.py::test_other_calculation_scope_never_supplies_an_answer[change2]",
+      "tests/test_mcp_calculations.py::test_refused_calculation_preserves_unavailable_input_without_fabricating_a_zero",
+      "tests/test_mcp_calculations.py::test_replay_keeps_calculation_refusals_and_counts_missing_ranges_once",
+      "tests/test_mcp_calculations.py::test_report_change_keeps_unchanged_calculation_continuations",
+      "tests/test_mcp_calculations.py::test_scoped_rank_does_not_accept_other_ranks_or_mismatched_attempts",
+      "tests/test_mcp_calculations.py::test_unreadable_aggregate_ends_without_reporting_a_complete_scan",
+      "tests/test_mcp_measurements_projections.py::test_a_lost_tile_repeats_the_same_band_and_drills_to_the_whole_occurrence",
+      "tests/test_mcp_measurements_projections.py::test_a_reader_cannot_publish_partial_aggregates_or_nonintegral_drill_coordinates",
+      "tests/test_mcp_measurements_projections.py::test_a_wide_overview_pages_all_effective_buckets_without_reusing_the_reader",
+      "tests/test_mcp_measurements_projections.py::test_consumed_overview_restarts_after_loss_but_replays_a_cached_final_result",
+      "tests/test_mcp_measurements_projections.py::test_derived_bucket_preserves_extrema_and_drills_to_the_original_historical_rows_at_max_step",
+      "tests/test_mcp_measurements_projections.py::test_invalid_projection_identity_bounds_and_cells_cannot_be_presented",
+      "tests/test_mcp_measurements_projections.py::test_invalid_projection_selectors_never_consume_a_page",
+      "tests/test_mcp_measurements_projections.py::test_only_eligible_expert_shapes_advertise_tiles",
+      "tests/test_mcp_measurements_projections.py::test_overview_distinguishes_masked_values_gaps_and_empty_ranges"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -23567,7 +23599,17 @@
       "tests/test_mcp_measurements_capture_reader.py::test_inclusive_series_uses_half_open_capture_rows_only_where_equivalent",
       "tests/test_mcp_measurements_capture_reader.py::test_legacy_training_seq_keeps_attempt_order_and_thinning_at_both_ends",
       "tests/test_mcp_measurements_capture_reader.py::test_private_measurement_labels_match_stored_discovery_points_and_rows",
-      "tests/test_mcp_measurements_capture_reader.py::test_private_scalar_labels_keep_distinct_available_points_and_rows"
+      "tests/test_mcp_measurements_capture_reader.py::test_private_scalar_labels_keep_distinct_available_points_and_rows",
+      "tests/test_mcp_calculations_reader.py::test_calculated_window_keeps_attempt_and_exclusive_end_when_an_update_is_replaced",
+      "tests/test_mcp_calculations_reader.py::test_clipping_retains_call_order_and_rounded_input_precision_across_replayed_parts",
+      "tests/test_mcp_calculations_reader.py::test_derived_model_inputs_drill_into_the_selected_attempt_even_after_a_restart",
+      "tests/test_mcp_calculations_reader.py::test_derived_probe_and_rank_results_distinguish_masked_zero_and_missing_peer",
+      "tests/test_mcp_calculations_reader.py::test_missing_clip_calls_are_charged_to_their_attachment_once_across_page_boundaries",
+      "tests/test_mcp_measurements_projection_reader.py::test_129_experts_by_257_steps_keep_every_value_through_both_page_axes",
+      "tests/test_mcp_measurements_projection_reader.py::test_historical_extrema_drill_to_all_displaced_occurrences_and_resolved_duplicates",
+      "tests/test_mcp_measurements_projection_reader.py::test_overview_field_exposes_baseline_separately_from_an_observed_zero",
+      "tests/test_mcp_measurements_projection_reader.py::test_overview_scan_pages_have_no_partial_extrema_and_keep_sparse_nonfinite_support",
+      "tests/test_mcp_measurements_projection_reader.py::test_routing_matrix_tiles_keep_fields_and_masks_together_and_reject_other_matrices"
     ]
   },
   "exceptions": [
@@ -26168,7 +26210,17 @@
         "tests/test_mcp_measurements_capture_reader.py::test_inclusive_series_uses_half_open_capture_rows_only_where_equivalent",
         "tests/test_mcp_measurements_capture_reader.py::test_legacy_training_seq_keeps_attempt_order_and_thinning_at_both_ends",
         "tests/test_mcp_measurements_capture_reader.py::test_private_measurement_labels_match_stored_discovery_points_and_rows",
-        "tests/test_mcp_measurements_capture_reader.py::test_private_scalar_labels_keep_distinct_available_points_and_rows"
+        "tests/test_mcp_measurements_capture_reader.py::test_private_scalar_labels_keep_distinct_available_points_and_rows",
+        "tests/test_mcp_calculations_reader.py::test_calculated_window_keeps_attempt_and_exclusive_end_when_an_update_is_replaced",
+        "tests/test_mcp_calculations_reader.py::test_clipping_retains_call_order_and_rounded_input_precision_across_replayed_parts",
+        "tests/test_mcp_calculations_reader.py::test_derived_model_inputs_drill_into_the_selected_attempt_even_after_a_restart",
+        "tests/test_mcp_calculations_reader.py::test_derived_probe_and_rank_results_distinguish_masked_zero_and_missing_peer",
+        "tests/test_mcp_calculations_reader.py::test_missing_clip_calls_are_charged_to_their_attachment_once_across_page_boundaries",
+        "tests/test_mcp_measurements_projection_reader.py::test_129_experts_by_257_steps_keep_every_value_through_both_page_axes",
+        "tests/test_mcp_measurements_projection_reader.py::test_historical_extrema_drill_to_all_displaced_occurrences_and_resolved_duplicates",
+        "tests/test_mcp_measurements_projection_reader.py::test_overview_field_exposes_baseline_separately_from_an_observed_zero",
+        "tests/test_mcp_measurements_projection_reader.py::test_overview_scan_pages_have_no_partial_extrema_and_keep_sparse_nonfinite_support",
+        "tests/test_mcp_measurements_projection_reader.py::test_routing_matrix_tiles_keep_fields_and_masks_together_and_reject_other_matrices"
       ]
     },
     {
@@ -28543,7 +28595,17 @@
         "tests/test_mcp_measurements_capture_reader.py::test_inclusive_series_uses_half_open_capture_rows_only_where_equivalent",
         "tests/test_mcp_measurements_capture_reader.py::test_legacy_training_seq_keeps_attempt_order_and_thinning_at_both_ends",
         "tests/test_mcp_measurements_capture_reader.py::test_private_measurement_labels_match_stored_discovery_points_and_rows",
-        "tests/test_mcp_measurements_capture_reader.py::test_private_scalar_labels_keep_distinct_available_points_and_rows"
+        "tests/test_mcp_measurements_capture_reader.py::test_private_scalar_labels_keep_distinct_available_points_and_rows",
+        "tests/test_mcp_calculations_reader.py::test_calculated_window_keeps_attempt_and_exclusive_end_when_an_update_is_replaced",
+        "tests/test_mcp_calculations_reader.py::test_clipping_retains_call_order_and_rounded_input_precision_across_replayed_parts",
+        "tests/test_mcp_calculations_reader.py::test_derived_model_inputs_drill_into_the_selected_attempt_even_after_a_restart",
+        "tests/test_mcp_calculations_reader.py::test_derived_probe_and_rank_results_distinguish_masked_zero_and_missing_peer",
+        "tests/test_mcp_calculations_reader.py::test_missing_clip_calls_are_charged_to_their_attachment_once_across_page_boundaries",
+        "tests/test_mcp_measurements_projection_reader.py::test_129_experts_by_257_steps_keep_every_value_through_both_page_axes",
+        "tests/test_mcp_measurements_projection_reader.py::test_historical_extrema_drill_to_all_displaced_occurrences_and_resolved_duplicates",
+        "tests/test_mcp_measurements_projection_reader.py::test_overview_field_exposes_baseline_separately_from_an_observed_zero",
+        "tests/test_mcp_measurements_projection_reader.py::test_overview_scan_pages_have_no_partial_extrema_and_keep_sparse_nonfinite_support",
+        "tests/test_mcp_measurements_projection_reader.py::test_routing_matrix_tiles_keep_fields_and_masks_together_and_reject_other_matrices"
       ]
     },
     {
@@ -30332,7 +30394,17 @@
         "tests/test_mcp_measurements_capture_reader.py::test_inclusive_series_uses_half_open_capture_rows_only_where_equivalent",
         "tests/test_mcp_measurements_capture_reader.py::test_legacy_training_seq_keeps_attempt_order_and_thinning_at_both_ends",
         "tests/test_mcp_measurements_capture_reader.py::test_private_measurement_labels_match_stored_discovery_points_and_rows",
-        "tests/test_mcp_measurements_capture_reader.py::test_private_scalar_labels_keep_distinct_available_points_and_rows"
+        "tests/test_mcp_measurements_capture_reader.py::test_private_scalar_labels_keep_distinct_available_points_and_rows",
+        "tests/test_mcp_calculations_reader.py::test_calculated_window_keeps_attempt_and_exclusive_end_when_an_update_is_replaced",
+        "tests/test_mcp_calculations_reader.py::test_clipping_retains_call_order_and_rounded_input_precision_across_replayed_parts",
+        "tests/test_mcp_calculations_reader.py::test_derived_model_inputs_drill_into_the_selected_attempt_even_after_a_restart",
+        "tests/test_mcp_calculations_reader.py::test_derived_probe_and_rank_results_distinguish_masked_zero_and_missing_peer",
+        "tests/test_mcp_calculations_reader.py::test_missing_clip_calls_are_charged_to_their_attachment_once_across_page_boundaries",
+        "tests/test_mcp_measurements_projection_reader.py::test_129_experts_by_257_steps_keep_every_value_through_both_page_axes",
+        "tests/test_mcp_measurements_projection_reader.py::test_historical_extrema_drill_to_all_displaced_occurrences_and_resolved_duplicates",
+        "tests/test_mcp_measurements_projection_reader.py::test_overview_field_exposes_baseline_separately_from_an_observed_zero",
+        "tests/test_mcp_measurements_projection_reader.py::test_overview_scan_pages_have_no_partial_extrema_and_keep_sparse_nonfinite_support",
+        "tests/test_mcp_measurements_projection_reader.py::test_routing_matrix_tiles_keep_fields_and_masks_together_and_reject_other_matrices"
       ]
     },
     {

@@ -68,8 +68,8 @@ def test_catalog_to_exact_point_binds_original_arguments_and_reports_all_coordin
     origin = listed["source"]
     version = origin + "." + GEN
     check_result(listed, source=origin, generation=version, selectors=args, status="complete", items=[
-        dict(id=ID, kind="recorded", precision="float32", payload=DESCRIPTOR | {"modes": ["point", "rows"]},
-             selectors=["rank", "mode", "step", "from_step", "to_step", "limit", "attempt", "ordinal", "resolution", "index"], occurrence={})])
+        dict(id=ID, kind="recorded", precision="float32", payload=DESCRIPTOR | {"modes": ["point", "rows", "overview"]},
+             selectors=["rank", "mode", "step", "from_step", "to_step", "limit", "attempt", "ordinal", "resolution", "index", "buckets"], occurrence={})])
     assert listed["provenance"]["scanned_parts"] == 2
     assert listed["pagination"]["next_call"] is None
     assert sent == [("list_measurements", dict(rank=0, attempt=9, training=True, q="values", limit=10, fragments=True))]
@@ -307,7 +307,8 @@ def test_descriptor_selectors_distinguish_record_shapes_and_manifest_requests():
     items = call()["items"]
     base = ["rank", "mode", "step", "from_step", "to_step", "limit", "attempt", "ordinal", "resolution"]
     assert {item["id"]: item["selectors"] for item in items} == {
-        "scalar": [*base, "seq"], "vector": [*base, "index"], "event": [*base, "field"],
-        "clip": [*base, "field"], "boundary": base, "device": base, "manifest": [],
+        "scalar": [*base, "seq", "buckets"], "vector": [*base, "index", "buckets"],
+        "event": [*base, "field", "buckets"],
+        "clip": [*base, "field", "buckets"], "boundary": base, "device": base, "manifest": [],
     }
     assert items[-1]["payload"]["modes"] == []

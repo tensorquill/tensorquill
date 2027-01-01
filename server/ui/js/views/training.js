@@ -238,7 +238,7 @@ export function trainingPanel(run, area, ctx, request) {
   function display(result, reports) {
     const model = trainingEvidence({ run, history: "resolved", generation: result.generation,
       complete: result.complete, partial: result.partial, pages: result.pages, related: result.related,
-      attachment: result.attachment, rangeComplete: result.rangeComplete,
+      attachment: result.attachment, rangeComplete: result.rangeComplete, batchTotals: result.batchTotals, outcomes: result.outcomes,
       catalogComplete: result.catalogComplete, catalogExhausted: result.catalogExhausted,
       catalogGaps: result.catalogGaps, catalogOmitted: result.catalogOmitted, limited: result.limited,
       pending: result.next?.pending, descriptors: result.descriptors, ...reports });

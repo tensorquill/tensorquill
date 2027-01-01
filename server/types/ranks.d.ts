@@ -51,6 +51,7 @@ export interface RankRead {
   run: string;
   pin?: InspectionPoint | null;
   catalog?: import("./measurements").CatalogPage;
+  replicas?: import("./calculations").CalculationPage;
   samples: Map<number, RankSample>;
   reports: import("./evidence").Report[];
 }

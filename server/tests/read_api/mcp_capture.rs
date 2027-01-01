@@ -315,3 +315,49 @@ fn capture_keeps_integer_digits_rank_scope_and_withheld_labels() {
     assert_eq!(pipe.call(GET, right)["items"][0]["value"], 0);
     pipe.close(true);
 }
+
+#[test]
+fn capture_forwards_overview_buckets_and_expert_bands_only_for_eligible_inputs() {
+    let mut pipe = capture();
+    let mut row = training(7, 0, 2.);
+    row["moe"] = json!({"gate":(0..129).collect::<Vec<_>>()});
+    upload(&mut pipe, &[row, training(7, 1, 4.)]);
+    let page = pipe.call(LIST, json!({"fragments":true}));
+    let mut query = select(&page, "loss", "rows");
+    query["mode"] = json!("overview");
+    query["buckets"] = json!(1);
+    let overview = pipe.call(GET, query.clone());
+    assert_eq!(overview["effective_buckets"], 1);
+    assert_eq!(overview["items"][0]["min"]["value"], 2.);
+    assert_eq!(overview["items"][0]["max"]["value"], 4.);
+    for invalid in [json!("1"), json!(0), json!(1025)] {
+        query["buckets"] = invalid;
+        reject(&mut pipe, GET, query.clone(), "invalid_selection");
+    }
+    let mut tile = select(&page, "counts", "rows");
+    tile["mode"] = json!("tile");
+    let first = pipe.call(GET, tile.clone());
+    assert_eq!(first["expert_to"], 128);
+    tile["page_token"] = first["next_page_token"].clone();
+    let second = pipe.call(GET, tile.clone());
+    assert_eq!(second["expert_from"], 128);
+    assert_eq!(second["items"][0]["value"], json!([128]));
+    tile.as_object_mut().unwrap().remove("page_token");
+    for (key, value) in [
+        ("index", json!(0)),
+        ("field", json!("x")),
+        ("fragment_token", json!("x")),
+        ("buckets", json!(1)),
+    ] {
+        let mut invalid = tile.clone();
+        invalid[key] = value;
+        reject(&mut pipe, GET, invalid, "invalid_selection");
+    }
+    pipe.close(true);
+}
+
+#[path = "mcp_calculations.rs"]
+mod calculations;
+
+#[path = "mcp_model_calculations.rs"]
+mod model;

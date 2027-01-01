@@ -2,6 +2,7 @@
 /** @import { CatalogPage, CatalogQuery, DiscoveryPage, DiscoveryQuery, MeasurementPage, MeasurementQuery, MeasurementRequest, PointQuery, RowsQuery, SamplePage } from "../../types/measurements" */
 
 import { apiPath, queryPath, read, ReadFailure } from "./api.js";
+import { calculationMatches, derivedMatches } from "./logic/calculations.js";
 import { measurementMatches } from "./logic.js";
 
 // Notify before discovery can restart a changed view. An empty generation invalidates prior evidence.
@@ -94,7 +95,8 @@ export function metricReader(run, request = read, matches = measurementMatches) 
       if (signal.aborted) return;
       if (!page || generation && page.generation !== generation) throw new ReadFailure(base, 409);
       generation = page.generation;
-      if (!matches(query, page)) throw new ReadFailure(base, 409);
+      if (!matches(query, page) || (query.mode === "rows" || query.mode === "point") && query.derived &&
+          (!(page.mode === "rows" || page.mode === "point") || !derivedMatches(page))) throw new ReadFailure(base, 409);
       if (!page.scan_in_progress && page.status !== "scanning") return { ...page, restarted };
       const token = page.next_page_token;
       if (!token || token === params.get("page_token")) throw new Error("Invalid measurement continuation");
@@ -103,7 +105,40 @@ export function metricReader(run, request = read, matches = measurementMatches) 
     }
   }
 
-  return { load, cancel };
+  /** One immutable calculation chain. The server consumes each token exactly once.
+   * @param {import("../../types/calculations").Calculation} calculation @param {string} generation
+   * @param {string|null} [token] @param {{from_step:string,to_step?:string,rank?:string,attempt?:string}} [range]
+   * @returns {Promise<import("../../types/calculations").CalculationPage|undefined>} */
+  async function calculate(calculation, generation, token, range) {
+    cancel();
+    current = new AbortController();
+    const signal = request.generation ? AbortSignal.any([current.signal, request.generation.signal]) : current.signal;
+    const path = apiPath("runs", run, "measurements", "read");
+    const params = new URLSearchParams({ calculation, generation, limit: "256", ...range });
+    const paged = calculation === "host" || calculation === "phases" || calculation === "device";
+    const seen = new Set();
+    const items = [];
+    let bytes = 0;
+    while (!signal.aborted) {
+      if (token) {
+        seen.add(token);
+        params.set("page_token", token);
+      }
+      /** @type {unknown} */
+      const page = await request(queryPath(path, params), { signal, accept: null });
+      if (signal.aborted) return;
+      if (!calculationMatches(page, calculation, generation, range) || seen.has(page.next_page_token))
+        throw new ReadFailure(base, 409);
+      items.push(...page.items);
+      bytes += JSON.stringify(page.items).length * 2;
+      token = page.next_page_token;
+      if (!token || paged && (seen.size >= 31 || bytes >= 6 * 2 ** 20 || items.length >= 4096)) return { ...page, items };
+      if (seen.size >= 255 || bytes >= 32 * 2 ** 20) return { ...page, items: [], status: "unavailable",
+        reason: "limit", complete: false, next_page_token: null };
+    }
+  }
+
+  return { load, calculate, cancel };
 }
 
 /** @param {string} run @param {string | undefined} token @param {AbortSignal} signal @returns {Promise<RanksPage>} */

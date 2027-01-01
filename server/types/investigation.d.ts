@@ -46,7 +46,8 @@ export interface OptimizerUpdate {
   scaler_applied?: true;
 }
 
-export type UpdateReading = { value: unknown; update?: OptimizerUpdate };
+export type Outcome = { application: "unknown" | "applied" | "skipped" | "partial"; reporter?: string; skipped?: number; of?: number };
+export type UpdateReading = { value: unknown; update?: OptimizerUpdate; derived?: Outcome | CallReading };
 export type ActivityField = "activity" | "nvml" | "gpu_busy_pct" | "memory_activity_pct";
 export type DeviceSample = Partial<Record<ActivityField, string | number>> & {
   step: string;

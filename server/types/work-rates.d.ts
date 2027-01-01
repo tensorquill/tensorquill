@@ -8,6 +8,7 @@ export interface WorkStep {
 }
 
 export interface WorkRates {
+  elapsed?: Map<string, number>;
   key: string;
   assertion: string;
   facts: string[];

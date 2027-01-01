@@ -4,6 +4,7 @@
 import { h } from "../dom.js";
 import { ReadFailure } from "../api.js";
 import { chartQueue } from "../grid-data.js";
+import { calculatedOutcomes } from "../logic/calculations.js";
 import { metricReader, observeGeneration } from "../catalog-data.js";
 import { skipCatalog, skipWindow, skipHistory, skipSources, skipStatus } from "../logic/skip-history.js";
 import { utcText } from "../logic/words.js";
@@ -65,12 +66,19 @@ export function skipPanel(item, run, kept) {
         const sources = skipSources(item, catalog);
         /** @type {SamplePage[]} */
         const pages = [];
-        for (const { id } of sources) {
-          const page = await reader.load({ generation, id, rank, mode: "rows", limit: 256, from_step, to_step });
+        for (const { id, name } of sources) {
+          const page = await reader.load({ generation, id, rank, mode: "rows", limit: 256, from_step, to_step,
+            ...(catalog.calculation_reads && name === "step_skipped" && { derived: true }) });
           if (!current() || !page) return;
           pages.push(page);
         }
-        const data = skipHistory(item, catalog, pages);
+        let outcomes;
+        if (catalog.calculation_reads) {
+          const result = await reader.calculate("optimizer", generation, undefined, {rank:String(rank), from_step, to_step});
+          if (!current() || !result) return;
+          outcomes = calculatedOutcomes(result);
+        }
+        const data = skipHistory(item, catalog, pages, outcomes);
         if (!data) return stop(false);
         const body = h("tbody", null, data.rows.map(([step, outcome, reporter, scale]) =>
           h("tr", { "aria-current": step === data.lead ? "true" : null }, h("th", { scope: "row" }, step),

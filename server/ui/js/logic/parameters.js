@@ -60,7 +60,7 @@ function matches(scope, item, page) {
 }
 
 /** @param {ParameterInput} input @returns {ParameterEvidence} */
-export function parameterEvidence({ run, generation, history = "resolved", catalog, pages, incompleteIds = [], partial = false, reports = [], whole }) {
+export function parameterEvidence({ run, generation, history = "resolved", catalog, pages, decisions, incompleteIds = [], partial = false, reports = [], whole }) {
   const scope = { run, generation, history };
   /** @type {ParameterRow[]} */
   const rows = [];
@@ -82,6 +82,8 @@ export function parameterEvidence({ run, generation, history = "resolved", catal
       BigInt(item.first.step) <= BigInt(row.step) && BigInt(row.step) <= BigInt(item.last.step)));
   /** @param {Pick<ParameterRow, "rank"|"attempt"|"step">} row */
   const stepKey = (row) => [row.rank, row.attempt, row.step].join("/");
+  /** @param {ParameterRow} row */
+  const decisionAt = row => decisions?.get(stepKey(row)) ?? outcomes.get(stepKey(row));
   const observations = [];
   /** @type {Map<string, Map<string, ParameterRow | null>>} */
   const updates = new Map();
@@ -129,11 +131,13 @@ export function parameterEvidence({ run, generation, history = "resolved", catal
         continue;
       }
       const row = observation(scope, item, sample);
+      if (sample.calculated === null) gap("Calculation unavailable", sample.step);
       if (skip) {
         const key = stepKey(row);
-        const result = outcomes.has(key) || item.kind !== "scalar" || item.version != null && item.version !== 1 ||
+        const result = decisions ? optimizerOutcome(null, decisions.get(key) ?? null) :
+          outcomes.has(key) || item.kind !== "scalar" || item.version != null && item.version !== 1 ||
           sample.ordinal != null || !sample.update || typeof sample.update !== "object" || Array.isArray(sample.update)
-          ? /** @type {const} */ ({ application: "unknown" }) : optimizerOutcome({ value: sample.value, update: sample.update });
+          ? /** @type {const} */ ({ application: "unknown" }) : optimizerOutcome(sample);
         outcomes.set(key, result);
         if (result.application === "unknown") gap("Unreadable skip", sample.step);
         continue;
@@ -161,7 +165,7 @@ export function parameterEvidence({ run, generation, history = "resolved", catal
         rows.push(...changes);
         continue;
       }
-      const n = sample.value;
+      const n = sample.calculated ? sample.calculated.reading : sample.value;
       if (item.kind !== "scalar" || sample.ordinal != null || (item.family === "parameter" && !row.entity) ||
           !(typeof n === "number" && Number.isFinite(n) && n >= 0 || n === "nan" || n === "inf" || n === "-inf")) {
         gap("Unreadable", sample.step);
@@ -206,7 +210,7 @@ export function parameterEvidence({ run, generation, history = "resolved", catal
       complete = false;
       continue;
     }
-    const outcome = outcomes.get(stepKey(row));
+    const outcome = decisionAt(row);
     if (applied != null && outcome?.reporter) row.details.push(["Reporter", outcome.reporter]);
     if (applied != null && outcome?.application === "partial") row.details.push(["Skipped", outcome.skipped + " of " + outcome.of]);
     if (applied && (skipPending(row) ||
@@ -221,9 +225,13 @@ export function parameterEvidence({ run, generation, history = "resolved", catal
       gaps.push([row.rank, row.attempt, row.label, row.entity, row.step, row.step, reason]);
       complete = false;
     }
+    if (decisions && applied != null) {
+      row.details = row.details.filter(([label]) => label !== "Applied");
+      row.details.push(["Reported applied", applied ? "Yes" : "No"], ["Update decision", outcome?.application ?? "unknown"]);
+    }
     rows.push(row);
   }
-  for (const row of rows) if (row.label === named.get("update_rms") && outcomes.get(stepKey(row))?.application === "skipped") {
+  for (const row of rows) if (row.label === named.get("update_rms") && decisionAt(row)?.application === "skipped") {
     row.status = "Conflicting skip";
   }
   rows.sort((a, b) => a.step === b.step ? 0 : BigInt(a.step) < BigInt(b.step) ? -1 : 1);

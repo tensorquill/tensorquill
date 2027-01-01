@@ -1,9 +1,10 @@
 import { ReadFailure } from "./api.js";
+import { calculatedDevices } from "./logic/calculations.js";
 import { metricReader } from "./catalog-data.js";
 import { chartQueue } from "./grid-data.js";
 
 /** @import { Descriptor, RecordDescriptor, SamplePage, MeasurementRequest } from "../../types/measurements" */
-/** @typedef {{generation:string, catalogToken?:string|null, pending: RecordDescriptor[], token?:string|null}} Cursor */
+/** @typedef {{generation:string, calculated?:boolean, catalogToken?:string|null, pending: RecordDescriptor[], token?:string|null}} Cursor */
 
 /** @param {Descriptor} item @returns {item is RecordDescriptor} */
 function snapshot(item) {
@@ -19,9 +20,19 @@ export function deviceReader(run, request = chartQueue()) {
     revision++;
     reader.cancel();
   }
+  /** @param {string} generation @param {number[]|null} expected @param {string|null} [token] */
+  async function shared(generation, expected, token) {
+    const page = await reader.calculate("device", generation, token);
+    if (!page) return;
+    /** @type {Cursor|null} */
+    const next = page.next_page_token ? { generation, pending: [], calculated: true, token: page.next_page_token } : null;
+    return { run, generation, next, ...calculatedDevices(page, expected, !!token) };
+  }
+
   /** @param {Cursor|null} cursor @param {number[]|null} expected */
   async function load(cursor, expected) {
     const mine = ++revision;
+    if (cursor?.calculated) return shared(cursor.generation, expected, cursor.token);
     let { pending = [], token, catalogToken, generation } = cursor ?? {};
     let complete = !cursor && !!expected;
     const gaps = [];
@@ -34,6 +45,7 @@ export function deviceReader(run, request = chartQueue()) {
       if (!catalog || mine !== revision) return;
       if (generation && (catalog.restarted || catalog.generation !== generation || catalogToken && catalogToken === catalog.next_page_token))
         throw new ReadFailure("measurements", 409);
+      if (!cursor && catalog.calculation_reads) return shared(catalog.generation, expected);
       generation = catalog.generation;
       catalogToken = catalog.next_page_token;
       pending = catalog.items.filter(snapshot);
@@ -65,6 +77,7 @@ export function deviceReader(run, request = chartQueue()) {
       token = page.next_page_token;
       if (!token) pending = rest;
     }
+    /** @type {Cursor|null} */
     const next = pending.length || catalogToken ? { pending, generation, catalogToken, token } : null;
     return { run, generation, pages, next, complete: complete && !next, gaps };
   }

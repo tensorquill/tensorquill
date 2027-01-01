@@ -87,6 +87,23 @@ function total(members, field) {
   return n > 0 && n === members.length ? String(sum) : n ? sum + " · " + n + " of " + members.length + " counted" : "Unknown";
 }
 
+/** @param {TrainingState} state @param {Window[]} rows */
+function groupTotal(state, rows) {
+  const {target, facts} = rows[0];
+  const group = state.batchTotals?.get(key(target) + "/" + facts.group);
+  return group && Number(group.microbatches) === rows.length ? group : null;
+}
+
+/** @param {import("../../../types/calculations").BatchTotal|null} group
+ * @param {"slots"|"padding"|"non_padding"|"eligible"|"supervised"|"rows"|"examples"} field */
+function sharedCount(group, field) {
+  if (!group) return "Unknown";
+  const value = group[field];
+  if (typeof value === "string") return value;
+  const n = group.observed?.[field];
+  return n ? n.total + " · " + n.count + " of " + group.microbatches + " counted" : "Unknown";
+}
+
 /** @param {TrainingState} state @param {Input[]} observations @param {boolean} [workOnly] */
 export function batches(state, observations, workOnly = false) {
   const consumed = table(state, "data", "Consumed microbatches", ["Rank / attempt / step", "Group", "Batch", "Data note",
@@ -179,8 +196,11 @@ export function batches(state, observations, workOnly = false) {
     const id = key(target);
     const expected = state.updates.get(id)?.fields.microbatches;
     const complete = state.updates.get(id)?.support;
+    const shared = groupTotal(state, members);
+    if (state.batchTotals && !shared) missing(state, "Unavailable batch total");
     groups.push({target:{...target,entity:"group/"+facts.group}, cells:[id, amount(facts.group), String(members.length), amount(expected),
-      total(members,"rows"), total(members,"examples"), !state.closed ? "Unresolved" : complete ? "Counted" : "Incomplete"]});
+      ...(/** @type {const} */ (["rows", "examples"])).map(field => state.batchTotals ? sharedCount(shared, field) : total(members, field)),
+      !state.closed ? "Unresolved" : complete ? "Counted" : "Incomplete"]});
   }
   launches(state);
   if (workOnly) return kept;
@@ -657,6 +677,17 @@ export function partitions(state, kept, counted) {
   }
   for (const rows of groups.values()) {
     const {target,facts} = rows[0];
+    if (state.batchTotals) {
+      const shared = groupTotal(state, rows);
+      const p = shared?.supervised_percent;
+      const share = p == null || !state.updates.get(key(target))?.support || !state.closed ? "—" :
+        p === 0 && shared?.supervised !== "0" ? "<0.01%" :
+        p === 100 && shared?.eligible !== shared?.supervised ? ">99.99%" : p + "%";
+      totals.push({target:{...target,entity:"group/"+facts.group},cells:[key(target),amount(facts.group),String(rows.length),
+        ...(/** @type {const} */ (["slots","padding","non_padding","eligible","supervised"])).map(field => sharedCount(shared, field)),
+        shared?.min_supervised ?? "—", shared?.max_supervised ?? "—", share]});
+      continue;
+    }
     const counted = rows.map(({facts:f}) => qty(f.supervised)).filter((x) => x != null);
     const min = counted.length ? String(counted.reduce((a,b) => a < b ? a : b)) : "—";
     const max = counted.length ? String(counted.reduce((a,b) => a > b ? a : b)) : "—";

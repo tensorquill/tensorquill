@@ -1,5 +1,6 @@
 /** @import { Fact, Fields, TrainingSource, TrainingTrace, TrainingInput, TrainingState } from "../../../types/training.js" */
 import { trainingSeries, trainingCovers, priority, rateSource } from "./training-window.js";
+import { optimizerOutcome } from "./optimizer-outcome.js";
 import { metricEntry } from "./catalog.js";
 import { partsChanged, currentWeighting, currentPlan } from "./reports.js";
 import { count, key, amount, table, missing, object } from "./training-inputs.js";
@@ -171,16 +172,18 @@ export function objectives(state, input) {
       occurrence.target.requiresOccurrence = !coverage || !winner || !trainingCovers(coverage,occurrence.step,winner);
     }
   }
-  outcomes(state);
+  outcomes(state, input.outcomes);
   comparisons(state,input);
   return [...traces.values()];
 }
 
-/** @param {TrainingState} state */
-function outcomes(state) {
+/** @param {TrainingState} state @param {TrainingInput["outcomes"]} decisionsByStep */
+function outcomes(state, decisionsByStep) {
   const scaler = table(state, "curves", "Scaler observations", ["Rank / attempt / step", "Recorded outcome", "Consecutive skips in view"]);
   const counts = table(state, "both", "Update outcomes", ["Rank / attempt", "Source", "Attempts", "Applied", "Skipped", "Partial", "Unknown"]);
-  const rows = table(state, "both", "Update evidence", ["Rank / attempt / step", "Group", "Attached", "Native", "Reporter", "Reported", "Skipped / expected", "Flush"]);
+  const reportedCounts = decisionsByStep && table(state, "both", "Reported group skips",
+    ["Rank / attempt", "Groups", "None skipped", "All skipped", "Some skipped", "Unknown"]);
+  const rows = table(state, "both", "Update evidence", ["Rank / attempt / step", "Group", "Attached", "Decision", "Skip flag", "Reporter", "Group report", "Skipped / expected", "Flush"]);
   const members = table(state, "curves", "Reported optimizers", ["Rank / attempt / step", "Group", "Optimizer", "Outcome", "Reporter", "Cause"]);
   const rates = table(state, "curves", "Optimizer skip fractions", ["Rank / attempt", "Optimizer", "Skipped", "Known", "Excluded", "Share"]);
   /** @type {Map<string, { native: number[], supplied: number[], members: Map<string, number[]> }>} */
@@ -193,22 +196,19 @@ function outcomes(state) {
     const address = target.rank + "/" + target.sample.attempt;
     const group = groups.get(address) ?? { native: [0,0,0,0,0], supplied: [0,0,0,0,0], members: new Map() };
     groups.set(address, group);
-    let native = 4, reporter = "Unknown";
+    const decision = decisionsByStep ? decisionsByStep.get(key(target)) ?? null : undefined;
+    const outcome = optimizerOutcome(skip?.item.status === "available" ? skip.item : null, decision);
+    const native = {applied:1, skipped:2, partial:3, unknown:4}[outcome.application];
+    let reporter = outcome.reporter ?? "Unknown";
     const status = skip?.item.value;
     const extra = skip?.item.update;
-    if (typeof status === "boolean" && object(extra) && !extra.unreadable && !extra.step_skipped_not_read) {
-      const part = extra.step_skipped_part;
-      const source = extra.step_skipped_by;
-      reporter = source === "scaler" || source === "caller" || source === "optimizer" || source === "both" ? source :
-        status ? "Scaler (legacy)" : extra.step_skipped_from === "optimizer" ? "Optimizer" : "Recorded";
-      if (part == null) native = status ? 2 : 1;
-      else if (status && object(part) && count(part.skipped) && count(part.of) && BigInt(part.skipped) > 0n &&
-          BigInt(part.skipped) < BigInt(part.of)) {
-        native = 3;
-        reporter += " · " + part.skipped + " of " + part.of;
-      }
-    }
-    if (native !== 4 && object(extra) && extra.step_skipped_from !== "optimizer") {
+    if (extra?.step_skipped_by && ["caller","scaler","optimizer","both"].includes(extra.step_skipped_by)) reporter = extra.step_skipped_by;
+    else if (extra?.step_skipped_from === "optimizer") reporter = "Optimizer";
+    else if (status === true) reporter = "Scaler (legacy)";
+    else if (status === false) reporter = "Recorded";
+    if (outcome.application === "partial") reporter += " · " + outcome.skipped + " of " + outcome.of;
+    if (native === 4) streak.delete(address);
+    if (native !== 4 && typeof status === "boolean" && object(extra) && extra.step_skipped_from !== "optimizer") {
       const other = extra.step_skipped_by === "caller" || extra.step_skipped_by === "optimizer";
       if (!other || extra.scaler_applied === true) {
         const n = !other && native === 2 ? (streak.get(address) ?? 0) + 1 : 0;
@@ -243,13 +243,14 @@ function outcomes(state) {
         group.supplied[supplied]++;
       }
       const flush = update?.facts.flushed;
-      rows.push({ target:linked, cells: [key(target), amount(update?.facts.group), update?.attached ?? "—", names[native - 1], reporter,
+      rows.push({ target:linked, cells: [key(target), amount(update?.facts.group), update?.attached ?? "—", names[native - 1],
+        typeof status === "boolean" ? status ? "Yes" : "No" : "Unknown", reporter,
         names[supplied - 1], (known ? skipped : "—") + " / " + amount(expected) + " · " + known + " known",
         flush === true ? "Flushed short" : flush === false ? "No" : "Unknown"] });
     }
     for (const [optimizer,reported] of decisions) {
       const stats = group.members.get(optimizer) ?? [0,0];
-      if (reported.size === 1) {
+      if (reported.size === 1 && (!decisionsByStep || outcome.application !== "unknown")) {
         stats[0]++;
         if (reported.has(true)) stats[1]++;
       } else if (reported.size > 1) missing(state,"Conflicting optimizer outcomes");
@@ -257,7 +258,10 @@ function outcomes(state) {
     }
   }
   for (const [scope, g] of groups) {
-    counts.push({ cells: [scope, "Native", ...g.native.map(String)] }, { cells: [scope, "Reported groups", ...g.supplied.map(String)] });
+    counts.push({ cells: [scope, decisionsByStep ? "Decision" : "Native", ...g.native.map(String)] });
+    if (reportedCounts) {
+      if (g.supplied[0]) reportedCounts.push({cells:[scope,...g.supplied.map(String)]});
+    } else counts.push({ cells: [scope, "Reported groups", ...g.supplied.map(String)] });
     for (const [optimizer, [known, skipped]] of g.members) {
       rates.push({ cells: [scope, optimizer, String(skipped), String(known), String(g.native[0] - known),
         known ? (100 * skipped / known) + "%" : "Unknown"] });

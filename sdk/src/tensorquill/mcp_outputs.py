@@ -294,11 +294,15 @@ def _catalog(source, report, pair, query, clean):
 def _observe(source, pager, stamp):
     """Replace every old rank view together, retaining unrelated measurement calls."""
     if getattr(source, "_output_stamp", stamp) != stamp:
-        pager.clear(tools=("list_outputs", "get_output"))
+        pager.clear(reports_only=True)
     source._output_stamp = stamp
 
 
 def _answer(source, arguments, fits, clean, tool):
+    if _access.calculation(tool, arguments):
+        from .mcp_measurements import _measurements
+
+        return _measurements(source, tool, arguments, fits, clean)
     pager = for_source(source)
     with pager._lock:
         pager.check_call(tool, arguments)

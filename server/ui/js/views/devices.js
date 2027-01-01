@@ -95,7 +95,7 @@ export function devicePanel(run, ctx, request) {
   }
   /** @param {Window} result */
   function display(result) {
-    const all = deviceReadings(result.pages, result.complete);
+    const all = "readings" in result ? result.readings : deviceReadings(result.pages, result.complete);
     const groups = deviceGroups(all);
     const slot = h("div");
     const select = h("select", { "aria-label": "Device observations" },
@@ -239,7 +239,7 @@ export function devicePanel(run, ctx, request) {
       }
       note.textContent += " · Read failed. Retrying in " + Math.ceil(delay / 1000) + " s.";
       reload.setAttribute("aria-disabled", "true");
-      retryCursor = cursor;
+      retryCursor = cursor?.calculated ? null : cursor;
       retry = setTimeout(() => {
         retry = undefined;
         reload.removeAttribute("aria-disabled");
@@ -250,7 +250,7 @@ export function devicePanel(run, ctx, request) {
   on(element, "toggle", () => {
     saved.open = element.open;
     if (element.open) {
-      if (!pending && !current) return load(position);
+      if (!pending && !current) return load(position?.calculated ? null : position);
       return;
     }
     cancel();
@@ -282,7 +282,7 @@ export function devicePanel(run, ctx, request) {
     }
     owner = scope;
     expected = ranks;
-    return pending?.promise ?? load(position);
+    return pending?.promise ?? load(position?.calculated ? null : position);
   }
   return { element, refresh, stale };
 }

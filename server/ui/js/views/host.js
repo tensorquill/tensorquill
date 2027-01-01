@@ -281,7 +281,7 @@ export function hostPanel(run, ctx, request) {
         retry = setTimeout(() => {
           retry = undefined;
           reload.removeAttribute("aria-disabled");
-          load(cursor);
+          load(cursor && "calculations" in cursor ? null : cursor);
         }, delay);
       }
     }).finally(() => {

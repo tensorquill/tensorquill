@@ -213,10 +213,12 @@ export function workSlices(run,source,host) {
 /** @param {string} run @param {import("../host-data.js").Window} window @param {Scope|undefined} scope
  * @param {HostEvidence} host @param {boolean} confirmed @returns {WorkRates} */
 export function workRates(run, window, scope, host, confirmed) {
-  const { generation, complete, catalogGaps } = window;
+  const { generation, complete } = window;
   /** @type {WorkRates} */
   const result = { key:JSON.stringify([run,generation,scope?.key]), facts:[], gaps:[], tables:[], units:[], steps:[],
     assertion:"The model, precision, allocation, price and target are unchanged over this sample and the remaining work." };
+  if ("calculations" in window) return calculatedRates(result, window.calculations.work, scope, confirmed);
+  const { catalogGaps } = window;
   if (window.limited && window.recent) result.facts.push("Recent rates use verified steps from every page. Earlier host tables may be missing.");
   if (!scope || scope.mismatched || !complete && !window.recent ||
       catalogGaps.some(g => g.domain !== "seq" && g.domain !== "manifest")) {
@@ -311,7 +313,7 @@ export function workRates(run, window, scope, host, confirmed) {
 }
 
 /** @param {WorkRates} rates @param {string} unit @param {string} remaining */
-export function forecast({steps, units}, unit, remaining) {
+export function forecast({steps, units, elapsed}, unit, remaining) {
   /** @param {string} why */
   const missing = why => ({seconds:null, facts:[], gaps:[why]});
   if (steps.length < 10) return missing("An estimate needs at least 10 consecutive comparable attempts.");
@@ -319,7 +321,7 @@ export function forecast({steps, units}, unit, remaining) {
   const n = total(steps, unit);
   if (!n || !units.includes(unit)) return missing("This unit needs a known, positive elapsed rate.");
   const end = steps[steps.length-1];
-  const rate = Number(n)*1e9/Number(end.end - steps[0].start);
+  const rate = elapsed?.get(unit) ?? Number(n)*1e9/Number(end.end - steps[0].start);
   const seconds = Number(remaining)/rate;
   const mid = Math.floor(steps.length/2);
   const halves = [
@@ -440,4 +442,93 @@ export function elapsedRates(steps) {
   const elapsed = Number(steps[steps.length - 1].end - steps[0].start) / 1e9;
   const tokens = total(steps, "Valid tokens");
   return { tokens: tokens == null ? null : Number(tokens) / elapsed, attempts: steps.length / elapsed };
+}
+
+/** @param {WorkRates} result @param {import("../../../types/calculations").CalculationPage} work
+ * @param {Scope | undefined} scope @param {boolean} confirmed */
+function calculatedRates(result, work, scope, confirmed) {
+  const { facts, gaps, units, tables, steps } = result;
+  const summaries = work.items.filter(item => item.type === "work_rates");
+  if (work.reason) gaps.push("Rates · " + work.reason.replaceAll("_", " "));
+  const summary = summaries[0];
+  if (!scope || scope.mismatched || !scope.ready.has(0) || work.status !== "available" || work.next_page_token ||
+      summaries.length !== 1 || work.items.some(item => item.type === "gap") ||
+      summary.rank !== 0 || summary.attempt !== String(scope.bases.get(0)?.attempt) ||
+      work.missing_omitted || work.missing_ranges.some(g => g.domain !== "seq" && g.domain !== "manifest")) {
+    gaps.push("Rates need complete training boundaries and a current rank history.");
+    return result;
+  }
+  const {attempts, world_size, process, timing, spread, rates, if_pauses_confirmed: active} = summary.value;
+  const world = world_size ?? scope.world ?? 1;
+  const members = new Set(attempts.map(a => a.rank));
+  const current = (summary.value.scope === "job" || world === 1) && !scope.more &&
+    world === scope.bases.size && world === members.size && world === attempts.length &&
+    (scope.world == null || world === scope.world) &&
+    attempts.every(a => a.rank < world && scope.ready.has(a.rank) && String(scope.bases.get(a.rank)?.attempt) === a.attempt);
+  const intervals = work.items.filter(item => item.type === "work_step");
+  const {first_step, last_step, count, elapsed_ns, between_ns, untimed_counts} = summary.value;
+  if (work.missing_ranges.length) gaps.push("Other observations are missing. Rates use only verified training inputs.");
+  if (current && count === 0 && untimed_counts && summary.status !== "unavailable") {
+    const counts = quantities.flatMap(([key, name]) => untimed_counts[key] == null ? [] : [untimed_counts[key] + " " + name.toLowerCase()]);
+    if (counts.length) facts.push("Step " + summary.step + " · " + world + (world === 1 ? " observed rank · " : " observed ranks · ") +
+      counts.join(" · "));
+  }
+  const supported = current && summary.status !== "unavailable" &&
+    count > 0 && count <= 100 && intervals.length === count && intervals[0].step === first_step &&
+    intervals.at(-1)?.step === last_step && elapsed_ns && BigInt(elapsed_ns) > 0n && between_ns != null &&
+    intervals.every(({rank, attempt, step, value, status}, index) => rank === 0 && attempt === summary.attempt &&
+      status !== "unavailable" && BigInt(value.start_ns) < BigInt(value.end_ns) &&
+      (!index || BigInt(intervals[index - 1].step) + 1n === BigInt(step) &&
+        BigInt(intervals[index - 1].value.end_ns) <= BigInt(value.start_ns)));
+  if (supported) {
+    const population = world_size == null && scope.world == null ? "Rank 0 only · job size unknown" :
+      world === 1 ? "Single rank" : world + " ranks · " + (scope.world ? "run status" : "batch plans");
+    facts.push(population + " · Rank 0 attempt " + summary.attempt + " · Clock " + process);
+    const names = [...quantities, ["attempted_updates", "Attempted updates"], ["applied_updates", "Applied updates"],
+      ["applied_valid_tokens", "Applied valid tokens"]];
+    const byUnit = new Map(rates.map(row => [row.unit, row]));
+    const paused = confirmed && active.status === "available" && active.active_ns != null && active.paused_ns != null;
+    for (const {step, value} of intervals) {
+      const counts = new Map();
+      for (const [unit, name] of names) if (value.counts[unit] != null) counts.set(name, BigInt(value.counts[unit]));
+      steps.push({step, start: BigInt(value.start_ns), end: BigInt(value.end_ns), counts});
+    }
+    if (world > 1 && steps.some(s => s.counts.has("Valid tokens"))) facts.push("Each matching data partition counts once per step.");
+    facts.push("Steps " + first_step + "–" + last_step + " · " + count + " attempts · " +
+      show(Number(elapsed_ns)/1e9) + " s elapsed · " + show(Number(between_ns)/1e9) + " s between steps.");
+    if (paused) facts.push(show(Number(active.active_ns)/1e9) + " s active · " +
+      show(Number(active.paused_ns)/1e9) + " s in pauses or evaluation during steps.");
+    else gaps.push("Active rates need confirmed pauses and complete pause and evaluation intervals.");
+    const elapsed = new Map();
+    const rows = names.map(([unit, name]) => {
+      const row = byUnit.get(unit);
+      if (row?.total == null || !steps.every(s => s.counts.has(name))) return {cells: [name, "—", "—", "—"]};
+      if (row.elapsed_per_second != null) {
+        units.push(name);
+        elapsed.set(name, row.elapsed_per_second);
+      }
+      return { cells: [name, row.total,
+        paused && row.active_per_second_if_confirmed != null ? show(row.active_per_second_if_confirmed) : "—",
+        row.elapsed_per_second != null ? show(row.elapsed_per_second) : "—"] };
+    });
+    result.elapsed = elapsed;
+    facts.push("Processing includes skips. Applied updates require success from every optimizer.");
+    if (units.length < rows.length) gaps.push("Missing totals need complete counts, matching data partitions or verified optimizer outcomes.");
+    tables.push({ kind:"both", title:"Observed throughput", columns:["Unit","Total","Active / s","Elapsed / s"], rows });
+    result.key = JSON.stringify([result.key, world, process, first_step, last_step, units]);
+  } else gaps.push("Job rates need complete peers in one launch and a positive timed step.");
+  if (summary.status !== "unavailable" && timing && attempts.some(a => a.rank === 0 && a.attempt === summary.attempt)) {
+    const label = timing.source === "step_time" ? "native step time" :
+      "elapsed step" + (!steps.length && process != null ? " · Clock " + process : "");
+    facts.push("Rank 0 " + label + " · p50 " + show(timing.p50_ms) + " ms · p95 " + show(timing.p95_ms) +
+      " ms · nearest rank over " + timing.count + (timing.count === 1 ? " positive duration." : " positive durations."));
+  }
+  if (current && summary.status !== "unavailable" && world > 1 && spread.length) {
+    facts.push("Spread is (max − min) / max across at least two timed peers in the same launch.");
+    tables.push({ kind:"both", title:"Rank timing spread",
+      columns:["Step","Source","Ranks","Timed / expected","Min (ms)","Max (ms)","Spread (%)"],
+      rows: spread.map(row => ({cells:[row.step, row.source === "step_time" ? "Step time" : "Step span", row.ranks.join(", ") || "—",
+        row.ranks.length + " / " + world, ...[row.min_ms,row.max_ms,row.percent].map(n => n == null ? "—" : show(n))]})) });
+  }
+  return result;
 }

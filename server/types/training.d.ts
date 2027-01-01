@@ -28,6 +28,8 @@ export type TrainingTrace = {
   items: { step: string; target: TrainingPoint; value: number | null; text: string; join: boolean }[];
 };
 export type TrainingInput = TrainingScope & Partial<Pick<RunData, "reports" | "status" | "incidents">> & {
+  outcomes?: import("./calculations").OptimizerOutcomes;
+  batchTotals?: Map<string, import("./calculations").BatchTotal | null>;
   marks?: {rank:number;basis:TrainingPoint["basis"]}[];
   catalogExhausted?: boolean; catalogGaps?: SamplePage["missing_ranges"]; catalogOmitted?: number;
   catalogComplete?: boolean; limited?: boolean; attachment?: string; rangeComplete?: boolean; partial?: boolean; related?: SamplePage[]; pending?: RowsQuery[]; pages: SamplePage[]; descriptors?: RecordDescriptor[]; complete: boolean;
@@ -43,6 +45,7 @@ export type Boundary = { target: TrainingPoint; fields: Fields; groups: Map<stri
 export type Update = { attached: string; facts: Fields; outcomes: Fields[]; rates: Fields[] };
 export type Window = { facts: Fields; sources: Map<string, bigint>; lengths: Map<string, bigint>; target: TrainingPoint; attached: string };
 export type TrainingState = {
+  batchTotals?: TrainingInput["batchTotals"];
   coverage: Map<string,TrainingSource>; scope: TrainingScope; facts: Fact[]; updates: Map<string, Boundary>; tables: TrainingTable[];
   world?: number | null; rangeComplete: boolean; closed: boolean; missing: Map<string, number>; complete: boolean; unlinked: TrainingRow[];
 };

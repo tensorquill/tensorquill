@@ -116,6 +116,9 @@ export function rankReader(run) {
     }
     if (!signal.aborted && !failure && current.length > 1) {
       input.catalog = await metrics.load(query).catch(failed);
+      if (input.catalog?.calculation_reads && !signal.aborted) {
+        input.replicas = await metrics.calculate("replicas", input.catalog.generation).catch(failed);
+      }
       if (input.catalog || !failure) facts.generation = input.catalog?.generation ?? "absent";
     }
     for (const row of window) {

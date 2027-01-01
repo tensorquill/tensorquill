@@ -13,7 +13,7 @@ export function skipWindow(item) {
 /** @param {Descriptor} d @param {Incident} item @returns {d is RecordDescriptor} */
 function belongs(d, item) {
   return d.reader === "record" && d.source === "record" && d.family === "training" && d.attachment === "training" &&
-    d.entity === null && d.rank === item.rank && d.attempt === String(item.attempt) && d.version === 1 &&
+    d.entity === null && d.rank === item.rank && d.attempt === String(item.attempt) && (d.version === null || d.version === 1) &&
     (d.name === "boundary" ? d.kind === "summary" : (d.name === "step_skipped" || d.name === "grad_scale") && d.kind === "scalar");
 }
 
@@ -34,8 +34,9 @@ export function skipSources(item, catalog) {
     selected.filter(other => other.name === d.name).length === 1);
 }
 
-/** @param {Incident & {grad_scale?:number}} item @param {CatalogPage} catalog @param {SamplePage[]} pages */
-export function skipHistory(item, catalog, pages) {
+/** @param {Incident & {grad_scale?:number}} item @param {CatalogPage} catalog @param {SamplePage[]} pages
+ * @param {import("../../../types/calculations").OptimizerOutcomes} [outcomes] */
+export function skipHistory(item, catalog, pages, outcomes) {
   const scope = skipWindow(item);
   const sources = skipSources(item, catalog);
   if (!scope) return null;
@@ -72,7 +73,8 @@ export function skipHistory(item, catalog, pages) {
   if (level != null && item.grad_scale != null && level !== item.grad_scale) return null;
   const rows = [...steps.keys()].sort((a, b) => Number(a) - Number(b)).map(step => {
     const flag = flags?.get(step);
-    const outcome = optimizerOutcome(flag?.status === "available" ? flag : null);
+    const decision = catalog.calculation_reads ? outcomes?.get([scope.rank, scope.attempt, step].join("/")) ?? null : undefined;
+    const outcome = optimizerOutcome(flag?.status === "available" ? flag : null, decision);
     const scale = scales?.get(step)?.value;
     const measured = typeof scale === "number" && Number.isFinite(scale);
     if (!measured || outcome.application === "unknown") partial = true;

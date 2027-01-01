@@ -34,10 +34,20 @@ _READ = _SCOPE | {"id", "generation", "from_step", "to_step"}
 _DISCOVERY = {"list_measurements": "get_measurement", "list_outputs": "get_output"}
 _ALLOWED = {
     "list_measurements": _SCOPE | {"q", "training", "recovery"},
-    "list_outputs": _SCOPE | {"q"},
+    "list_outputs": _SCOPE | {"q", "calculations"},
     "get_measurement": _READ | {"mode", "step", "seq", "ordinal", "field", "index", "resolution", "buckets"},
     "get_output": _READ,
 }
+
+
+CALCULATION = "calc_"
+
+
+def calculation(tool: Tool, arguments: Mapping[str, Any]) -> bool:
+    identity = arguments.get("id")
+    if tool == "list_outputs":
+        return arguments.get("calculations") is True
+    return tool == "get_output" and isinstance(identity, str) and identity.startswith(CALCULATION)
 
 
 def _safe(value: Any, limit: int) -> bool:
@@ -95,7 +105,7 @@ class Query:
                 valid = value in ("rows", "point", "overview", "tile")
             elif name == "resolution":
                 valid = value in ("exact", "latest_scalar")
-            elif name in ("training", "recovery"):
+            elif name in ("training", "recovery", "calculations"):
                 valid = type(value) is bool
             elif type(value) is not int:
                 valid = False
@@ -115,6 +125,12 @@ class Query:
     @property
     def selectors(self) -> dict[str, Any]:
         return dict(self._selectors)
+
+    @property
+    def single_use(self) -> bool:
+        args = self.selectors
+        return args.get("mode") in ("point", "overview") or (
+            self.tool == "get_output" and calculation(self.tool, args))
 
     def header(self) -> dict[str, Any]:
         return {"tool": self.tool, "source": self.snapshot.source, "generation": self.snapshot.version,
@@ -245,7 +261,7 @@ def resume(snapshot: Snapshot, record: Continuation | None, fits: Fits, tool: To
     record.check_call(tool, arguments)
     if record._cached is not None:
         return _bounded(json.loads(record._cached), fits)
-    if interrupted and arguments.get("mode") in ("point", "overview"):
+    if interrupted and record.query.single_use:
         raise ToolError(RESTART)
     return record.position
 

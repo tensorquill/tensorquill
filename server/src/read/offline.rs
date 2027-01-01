@@ -62,19 +62,29 @@ impl Request<'_> {
         for (name, value) in selectors.as_object()? {
             let text = match (project, name.as_str()) {
                 (_, "rank" | "attempt" | "limit")
-                | (true, "step" | "seq" | "ordinal" | "index" | "from_step" | "to_step") => value.as_i64()?.to_string(),
+                | (true, "step" | "seq" | "ordinal" | "index" | "buckets" | "from_step" | "to_step") => {
+                    value.as_i64()?.to_string()
+                }
                 (_, "page_token")
                 | (false, "q")
-                | (true, "id" | "generation" | "mode" | "field" | "resolution" | "fragment_token") => {
+                | (true, "id" | "generation" | "mode" | "field" | "resolution" | "fragment_token" | "calculation") => {
                     value.as_str()?.to_owned()
                 }
-                (_, "fragments") | (false, "training" | "recovery") if value == true => "true".into(),
+                (_, "fragments") | (true, "derived") | (false, "training" | "recovery" | "calculations")
+                    if value == true =>
+                {
+                    "true".into()
+                }
                 _ => return None,
             };
             query.pairs.push((name.clone(), text));
         }
         if rank.is_some_and(|r| query.get("rank") != Some(r))
-            || project && !matches!(query.get("mode"), Some("point" | "rows"))
+            || project
+                && !matches!(
+                    (query.get("calculation"), query.get("mode")),
+                    (Some(_), None) | (None, Some("point" | "rows" | "overview" | "tile"))
+                )
         {
             return None;
         }

@@ -1,5 +1,6 @@
 //! Project one catalog identity out of the committed parts of its discovery generation.
 use super::{changed, inventory, records, Key, Position, Query, ReadError, Run, StoreReader};
+pub(super) mod calculations;
 mod envelope;
 mod extract;
 mod snapshot;
@@ -23,6 +24,7 @@ struct Selection<'a> {
     buckets: i128,
     limit: usize,
     latest: bool,
+    derived: bool,
     field: Option<&'a str>,
     index: Option<usize>,
     ordinal: Option<u64>,
@@ -54,6 +56,7 @@ impl<'a> Selection<'a> {
             "fragments",
             "fragment_token",
             "buckets",
+            "derived",
         ])
         .map_err(|_| invalid())?;
         let token = |name, n| {
@@ -120,6 +123,11 @@ impl<'a> Selection<'a> {
             mode,
             buckets,
             limit,
+            derived: match q.get("derived") {
+                None => false,
+                Some("true") if matches!(mode, "point" | "rows") && field.is_none() && index.is_none() => true,
+                _ => return Err(invalid()),
+            },
             latest,
             field,
             index,
@@ -473,6 +481,7 @@ fn training_offsets(run: &Run, key: &Key) -> Vec<Option<u64>> {
 /// retains its single winning point or compact buckets until the final part.
 #[derive(Default)]
 pub(super) struct Pending {
+    calculations: calculations::Pending,
     scans: std::collections::VecDeque<(String, Accumulator)>,
     serial: u64,
 }
@@ -484,15 +493,20 @@ pub(super) async fn read(
     pending: &mut Pending,
     cancel: &tokio::sync::watch::Sender<()>,
 ) -> Result<String, ReadError> {
+    if query.get("calculation").is_some() {
+        return calculations::read(reader, run, query, &mut pending.calculations, cancel).await;
+    }
     let request = Selection::parse(query, &run.name)?;
     let mut q = request;
-    if run.fragments && !matches!(q.mode, "point" | "rows") {
-        return Err(invalid());
-    }
+
     let fragment = query
         .get("fragment_token")
         .map(|token| {
-            if !run.fragments || query.get("page_token").is_some() || token.len() > 512 {
+            if !run.fragments
+                || !matches!(q.mode, "point" | "rows")
+                || query.get("page_token").is_some()
+                || token.len() > 512
+            {
                 return Err(invalid());
             }
             token.split_at_checked(64).ok_or_else(invalid)
@@ -518,6 +532,9 @@ pub(super) async fn read(
         .find(|(k, _)| k.id(&run.name) == q.id)
         .ok_or_else(changed)?;
     q.validate(key)?;
+    if run.fragments && q.mode == "overview" && key.family == "training" && key.name == "weights_unchanged" {
+        return Err(invalid());
+    }
     let mut reply = header(run, &q, key);
     let mut more_experts = None;
     let mut band = 0..0;
@@ -669,6 +686,11 @@ pub(super) async fn read(
                     return Ok(false);
                 }
                 let mut item = extract::item(&k, p, row, &q, run);
+                if q.derived {
+                    if let Some(value) = calculations::annotation(&k, &item, run) {
+                        item["derived"] = value;
+                    }
+                }
                 item["displaced"] = json!(part.cut.is_some_and(|c| p.step >= c));
                 if let Some(offsets) = &offsets {
                     item["training_index"] = json!(offsets[i].map(|first| (first + idx as u64).to_string()));

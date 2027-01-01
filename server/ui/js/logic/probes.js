@@ -4,6 +4,7 @@
 /** @import { LocalDocument, LocalTable, LocalNumber } from "../../../types/local" */
 /** @import { Descriptor, Measurement, Count } from "../../../types/measurements" */
 import { metricEntry, metricLabel, sampleRows } from "./catalog.js";
+import { object } from "./training-inputs.js";
 import { histogram, histogramHeights } from "./grid.js";
 import { isProbeRecord, stepReading } from "./selection.js";
 import { attentionScale } from "./local-research.js";
@@ -84,7 +85,8 @@ function distribution(item, row, config) {
   const finite = d.finite + (config.exponent ? zeros : 0);
   requireFact(zeros <= finite && finite + d.nan + d.posinf + d.neginf === sampled - masked);
   /** @type {ProbeSummary} */
-  const summary = { sampled, masked, zeros, zero_fraction: finite ? zeros / finite : null, distribution: d };
+  const summary = { sampled, masked, zeros, zero_fraction: row.calculated === undefined ?
+    finite ? zeros / finite : null : fraction(row.calculated?.zero_fraction), distribution: d };
   for (const k of ["mean", "std", "rms", "abs_max", "p01", "p50", "p99"]) if (k in moments) summary[k] = moments[k];
   checkMoments(/** @type {Moments} */ ({ ...summary, finite }), config, config.dtype, d);
   if (finite && !config.exponent && summary.p01 === undefined) {
@@ -98,8 +100,11 @@ function distribution(item, row, config) {
   return { summary, support: [sampled, masked], histogram: { ...plot, sample: row } };
 }
 
-/** @param {ProbeFacts} a @param {ProbeSettings} d */
-function headSummary(a, d) {
+/** @param {unknown} value */
+const fraction = value => typeof value === "number" && Number.isFinite(value) ? value : null;
+
+/** @param {ProbeFacts} a @param {ProbeSettings} d @param {Measurement["calculated"]} calculated */
+function headSummary(a, d, calculated) {
   const total = a.positions + a.overflow_positions + a.nonfinite_positions;
   requireFact([a.positions, a.nonfinite_positions, a.overflow_positions, a.reference].every(count) &&
     index(a.calls) && a.calls > 0 && index(a.vocab) && a.vocab === d.shape.at(-1) && a.vocab > 0 &&
@@ -112,7 +117,7 @@ function headSummary(a, d) {
   requireFact(values.every((k) => a.positions ? real(a[k]) : !(k in a)));
   if (a.positions) {
     requireFact(Math.min(a.norm, a.gap, a.reference_rms) >= 0);
-    summary.gap_relative = ratio(a.gap, a.reference_rms);
+    summary.gap_relative = calculated === undefined ? ratio(a.gap, a.reference_rms) : fraction(calculated?.gap_relative);
   }
   return { summary, support: [a.calls, total] };
 }
@@ -136,7 +141,10 @@ function paired(item, row, d) {
     if (s.finite) requireFact(["mean", "std", "rms", "abs_max"].every((k) => real(s[k])) && Math.min(s.std, s.rms, s.abs_max) >= 0);
     requireFact(Object.keys(s).every((k) => k !== "zero_fraction" && (Object.hasOwn(stats, k) || Object.hasOwn(counts, k))));
     checkMoments(/** @type {Moments} */ (s), d, i ? d.dtype : /** @type {string} */ (d.input_dtype));
-    return /** @type {NumericBranch} */ ({ ...s, zero_fraction: s.finite ? s.zeros / s.finite : null });
+    const branch = row.calculated?.[i ? "output" : "input"];
+    const zero_fraction = row.calculated === undefined ? s.finite ? s.zeros / s.finite : null :
+      object(branch) ? fraction(branch.zero_fraction) : null;
+    return /** @type {NumericBranch} */ ({ ...s, zero_fraction });
   });
   /** @type {ProbeSummary} */
   const summary = { sampled, masked, input, output };
@@ -147,9 +155,9 @@ function paired(item, row, d) {
     summary.rms_ratio = null;
     if (input.finite === n && output.finite === n && n && input.rms > 0) {
       const tiny = 2 ** [-14, -126, -126, -1022][types.indexOf(d.reduction)];
-      if (output.zeros === n) summary.rms_ratio = 0;
+      if (output.zeros === n) summary.rms_ratio = row.calculated === undefined || row.calculated?.rms_ratio === 0 ? 0 : null;
       else if (output.rms > 0 && (n === 1 || Math.min(input.rms, output.rms) >= tiny)) {
-        summary.rms_ratio = ratio(output.rms, input.rms);
+        summary.rms_ratio = row.calculated === undefined ? ratio(output.rms, input.rms) : fraction(row.calculated?.rms_ratio);
       }
     }
   }
@@ -180,7 +188,7 @@ function decode(item, row, result) {
     requireFact(d.reader && item.kind === "calls" && Array.isArray(row.value) && row.value.length === 1 && Object.values(a).every(real));
     const keys = item.name === "head" ? [...Object.keys(head), "reference"] : [...Object.keys(attention), "q_stage", "k_stage", "scale", "head_dim"];
     requireFact(Object.keys(a).every((k) => keys.includes(k) && k !== "gap_relative" && k !== "estimated_scale"));
-    Object.assign(result, item.name === "attention" ? attentionSummary(a, d) : headSummary(a, d));
+    Object.assign(result, item.name === "attention" ? attentionSummary(a, d, row.calculated) : headSummary(a, d, row.calculated));
   } else if (item.name === "normalization" || item.name === "residual") {
     Object.assign(result, paired(item, /** @type {ProbeSample<ProbeFacts[]>} */ (row), d));
   } else Object.assign(result, distribution(item, /** @type {ProbeSample<Distribution>} */ (row), d));
@@ -334,6 +342,7 @@ export function probeEvidence({ run, generation, history = "resolved", catalog, 
         parts.some((p) => p.complete === false && !p.next_page_token || p.missing_ranges?.length ||
           p.missing_omitted || p.projection_omitted || p.omitted || p.omitted === null)) missing();
     for (const row of samples) {
+      if (row.calculated === null) gap("Calculation unavailable", row.step);
       if (isProbeRecord(item) && (row.omitted || row.omitted === null)) {
         missing();
         // Every entry repeats its attachment's omission count. Prefer the
@@ -545,8 +554,8 @@ function shapeSize(shape) {
   return Math.min(4096, shape.reduce(/** @param {number} n */ (n, x) => n * Number(x), 1));
 }
 
-/** @param {ProbeFacts} a @param {ProbeSettings} d */
-function attentionSummary(a, d) {
+/** @param {ProbeFacts} a @param {ProbeSettings} d @param {Measurement["calculated"]} calculated */
+function attentionSummary(a, d, calculated) {
   const valid = a.valid_rows, rich = a.rich_rows;
   requireFact([a.head, a.query_len, a.key_len].every(index) && [a.rows, a.masked_rows, a.invalid_rows, valid, rich].every(count) &&
     a.query_len === d.shape.at(-2) && a.key_len === d.shape.at(-1) && a.rows <= shapeSize(d.shape.slice(0, -1)) &&
@@ -568,7 +577,7 @@ function attentionSummary(a, d) {
     if (a.q_rms != null || a.k_rms != null) {
       requireFact([a.q_rms, a.k_rms].every((n) => real(n) && n >= 0));
       try {
-        summary.estimated_scale = attentionScale(exact(a.scale), exact(a.q_rms), exact(a.k_rms), Number(a.head_dim));
+        summary.estimated_scale = calculated !== undefined ? fraction(calculated?.estimated_scale) : attentionScale(exact(a.scale), exact(a.q_rms), exact(a.k_rms), Number(a.head_dim));
       } catch {
         summary.estimated_scale = null;
       }
@@ -604,7 +613,7 @@ function recorded(item, sample, scope, found) {
   }
   const s = /** @type {ProbeSummary} */ (entry.summary);
   if (stage === "layer") {
-    const { value } = sample;
+    const value = sample.calculated ? sample.calculated[name] : sample.value;
     requireFact(Object.hasOwn(layerStats, name) && (real(value) || ["inf", "-inf", "nan"].includes(/** @type {string} */ (value))));
     s[name] = value;
   } else if (name === "histogram") {
@@ -628,7 +637,12 @@ function recorded(item, sample, scope, found) {
     const value = /** @type {number[][]} */ (sample.value);
     requireFact(height > 0 && width > 0 && height <= 128 && width <= 256 && value.length === height &&
       value.every((r) => r.length === width && r.every((n) => Number.isFinite(n) && n >= 0 && n <= 1.00001)));
-    const map = value.map((r) => r.some(Boolean) ? r : r.map(() => null));
+    const map = sample.calculated === undefined ? value.map((r) => r.some(Boolean) ? r : r.map(() => null)) :
+      sample.calculated?.matrix;
+    requireFact(Array.isArray(map) && map.length === height && map.every((line, i) => {
+      const visible = value[i].some(Boolean);
+      return Array.isArray(line) && line.length === width && line.every((x, j) => x === (visible ? value[i][j] : null));
+    }));
     requireFact(mapSupported(s, map));
     entry.map = map;
   } else {
@@ -648,7 +662,10 @@ function recorded(item, sample, scope, found) {
               ? rows !== (masked_rows ?? 0)
               : rows !== excluded && x >= 0 && (v !== entropy_share || x <= 1.00001))));
       }
-      if (rows != null && invalid_rows != null && masked_rows != null) s.valid_rows = rows - excluded;
+      if (rows != null && invalid_rows != null && masked_rows != null) {
+        const valid = sample.calculated === undefined ? rows - excluded : sample.calculated?.valid_rows;
+        if (count(valid) && valid + excluded === rows) s.valid_rows = valid;
+      }
     } else {
       const measures = [value.mean, value.norm, value.log_z, value.gap, value.gap_relative ?? undefined].filter((n) => n !== undefined);
       const support = [value.positions, value.nonfinite_positions, value.overflow_positions, value.vocab, value.calls];
@@ -861,8 +878,10 @@ function cells(dtype, bins, zeros, finite, powers) {
     if (!n) return;
     let lo = i ? Number(edges[i - 1]) : -Infinity;
     let hi = i < edges.length ? Number(edges[i]) : Infinity;
-    if (i === edges.length && lo <= /** @type {number|bigint} */ (edges.at(-1))) lo = neighbor(lo, 1);
-    if (i < edges.length - 1 && hi >= edges[i]) hi = neighbor(hi, -1);
+    // The final bin includes its right edge. Rounded integer edges can move either endpoint.
+    if (i && (i === edges.length ? lo <= edges[i - 1] : lo < edges[i - 1])) lo = neighbor(lo, 1);
+    if (i < edges.length && (i === edges.length - 1 ? hi > edges[i] : hi >= edges[i])) hi = neighbor(hi, -1);
+    requireFact(lo <= hi);
     let ranges;
     if (powers) {
       lo = Math.ceil(Math.max(lo, low));

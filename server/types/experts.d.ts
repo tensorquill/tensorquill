@@ -14,6 +14,7 @@ export interface ExpertCell {
   count: string | null;
   excluded: boolean;
   share: number | null;
+  heat?: number | null;
   score: number | null;
   leftOut: string | null;
   loss: ExpertLoss | null;
@@ -42,10 +43,13 @@ export interface ExpertSummary {
   issues: string[];
 }
 
-export type ExpertContributor = Pick<RecordDescriptor, "rank" | "attempt" | "id"> &
+export type ExpertInput = Pick<RecordDescriptor, "rank" | "attempt" | "id"> &
   Pick<Measurement, "step" | "ordinal" | "seq">;
 
+export type ExpertContributor = ExpertInput & { retries?: ExpertInput[] };
+
 export interface ExpertColumn extends ExpertSummary {
+  retries?: ExpertInput[];
   step: string;
   call: string | null;
   sample: Measurement;

@@ -26,7 +26,7 @@ use index::Run;
 use regex::Regex;
 use std::sync::{LazyLock, TryLockError};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, serde::Deserialize)]
 struct Scope {
     rank: i32,
     attempt: i64,
@@ -396,6 +396,7 @@ fn changed() -> ReadError {
 
 #[derive(Serialize)]
 struct Search {
+    calculations: bool,
     recovery: bool,
     training: bool,
     q: String,
@@ -412,7 +413,22 @@ impl Search {
             None => false,
             _ => return Err(bad()),
         };
-        if recovery {
+        let calculations = match query.get("calculations") {
+            Some("true") => true,
+            None => false,
+            _ => return Err(bad()),
+        };
+        if calculations {
+            query.only(&[
+                "calculations",
+                "q",
+                "rank",
+                "attempt",
+                "limit",
+                "page_token",
+                "fragments",
+            ])
+        } else if recovery {
             query.only(&["recovery", "limit", "page_token", "fragments"])
         } else {
             query.only(&["q", "training", "rank", "attempt", "limit", "page_token", "fragments"])
@@ -435,6 +451,7 @@ impl Search {
             return Err(bad());
         }
         Ok(Self {
+            calculations,
             recovery,
             training: match query.get("training") {
                 Some("true") => true,
@@ -564,7 +581,17 @@ impl Run {
             }
         }
         let mut used = page.to_string().len();
-        if !scanning {
+        if search.calculations {
+            page["calculations"] = json!(true);
+            if !scanning {
+                items = projection::calculations::catalog(self, search);
+                items = items.into_iter().skip(offset).collect();
+                if items.len() > search.limit {
+                    items.truncate(search.limit);
+                    next = Some(self.token(search, offset + items.len()));
+                }
+            }
+        } else if !scanning {
             let attempts = if search.training {
                 self.training_attempts()
             } else {
@@ -604,6 +631,7 @@ impl Run {
         let mut reply = json!({
             "generation": self.generation,
             "membership":self.inventory.membership(),
+            "calculation_reads":true,
             "scan_complete": !scanning && self.gaps.is_empty(),
             "scan_in_progress": scanning,
             "scanned_documents": self.inventory.scanned_docs(),

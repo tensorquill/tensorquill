@@ -119,6 +119,7 @@
   "get_measurement": {
    "properties": {
     "attempt": "integer",
+    "buckets": "integer",
     "cursor": "string",
     "field": "string",
     "from_step": "integer",
@@ -222,6 +223,7 @@
   "list_outputs": {
    "properties": {
     "attempt": "integer",
+    "calculations": "boolean",
     "cursor": "string",
     "limit": "integer",
     "q": "string",
