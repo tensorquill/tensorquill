@@ -8836,7 +8836,10 @@
     "tests/test_mcp_reader_live.py::test_malformed_live_frame_poisoning_cannot_publish_an_answer[nonfinite]",
     "tests/test_mcp_reader_live.py::test_session_shutdown_closes_the_live_pipe_without_waiting_for_the_reader_lock[cancel]",
     "tests/test_mcp_reader_live.py::test_session_shutdown_closes_the_live_pipe_without_waiting_for_the_reader_lock[stuck]",
-    "tests/test_mcp_reader_live.py::test_store_change_is_permanent_after_an_unavailable_probe"
+    "tests/test_mcp_reader_live.py::test_store_change_is_permanent_after_an_unavailable_probe",
+    "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[chain]",
+    "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[generator]",
+    "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[iterator]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

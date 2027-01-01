@@ -1,5 +1,6 @@
 """Per-call evidence captured before an attempted update."""
 
+import functools
 import json
 import math
 import threading
@@ -617,6 +618,7 @@ def test_custom_clip_is_watched_for_a_list_iterator_and_a_chain(monkeypatch, det
     result = torch.tensor(4.)
     seen = []
 
+    @functools.wraps(torch.nn.utils.clip_grad_norm_)
     def custom(params, limit):
         seen.append(list(params))
         return result
@@ -628,6 +630,7 @@ def test_custom_clip_is_watched_for_a_list_iterator_and_a_chain(monkeypatch, det
             assert torch.nn.utils.clip_grad_norm_(params, 1) is result
             session.step()
     assert seen == [[model.weight]] * 3
+    assert len(sink.records) == 3
     for record in sink.records:
         assert record["clip_grad_norm"] == 5 and record["clip_calls"] == 2
         if details:
@@ -920,6 +923,66 @@ def test_opaque_clipping_across_watches_cannot_move_a_gap_into_the_next_step(mon
     assert a.records[1]["clip_grad_norm"] == 3
     assert a.records[1]["clipping"]["omitted"] == 0
     assert len(b.records) == 1
+
+
+@pytest.mark.parametrize("source", ["generator", "chain", "iterator"])
+def test_compiled_custom_clip_consumes_its_own_iterator(monkeypatch, source, recwarn):
+    import itertools
+
+    original = torch.nn.utils.clip_grad_norm_
+
+    @functools.wraps(original)
+    def custom(params, limit):
+        if source == "iterator":
+            return original(next(params), limit)
+        return original(params, limit)
+
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", custom)
+
+    def run(enabled):
+        torch._dynamo.reset()
+        model = nn.Linear(1, 1)
+        model.weight.grad = torch.full_like(model.weight, 2)
+        model.bias.grad = torch.full_like(model.bias, 4)
+        modes = []
+
+        def parameters():
+            modes.append(torch.is_grad_enabled())
+            yield model.bias if torch.is_grad_enabled() else model.weight
+
+        @torch.compile(backend="eager")
+        def clip():
+            if source == "iterator":
+                params = iter([model.weight])
+            elif source == "chain":
+                params = itertools.chain(parameters())
+            else:
+                params = parameters()
+            return torch.nn.utils.clip_grad_norm_(params, 1.)
+
+        sink = MemorySink()
+        with _session(model, sink, enabled=enabled) as session:
+            session.record_grad_norm(3)
+            norm = clip()
+            session.step()
+        torch._dynamo.reset()
+        return (norm.item(), modes, model.weight.grad.item(), model.bias.grad.item()), sink.records
+
+    expected, _ = run(False)
+    actual, records = run(True)
+    assert actual == expected
+    norm, modes, weight, bias = expected
+    assert len(modes) == (0 if source == "iterator" else 1)
+    # The uncaptured generator runs with gradients enabled on PyTorch 2.6 and disabled on 2.8.
+    clipped = (4., 2., pytest.approx(1.)) if modes == [True] else (2., pytest.approx(1.), 4.)
+    assert (norm, weight, bias) == clipped
+    assert any("clipping parameters" in str(w.message) for w in recwarn if w.category is RuntimeWarning)
+    row, = records
+    assert "clip_grad_norm" not in row and "clip_calls" not in row
+    data = row["clipping"]
+    assert data["incomplete"] == "compiled" and "omitted" not in data
+    manual, = data["calls"]
+    assert manual["source"] == "manual" and manual["norm"] == 3
 
 
 def test_compiled_custom_clip_keeps_the_parameter_list_and_withholds_the_total(monkeypatch):

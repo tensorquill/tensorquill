@@ -586,7 +586,7 @@ def _clip_wrapper(original: Callable[..., Any], *, value: bool = False) -> Calla
     earlier wrapper (one a library put around it while a session was open) never comes back to this one. Only the
     wrapper in place now (`_clip_watching`) records, so a call that passes through two of them is recorded once."""
 
-    known = (type(original) is FunctionType and original.__module__ == "torch.nn.utils.clip_grad"
+    known = (type(original) is FunctionType and original.__module__ in ("torch.nn.utils", "torch.nn.utils.clip_grad")
              and original.__name__ == ("clip_grad_value_" if value else "clip_grad_norm_")
              and original.__code__.co_filename == torch.nn.utils.clip_grad.__file__)
 
@@ -608,8 +608,6 @@ def _clip_wrapper(original: Callable[..., Any], *, value: bool = False) -> Calla
                 if not items and isinstance(parameters, GeneratorType):
                     return original(parameters, *args, **kwargs)
                 parameters = items
-            elif _clip_iterator(parameters) or type(parameters) is GeneratorType:
-                parameters = list(parameters)
             elif type(parameters) is not list and type(parameters) is not tuple:
                 for session in sessions:
                     session._clip_calls = _ClipCall()
