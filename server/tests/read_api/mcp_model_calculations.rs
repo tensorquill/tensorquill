@@ -173,6 +173,22 @@ fn expert_pool_requires_exact_membership_and_interior_support() {
             .iter()
             .all(|v| v["type"] != "pooled_window"));
     }
+    let mut conflict = rows.clone();
+    conflict[0]["moe_source"] = json!({"gate":{"form":"indices","point":"requested"}});
+    conflict[1]["moe_source"] = json!({"gate":{"form":"counts","point":"dispatched"}});
+    for args in [
+        json!({"rank":0,"attempt":5}),
+        json!({"rank":0,"attempt":5,"from_step":9}),
+    ] {
+        let single = read(&conflict, "experts", args);
+        assert!(single
+            .iter()
+            .any(|v| v["type"] == "expert_column" && v["value"]["assignments"].is_string()));
+        assert!(single
+            .iter()
+            .all(|v| v["type"] != "expert_window" || v["value"].is_null()));
+        assert!(single.iter().all(|v| v["type"] != "pooled_window"));
+    }
     rows[4]["step"] = json!(4);
     let mismatched = read(&rows, "experts", json!({}));
     assert!(mismatched.iter().all(|x| x["type"] != "pooled_window"));

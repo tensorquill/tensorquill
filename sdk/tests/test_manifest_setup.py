@@ -385,6 +385,11 @@ def test_setup_bounds_observations_before_attachment(tmp_path):
     def compact(item):
         return json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()
 
+    hidden = "model./home/private-user/gate"
+    with tq.init(Sparse(), sink=tq.MemorySink(), routers="auto", router_readers=[_entry(family=hidden)]) as session:
+        setup = session.manifest
+        assert b"private-user" not in compact(setup)
+        assert setup["readers"]["router"] == setup["capture"]["reader_matches"]["router"]
     for length in (62, 63):
         family = "x" * length
         with tq.init(Sparse(), sink=tq.MemorySink(), routers="auto", router_readers=[_entry(family=family)]) as session:

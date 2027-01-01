@@ -82,7 +82,6 @@ class FlexAttentionReader:
     def _bindings(cls, original, model, explicit):
         sites, scopes = {}, {}
         for path, child, owner, field in cls._sites(model, original):
-            path = path or "model"
             sites.setdefault((owner, field), set()).add(path)
             scope = type(child) if "forward" in vars(type(child)) else owner
             if isinstance(scope, type) and "forward" in vars(scope):

@@ -915,13 +915,22 @@ def _target_label(state, name, source):
     return label
 
 
-def _call_label(state, name, source, packed, legacy):
+def _module_target(state, path, reader):
+    """The root has an empty path. A literal child named model needs its own target."""
+    label = _target_label(state, path or "model", reader)
+    return _target_label(state, label, "module") if path == "model" else label
+
+
+def _call_label(state, name, source, packed, legacy, target=None):
     """Number repeated calls within a target. Never lend one kernel's series to another."""
     identity = name, source, packed
     separator = "#" if legacy and not packed else "."
     stem = _target_label(state, name, "packed") if packed else name
+    if stem in state.attention_targets and stem != target:
+        stem = _target_label(state, stem, "standalone")
     label, n = stem, 1
     while (label in state.attention or label in state.attention_not_read
+           or (label in state.attention_targets and label != target)
            or state.attention_owners.get(label, identity) != identity):
         label, n = f"{state.shown(stem)}{separator}{n}", n + 1
     state.shown(label)
@@ -954,12 +963,10 @@ def _note_attention(state, args, kwargs, binding=None, custom=_NATIVE, failure=N
                     name = target
                 elif binding.qualified:
                     name = _target_label(state, name, binding.expected)
-                    if name in state.attention_targets:
-                        name = _target_label(state, name, "standalone")
                 if binding.packed is not None:
                     packed = binding.packed(binding.name, args, kwargs)
                 if failure is not None:
-                    label = _call_label(state, name, source, packed, legacy)
+                    label = _call_label(state, name, source, packed, legacy, target)
                     state.attention_not_read[label] = f"{reader}: {type(failure).__name__}"
                     return False
                 call = binding.parse(binding.name, binding.original, args, kwargs)
@@ -974,12 +981,12 @@ def _note_attention(state, args, kwargs, binding=None, custom=_NATIVE, failure=N
             packed = call.cu_seqlens_q is not None or call.cu_seqlens_k is not None
             result = _snapshot(reader, call.validated(state.tensor_readers), state.map_size)
         except Exception as error:  # noqa: BLE001
-            label = _call_label(state, name, source, packed, legacy)
+            label = _call_label(state, name, source, packed, legacy, target)
             state.attention_not_read[label] = f"{reader}: {_refusal_or_type(error)}"
             if malformed:
                 state.attention[label] = {"error": type(error).__name__}
             return False
-        state.attention[_call_label(state, name, source, packed, legacy)] = result
+        state.attention[_call_label(state, name, source, packed, legacy, target)] = result
         return True
     except Exception:  # noqa: BLE001  bookkeeping must not escape into the model
         return False
@@ -1092,11 +1099,13 @@ def _observe(model, state, choice, undo, bindings, expected):
                 slot = owner, attr
                 targets, paths = None, ()
                 if scope and type(scope[0]) is dict:
-                    targets = MappingProxyType({key: _target_label(state, path, shown)
-                                                for key, path in scope[0].items()})
+                    targets = MappingProxyType({
+                        key: _module_target(state, "" if key == id(model) else path, shown)
+                        for key, path in scope[0].items()
+                    })
                     expected.update(targets.values())
                 elif scope:
-                    paths = tuple(_target_label(state, path, shown) for path in scope[0])
+                    paths = tuple(_module_target(state, path, shown) for path in scope[0])
                     expected.update(paths)
                 else:
                     expected.add(shown)

@@ -354,6 +354,12 @@ def test_a_balanced_group_from_mirrored_ranks_is_pooled_before_the_ratios():
 def test_only_a_consistent_assignment_population_can_build_a_detector_history():
     asked = {"r": {"form": "indices", "point": "requested"}}
     sent = {"r": {"form": "counts", "point": "dispatched"}}
+    for idle in ([0, 0], [1, 0]):
+        restart = [dict(_row(0, [999, 1]), moe_source=asked),
+                   dict(_row(1, idle, attempt=2), moe_source=sent), _row(2, [999, 1], attempt=2)]
+        result = ev.build_evidence(restart)
+        assert ev.first_incident(result)["step"] == 2
+        assert [i["step"] for i in result["incidents"] if i["kind"] == "moe_imbalance"] == [2]
     for attempt in (1, 2):
         for source in (asked, sent):
             rows = [_row(i, [1, 999]) for i in range(49)]

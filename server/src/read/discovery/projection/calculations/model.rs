@@ -1998,34 +1998,53 @@ fn experts(rows: &[&Observation], coverage: &Members<'_>, run: &Run, q: &Request
         let (Some(scope), Some(entity)) = (k.scope, k.entity.as_deref()) else {
             continue;
         };
-        let claim = serde_json::from_str::<Value>(&k.semantics).ok().filter(|v| {
-            matches!(v["routing_form"].as_str(), Some("scores" | "indices" | "map"))
-                && matches!(v["routing_point"].as_str(), Some("requested" | "unknown"))
-        });
+        let claim = serde_json::from_str::<Value>(&k.semantics)
+            .ok()
+            .filter(|v| v["routing_form"].is_string());
         declarations
             .entry((scope, entity))
-            .and_modify(|v| *v = None)
+            .and_modify(|v| {
+                if v != &claim {
+                    *v = None
+                }
+            })
             .or_insert(claim);
     }
+    let declaration = |row: &Observation| {
+        if row.descriptor["family"] != "router" {
+            return Some(Value::Null);
+        }
+        let entity = row.descriptor["entity"].as_str()?;
+        declarations
+            .get(&(row.scope, entity))
+            .cloned()
+            .unwrap_or(Some(Value::Null))
+    };
     for streams in groups.values() {
         let mut agrees = complete && aligned(streams, coverage);
-        let mut claims = streams.values().filter_map(|stream| {
-            let row = stream[0].row;
-            (row.descriptor["family"] == "router").then(|| {
-                let entity = row.descriptor["entity"].as_str()?;
-                declarations
-                    .get(&(row.scope, entity))
-                    .cloned()
-                    .unwrap_or(Some(Value::Null))
-            })
-        });
         if streams.len() > 1 {
+            let mut claims = streams.values().map(|stream| declaration(stream[0].row));
             if let Some(first) = claims.next() {
-                agrees &= first.is_some() && claims.all(|other| other == first);
+                agrees &= first.as_ref().is_some_and(|v| {
+                    v.is_null()
+                        || matches!(v["routing_form"].as_str(), Some("scores" | "indices" | "map"))
+                            && matches!(v["routing_point"].as_str(), Some("requested" | "unknown"))
+                }) && claims.all(|other| other == first);
             }
         }
         let mut visits = vec![];
         for (&(scope, _, _), stream) in streams {
+            if declaration(stream[0].row).is_none() {
+                let inputs = stream.iter().flat_map(|c| c.inputs.iter().copied()).collect::<Vec<_>>();
+                out.push(unavailable(
+                    &inputs,
+                    stream.last()?.step,
+                    "expert_window",
+                    "invalid_input",
+                ));
+                agrees = false;
+                continue;
+            }
             let modes = stream.iter().filter_map(Column::scoring).collect::<BTreeSet<_>>();
             let segments = stream
                 .chunk_by(|a, b| a.same_population(b) && (modes.len() <= 1 || a.scoring() == b.scoring()))

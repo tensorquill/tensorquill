@@ -105,28 +105,6 @@ def run_end_line(evidence: Mapping[str, Any]) -> str | None:
     return f"Run end: not known to have finished: {end.get('detail', end.get('state'))}."
 
 
-def _routed_by_router(samples: Iterable[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
-    """Each router's samples that routed tokens, in step order, routers in their layer's order.
-    A missing sample is not one of them: a router's first sample is its first that routed."""
-    by_layer: dict[Any, list[Mapping[str, Any]]] = {}
-    for sample in samples:
-        if isinstance(sample, Mapping) and not sample.get("missing") and sample.get("routed_tokens", 0) > 0:
-            by_layer.setdefault(sample.get("layer"), []).append(sample)
-    return [sorted(seq, key=lambda s: s["step"]) for _, seq in sorted(
-        by_layer.items(), key=lambda item: (0, item[0], "") if isinstance(item[0], int) else (1, 0, repr(item[0])))]
-
-
-def _leading_start(seq: list[Mapping[str, Any]]) -> int:
-    """How many of a router's first samples are flagged in a row, when its first is at step 0:
-    the state it started in. 0 for a router whose first sample is at another step."""
-    if not seq or seq[0]["step"] != 0:
-        return 0
-    leading = 0
-    while leading < len(seq) and not seq[leading].get("source_changed") and _ev_moe._flagged_sample(seq[leading]):
-        leading += 1
-    return leading
-
-
 def first_incident(evidence: Mapping[str, Any]) -> dict[str, Any] | None:
     """The MoE sample the `moe_imbalance` incident reports, or None (rules contract, part 3).
 
@@ -142,20 +120,10 @@ def first_incident(evidence: Mapping[str, Any]) -> dict[str, Any] | None:
     collapsed since its start, by its step otherwise, then by layer. The sample is a copy; the
     evidence's samples are not changed.
     """
-    found: list[tuple[int, Any, dict[str, Any]]] = []
-    for seq in _routed_by_router(evidence.get("samples", ())):
-        leading = _leading_start(seq)
-        if leading >= _ev_moe.MOE_START_GRACE:
-            reportable = int(seq[_ev_moe.MOE_START_GRACE - 1]["step"])
-            found.append((reportable, seq[0]["layer"],
-                          {**seq[0], "since_start": True, "reportable_step": reportable}))
-            continue
-        later = next((sample for sample in seq[leading:] if _ev_moe._flagged_sample(sample)), None)
-        if later is not None:
-            found.append((int(later["step"]), later["layer"], dict(later)))
-    if not found:
-        return None
-    return min(found, key=lambda item: (item[0], item[1]))[2]
+    starts = _ev_moe._RouterStarts()
+    samples = (s for s in evidence.get("samples", ()) if isinstance(s, Mapping))
+    starts.feed(sorted(samples, key=lambda s: s.get("step", 0)))
+    return starts.first()
 
 
 def _missing_sample(step: int, layer: int, expert_count: int) -> dict[str, Any]:

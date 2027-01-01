@@ -271,7 +271,7 @@ def _resolve(model: Any, router_readers: Sequence[Entry] | None, shown: Callable
     cls = qualified(_original_class(type(inner)))
     found = Resolution(model_class=cls)
     entries = ENTRIES if router_readers is None else _snapshot(router_readers)
-    found._families = tuple(e.family for e in entries)
+    found._families = tuple(_display_label(e.family) for e in entries)
     entry = REGISTRY.get(cls) if entries is ENTRIES else next((e for e in entries if cls in e.heads), None)
     if router_readers is None:
         found._families += _MODULE_FAMILIES

@@ -531,3 +531,42 @@ def test_standalone_flex_calls_never_fill_a_modules_missing_target(monkeypatch):
     assert list(missed["attention"]) == ["attention.flex_attention.standalone"]
     assert list(missed["attention_not_read"]) == ["attention.flex_attention"]
     assert flex.flex_attention is kernel and _flex_alias is kernel
+
+
+def test_probe_root_and_literal_model_child_have_independent_flex_targets(monkeypatch):
+    import torch.nn.attention.flex_attention as flex
+
+    def kernel(query, key, value):
+        return query
+
+    monkeypatch.setattr(flex, "flex_attention", kernel)
+
+    class Site(Toy):
+        def forward(self, x):
+            return flex.flex_attention(x, x, x)
+
+    model = Site()
+    model.model = Site()
+    q = torch.ones(1, 1, 2, 1)
+    root = "model.flex_attention"
+    child = root + ".module"
+    calls = iter(((model,), (model.model,), (model.model, model), ()))
+
+    def forward(m):
+        targets = next(calls)
+        for target in targets:
+            target(q if target is m else q * 2)
+        if not targets:
+            assert session.record_probe_attention(root, q * 3, q)
+            assert session.record_probe_attention(child, q * 4, q)
+
+    sink = tq.MemorySink()
+    with tq.init(model, probe=forward, probe_every=1, auto_step=False, sink=sink, heartbeat_seconds=None) as session:
+        for _ in range(4):
+            session.step()
+    probes = [row["probe"] for row in sink.records]
+    assert [set(p.get("attention_not_read", {})) for p in probes] == [{child}, {root}, set(), {root, child}]
+    assert [{k: v["max_logit"] for k, v in p["attention"].items()} for p in probes] == [
+        {root: [1.]}, {child: [4.]}, {child: [4.], root: [1.]},
+        {root + ".standalone": [3.], child + ".standalone": [4.]},
+    ]

@@ -1123,7 +1123,7 @@ def _name_starting_state(checks: dict[str, dict[str, Any]], starting: list[dict[
 class _RouterStarts:
     """`first_incident` of a run's samples, and the routers still in their starting state, fed in step order: for
     each router, its first routed sample, how many it has had, the leading run of flagged samples
-    while its first is at step 0 (`_leading_start`), the MOE_START_GRACE-th of them, and the first
+    while its first is at step 0, the MOE_START_GRACE-th of them, and the first
     flagged sample after that run. `first` gives what `first_incident` gives on every sample fed so far, and
     `starting` the routers flagged on every sample since step 0 and fewer than MOE_START_GRACE of them, so nothing is
     reported for them yet (`{"router", "samples"}` each, in layer order: the `starting_state` of the `moe_imbalance`
@@ -1134,16 +1134,17 @@ class _RouterStarts:
     def feed(self, samples: Iterable[Mapping[str, Any]]) -> None:
         routers = self.routers
         for sample in samples:
-            if not (isinstance(sample, Mapping) and not sample.get("missing") and sample.get("routed_tokens", 0) > 0) \
-                    or _traffic_low(sample):
+            if not isinstance(sample, Mapping):
                 continue
             state = routers.get(sample.get("layer"))
+            if state is not None and sample.get("source_changed"):
+                state[3] = False
+            if sample.get("missing") or sample.get("routed_tokens", 0) <= 0 or _traffic_low(sample):
+                continue
             if state is None:
                 state = routers[sample.get("layer")] = [sample, 0, 0, sample["step"] == 0, None, None]
             state[1] += 1
             flagged = _flagged_sample(sample)
-            if sample.get("source_changed"):
-                state[3] = False
             if state[3]:
                 if flagged:
                     state[2] += 1
@@ -1155,7 +1156,7 @@ class _RouterStarts:
                 state[5] = sample
 
     def _in_order(self) -> list[list[Any]]:
-        """The routers in their layer's order, as `_routed_by_router` gives them."""
+        """The routers in their layer's order."""
         return [state for _, state in sorted(
             self.routers.items(), key=lambda item: (0, item[0], "") if isinstance(item[0], int) else (1, 0, repr(item[0])))]
 
@@ -1173,7 +1174,7 @@ class _RouterStarts:
 
     def starting(self) -> list[dict[str, Any]]:
         return [{"router": first.get("router", f"layer-{first['layer']:02}"), "samples": count}
-                for first, count, leading, _, _, _ in self._in_order() if leading == count < MOE_START_GRACE]
+                for first, count, leading, active, _, _ in self._in_order() if active and leading == count < MOE_START_GRACE]
 
 
 def _median_count(counts: list[int]) -> float:

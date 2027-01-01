@@ -449,6 +449,12 @@ function covered(stream, support) {
   return source?.report?.expert_load?.routers?.[router]?.complete === true;
 }
 
+/** @param {ExpertSegment} segment @param {RecordDescriptor[]} sources */
+function declarationsFor({ rank, attempt, router }, sources) {
+  return sources.filter(d => d.family === "router" && d.name === "moe_source" &&
+    d.entity === router && d.rank === rank && d.attempt === attempt);
+}
+
 /** @param {ExpertSegment[][]} streams @param {number[]} ranks @param {ExpertSupport[]} support
  * @param {Map<ExpertColumn, string>} claims @param {RecordDescriptor[]} sources @param {Calculated} [calculated] @returns {ExpertSegment[] | null} */
 function pool(streams, ranks, support, claims, sources, calculated) {
@@ -468,8 +474,7 @@ function pool(streams, ranks, support, claims, sources, calculated) {
   }
   if (members[0].stage === null) {
     if (!streams.every(s => covered(s, support))) return null;
-    const declarations = members.map(({ rank, attempt, router }) => sources.filter(d =>
-      d.family === "router" && d.name === "moe_source" && d.entity === router && d.rank === rank && d.attempt === attempt));
+    const declarations = members.map(member => declarationsFor(member, sources));
     if (members.length > 1 && declarations.some(ds => ds.length)) {
       const first = declarations[0][0];
       if (declarations.some(ds => ds.length !== 1 || ds[0].status !== "available" || ds[0].label_omitted ||
@@ -626,7 +631,10 @@ export function expertValues(pages, complete, incidents = [], ranks = [], suppor
     }
   }
   for (const segment of segments) {
-    if (!issues.size && segment.topK && segment.columns.every(c => c.assignments != null)) {
+    const claims = segment.stage === null ? declarationsFor(segment, sources) : [];
+    if (claims.length > 1 || claims.some(d => d.status !== "available" || d.label_omitted || !d.routing_form)) {
+      segment.columns[0].issues.push("Assignment source unavailable or inconsistent");
+    } else if (!issues.size && segment.topK && segment.columns.every(c => c.assignments != null)) {
       segment.window = calculated ? calculated(segment.columns, true) : combine(segment.columns, false);
       if (!segment.window) segment.columns[0].issues.push("Window totals unavailable");
     }
