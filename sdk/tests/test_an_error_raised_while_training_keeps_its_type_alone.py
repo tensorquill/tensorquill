@@ -172,8 +172,9 @@ def _attention_call(error, monkeypatch, request, tmp_path):
         for _ in range(2):
             session.step()
     [probe_record] = _probe_records(sink)
-    assert set(probe_record["attention"]) == {"blocks.0", "blocks.1"}
-    kept = {value["error"] for value in probe_record["attention"].values()}
+    assert probe_record["attention"] == {}
+    assert set(probe_record["attention_not_read"]) == {"blocks.0", "blocks.1"}
+    kept = set(probe_record["attention_not_read"].values())
     assert len(kept) == 1, kept
     return sink.records, kept.pop()
 
@@ -463,7 +464,7 @@ _SITES = {
     "hook-replica-probe-block": (_replica_block, lambda kind: f"reading it raised {kind}"),
     "probe-buffers": (_replica_buffers, lambda kind: f"reading a buffer raised {kind}"),
     "hook-probe-head": (_probe_head, lambda kind: kind),
-    "hook-attention-call": (_attention_call, lambda kind: kind),
+    "hook-attention-call": (_attention_call, lambda kind: f"SDPA: {kind}"),
     "hook-observed-call": (_observed_call, lambda kind: f"flash_attn flash_attn_func: {kind}"),
     "step-update-reader-raises": (_update_reader("raises"), lambda kind: f"its update reader raised {kind}"),
     "step-update-reader-before": (_update_reader("before"), lambda kind: f"its update reader raised {kind}"),
@@ -569,6 +570,7 @@ def test_an_observers_name_is_cleaned_once_where_it_is_registered(monkeypatch):
     mod = _package(monkeypatch)
     mod.flash_attn_func = _dense
     q = torch.randn(2, 4, 3, 8)
+    CountedError.asked = 0
     monkeypatch.setattr(probe_module, "_materialize", _raising(CountedError))
     renamed = type("Renamed", (FlashAttentionReader,), {"name": name})
     sink = tq.MemorySink()
@@ -581,10 +583,11 @@ def test_an_observers_name_is_cleaned_once_where_it_is_registered(monkeypatch):
                 session.step()
     assert [now for now, text in handed if text == name] == ["init"], handed
     assert len(_probe_records(sink)) == 2
+    assert CountedError.asked == 0
     for row in _probe_records(sink):
-        assert set(row["attention_not_read"]) == {"attention"}
-        assert row["attention_not_read"]["attention"].startswith("<redacted:private_path> flash_attn_func: ")
-    assert "alice-private" not in json.dumps(sink.records)
+        assert row["attention"] == {}
+        assert row["attention_not_read"] == {"attention": "<redacted:private_path> flash_attn_func: CountedError"}
+    assert not any(planted in json.dumps(sink.records) for planted in _PLANTED)
 
 
 @pytest.mark.parametrize("how", ["raises", "unreadable"])
@@ -614,6 +617,17 @@ def _raises_text(text):
     return raising
 
 
+_Q = torch.randn(2, 4, 3, 8)
+_PACKED = _Q.flatten(0, 1)
+_OFFSETS = torch.tensor([0, 4, 8], dtype=torch.int32)
+
+
+def _varlen(q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, dropout_p=0.,
+            softmax_scale=None, causal=False, window_size=(-1, -1), softcap=0., alibi_slopes=None,
+            deterministic=False, return_attn_probs=False, block_table=None):
+    return q
+
+
 def _observer_probe(monkeypatch, name, how):
     """The probe record of one probe with a binding attention observer (a subclass of the shipped FlashAttention
     reader, renamed by the script) that sees no call, refuses its call, or reads a call whose numbers the writer then
@@ -625,10 +639,13 @@ def _observer_probe(monkeypatch, name, how):
 
     mod = _package(monkeypatch)
     mod.flash_attn_func = _dense
-    mod.flash_attn_varlen_func = lambda *args: args[0]
-    q = torch.randn(2, 4, 3, 8)
-    calls = {"none": lambda: None, "refused": lambda: mod.flash_attn_varlen_func(q),
-             "unread": lambda: mod.flash_attn_func(q, q, q)}[how]
+    mod.flash_attn_varlen_func = _varlen
+    calls = {
+        "none": lambda: None,
+        "refused": lambda: mod.flash_attn_varlen_func(_PACKED, _PACKED, _PACKED, _OFFSETS, _OFFSETS, 4, 4,
+                                                       block_table=_OFFSETS),
+        "unread": lambda: mod.flash_attn_func(_Q, _Q, _Q),
+    }[how]
     if how == "unread":
         monkeypatch.setattr(probe_module, "_materialize", _raises_text("the numbers are gone"))
     renamed = type("Renamed", (FlashAttentionReader,), {"name": name})
@@ -638,14 +655,15 @@ def _observer_probe(monkeypatch, name, how):
         with tq.init(Toy(), sink=sink, auto_step=False, probe=lambda model: calls(), probe_every=1,
                      attention_readers=[renamed()], heartbeat_seconds=None) as session:
             session.step()
-    return sink, [row["probe"] for row in sink.records if "probe" in row][0]["attention_not_read"]
+    [probe_record] = _probe_records(sink)
+    assert probe_record["attention"] == {}
+    return sink, probe_record["attention_not_read"]
 
 
 _OBSERVER_SAID = {
     "none": lambda name: {name: f"{name}: no call seen through a supported function"},
-    "refused": lambda name: {"attention": f"{name} flash_attn_varlen_func: "
-                                          "ValueError: document boundaries require reading cumulative lengths"},
-    "unread": lambda name: {"attention": f"{name} flash_attn_func: ValueError: the numbers are gone"},
+    "refused": lambda name: {"attention.packed": f"{name} flash_attn_varlen_func: ValueError: unsupported block_table"},
+    "unread": lambda name: {"attention": f"{name} flash_attn_func: ValueError"},
 }
 
 
@@ -655,14 +673,14 @@ def test_a_renamed_attention_observers_name_is_cleaned_where_it_is_registered(mo
     """A shipped observer's name is clean; a script's subclass can rename it. The name is cleaned once where the
     observer is registered, and each label of `attention_not_read` uses that name; an ordinary name reads as it did.
     The call it refused in the probe's forward is said by the observer's own sentence; the numbers the writer could
-    not read keep their error's message, cleaned on the writer."""
+    not read keep only the error type."""
     name, shown = {"path": ("flash /Users/alice-private/reader", "<redacted:private_path>"),
                    "credential": ("flash api_key=planted-value-123", "<redacted:credential>"),
                    "plain": ("flash_renamed", "flash_renamed")}[planted]
     sink, said = _observer_probe(monkeypatch, name, how)
     assert said == _OBSERVER_SAID[how](shown)
     for blob in (json.dumps(sink.records), json.dumps(tq.build_evidence(sink.records))):
-        assert "alice-private" not in blob and "planted-value" not in blob, blob
+        assert not any(text in blob for text in (*_PLANTED, "the numbers are gone")), blob
 
 
 @pytest.mark.parametrize("where", ["unread-fingerprint", "unread-signature"])
@@ -689,26 +707,23 @@ def test_two_error_types_with_one_text_each_keep_their_own_type_in_one_table(req
 
 # ---- a shipped reader's own refusal keeps its own fixed sentence -----------------------------------------------------
 
-_Q = torch.randn(2, 4, 3, 8)
-# Each refusal of the FlashAttention observer: the call that meets it, the call's name and its sentence.
 _FLASH_REFUSALS = {
-    "varlen": (lambda mod: mod.flash_attn_varlen_func(_Q.flatten(0, 1)), "flash_attn_varlen_func",
-               "document boundaries require reading cumulative lengths"),
+    "varlen": (lambda mod: mod.flash_attn_varlen_func(_PACKED, _PACKED, _PACKED, _OFFSETS, _OFFSETS, 3, 4),
+               "flash_attn_varlen_func", "invalid document boundaries"),
     "kvcache": (lambda mod: mod.flash_attn_with_kvcache(_Q), "flash_attn_with_kvcache", "cached keys are unavailable"),
     "signature": (lambda mod: mod.flash_attn_func(_Q, _Q, _Q), "flash_attn_func", "unsupported signature"),
     "dropout": (lambda mod: mod.flash_attn_func(_Q, _Q, _Q, dropout_p=.2), "flash_attn_func", "unsupported dropout_p"),
     "alibi": (lambda mod: mod.flash_attn_func(_Q, _Q, _Q, alibi_slopes=_Q), "flash_attn_func",
               "unsupported alibi_slopes"),
-    "window": (lambda mod: mod.flash_attn_func(_Q, _Q, _Q, window_size=(4, 0)), "flash_attn_func",
+    "window": (lambda mod: mod.flash_attn_func(_Q, _Q, _Q, window_size=(-2, 0)), "flash_attn_func",
                "unsupported window_size"),
     "scale": (lambda mod: mod.flash_attn_func(_Q, _Q, _Q, softmax_scale=torch.tensor(3.)), "flash_attn_func",
-              "softmax_scale is not a finite host number"),
-    "layout": (lambda mod: mod.flash_attn_func(_Q[0], _Q, _Q), "flash_attn_func", "unsupported q layout"),
-    "incompatible": (lambda mod: mod.flash_attn_func(_Q, _Q[..., :4], _Q), "flash_attn_func",
+              "invalid scale"),
+    "layout": (lambda mod: mod.flash_attn_func(_Q, _Q[..., :4], _Q), "flash_attn_func", "unsupported layout"),
+    "incompatible": (lambda mod: mod.flash_attn_func(_Q[0], _Q, _Q), "flash_attn_func",
                      "incompatible query, key or value"),
     "heads": (lambda mod: mod.flash_attn_func(_Q[:, :, :2], _Q, _Q), "flash_attn_func", "incompatible heads"),
-    "causal": (lambda mod: mod.flash_attn_func(_Q[:, :2], _Q, _Q, causal=True), "flash_attn_func",
-               "ambiguous causal alignment"),
+    "causal": (lambda mod: mod.flash_attn_func(_Q, _Q, _Q, causal=1), "flash_attn_func", "invalid causal flag"),
 }
 
 
@@ -737,9 +752,12 @@ def test_each_refusal_of_the_flashattention_observer_keeps_its_own_sentence(monk
     call, name, sentence = _FLASH_REFUSALS[refusal]
     mod = _package(monkeypatch)
     mod.flash_attn_func = (lambda *args: _Q) if refusal == "signature" else _dense
-    mod.flash_attn_varlen_func = mod.flash_attn_with_kvcache = lambda *a: a[0]
+    mod.flash_attn_varlen_func = _varlen
+    mod.flash_attn_with_kvcache = lambda *a: a[0]
     result = _probe(lambda: call(mod), [FlashAttentionReader()])
-    assert result["attention_not_read"] == {"attention": f"flash_attn {name}: ValueError: {sentence}"}
+    label = "attention.packed" if refusal == "varlen" else "attention"
+    assert result["attention"] == {}
+    assert result["attention_not_read"] == {label: f"flash_attn {name}: ValueError: {sentence}"}
     assert refusal_text_asked == []
 
 
