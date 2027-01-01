@@ -3,7 +3,7 @@
 import { count, object } from "./recovery-components.js";
 
 const identity = ["source_revision", "dirty", "packages", "lockfile", "model_config", "tokenizer", "architecture"];
-const readers = ["gradient", "router", "attention", "dataset", "checkpoint", "update"];
+const readers = ["gradient", "router", "attention", "dataset", "checkpoint", "update", "tensor"];
 const schedule = ["every", "grads", "weights", "probe_every", "replica_every"];
 const contexts = ["batch_size", ...schedule, "probe", "pinned_flush", "precision", "attention", "experts", "sharding", "reader"];
 

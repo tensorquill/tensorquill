@@ -147,10 +147,19 @@ def _reads_plain_fields(reader):
     return reader is HuggingFaceDatasetReader
 
 
-def _attention_defaults():
-    from .huggingface import HuggingFaceAttentionReader
+def _tensor_defaults():
+    from .torchao import TORCHAO_TENSORS
+    from .transformer_engine import TE_TENSORS
 
-    return (HuggingFaceAttentionReader(),)
+    return TORCHAO_TENSORS, TE_TENSORS
+
+
+def _attention_defaults():
+    from .flex_attention import FlexAttentionReader
+    from .huggingface import HuggingFaceAttentionReader
+    from .transformer_engine_attention import TransformerEngineAttentionReader
+
+    return (HuggingFaceAttentionReader(), FlexAttentionReader(), TransformerEngineAttentionReader())
 
 
 def _checkpoint_defaults():

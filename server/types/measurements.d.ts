@@ -50,6 +50,8 @@ interface DescriptorFields {
   top_k?: Count | null;
   no_tokens?: boolean;
   scoring?: "sigmoid" | "softmax";
+  routing_form?: "counts" | "indices" | "map" | "scores";
+  routing_point?: "requested" | "dispatched" | "unknown";
   shape?: number[];
   direction?: "higher" | "lower" | null;
   origin?: string | null;

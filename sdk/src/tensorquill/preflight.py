@@ -43,9 +43,9 @@ from . import manifest as _manifest
 from . import router_registry as _router_registry
 from .readers import _adapter_intent, _gradient_sharding, _reader_error
 from .capture_options import (
-    _auto_routers, _holds_shard_view, _ownership, _sharded,
+    _holds_shard_view, _ownership, _sharded,
 )
-from .capture_routers import Router, _auto_refusal, _check_router, _entropy_refusal
+from .capture_routers import Router, _auto_refusal, _auto_routers, _check_router, _entropy_refusal, _prepare_routers
 from .capture_frozen import FROZEN_SAMPLES, FrozenWatch, check_options as _frozen_options, enabled as _frozen_enabled
 from .reply_endings import TEMPLATE_CHECK, check_template
 
@@ -252,6 +252,13 @@ def _router_checks(m: _Model, routers: Any, router_readers: Any) -> list[dict[st
         return [_finding("router_readable", OBSERVATION, FOUND,
                          f"routers must be \"auto\" or a mapping, not a {type(routers).__name__}")]
     out = []
+    try:
+        unsafe = _prepare_routers(m.module, planned)
+    except ValueError as error:
+        return [_finding("router_readable", OBSERVATION, FOUND, str(error), list(planned))]
+    if unsafe:
+        out.append(_finding("router_post_logit_routing", OBSERVATION, FOUND,
+                            "; ".join(f"{name}: {why}" for name, why in unsafe.items()), list(unsafe)))
     if refused:
         out.append(_finding("router_readable", OBSERVATION, FOUND,
                             "; ".join(f"{name}: {why}" for name, why in refused.items()), list(refused)))
@@ -640,7 +647,7 @@ def scan(
     `routers`: `"auto"` or a mapping as `init` takes them), in a fixed order: `init_before_compile`,
     `optimizer_ownership`, `optimizer_holds_model_parameters`, `optimizer_holds_other_tensors`, `sharding`,
     `parameters_on_meta`, `weights_compared_exactly`, `numerical_settings`, then, with `routers`,
-    `router_readable` and `router_token_entropy`, then, with `frozen_check` (as `init` takes it),
+    `router_post_logit_routing`, `router_readable` and `router_token_entropy`, then, with `frozen_check` (as `init` takes it),
     `frozen_check_scope` and `frozen_held_by_optimizer`, then, with `tokenizer` (one with a chat template),
     `reply_terminator_template`: whether the template's assistant span ends on a terminator `reply_endings` (a
     `tensorquill.reply_endings.ReplyEndings`) declares (`reply_endings.check_template`; an observation, a template

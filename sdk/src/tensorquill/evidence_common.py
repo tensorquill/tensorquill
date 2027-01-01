@@ -109,6 +109,16 @@ def _recorded_diversity(stats: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _routing_source(source: Any) -> dict[str, str]:
+    """Only recorded assignment forms and compatible observation points can describe counts."""
+    if isinstance(source, Mapping):
+        form, point = source.get("form"), source.get("point")
+        if (form in ("counts", "indices", "map", "scores") and point in ("requested", "dispatched", "unknown")
+                and not (form == "scores" and point == "dispatched")):
+            return {"form": form, "point": point}
+    return {}
+
+
 def _router_counts(value: Any) -> list[int] | None:
     """A router's counts as the `moe_counts` column carries them, a list of signed 64-bit integers
     (a bool is not one), else None: that router is then absent from the record, as Rust sees it."""

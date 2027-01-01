@@ -1,7 +1,7 @@
 //! A drawer reads current and earlier origin facts from the same manifest as its history.
 use serde_json::{json, Value};
 
-const READERS: &str = "gradient router dataset checkpoint attention update";
+const READERS: &str = "gradient router dataset checkpoint attention update tensor";
 const SETTINGS: &[&str] = &[
     "torch.are_deterministic_algorithms_enabled()",
     "torch.is_deterministic_algorithms_warn_only_enabled()",
@@ -52,7 +52,8 @@ fn fields(input: &Value, keys: &str) -> Value {
             "probe_status" => v == "awaiting_rank_agreement",
             "backend" => text.is_some_and(|s| super::alias(s, 62)),
             "layers" => text.is_some_and(label) || names(v),
-            "reader_overrides" | "gradient" | "router" | "dataset" | "checkpoint" | "attention" | "update" => names(v),
+            "reader_overrides" | "gradient" | "router" | "dataset" | "checkpoint" | "attention" | "update"
+            | "tensor" => names(v),
             "commit" => text.is_some_and(|s| super::hex(s, 6, 64)),
             "remote" => matches!(
                 text,

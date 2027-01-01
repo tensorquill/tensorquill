@@ -160,7 +160,8 @@ export function drawLocal(place, key, item, sample) {
       const { cells: matrix, high, clipped } = display;
       const pooled = key === "attention";
       matrix.forEach((row, r) => row.forEach(({ value, y, outside }, c) => {
-        const shown = pooled && value === "masked" ? "Unavailable" : compactNumber(value);
+        const shown = pooled && value === "masked" ? "Unavailable" :
+          pooled && typeof value === "number" ? formatNumber(value) : compactNumber(value);
         labels.push("Row " + (r + 1) + " · column " + (c + 1) + " · " + shown + (outside ? " · Outside scale" : ""));
         marks.push(s("rect", { class: "grid-cell", x: (100 * c / row.length) + "%", y: (100 * r / matrix.length) + "%",
           width: (100 / row.length) + "%", height: (100 / matrix.length) + "%",

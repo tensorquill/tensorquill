@@ -296,3 +296,139 @@ def test_a_record_without_the_new_keys_reads_back_without_them_and_zeros_stay_ze
     newer = {**older, UNASSIGNED: {"router": 0}, LEFT_OUT: {"router": [0, 0, 0, 0]}}
     back = row_to_record(record_to_row(newer))
     assert back[UNASSIGNED] == {"router": 0} and back[LEFT_OUT] == {"router": [0, 0, 0, 0]}
+
+def _vectors(output):
+    return output
+
+
+def test_count_vectors_latch_bad_addends_before_cancellation_and_preserve_peers():
+    model = nn.ModuleDict({key: nn.Identity() for key in ("bad", "overflow", "good", "unused")})
+    model.scale = nn.Parameter(torch.ones(()))
+    sink = tensorquill.MemorySink()
+    routers = {key: tensorquill.Router(2, counts=_vectors, point="dispatched") for key in model}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with tensorquill.init(model, routers=routers, auto_step=False, every=1, sink=sink) as session:
+            for i in range(3):
+                model["good"](torch.tensor([i, 0], dtype=torch.int32))
+                model["bad"](torch.tensor([1, 2]))
+                model["overflow"](torch.tensor([0, 1]))
+                if i == 1:
+                    model["bad"](torch.tensor([-1, 2]))
+                    model["bad"](torch.tensor([2, 0]))
+                    model["overflow"](torch.tensor([0, 2**63 - 1]))
+                    model["overflow"](torch.tensor([0, 2**63 - 1]))
+                session.step()
+    first, failed, later = sink.records
+    assert first["moe"] == {"bad": [1, 2], "overflow": [0, 1], "good": [0, 0]}
+    assert first["moe_source"] == {name: {"form": "counts", "point": "dispatched"} for name in first["moe"]}
+    assert set(failed["moe_refused"]) == {"bad", "overflow"}
+    assert failed["moe"] == {"good": [1, 0]} and later["moe"] == {"good": [2, 0]}
+    assert "moe_source" not in failed and "moe_refused" not in later
+
+
+def test_vector_entropy_is_independent_and_requires_matching_logits_on_every_forward():
+    def counts(out):
+        assert not torch.is_grad_enabled() and not out[0].requires_grad
+        return out[1]
+
+    model = nn.ModuleDict({"gate": nn.Identity()})
+    model.scale = nn.Parameter(torch.ones(()))
+    sink = tensorquill.MemorySink()
+    spec = tensorquill.Router(2, 1, None, lambda out: out[0], "softmax", counts=counts)
+    x = torch.tensor([[2., 1.], [3., -1.]], requires_grad=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with tensorquill.init(model, routers={"gate": spec}, token_entropy=True, auto_step=False,
+                              every=1, sink=sink) as session:
+            for i in range(2):
+                model["gate"]((x, torch.tensor([2, 0])))
+                if i:
+                    model["gate"]((x[:, :1], torch.tensor([2, 0])))
+                session.step()
+    good, partial = sink.records
+    assert good["moe_source"]["gate"] == {"form": "counts", "point": "unknown"}
+    assert good["token_entropy"]["gate"]["mean"] == pytest.approx(-(x.softmax(-1) * x.log_softmax(-1)).sum(-1).mean().item())
+    assert partial["moe"]["gate"] == [4, 0] and "gate" in partial["token_entropy_refused"]
+    assert "token_entropy" not in partial
+
+
+def test_reject_incompatible_router_options_before_capture(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    model = nn.Sequential(nn.Linear(4, 4))
+    for options in (
+        dict(indices=_vectors, counts=_vectors), dict(point="dispatched"), dict(point="later"),
+        dict(n_groups=2), dict(scoring="sigmoid", n_groups=4, topk_group=1),
+        dict(scoring="sigmoid", n_groups=2, topk_group=1, indices=_vectors),
+        dict(scoring="sigmoid", bias_attr="absent"), dict(bias_attr="bias"),
+    ):
+        with pytest.raises(ValueError):
+            tensorquill.init(model, routers={"0": tensorquill.Router(4, **options)})
+        assert not model[0]._forward_hooks and not list(tmp_path.iterdir())
+
+
+def test_a_router_cannot_switch_from_scores_to_ids_after_the_first_source():
+    model = nn.Sequential(nn.Identity(), nn.Linear(2, 2))
+    sink = tensorquill.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with tensorquill.init(model, routers={"0": 2}, sink=sink, every=1, auto_step=False) as session:
+            model[0](torch.tensor([[1., 0.]]))
+            session.step()
+            model[0](torch.tensor([1]))
+            session.step()
+    first, second = sink.records
+    assert first["moe_source"]["0"] == {"form": "scores", "point": "requested"}
+    assert "0" in second["moe_refused"] and "moe" not in second
+
+
+def test_checkpoint_outside_compiled_block_counts_each_vector_and_its_logits_once():
+    from torch.utils.checkpoint import checkpoint
+
+    class Gate(nn.Module):
+        def forward(self, x):
+            return x, x[:, 0].long()
+
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate = Gate()
+            self.scale = nn.Parameter(torch.ones(()))
+
+        def forward(self, x):
+            return self.gate(x * self.scale)[0].sin()
+
+    model, sink = Block(), tensorquill.MemorySink()
+    spec = tensorquill.Router(2, counts=lambda out: out[1], logits=lambda out: out[0])
+    x = torch.tensor([[2., -2.], [0., 3.]], requires_grad=True)
+    with tensorquill.init(model, routers={"gate": spec}, token_entropy=True,
+                          sink=sink, auto_step=False, every=1) as session:
+        model.compile(backend="aot_eager", fullgraph=True)
+        first = checkpoint(model, x, use_reentrant=False)
+        second = checkpoint(model, x.flip(0), use_reentrant=False)
+        (first + second).sum().backward()
+        session.step()
+    torch.testing.assert_close(x.grad, 2 * x.detach().cos())
+    assert sink.records[0]["moe"]["gate"] == [2, 2]
+    assert sink.records[0]["token_entropy"]["gate"]["tokens"] == 4
+
+
+def test_vector_shape_type_device_and_range_are_checked_before_accumulation():
+    wrong = {
+        "matrix": torch.tensor([[1, 2]]), "short": torch.tensor([1]), "mask": torch.tensor([True, False]),
+        "real": torch.tensor([1., 2.]), "remote": torch.empty(2, dtype=torch.long, device="meta"),
+        "huge": torch.tensor([2**63, 0], dtype=torch.uint64),
+    }
+    model = nn.ModuleDict({key: nn.Identity() for key in (*wrong, "valid")})
+    model.scale = nn.Parameter(torch.ones(()))
+    sink = tensorquill.MemorySink()
+    routers = {key: tensorquill.Router(2, counts=_vectors) for key in model}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with tensorquill.init(model, routers=routers, sink=sink, every=1, auto_step=False) as session:
+            for key, value in wrong.items():
+                model[key](value)
+            model["valid"](torch.tensor([1, 2], dtype=torch.uint64))
+            session.step()
+    assert sink.records[0]["moe"] == {"valid": [1, 2]}
+    assert set(sink.records[0]["moe_refused"]) == set(wrong)

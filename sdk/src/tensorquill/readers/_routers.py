@@ -6,6 +6,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 INDICES = "indices"
 LOGITS = "logits"
+MAP_OR_INDICES = "map_or_indices"
 
 LINEAR = "torch.nn.modules.linear.Linear"
 
@@ -76,3 +77,59 @@ def _defaults() -> tuple[Entry, ...]:
     from .huggingface import _ENTRIES
 
     return _ENTRIES
+
+
+_MODULE_FAMILIES = ("TorchTitan", "Megatron-LM")
+
+
+def _module_routers(model, found, qualified):
+    from . import torchtitan, megatron
+
+    matches = []
+    for name, module in model.named_modules():
+        cls = qualified(type(module))
+        if cls in torchtitan.ROUTERS:
+            family, form, key = _MODULE_FAMILIES[0], INDICES, "top_k"
+            found._slots = torchtitan.ID_SLOTS
+        elif cls == megatron.TOP_K_ROUTER:
+            family, form, key = _MODULE_FAMILIES[1], MAP_OR_INDICES, "topk"
+        else:
+            continue
+        if family not in matches:
+            matches.append(family)
+        try:
+            n = _int(module, "num_experts", 1, "the router")
+            k = _int(module, key, 1, "the router")
+            if k > n:
+                raise ValueError
+            found.routers[name] = n, k, form
+        except Exception:
+            found.refused[name] = "its expert count or top-k cannot be verified"
+    found._matches = tuple(matches)
+    return bool(matches)
+
+
+def _post_logit_problem(cls, gate, owners, spec):
+    from . import torchtitan, megatron
+    from ..router_registry import qualified, _original_class
+
+    from .huggingface import _unsafe_gate
+
+    problem = _unsafe_gate(cls, spec)
+    if problem:
+        return problem
+    if cls == megatron.TOP_K_ROUTER and spec.point == "requested":
+        if getattr(getattr(gate, "config", None), "moe_expert_capacity_factor", None) is not None:
+            return "the returned routing map can include capacity drops. Read the actual map with point='unknown'"
+    if cls in torchtitan.DISPATCHERS:
+        return "dispatch() bypasses forward hooks. Use counts= on an observable return in global expert order"
+    if cls in torchtitan.ROUTERS or cls == megatron.TOP_K_ROUTER or any(
+            layout.router == cls and cls != LINEAR for entry in _defaults() for layout in entry.layouts):
+        if spec.point == "dispatched":
+            return "this router runs before dispatch. Use counts= on a verified dispatcher return"
+    for parent in owners:
+        owner = qualified(_original_class(type(parent)))
+        if owner in torchtitan.ROUTERS and parent._modules.get("gate") is gate:
+            return ("the parent selects experts after this gate, possibly with live bias or grouping. "
+                    "Read the parent router with indices= returning output[1], including padding")
+    return None

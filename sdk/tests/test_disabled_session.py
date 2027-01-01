@@ -100,6 +100,7 @@ def test_a_disabled_session_puts_no_hook_makes_no_file_and_starts_no_thread(tmp_
                     loss = model(batch).pow(2).mean()
                 optimizer.zero_grad()
                 loss.backward()
+                assert session.record_probe_attention(None, None, None) is False
                 session.record_grads()
                 session.record_grad_norm(1.0)
                 session.log({"loss": loss}, step=None, extra=1.0)

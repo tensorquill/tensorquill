@@ -35,7 +35,7 @@ _STATES = {"redacted": "redacted", "refused": "reader_refused", "withheld": "wit
 _COUNTS = ("redacted", "invalid", "limit")
 _REDACTED = {"state": "redacted", "reason": "unsafe"}
 _DIGITS = {"sha256": 64, "sha3_256": 64, "sha512": 128}
-_READERS = ("gradient", "router", "attention", "dataset", "checkpoint", "update")
+_READERS = ("gradient", "router", "attention", "dataset", "checkpoint", "update", "tensor")
 
 
 _INPUT_BYTES = 1 << 20

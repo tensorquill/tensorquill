@@ -95,7 +95,7 @@ function details(detail, comparisons, state, entries) {
     region.append(readings);
     if (exact.childElementCount) region.append(h("details", { class: "probe-precision" }, h("summary", null, "Exact statistics"), exact));
   }
-  region.append(...tables.map((entry) => table(entry, true)));
+  region.append(...tables.map((entry) => table(entry, !matrix)));
   for (const [i, fold] of region.querySelectorAll("details").entries()) {
     if (state.folds[i] != null) fold.open = state.folds[i];
     const initial = fold.open;

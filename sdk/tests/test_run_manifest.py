@@ -71,7 +71,7 @@ def test_init_writes_the_manifest_beside_the_records_with_every_field(toy_moe, t
     capture = written.pop("capture")
     assert (capture["mode"], capture["every"], capture["grads"], capture["weights"]) == ("full", 2, 1, 50)
     assert written.pop("readers") == {
-        "gradient": ["megatron"], "router": [], "attention": [], "update": [], "dataset": ["huggingface"],
+        "tensor": ["torchao", "transformer_engine"], "gradient": ["megatron"], "router": [], "attention": [], "update": [], "dataset": ["huggingface"],
         "checkpoint": ["huggingface", "accelerate", "lightning", "peft", "torchdata"],
     }
     assert written == {
@@ -656,7 +656,7 @@ def test_dataset_reader_plan_reaches_run_detail(tmp_path, monkeypatch):
     path = records / "plans.rank0.jsonl"
     live = tmp_path / "live"
     choices = [Archive, HuggingFaceDatasetReader]
-    expected = {"gradient": ["megatron"], "router": [], "attention": [], "update": [],
+    expected = {"tensor": ["torchao", "transformer_engine"], "gradient": ["megatron"], "router": [], "attention": [], "update": [],
                 "checkpoint": ["torchdata"], "dataset": ["archive", "huggingface"]}
     server = real_server(live)
     try:

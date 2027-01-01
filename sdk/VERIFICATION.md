@@ -102,3 +102,23 @@ From "A router's token entropy":
 
 - **The thresholds are first values,** not calibrated on this quantity: half the baseline is the attention entropy share's ratio, the windows of 50 and 10 are `moe_imbalance`'s, three in a row the gradient rule's. No kept capture holds token entropy, so they were tried on CPU toys only (Apple M1 Pro, PyTorch 2.15.0, Dec 1, 2026): healthy, five seeds of 600 steps at learning rates 0.01 and 0.05, a learning router's share fell from about 0.93 to between 0.62 and 0.80, and its lowest ratio to the baseline was 0.78 to 0.88; with the gate's weights multiplied at step 150, by 2 gave a ratio near 0.72 and by 3 near 0.53, neither raised, and by 5 near 0.33, raised at step 150 and confirmed at 152 on every seed. `moe_dogfood.install_collapse` (the Granite collapse) forces the chosen ids and leaves the logits as they were on transformers 5.13 and later, so it cannot be seen here and was not used (on 5.12 and earlier it sets the logits themselves, not run). `examples/seeded_failures.py --case routing_entropy_collapse` plants the toy's collapse on any device. On an A100 at `89a1884` (Dec 2, 2026) it found that collapse at step 250, where it was seeded: the rule caught a planted failure on a GPU, and its thresholds are still those tried on the CPU toys. A report lists the values under `entropy_collapse_ratio`, `entropy_window`, `entropy_min_history`, `entropy_sustain` and `entropy_gap`.
 
+
+## Attention, expert assignments and represented tensor values
+
+These checks concern measurement support. Detector thresholds and hardware qualifications are unchanged.
+
+| Observation | Executed checks | Limits |
+| --- | --- | --- |
+| Attention | CPU direct probes and explicit FP32 references for dense and packed documents, grouped heads, windows, masks and soft caps. Real PyTorch 2.15 unfused FlexAttention can ignore index-only block exclusions. | Refuse unverified sparse visibility. FlashAttention and Transformer Engine bindings used stand-ins. Device stream ordering was simulated. |
+| Expert choices | CPU Transformers 5.23.0 and 5.27.1 router outputs, including tied scores. Plain-loop vector input distinguishes an observed zero, a skipped module and a missing observation. | The TorchTitan and Megatron-LM layouts used stand-ins. A score or a returned choice does not verify an executed assignment. |
+| Tensor values | CPU eager TorchAO 0.18.0 and development revision `3e2683f61744`. Tensorwise and axiswise float8, MX block scales and dynamic-weight backing were compared with represented values. Two Gloo ranks saw DTensor around the dynamic weight and an explicit float8 gradient. Local norms √14 and √126 combined to √140. | The FSDP2 wrapper check did not train that model. Unverified compiled conversions and Transformer Engine quantized values are unavailable. A failed conversion preserves readable peers and withholds an incomplete gradient total. |
+| Combined capture | Local CPU probes with a scaled tensor subclass, requested choices and separately reported counts. Compared plain JSONL, gzip and server storage, including missing and refused observations. | An explicit dispatch declaration depends on the caller verifying global expert order, padding and drops. It does not prove ownership across ranks. |
+
+Hardware checks still pending
+
+- On one Hopper device, compare TorchTitan FlexAttention and each FlashAttention 2 and 3 packed signature separately with FP32. Include excluded blocks, unequal lengths, soft caps, cached call ownership, stream ordering and bounded queued memory.
+- Check Transformer Engine attention and each concrete format separately on compatible hardware. Include mask polarity, rejected biases, FP8, blockwise FP8, MXFP8, MXFP4, NVFP4, hybrid and grouped refusal. Record the concrete types actually seen.
+- On two compatible devices compare TorchAO eager and per-block compiled FSDP2 training with the single-device reference. Check wrapper order, whole and local norms, outputs, gradients, RNG, graph counts and collectives.
+- For expert parallelism, compare requested IDs and independently counted executed assignments with live bias, capacity drops, padding, known ownership and a refusal control. Exercise a balanced run and a seeded collapse.
+
+For each run retain package versions, model and layout, measured values, missing coverage and uninstrumented controls. Check waits, transfer volume and peak memory separately from timing. No GPU support claim follows from the CPU fixtures.

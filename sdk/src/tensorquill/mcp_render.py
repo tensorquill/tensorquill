@@ -422,7 +422,7 @@ def _routing(sources: Any, routers: Iterable[Any] | None = None) -> dict[str, An
     if not isinstance(sources, Mapping):
         return {}
     wanted = set(routers) if routers is not None else None
-    kept = {router: copy.deepcopy(dict(entry)) for router, entry in sources.items()
+    kept = {router: _ev_common._routing_source(entry) for router, entry in sources.items()
             if isinstance(entry, Mapping) and (wanted is None or router in wanted)}
     if not kept:
         return {}

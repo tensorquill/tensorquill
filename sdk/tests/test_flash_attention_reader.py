@@ -20,7 +20,7 @@ def test_attention_selection_and_manifest(tmp_path, monkeypatch):
     from tensorquill.readers.olmo_core import OlmoCoreAttentionReader
 
     hf, olmo = HuggingFaceAttentionReader(), OlmoCoreAttentionReader()
-    for readers, names, switch in [(None, ["huggingface"], True), ([], [], False),
+    for readers, names, switch in [(None, ["huggingface", "flex_attention", "transformer_engine_attention"], True), ([], [], False),
                                     ((olmo,), ["olmo_core"], False), ([hf, olmo], ["huggingface", "olmo_core"], True)]:
         m = Toy()
         m.config = SimpleNamespace(_attn_implementation="flash_attention_2")
@@ -30,7 +30,7 @@ def test_attention_selection_and_manifest(tmp_path, monkeypatch):
                      probe_every=1, attention_readers=readers) as session:
             assert session.manifest["readers"]["attention"] == names
             if readers is None:
-                assert session.manifest["capture"]["reader_matches"]["attention"] == names
+                assert session.manifest["capture"]["reader_matches"]["attention"] == ["huggingface"]
             session.step()
         assert seen == ["sdpa" if switch else "flash_attention_2"]
         assert m.config._attn_implementation == "flash_attention_2"
@@ -167,10 +167,10 @@ def test_flash_refusals_and_early_binding(monkeypatch, tmp_path):
         mod.flash_attn_varlen_func(q.flatten(0, 1))
         mod.flash_attn_with_kvcache(q)
         mod.flash_attn_func(q, q, q, dropout_p=.2)
-        mod.flash_attn_func(q, q, q, window_size=(4, 0))
+        mod.flash_attn_func(q, q, q, window_size=(-2, 0))
         mod.flash_attn_func(q, q, q, alibi_slopes=q)
-        mod.flash_attn_func(q, q, q, softcap=4)
-        mod.flash_attn_func(q[:, :2], q, q, causal=True)
+        mod.flash_attn_func(q, q, q, softcap=-4)
+        mod.flash_attn_func(q[:, :2], q, q, causal=1)
         mod.flash_attn_func(q[:, :, :2], q, q)
         mod.flash_attn_func(q, q, q, softmax_scale=torch.tensor(3.))
 
@@ -184,6 +184,21 @@ def test_flash_refusals_and_early_binding(monkeypatch, tmp_path):
     mod.flash_attn_func = lambda *args: q
     refused = _probe(lambda: mod.flash_attn_func(q, q, q), readers)
     assert "signature" in refused["attention_not_read"]["attention"]
+    error = RuntimeError("private payload")
+
+    def broken(*args):
+        raise error
+
+    def recovered():
+        with pytest.raises(RuntimeError) as caught:
+            mod.flash_attn_func(q, q, q)
+        assert caught.value is error
+        torch.nn.functional.scaled_dot_product_attention(q, q, q)
+
+    mod.flash_attn_func = broken
+    result = _probe(recovered, readers)
+    assert list(result["attention"]) == ["attention#1"]
+    assert result["attention_not_read"] == {"attention": "flash_attn flash_attn_func: RuntimeError"}
     monkeypatch.delitem(sys.modules, "flash_attn")
     assert "flash_attn" in _probe(lambda: None, readers)["attention_not_read"]
 
@@ -438,8 +453,10 @@ def test_concurrent_flash_probes_restore_bindings(monkeypatch):
     q = torch.randn(1, 4, 2, 8)
     assert not _probe(lambda: kept[0](q, q, q), plan)["attention"]
     foreign = lambda *args: q
-    _probe(lambda: setattr(mod, "flash_attn_func", foreign), plan)
+    with pytest.warns(RuntimeWarning, match="could not put back"):
+        replaced = _probe(lambda: setattr(mod, "flash_attn_func", foreign), plan)
     assert mod.flash_attn_func is foreign
+    assert list(replaced["attention_restore_failed"]) == ["flash_attn"]
 
     shared = SimpleNamespace(_attn_implementation="flash_attention_2")
     first, second = Toy(), Toy()
@@ -505,7 +522,7 @@ def test_flash_observation_does_not_read_device_values(monkeypatch):
             patch.setattr(torch.Tensor, key, guard(getattr(torch.Tensor, key)))
         got = _probe(calls, [FlashAttentionReader()])
     assert reads and here not in reads
-    assert "transfer failed" in got["attention_not_read"]["attention"]
+    assert got["attention_not_read"]["attention"] == "flash_attn flash_attn_func: RuntimeError"
     assert list(got["attention"]) == ["attention#1"]
     assert isinstance(got["attention"]["attention#1"]["map"], list)
 

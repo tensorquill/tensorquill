@@ -138,6 +138,9 @@ from .tracker import pass_exchange as _tracker_pass_exchange
 from . import environment as _environment
 from ._batch_plan import BatchNote, SessionPlan, add_note, checked_plan, noted, rows_of, whole
 from .disabled import DisabledSession
+from .capture_tensors import (
+    ACTIVATION_UNREAD, COMPILED_UNREAD_SUFFIX, GRADIENT_UNREAD, WEIGHT_UNREAD, known_tensor_readers, tensor_values,
+)
 from .capture_stats import (
     STATS, _SEEN, _LOW_PRECISION, LayerFilter, _first_tensor, _PLAIN_TYPES, _compiled_subclass, _output_unread,
     _Traced, _stats_hook, _message, _short, _short_cleaned, _DTensor, _real, _version_setter_takes_sequences, _VERSION_SETTER_TAKES_SEQUENCES,
@@ -147,7 +150,7 @@ from .capture_stats import (
     _SQUARE_GROW, _norm_of_squares, _from_signal_handler, _foreach_norm, _move_statistics,
 )
 from .capture_routers import (
-    Router, _detached, _routing_map, _tokens, _index_range_problem, _refusal, _AutoIndices, _auto_refusal,
+    Router, _detached, _routing_map, _tokens, _index_range_problem, _router_source, _refusal, _AutoIndices, _auto_refusal,
     _not_indices, _unusable, _ids_per_token, _ids_per_token_why, _PROBABILITIES_TOKENS, _ENTROPY_WIDTH,
     _probabilities_tolerance, _token_entropy, _count_width, _router_hook, _check_router, _entropy_fix,
     _entropy_refusal, _custom_family, _router_stats, _entropy_entry, _same_reading,
@@ -542,7 +545,7 @@ _RING_LISTS = (
     "_ring_scope", "_ring_obs_seen", "_ring_data", "_ring_checkpoint", "_ring_wait",
 )
 _RING_STATE = _RING_LISTS + ("_held", "_scalar_records")
-_NOTES_SAID = ("_update_why_written", "_grad_why_written", "_router_refusals_written", "_moe_source_written",
+_NOTES_SAID = ("_update_why_written", "_grad_why_written", "_router_refusals_written", "_router_forms",
                "_layers_not_read_written")
 
 
@@ -1141,12 +1144,13 @@ class _Hooks:
 
     __slots__ = ("model", "owner", "handles", "layers", "routers", "probe", "custom", "act", "stat_idx", "phase",
                  "layer_problems", "layer_traced", "held", "counts", "entropy", "router_traced", "probe_state",
-                 "compiled_before", "__weakref__")
+                 "compiled_before", "tensor_readers", "__weakref__")
 
     def __init__(self, session: "Session", model: nn.Module, plan: _Plan, modules: Mapping[str, nn.Module]) -> None:
         self.model = weakref.ref(model)
         self.owner: Any = weakref.ref(session)
         self.handles: list[Any] = session._handles
+        self.tensor_readers = plan.tensor_readers
         self.layers = [weakref.ref(module) for _, module in plan.selected]
         self.routers = [(name, weakref.ref(modules[name]), spec, name in session._entropy)
                         for name, spec in session._routers.items()]
@@ -1177,6 +1181,9 @@ class _Hooks:
              probe: bool, custom: bool) -> bool:
         """Whether a session with this plan would put on `model` the very hooks this set holds, all still there."""
         if self.model() is not model or self.act.device != device or self.custom != custom:
+            return False
+        if len(self.tensor_readers) != len(plan.tensor_readers) or any(
+                old is not new for old, new in zip(self.tensor_readers, plan.tensor_readers)):
             return False
         if len(self.layers) != len(plan.selected) or len(self.routers) != len(plan.routers):
             return False
@@ -1372,6 +1379,7 @@ class Session:
         update_readers: Any = None,
         attention_readers: Any = None,
         gradient_readers: Any = None,
+        tensor_readers: Any = None,
         dataset_readers: Any = None,
         checkpoint_readers: Any = None,
         router_readers: Any = None,
@@ -1391,6 +1399,7 @@ class Session:
             mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
             replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
             dataset_readers=dataset_readers, checkpoint_readers=checkpoint_readers,
+            tensor_readers=tensor_readers,
             attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
             shown=None if table is None else table.recorded,
         )
@@ -1427,6 +1436,7 @@ class Session:
 
         params = plan.params
         self._gradient_readers = plan.gradient_readers
+        self._tensor_readers = plan.tensor_readers
         self._dataset_readers = plan.dataset_readers
         self._checkpoint_readers = plan.checkpoint_readers
         self._params = [p for _, p in params]
@@ -1468,7 +1478,12 @@ class Session:
         self._router_family = _custom_family(plan.auto)
         if plan.auto is not None:
             self._say_auto(plan.auto)
-        self._moe_source_written: set[str] = set()
+        for name, reason in plan.router_refused.items():
+            self._auto_refused[name] = reason
+            self._router_problems_said.add(name)
+            _warn(f"TensorQuill is not counting the router {self._names.recorded(name)!r}: {reason}. "
+                  "Its expert loads are not recorded.")
+        self._router_forms: dict[str, str] = {}
 
         n_layers, n_params = len(self.layer_names), len(self._params)
         self._layer_problems: list[list[str]] = [[] for _ in range(n_layers)]
@@ -1620,6 +1635,7 @@ class Session:
         self._handles: list[Any] = []
         self._probe_state = (None if kept is None else kept.probe_state()) or ProbeState()
         self._probe_state.shown = self._names.recorded
+        self._probe_state.tensor_readers = plan.tensor_readers
         if self._probe_fn is not None:
             state = self._probe_state
             state.head_name, state.head_found_by, state.head_note = plan.head
@@ -1801,7 +1817,7 @@ class Session:
                           data_wait=data_wait)
             if _frozen_enabled(frozen_check):
                 self._frozen_watch = _frozen_start(model, frozen_check, frozen_samples, weight_every or WEIGHT_EVERY,
-                                                   _warn)
+                                                   _warn, tensor_readers=self._tensor_readers)
             _close_at_exit(self)
         except BaseException:
             _undo(undo)
@@ -1877,7 +1893,8 @@ class Session:
             prepared = _readers._prepared_linear_type()
             for row, (_, module) in enumerate(plan.selected):
                 hook = _stats_hook(self._act, self._stat_idx, row, self._evaluating, self._layer_problems[row],
-                                   self._held_forwards[row], self._layer_traced[row])
+                                   self._held_forwards[row], self._layer_traced[row],
+                                   tensor_readers=self._tensor_readers)
                 if type(module) is prepared:
                     hook = _readers._prepared_linear_hook(hook)
                 self._handles.append(module.register_forward_hook(hook))
@@ -1887,6 +1904,7 @@ class Session:
                         self._counts[name], spec, self._router_problems[name], self._evaluating,
                         self._held_forwards[len(plan.selected) + i], self._entropy.get(name),
                         self._router_traced[name], custom=self._router_family is not None,
+                        tensor_readers=self._tensor_readers,
                     )
                 ))
             if self._probe_fn is not None:
@@ -2264,6 +2282,29 @@ class Session:
                       "update are recorded as unknown; this is said once.", stacklevel=2)
         add_note(plan.stated, BatchNote(rows=held))
 
+    def record_probe_attention(
+        self, name: str, query: Any, key: Any, *, attn_mask: Any = None, is_causal: bool = False,
+        scale: float | None = None, window_size: tuple[int, int] | None = None, softcap: float | None = None,
+        score_mod: Any = None, mask_mod: Any = None, cu_seqlens_q: Any = None, cu_seqlens_k: Any = None,
+    ) -> bool:
+        """Offer one custom attention call to this thread's active probe.
+
+        Pass the actual query and key inputs once, only for a call the probe does not already observe.
+        Dense inputs are [batch, heads, tokens, width]. Packed inputs are [tokens, heads, width] and
+        need both cumulative length vectors. A true mask entry is visible. Window edges of -1 are
+        unbounded. Causal or windowed calls need equal query and key lengths in each document.
+        True means accepted for measurement. Deferred failures appear in attention_not_read.
+        """
+        if _is_dynamo_compiling() or self._closed or self._stopped:
+            return False
+        from .probe import record_probe_attention
+
+        return record_probe_attention(
+            self._probe_state, name, query, key, attn_mask=attn_mask, is_causal=is_causal, scale=scale,
+            window_size=window_size, softcap=softcap, score_mod=score_mod, mask_mod=mask_mod,
+            cu_seqlens_q=cu_seqlens_q, cu_seqlens_k=cu_seqlens_k,
+        )
+
     @torch.no_grad()
     def record_grads(self) -> None:
         """Record per-parameter gradient norms now.
@@ -2280,7 +2321,8 @@ class Session:
         theirs: one on `meta`, which holds no values, a nested gradient, a norm that would
         require a device read back to CPU buffers, or one whose norm raised, found by reading the
         rest of its group one at a time. Which parameters, and why, is said once per parameter
-        under `grads_not_read` on the first record written after it was found. A gradient that is
+        under `grads_not_read` on the first record written after it was found. Conversion failures
+        travel with each affected step and withhold its total while retaining readable peers. A gradient that is
         not there (None) is passed over here; one cleared or moved before this read, found later
         from a weight that changed with no gradient (`_moved_without_grad`), goes under
         `grads_not_read` too. A sparse gradient is read from its stored values, as the weight check
@@ -2338,10 +2380,15 @@ class Session:
             grad = param.grad
             if grad is None:
                 for reader in self._gradient_readers:
-                    grad = reader.read(param, self._reader_params, self._dist_opt_seen, prepared)
+                    grad = reader.read(param, self._reader_params, self._dist_opt_seen, prepared,
+                                       tensor_readers=self._tensor_readers)
                     if grad is None:
                         continue
-                    if isinstance(grad, str):
+                    if grad is GRADIENT_UNREAD:
+                        # Carry refusal with this read through closure merges and delayed flushes.
+                        into[index, 1].fill_(2.0)
+                        grad = None
+                    elif isinstance(grad, str):
                         self._grad_not_read(index, grad)
                         grad = None
                     else:
@@ -2353,7 +2400,11 @@ class Session:
                 self._zero_buffers.pop(self.param_names[index], None)
             try:
                 if type(grad) is not torch.Tensor:
-                    grad = unwrap_local(grad)
+                    grad = tensor_values(grad, self._tensor_readers)
+                    if grad is None:
+                        sources.pop(index, None)
+                        into[index, 1].fill_(2.0)
+                        continue
                 why = _grad_unread(grad)
                 grad = why if why is not None else _norm_values(grad, into, host_wait)
                 if grad is None or isinstance(grad, str):
@@ -2845,7 +2896,7 @@ class Session:
                 if nonzero_cols is None:
                     if seen_cols is None:
                         seen_cols = grad[:, :, 1].tolist()
-                    nonzero_cols = (grad[:, :, 1].ne(0) & grad[:, :, 0].ne(0)).tolist()
+                    nonzero_cols = (grad[:, :, 1].eq(2) | (grad[:, :, 1].eq(1) & grad[:, :, 0].ne(0))).tolist()
                 state["had"].update(itertools.compress(names, seen_cols[i]))
                 state.setdefault("nonzero", set()).update(itertools.compress(names, nonzero_cols[i]))
                 if not weight_seen[i]:
@@ -2954,9 +3005,13 @@ class Session:
                         reason = prior[1]
                     else:
                         del self._unsupported_weights[index]
-            data = param if reason else param.detach()
-            if type(data) is not torch.Tensor:
-                data = unwrap_local(data)
+            data = param
+            if not reason:
+                converted = param if type(param) is nn.Parameter else tensor_values(param, self._tensor_readers)
+                if converted is None:
+                    reason = WEIGHT_UNREAD
+                else:
+                    data = converted.detach()
             name = str(data.dtype).removeprefix("torch.")
             dtypes[name] = dtypes.get(name, 0) + 1
             if data.dtype in _LOW_PRECISION:
@@ -5119,29 +5174,16 @@ class Session:
             )
 
     def _moe_forms(self, counts: torch.Tensor, n: int, refused: Mapping[str, str]) -> dict[str, dict[str, str]]:
-        """`moe_source` for each router counted in this block and not said before (contract part 7):
-        `form` from the slots `_count_width` keeps for it, read from `counts`, already on the CPU, on
-        the first step of the block that counted the router; `point` from the form.
-
-        Scores are the router's requests: TensorQuill took their top-k itself, so nothing the model
-        does after (a capacity limit, dropping, padding) is in them. Indices and maps are what the
-        model gave at the hooked module, which may come before or after its capacity handling, and a
-        forward hook on that module cannot tell which: `"unknown"`. No path writes `"dispatched"`:
-        the hook runs when the hooked module returns, and nothing at that point establishes that the
-        model has finished assigning (its dispatcher runs after the router). On the host, no sync."""
+        """Publish the first measured form and declared observation point once per router."""
         out: dict[str, dict[str, str]] = {}
         offset = 0
         for name, spec in self._routers.items():
-            width, e = _count_width(spec), spec.n_experts
-            size = n * width
-            if name not in self._moe_source_written and name not in refused:
-                rows = counts[offset : offset + size].reshape(n, width)[:, 2 * e + 2 : 2 * e + 6].tolist()
-                for ids, _, maps, scores in rows:
-                    form = "indices" if ids else "map" if maps else "scores" if scores else None
-                    if form is not None:
-                        out[name] = {"form": form, "point": "requested" if form == "scores" else "unknown"}
-                        self._moe_source_written.add(name)
-                        break
+            size = n * _count_width(spec)
+            if name not in self._router_forms and name not in refused:
+                source = _router_source(spec, counts[offset : offset + size], n)
+                if source is not None:
+                    out[name] = source
+                    self._router_forms[name] = source["form"]
             offset += size
         return out
 
@@ -5166,8 +5208,8 @@ class Session:
         """`layers_not_read` for this block (contract part 7, the author's word: a once-per-run note of
         a persistent limitation): each watched block whose hook found it could not read its output and
         that was read on no step so far, this block's included, with the hook's reason. Read from the
-        `seen` column of the block's statistics, already on the CPU. A block read on any step is never
-        named, so one that fails on some steps and is read on others is left out, as v1 states. A block
+        `seen` column of the block's statistics, already on the CPU. A failed conversion invalidates
+        that observation window and is reported even after an earlier successful read. A block
         named here and read on a later step stays named: the note is said once. On the host, no sync.
 
         Also the watched modules whose hooks never ran because compiled code made before `init` does not
@@ -5204,7 +5246,9 @@ class Session:
             found = {
                 name: first
                 for row, (name, first) in enumerate(zip(self.layer_names, firsts))
-                if first and row not in self._layers_ever_read and name not in self._layers_not_read_written
+                if first and name not in self._layers_not_read_written
+                and (row not in self._layers_ever_read or first == ACTIVATION_UNREAD
+                     or first.endswith(COMPILED_UNREAD_SUFFIX))
             }
             late: dict[str, str] = {}
             judged = floats is not None and n > 0
@@ -5278,7 +5322,8 @@ class Session:
             width = _count_width(spec)
             size = n * width
             if not self._router_problems[name]:
-                problem = _index_range_problem(spec, counts[offset : offset + size], n, self._steps)
+                problem = _index_range_problem(spec, counts[offset : offset + size], n, self._steps,
+                                               previous=self._router_forms.get(name))
                 if problem is not None:
                     self._router_problems[name].append(problem)
             offset += size
@@ -6081,7 +6126,8 @@ class Session:
             if first is None:
                 first = hook_refusals.get(name)
                 if first is None and counts is not None:
-                    first = _index_range_problem(spec, counts[offset : offset + size], n, steps)
+                    first = _index_range_problem(spec, counts[offset : offset + size], n, steps,
+                                               previous=self._router_forms.get(name))
                 if first is not None:
                     self._router_first[name] = first
             if first is not None:
@@ -6876,6 +6922,8 @@ class Session:
                 self._not_a_step.end()
             self._closed, self._close_owed = True, False
             self._gradient_readers = ()
+            self._tensor_readers = ()
+            self._probe_state.tensor_readers = ()
             self._dataset_readers = None
             self._checkpoint_readers = None
             self._probe_state.readers = []
@@ -7225,7 +7273,7 @@ class Session:
 
     def _entropy_entries(self, entropy: torch.Tensor | None, n: int, steps: Sequence[int],
                          refused: Mapping[str, str] | None, counted: Mapping[str, list[bool]],
-                         not_logits: Mapping[str, list[tuple[int, int, int]]]) -> list[dict[str, dict[str, Any]]]:
+                         not_logits: Mapping[str, list[tuple[int, int, int, int]]]) -> list[dict[str, dict[str, Any]]]:
         """Each step's `token_entropy` (`token_entropy=True`): for each router read from its logits on that step
         and counted there (`counted`), `{"mean": sum of H / tokens, "tokens": tokens}`, from its buffer's three
         numbers, already on the CPU. On the writer, with no sync. A router is refused for the rest of the
@@ -7261,10 +7309,12 @@ class Session:
                 continue
             spec = self._routers[name]
             for i in range(n):
+                ids, maps, scored, held = not_logits[name][i]
                 if not counted[name][i]:
-                    out[i][name] = {"mean": None, "tokens": 0, "called": True, "held": True}
+                    out[i][name] = {"mean": None, "tokens": 0, "called": bool(held)}
+                    if held:
+                        out[i][name]["held"] = True
                     continue
-                ids, maps, scored = not_logits[name][i]
                 total, tokens, probabilities, z_loss_sum, max_abs_logit, logits_forwards = rows[j][i]
                 if spec.logits is None:
                     if ids or maps:
@@ -7272,9 +7322,9 @@ class Session:
                         refuse(name, f"its output at step {steps[i]} held {what}, not logits, and token_entropy reads only a "
                                      f"router whose hooked module's output is its logits or that is given logits=: {_entropy_fix(spec)}")
                         break
-                elif self._router_family and logits_forwards != ids:
+                elif (self._router_family or (ids + maps and logits_forwards > 0)) and logits_forwards != ids + maps:
                     refuse(name, f"its output at step {steps[i]} supplied usable logits for "
-                                 f"{int(logits_forwards)} of {ids} forwards: {_entropy_fix(spec)}")
+                                 f"{int(logits_forwards)} of {ids + maps} forwards: {_entropy_fix(spec)}")
                     break
                 elif (ids or maps or scored) and not logits_forwards > 0:
                     refuse(name, f"its output at step {steps[i]} did not provide a usable logits tensor of width "
@@ -7357,7 +7407,7 @@ class Session:
         check_rows: dict[int, list[list[float]]] = {}
         if grad is not None:
             seen_block = grad[:, :, 1]
-            norms, seen_cols, all_seen = grad[:, :, 0].tolist(), seen_block.tolist(), seen_block.ne(0).all(1).tolist()
+            norms, seen_cols, all_seen = grad[:, :, 0].tolist(), seen_block.tolist(), seen_block.eq(1).all(1).tolist()
             check_rows = {i: grad[i].tolist() for i, weighed in enumerate(weight_seen) if weighed}
         compress, repeat, mul = itertools.compress, itertools.repeat, operator.mul
         spread_rows = (
@@ -7373,7 +7423,7 @@ class Session:
         counted: dict[str, list[bool]] = {}
         unassigned: dict[str, list[int | None]] = {}
         left_out: dict[str, list[list[int] | None]] = {}
-        not_logits: dict[str, list[tuple[int, int, int]]] = {}
+        not_logits: dict[str, list[tuple[int, int, int, int]]] = {}
         offset = 0
         for name, spec in self._routers.items():
             width, e = _count_width(spec), spec.n_experts
@@ -7381,23 +7431,30 @@ class Session:
             if not refused or name not in refused:
                 rows = counts[offset : offset + size].reshape(n, width).tolist()
                 moe[name] = [row[:e] for row in rows]
-                counted[name] = [bool(row[2 * e + 2] or row[2 * e + 4] or row[2 * e + 5]) or not row[2 * e + 6]
+                counted[name] = [bool(row[2 * e + 7]) if spec.counts is not None else
+                                 bool(row[2 * e + 2] or row[2 * e + 4] or row[2 * e + 5]) or not row[2 * e + 6]
                                  for row in rows]
                 unassigned[name] = [row[e] if row[2 * e + 2] else None for row in rows]
                 left_out[name] = [row[e + 2 : 2 * e + 2] if row[2 * e + 3] else None for row in rows]
                 if name in self._entropy:
-                    not_logits[name] = [(row[2 * e + 2], row[2 * e + 4], row[2 * e + 5]) for row in rows]
+                    not_logits[name] = [(row[2 * e + 2] + row[2 * e + 7], row[2 * e + 4], row[2 * e + 5],
+                                         row[2 * e + 6]) for row in rows]
             offset += size
         token_entropy = self._entropy_entries(entropy, n, steps, refused, counted, not_logits)
 
         records = []
         for i, step in enumerate(steps):
             grad_norms: dict[str, float] = {}
+            unread = {}
             if grad is not None and grad_seen[i]:
                 if all_seen[i]:
                     grad_norms = dict(zip(names, norms[i]))
                 else:
-                    grad_norms = dict(zip(compress(names, seen_cols[i]), compress(norms[i], seen_cols[i])))
+                    flags = seen_cols[i]
+                    if 2 in flags:
+                        unread = {name: GRADIENT_UNREAD for name, flag in zip(names, flags) if flag == 2}
+                        flags = [flag == 1 for flag in flags]
+                    grad_norms = dict(zip(compress(names, flags), compress(norms[i], flags)))
             record: dict[str, Any] = {
                 "schema_version": SCHEMA_VERSION,
                 "run_id": self.run.run_id,
@@ -7414,10 +7471,12 @@ class Session:
                     else {}
                 ),
                 "grad_norm": (
-                    math.sqrt(sum(map(mul, grad_norms.values(), grad_norms.values()))) if grad_norms else None
+                    math.sqrt(sum(map(mul, grad_norms.values(), grad_norms.values()))) if grad_norms and not unread else None
                 ),
                 "grad_norms": grad_norms,
             }
+            if unread:
+                record["grads_not_read"] = unread
             if self._no_layers_selected:
                 record["layers_selected"] = 0
             if grad is not None and weight_seen[i]:
@@ -7590,7 +7649,7 @@ class Session:
             update_why=update_why,
         )
         if grad_why and records:
-            records[0]["grads_not_read"] = dict(grad_why)
+            records[0]["grads_not_read"] = {**grad_why, **records[0].get("grads_not_read", {})}
         for i, moved in self._moved_without_grad(names, steps, grad, grad_seen, weight_seen, seen_cols, check_rows).items():
             records[i]["grads_not_read"] = {**records[i].get("grads_not_read", {}), **moved}
         if system and records:
@@ -7969,6 +8028,7 @@ def init(
     update_readers: Any = None,
     attention_readers: Any = None,
     gradient_readers: Any = None,
+    tensor_readers: Any = None,
     dataset_readers: Any = None,
     checkpoint_readers: Any = None,
     router_readers: Any = None,
@@ -8342,6 +8402,9 @@ def init(
             and saved names. None selects the shipped readers. A list or tuple replaces them,
             including an empty list to disable recognition. Pass the same selection to
             load_manifest or checkpoint_manifest when taking a note before init.
+        tensor_readers: converters for represented values of tensor subclasses. None selects the
+            shipped readers, a list replaces them and an empty list disables conversions. Custom
+            readers run only in eager capture. Unread values cannot establish a complete norm.
         attention_readers: ordered reader instances for the probe. None selects the shipped default.
             A list or tuple replaces it. Empty leaves only native scaled_dot_product_attention. A reader
             observes calls or switches modules for this pass and puts them back afterwards. A module
@@ -8550,6 +8613,7 @@ def init(
         mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
         replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
         dataset_readers=dataset_readers, checkpoint_readers=checkpoint_readers,
+        tensor_readers=tensor_readers,
         attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
         shown=table.recorded,
     )
@@ -8644,13 +8708,16 @@ def init(
                 family for family, choices in (
                     ("gradient", gradient_readers), ("router", router_readers), ("dataset", dataset_readers),
                     ("checkpoint", checkpoint_readers), ("attention", attention_readers), ("update", update_readers),
+                    ("tensor", tensor_readers),
                 ) if choices is not None
             ]
-            matches = {}
+            matches = {"tensor": list(known_tensor_readers(model, plan.tensor_readers))}
             if gradient_readers is None:
                 matches["gradient"] = [r.name for r in plan.gradient_readers if r.selected and not r.failure]
             if plan.auto and plan.auto.entry:
                 matches["router"] = [plan.auto.entry.family]
+            elif plan.auto:
+                matches["router"] = list(plan.auto._matches)
             if checkpoint_readers is None:
                 matches["checkpoint"] = plan.checkpoint_readers.selected
             if attention_readers is None:

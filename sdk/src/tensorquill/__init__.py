@@ -58,6 +58,7 @@ from .tracker import RunInfo, resolve_run
 if _TYPE_CHECKING:
     from .capture_options import RestoredProgress
     from .capture import Router, Session, init
+    from .capture_tensors import TensorReader
     from .data import batch_hash, checkpoint_manifest, load_manifest, sampler_info, tap_sampler
     from .distributed import parameter_fingerprints, replica_spread, spread_from_fingerprints
     from .preflight import scan
@@ -77,6 +78,7 @@ __all__ = [
     "Router",
     "RunInfo",
     "Session",
+    "TensorReader",
     "Sink",
     "batch_hash",
     "brief_error",
@@ -126,6 +128,7 @@ _LAZY = {
     "RestoredProgress": ".capture_options",
     "Router": ".capture",
     "Session": ".capture",
+    "TensorReader": ".capture_tensors",
     "init": ".capture",
     "batch_hash": ".data",
     "checkpoint_manifest": ".data",

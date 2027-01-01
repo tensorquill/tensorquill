@@ -6,7 +6,7 @@ import hashlib
 import math
 import secrets
 
-from . import data_checks, manifest, measurements
+from . import data_checks, evidence_common, manifest, measurements
 
 
 _KEY = secrets.token_bytes(32)
@@ -93,6 +93,9 @@ def observations(value, field=None, *, capture=False):
             return str(item)
         if not isinstance(item, dict):
             return item
+        if capture and path == ("moe_source",):
+            return {label(name, capture=True): evidence_common._routing_source(entry)
+                    for name, entry in item.items()}
         if not capture and path in (("record", "scalars"), ("incident", "record", "scalars")):
             return scalar_context(item)
         result = {}

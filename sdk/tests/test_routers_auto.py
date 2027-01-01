@@ -806,3 +806,148 @@ def test_a_tiny_hugging_face_router_of_another_width_is_refused_by_name():
     assert list(first["moe_refused"]) == [names[1]]
     assert f"{experts - 1} rows" in first["moe_refused"][names[1]]
     assert list(first["moe"]) == [names[0], names[2]]
+
+
+def test_sigmoid_bias_and_group_routes_follow_the_live_buffer():
+    class Gate(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate = nn.Identity()
+            self.correction = nn.Buffer(torch.zeros(4))
+            self.scale = nn.Parameter(torch.ones(()))
+
+        def forward(self, x):
+            logits = self.gate(x * self.scale)
+            scores = logits.float().sigmoid() + self.correction
+            groups = scores.reshape(-1, 2, 2).sum(-1).topk(1, sorted=False).indices
+            chosen = groups.expand(-1, 2) * 2 + torch.arange(2)
+            return scores.masked_fill(torch.ones_like(scores, dtype=torch.bool).scatter_(1, chosen, False),
+                                      -torch.inf).topk(1, sorted=False).indices
+
+    spec = tensorquill.Router(4, scoring="sigmoid", bias_attr="correction", n_groups=2, topk_group=1)
+    model = Gate()
+    sink = tensorquill.MemorySink()
+    x = torch.tensor([[4., 3., 0., 0.], [0., 0., 0., 0.]])
+    expected = []
+    with tensorquill.init(model, routers={"gate": spec}, sink=sink, every=1, auto_step=False) as session:
+        for i in range(3):
+            if i == 1:
+                model.correction[3] = 1.5
+            if i == 2:
+                model.correction = torch.tensor([0., 2., 0., 0.])
+            expected.append(torch.bincount(model(x).flatten(), minlength=4).tolist())
+            session.step()
+    assert [r["moe"]["gate"] for r in sink.records] == expected
+    assert sink.records[0]["moe_source"]["gate"] == {"form": "scores", "point": "requested"}
+
+
+def test_direct_dispatch_is_not_a_forward_and_router_requests_include_padding():
+    class Dispatcher(nn.Module):
+        def dispatch(self, ids):
+            return torch.bincount(ids.flatten(), minlength=4)
+
+    class Router(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.num_experts, self.top_k = 4, 1
+            self.gate = nn.Linear(4, 4, bias=False)
+            self.gate.weight.data.copy_(torch.eye(4))
+
+        def forward(self, x):
+            scores = self.gate(x).sigmoid()
+            ids = (scores + torch.tensor([0., 2., 0., 0.])).topk(1).indices
+            return scores.gather(1, ids), ids, torch.zeros_like(scores, dtype=torch.bool).scatter_(1, ids, True)
+
+    _named(Router, "torchtitan.models.common.moe.moe.TokenChoiceTopKRouter")
+    model = nn.ModuleDict({"router": Router(), "dispatcher": Dispatcher(), "other": nn.Linear(4, 4)})
+    model["other"].expert_bias = torch.ones(4)
+    manual = {"router.gate": 4, "other": 4}
+    findings = [f for f in tensorquill.scan(model, routers=manual) if f["check"] == "router_post_logit_routing"]
+    assert len(findings) == 1 and findings[0]["names"] == ["router.gate"] and "indices=" in findings[0]["why"]
+    called = []
+    handle = model["dispatcher"].register_forward_hook(lambda *args: called.append(True))
+    try:
+        for routers in (manual, "auto"):
+            sink = tensorquill.MemorySink()
+            with warnings.catch_warnings(record=True) as said:
+                warnings.simplefilter("always")
+                with tensorquill.init(model, routers=routers, sink=sink, every=1, auto_step=False) as session:
+                    for _ in range(2):
+                        x = torch.eye(4)
+                        _, ids, routing = model["router"](x)
+                        model["other"](x)
+                        capacity_limited = model["dispatcher"].dispatch(ids[:-1])
+                        session.step()
+            assert not called
+            first, second = sink.records
+            if routers == "auto":
+                assert first["moe"] == second["moe"] == {"router": routing.sum(0).tolist()}
+                assert first["moe"]["router"] == [0, 4, 0, 0] and capacity_limited.tolist() == [0, 3, 0, 0]
+                assert first["moe_source"]["router"] == {"form": "indices", "point": "requested"}
+            else:
+                assert sum("router.gate" in str(w.message) for w in said) == 1
+                assert set(first["moe_refused"]) == {"router.gate"} and set(first["moe"]) == {"other"}
+    finally:
+        handle.remove()
+
+
+@pytest.mark.parametrize("module,head,router,slot", [
+    ("llama4", "Llama4TextModel", "Llama4Router", "feed_forward.router"),
+    ("qwen3_next", "Qwen3NextModel", "Qwen3NextTopKRouter", "mlp.gate"),
+    ("qwen3_5_moe", "Qwen3_5MoeTextModel", "Qwen3_5MoeTopKRouter", "mlp.gate"),
+])
+def test_text_router_counts_real_tuple_outputs_and_ties(module, head, router, slot, monkeypatch):
+    _transformers()
+    implementation = pytest.importorskip(f"transformers.models.{module}.modeling_{module}")
+    config = types.SimpleNamespace(num_hidden_layers=1, mlp_only_layers=[], decoder_sparse_step=1,
+                                   moe_layers=[0], num_experts=4, num_local_experts=4, num_experts_per_tok=1,
+                                   hidden_size=4, norm_topk_prob=True)
+    gate = getattr(implementation, router)(config).to(torch.bfloat16)
+    with torch.no_grad():
+        gate.weight.copy_(torch.eye(4))
+    model = _named(type("Model", (nn.Module,), {}), f"{implementation.__name__}.{head}")()
+    model.config = config
+    owner, name = slot.split(".")
+    model.layers = nn.ModuleList([nn.ModuleDict({owner: nn.ModuleDict({name: gate})})])
+    x = torch.tensor([[0., 0., 0., 0.], [-201., -200., -202., -203.]], dtype=torch.bfloat16)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, routers="auto", sink=sink, auto_step=False, every=1) as session:
+        out = gate(x)
+        session.step()
+    ids = out[1].topk(1, dim=1).indices if module == "llama4" else out[2]
+    key = "layers.0." + slot
+    assert sink.records[0]["moe"] == {key: torch.bincount(ids.flatten(), minlength=4).tolist()}
+    assert sink.records[0]["moe_source"][key]["point"] == "requested"
+    monkeypatch.setattr(_transformers(), "__version__", "6.0.0")
+    unsupported = router_registry.resolve(model)
+    assert not unsupported.routers and key in unsupported.refused
+
+
+def test_auto_megatron_uses_the_returned_map_after_variable_width_group_selection():
+    class Gate(nn.Module):
+        num_experts, topk = 8, 3
+
+        def forward(self, x):
+            scores = x.sigmoid()
+            groups = scores.view(-1, 2, 4)
+            selected = groups.topk(3).values.sum(-1).topk(1).indices
+            top = (groups.gather(1, selected[:, :, None].expand(-1, 1, 4)).squeeze(1).topk(3).indices
+                   + 4 * selected)
+            routing = torch.zeros_like(x, dtype=torch.bool).scatter_(1, top, True)
+            return scores.masked_fill(~routing, 0), routing
+
+    _named(Gate, "megatron.core.transformer.moe.router.TopKRouter")
+    model = nn.Sequential(Gate(), Gate(), nn.Linear(8, 8))
+    model[1].forward = lambda x: x
+    x = torch.logit(torch.tensor([[.9, .9, .01, .01, .7, .7, .7, .01]]))
+    sink = tensorquill.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with tensorquill.init(model, routers="auto", sink=sink, auto_step=False, every=1) as session:
+            model[0](x)
+            model[1](x)
+            session.step()
+    first, = sink.records
+    assert first["moe"] == {"0": [0, 0, 0, 0, 1, 1, 1, 0]}
+    assert first["moe_source"]["0"] == {"form": "map", "point": "unknown"}
+    assert "1" in first["moe_refused"]

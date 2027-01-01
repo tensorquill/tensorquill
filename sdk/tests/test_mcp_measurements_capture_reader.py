@@ -205,6 +205,7 @@ def test_private_measurement_labels_match_stored_discovery_points_and_rows(tmp_p
         "schema_version": 1, "run_id": "r", "rank": 0, "attempt": 9, "step": 10, "ts": 100.0,
         "grad_norms": {hidden: 2.5, "accessKey": 7.0, "mask_token_ids": 1.0},
         "weight_norms": {hidden: 5.0}, "update_rms": {hidden: 1.5}, "layers": {hidden: {"mean": 3.0}},
+        "moe_source": {hidden: {"form": "counts", "point": "dispatched", "extra": "accessKey"}},
         "moe": {hidden: [2, 3]}, "moe_top_k": {hidden: 2}, "moe_left_out": {hidden: [1, 0]},
         "moe_unassigned": {hidden: 1}, "moe_stats": {hidden: {"diversity": 0.5, "called": True}},
         "token_entropy": {hidden: {"mean": 0.125, "tokens": 7, "scoring": "sigmoid"}},
@@ -232,7 +233,9 @@ def test_private_measurement_labels_match_stored_discovery_points_and_rows(tmp_p
         with mcp_reader.session(source):
             listing = read("list_measurements", {"rank": 0, "limit": 100})
             output = []
-            assert len({d["id"] for d in listing["items"]}) == 21
+            provenance, = [d["payload"] for d in listing["items"] if d["payload"]["name"] == "moe_source"]
+            assert (provenance["routing_form"], provenance["routing_point"]) == ("counts", "dispatched")
+            assert len({d["id"] for d in listing["items"]}) == 22
             for item in listing["items"]:
                 descriptor = dict(item["payload"])
                 identity = descriptor.pop("id")
@@ -244,6 +247,8 @@ def test_private_measurement_labels_match_stored_discovery_points_and_rows(tmp_p
                     answer = read(**read_call(listing, "get_measurement", identity, rank=0, **selection))
                     sample, = answer["items"]
                     payload = dict(sample["payload"])
+                    if descriptor["name"] == "moe_source":
+                        assert payload["value"] == {"form": "counts", "point": "dispatched"}
                     if descriptor["name"] == "map":
                         precision = "float32" if path.is_dir() else "json"
                         assert sample["precision"] == payload.pop("precision") == precision

@@ -1,0 +1,163 @@
+"""A subclass's stored values need not be the numbers it represents."""
+
+import sys
+from types import ModuleType
+
+import pytest
+import torch
+from torch import nn
+
+import tensorquill
+
+
+class Codes(torch.Tensor):
+    pass
+
+
+class Reader:
+    name = "scaled"
+
+    def matches(self, tensor_type):
+        return tensor_type is Codes
+
+    def to_plain_float(self, tensor):
+        return tensor.detach().as_subclass(torch.Tensor) / 2
+
+
+def test_one_tensor_reader_supplies_activations_gradients_weights_and_frozen_values():
+    model = nn.Sequential(nn.Identity())
+    model.weight = nn.Parameter(torch.tensor([6., 8.]).as_subclass(Codes))
+    model.other = nn.Parameter(torch.ones(1))
+    model.frozen = nn.Parameter(torch.tensor([6., 8.]).as_subclass(Codes), requires_grad=False)
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(model, layers=["0"], sink=sink, auto_step=False, capture="full",
+                               every=1, weights=1, frozen_check=True, tensor_readers=[Reader()])
+    try:
+        for step in range(2):
+            model(torch.tensor([20.]).as_subclass(Codes))
+            x = torch.tensor([6., 0.]).as_subclass(Codes)
+            assert model(x) is x
+            model.weight.grad = torch.tensor([10., 24.]).as_subclass(Codes)
+            model.other.grad = torch.full((1,), 2.)
+            if step:
+                model.frozen[0] = 0
+            session.record_grads()
+            session.step()
+    finally:
+        session.close()
+    first, last = sink.records
+    assert first["layers"]["0"] == pytest.approx(
+        {"mean": 1.5, "std": 3 / 2**0.5, "abs_max": 10., "zero_frac": 0.5})
+    assert first["grad_norms"] == {"weight": 13., "other": 2.}
+    assert first["weight_norms"] == {"weight": 5., "other": 1.}
+    assert last["frozen_weights"]["parameters"]["frozen"]["max_abs_diff"] == 3.
+
+
+def test_a_reader_cannot_pass_bad_conversions_to_reductions():
+    from tensorquill.capture_tensors import plan_tensors, tensor_values
+
+    x = torch.ones(2).as_subclass(Codes)
+
+    class Bad(Reader):
+        def to_plain_float(self, tensor):
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+    readers = plan_tensors(nn.Identity(), [Bad()])
+    for result in (None, x, x.clone(), torch.ones(3), torch.ones(2, device="meta"), torch.ones(2).long(),
+                   torch.ones(2, requires_grad=True), torch.ones(2).to_sparse(), RuntimeError("private")):
+        assert tensor_values(x, readers) is None
+    result = torch.ones(2)
+    torch.testing.assert_close(tensor_values(x, readers), result)
+
+
+def test_float8_uses_original_precision_and_refuses_bad_scales_even_if_storage_looks_healthy(monkeypatch):
+    from tensorquill.capture_tensors import plan_tensors, tensor_values
+
+    package = ModuleType("torchao")
+    package.__version__ = "0.19.0"
+    module = ModuleType("torchao.float8.float8_training_tensor")
+
+    class Float8TrainingTensor(Codes):
+        def to_original_precision(self, *, allow_in_graph):
+            assert allow_in_graph
+            return self._data.to(self._orig_dtype) / self._scale
+
+    Float8TrainingTensor.__module__ = module.__name__
+    module.Float8TrainingTensor = Float8TrainingTensor
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    x = torch.zeros(2, 2).as_subclass(Float8TrainingTensor)
+    x._data = torch.tensor([[2., 4.], [6., 0.]]).to(torch.float8_e4m3fn)
+    x._orig_dtype = torch.float32
+    x._axiswise_dim = -1
+    x._scale = torch.tensor([[2.], [3.]])
+    readers = plan_tensors(nn.Identity(), None)
+    torch.testing.assert_close(tensor_values(x, readers), torch.tensor([[1., 2.], [2., 0.]]))
+    assert tensor_values(x, ()) is None
+    for invalid in (0., -1., float("nan"), float("inf")):
+        x._scale[0] = invalid
+        assert tensor_values(x, readers) is None
+    x._scale[0] = 2.
+    package.__version__ = "unknown"
+    assert tensor_values(x, readers) is None
+
+
+def test_a_failed_conversion_invalidates_its_window_and_preserves_the_neighbor():
+    class Fails(Reader):
+        def to_plain_float(self, tensor):
+            if tensor.numel() == 2:
+                raise RuntimeError("private")
+            return super().to_plain_float(tensor)
+
+    model = nn.Sequential(nn.Identity(), nn.Identity())
+    model.weight = nn.Parameter(torch.ones(2))
+    model.peer = nn.Parameter(torch.ones(1))
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(model, layers=["0", "1"], sink=sink, auto_step=False,
+                               every=1, tensor_readers=[Fails()])
+    try:
+        for step in range(3):
+            model[0](torch.tensor([4.]).as_subclass(Codes))
+            if step == 1:
+                model[0](torch.ones(2).as_subclass(Codes))
+                model[0](torch.ones(1).as_subclass(Codes))
+            model[1](torch.ones(1))
+            grad = torch.tensor([3., 4.])
+            model.weight.grad = grad.as_subclass(Codes) if step == 1 else grad
+            model.peer.grad = torch.tensor([12.])
+            session.record_grads()
+            session.step()
+    finally:
+        session.close()
+    first, bad, good = sink.records
+    assert first["layers"]["0"] == good["layers"]["0"] == {
+        "mean": 2., "std": 0., "abs_max": 2., "zero_frac": 0.}
+    for row in (first, good):
+        assert row["grad_norm"] == 13. and "grads_not_read" not in row
+    assert bad["grad_norm"] is None and bad["grad_norms"] == {"peer": 12.}
+    assert set(bad["grads_not_read"]) == {"weight"} and "private" not in repr(bad)
+    assert bad["layers"] == {"1": first["layers"]["1"]}
+    assert bad["layers_not_read"] == {"0": "its output tensor conversion is unavailable"}
+
+
+def test_replaying_a_compiled_block_does_not_replace_the_last_activation():
+    from torch.utils.checkpoint import checkpoint
+
+    torch._dynamo.reset()
+    block = nn.Sequential(nn.Linear(2, 2, bias=False), nn.Sigmoid())
+    with torch.no_grad():
+        block[0].weight.copy_(torch.eye(2))
+    sink = tensorquill.MemorySink()
+    try:
+        with tensorquill.init(block, layers=["0"], sink=sink, auto_step=False, every=1) as session:
+            block.compile(backend="aot_eager", fullgraph=True)
+            a = checkpoint(block, torch.full((2, 2), 5., requires_grad=True), use_reentrant=False)
+            b = checkpoint(block, torch.ones(2, 2, requires_grad=True), use_reentrant=False)
+            (a + b).sum().backward()
+            session.step()
+    finally:
+        torch._dynamo.reset()
+    record, = sink.records
+    assert record["layers"]["0"] == {"mean": 1., "std": 0., "abs_max": 5., "zero_frac": 0.}

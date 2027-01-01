@@ -54,6 +54,12 @@ export function expertReader(run, request = chartQueue()) {
         for (const item of page.items) {
           if (item.reader !== "record") continue;
           if (expertGap(item)) gaps.set(item.id, item);
+          if (item.family === "router" && item.name === "moe_source" && item.attachment === "training") {
+            const { key } = routerName(item);
+            if (key === smallest) first.set(item.id, item);
+            if (key === selected) chosen.set(item.id, item);
+            continue;
+          }
           if (!expertSource(item)) continue;
           const { key, name } = routerName(item);
           if (cursor && key <= cursor.after) continue;

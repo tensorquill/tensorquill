@@ -24,7 +24,7 @@ _OLDER = "not_recorded_older_sdk"
 _LATER = "not_collected_in_0_1_0"
 _CUT = "field_truncated_size_limit"
 _HISTORY_BYTES = 20_480
-_FAMILIES = ("gradient", "router", "attention", "dataset", "checkpoint", "update")
+_FAMILIES = ("gradient", "router", "attention", "dataset", "checkpoint", "update", "tensor")
 _DATASET = ("name", "revision", "config", "split")
 _HARDWARE = ("device_type", "accelerator", "device_count", "memory_per_device_bytes",
              "cpu_count", "platform", "machine", "runtime_version")

@@ -58,7 +58,7 @@ The moments, and the call for each:
 - **A checkpoint**: `session.checkpoint(state)` at a save, `session.checkpoint(state, event="load")` at a load. Nothing is recorded unless your integration calls it, and its folder only when you pass `folder=`: omit it to keep the location private, as the shipped integrations do unless their user passes `record_folder=True`.
 - **Training ends**: `session.close()`, in a `finally` block, so that a training error is never covered by one of TensorQuill's.
 
-Where the framework keeps something elsewhere than PyTorch does (a gradient in its own buffer, routers TensorQuill does not know, its own checkpoint layout), write a reader and pass it to `init`: `gradient_readers=`, `router_readers=`, `checkpoint_readers=`, `attention_readers=`, `update_readers=` or `dataset_readers=`. A reader holds what is particular to the library; the integration only makes the calls.
+Where the framework keeps something elsewhere than PyTorch does (a gradient in its own buffer, routers TensorQuill does not know, its own checkpoint layout), write a reader and pass it to `init` using `tensor_readers=`, `gradient_readers=`, `router_readers=`, `checkpoint_readers=`, `attention_readers=`, `update_readers=` or `dataset_readers=`. A reader holds what is particular to the library; the integration only makes the calls.
 
 ## An integration
 

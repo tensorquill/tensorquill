@@ -61,7 +61,9 @@ def main() -> None:
     model = ToyMoE()
     out = Path("tensorquill-out") / "toy-moe.rank0.jsonl"
     out.unlink(missing_ok=True)
-    session = tensorquill.init(model, run_id="toy-moe", every=50, routers={"router": N_EXPERTS})
+    # The router returns choices before the model gathers the selected outputs.
+    requested = tensorquill.Router(N_EXPERTS, point="requested")
+    session = tensorquill.init(model, run_id="toy-moe", every=50, routers={"router": requested})
     compiled = torch.compile(model, backend="aot_eager")  # no C++ toolchain needed
     opt = torch.optim.SGD(model.parameters(), lr=0.01)
 

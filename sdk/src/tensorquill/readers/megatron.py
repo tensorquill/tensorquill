@@ -11,6 +11,9 @@ import torch
 from ..distributed import unwrap_local
 
 
+TOP_K_ROUTER = "megatron.core.transformer.moe.router.TopKRouter"
+
+
 _MIXED = (
     "its gradient is in main_grad, and Megatron-LM's distributed optimizer is in use, whose gradient sync reduces "
     "only this rank's shard of the buffer: main_grad mixes reduced gradients and this rank's own, so its norm is "

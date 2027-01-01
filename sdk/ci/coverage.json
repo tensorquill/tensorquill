@@ -12855,7 +12855,30 @@
       "tests/test_ci_outcomes.py::test_a_pass_elsewhere_cannot_cover_a_skipped_module[cpu-3.14-2.16-1]",
       "tests/test_ci_workflow.py::test_the_shard_plan_has_a_measured_time_for_most_test_files_of_each_cell[cpu-3.14-2.16]",
       "tests/test_capture_never_raises.py::test_projected_fingerprints_and_the_flag_take_32_bytes_per_parameter",
-      "tests/test_weights_unchanged.py::test_swapped_rows_share_a_norm_and_are_listed_as_unchanged"
+      "tests/test_weights_unchanged.py::test_swapped_rows_share_a_norm_and_are_listed_as_unchanged",
+      "tests/test_capture_router_ids.py::test_a_router_cannot_switch_from_scores_to_ids_after_the_first_source",
+      "tests/test_capture_router_ids.py::test_checkpoint_outside_compiled_block_counts_each_vector_and_its_logits_once",
+      "tests/test_capture_router_ids.py::test_count_vectors_latch_bad_addends_before_cancellation_and_preserve_peers",
+      "tests/test_capture_router_ids.py::test_reject_incompatible_router_options_before_capture",
+      "tests/test_capture_router_ids.py::test_vector_entropy_is_independent_and_requires_matching_logits_on_every_forward",
+      "tests/test_capture_router_ids.py::test_vector_shape_type_device_and_range_are_checked_before_accumulation",
+      "tests/test_probe_attention.py::test_conflicting_reader_claims_are_refused_in_either_order",
+      "tests/test_probe_attention.py::test_direct_probe_owns_its_calls_and_rejects_unsafe_modifiers",
+      "tests/test_probe_attention.py::test_flash_packed_shared_and_separate_offsets",
+      "tests/test_probe_attention.py::test_flash_windows_softcap_and_rectangular_alignment",
+      "tests/test_probe_attention.py::test_flex_sparse_noop_full_and_partial_blocks",
+      "tests/test_probe_attention.py::test_implicit_flex_reads_a_direct_import_and_preserves_the_alias",
+      "tests/test_probe_attention.py::test_mixed_readers_own_the_outer_kernel_and_restore_descriptors",
+      "tests/test_probe_attention.py::test_packed_probe_snapshots_inputs_and_reads_offsets_only_on_writer",
+      "tests/test_probe_attention.py::test_probe_releases_snapshots_on_failure_overflow_and_close",
+      "tests/test_routers_auto.py::test_auto_megatron_uses_the_returned_map_after_variable_width_group_selection",
+      "tests/test_routers_auto.py::test_direct_dispatch_is_not_a_forward_and_router_requests_include_padding",
+      "tests/test_routers_auto.py::test_sigmoid_bias_and_group_routes_follow_the_live_buffer",
+      "tests/test_tensor_readers.py::test_a_failed_conversion_invalidates_its_window_and_preserves_the_neighbor",
+      "tests/test_tensor_readers.py::test_a_reader_cannot_pass_bad_conversions_to_reductions",
+      "tests/test_tensor_readers.py::test_float8_uses_original_precision_and_refuses_bad_scales_even_if_storage_looks_healthy",
+      "tests/test_tensor_readers.py::test_one_tensor_reader_supplies_activations_gradients_weights_and_frozen_values",
+      "tests/test_tensor_readers.py::test_replaying_a_compiled_block_does_not_replace_the_last_activation"
     ],
     "cpu-3.11-2.6 extras server": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x04\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"
@@ -13556,7 +13579,10 @@
       "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Accelerate, in your own loop:1]",
       "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:Hugging Face Trainer (and TRL):1]",
       "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/RUN_ON_YOUR_JOB.md:PyTorch Lightning:1]",
-      "tests/test_run_id_rule_in_framework_callbacks.py::test_a_lightning_loggers_run_id_that_breaks_the_rule_is_fitted_as_a_trackers"
+      "tests/test_run_id_rule_in_framework_callbacks.py::test_a_lightning_loggers_run_id_that_breaks_the_rule_is_fitted_as_a_trackers",
+      "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[llama4-Llama4TextModel-Llama4Router-feed_forward.router]",
+      "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[qwen3_5_moe-Qwen3_5MoeTextModel-Qwen3_5MoeTopKRouter-mlp.gate]",
+      "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[qwen3_next-Qwen3NextModel-Qwen3NextTopKRouter-mlp.gate]"
     ],
     "extras server": [
       "tests/test_mcp_run_summary.py::test_extra_provenance_does_not_displace_incidents_or_coverage",
@@ -22478,7 +22504,15 @@
       "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[generator]",
       "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[iterator]",
       "tests/test_mcp_calculations.py::test_restore_inputs_can_only_cross_attempts_to_the_named_save",
-      "tests/test_mcp_live_outputs.py::test_private_or_malformed_watchdog_fields_are_rejected_before_paging"
+      "tests/test_mcp_live_outputs.py::test_private_or_malformed_watchdog_fields_are_rejected_before_paging",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/flex_attention.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/flex_attention.py-wheel]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/torchtitan.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/torchtitan.py-wheel]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine.py-wheel]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine_attention.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine_attention.py-wheel]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -24190,7 +24224,10 @@
         "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[planted]",
         "tests/test_unsloth_recipe.py::test_the_driver_refuses_when_the_callback_module_was_imported_before_unsloth",
         "tests/test_unsloth_recipe.py::test_the_driver_saves_the_recipe_model_and_its_widened_twin",
-        "tests/test_router_inputs.py::test_mixtral_gate_triple_matches_plain_choices_with_and_without_padding"
+        "tests/test_router_inputs.py::test_mixtral_gate_triple_matches_plain_choices_with_and_without_padding",
+        "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[llama4-Llama4TextModel-Llama4Router-feed_forward.router]",
+        "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[qwen3_5_moe-Qwen3_5MoeTextModel-Qwen3_5MoeTopKRouter-mlp.gate]",
+        "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[qwen3_next-Qwen3NextModel-Qwen3NextTopKRouter-mlp.gate]"
       ]
     },
     {
@@ -26831,7 +26868,10 @@
         "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[planted]",
         "tests/test_unsloth_recipe.py::test_the_driver_refuses_when_the_callback_module_was_imported_before_unsloth",
         "tests/test_unsloth_recipe.py::test_the_driver_saves_the_recipe_model_and_its_widened_twin",
-        "tests/test_router_inputs.py::test_mixtral_gate_triple_matches_plain_choices_with_and_without_padding"
+        "tests/test_router_inputs.py::test_mixtral_gate_triple_matches_plain_choices_with_and_without_padding",
+        "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[llama4-Llama4TextModel-Llama4Router-feed_forward.router]",
+        "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[qwen3_5_moe-Qwen3_5MoeTextModel-Qwen3_5MoeTopKRouter-mlp.gate]",
+        "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[qwen3_next-Qwen3NextModel-Qwen3NextTopKRouter-mlp.gate]"
       ]
     },
     {
@@ -30925,7 +30965,10 @@
         "tests/test_unsloth_recipe.py::test_the_driver_refuses_when_the_callback_module_was_imported_before_unsloth",
         "tests/test_unsloth_recipe.py::test_the_driver_saves_the_recipe_model_and_its_widened_twin",
         "tests/test_page_first_run_commands.py::test_the_page_s_two_commands_give_a_served_store_that_lists_both_runs_judged",
-        "tests/test_router_inputs.py::test_mixtral_gate_triple_matches_plain_choices_with_and_without_padding"
+        "tests/test_router_inputs.py::test_mixtral_gate_triple_matches_plain_choices_with_and_without_padding",
+        "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[llama4-Llama4TextModel-Llama4Router-feed_forward.router]",
+        "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[qwen3_5_moe-Qwen3_5MoeTextModel-Qwen3_5MoeTopKRouter-mlp.gate]",
+        "tests/test_routers_auto.py::test_text_router_counts_real_tuple_outputs_and_ties[qwen3_next-Qwen3NextModel-Qwen3NextTopKRouter-mlp.gate]"
       ]
     },
     {

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import functools
 import gc
 from inspect import getattr_static
@@ -22,7 +22,8 @@ import math
 import random
 import sys
 import threading
-from types import BuiltinFunctionType, FunctionType, ModuleType
+from types import BuiltinFunctionType, FunctionType, MappingProxyType, ModuleType
+from weakref import WeakValueDictionary
 from typing import Any, Callable, Iterator, Mapping
 
 import torch
@@ -31,6 +32,7 @@ from torch import nn
 
 from .distributed import DTensor, SIGNATURE_NAME, _dtype_word, _mix, _signed, dtype_name, fold64_finish, fold64_sum
 from .manifest import sanitize_text
+from .probe_attention import _AttentionCall, _check, _values, reduce_attention
 from .sink import _finite
 from .tracker import warn_safely
 from .readers import _attention_defaults, _reader_error, _reason_text, _refusal_or_type, _RestoreFailed
@@ -76,10 +78,10 @@ class ProbeState:
         self.reshard_failed: dict[str, str] = {}
         self.left_gathered: list[torch.Tensor] = []
         self.readers: list[_AttentionChoice] | None = None
-        self.observer: Any = None
-        self.observer_name = ""
+        self.bindings: Mapping = {}
+        self.tensor_readers = None
         self.observing = False
-        self.observed = False
+        self.observed: set[str] = set()
         self.warned: set[str] = set()
         self.blocks: list[tuple[str, nn.Module]] = []
         self.attention_not_read: dict[str, str] = {}
@@ -754,112 +756,99 @@ def _attention_stats_fp32(
     scale: float | None,
     map_size: int,
 ) -> dict[str, Any]:
-    """`_attention_stats`, which calls it with autocast off."""
-    q = query.detach().float()
-    k = key.detach().float()
-    if q.ndim == 3:
-        q, k = q.unsqueeze(1), k.unsqueeze(1)
-        if attn_mask is not None and attn_mask.ndim == 3:
-            attn_mask = attn_mask.unsqueeze(1)
-    heads, rows, dim = q.shape[1:]
-    keys = k.shape[-2]
-    batch = max(q.shape[0], k.shape[0])
-    if k.shape[-3] != heads:
-        k = k.repeat_interleave(heads // k.shape[-3], dim=-3)
-    scale = scale if scale is not None else 1 / math.sqrt(dim)
+    """SDPA also accepts a rank-three batch without an explicit head axis."""
+    call = _dense_call(query, key, attn_mask, is_causal, scale)
+    return reduce_attention(call.validated(), map_size, CHUNK_ELEMENTS)
 
-    dev = q.device
-    max_logit = torch.full((heads,), -math.inf, device=dev)
-    entropy = torch.zeros(heads, device=dev)
-    share = torch.zeros(heads, device=dev)
-    informative = torch.zeros(heads, device=dev)
-    masked_rows = torch.zeros((), dtype=torch.int64, device=dev)
-    invalid_rows = torch.zeros((), dtype=torch.int64, device=dev)
-    out_rows, out_cols = min(rows, map_size), min(keys, map_size)
-    attn_map = torch.zeros(out_rows, out_cols, device=dev)
-    row_hits = torch.zeros(out_rows, device=dev)
-    step = max(1, CHUNK_ELEMENTS // max(1, batch * heads * keys))
-    cols = torch.arange(keys, device=dev)
-    col_bins = cols * out_cols // keys
-    for r0 in range(0, rows, step):
-        r1 = min(rows, r0 + step)
-        scores = torch.matmul(q[:, :, r0:r1], k.transpose(-1, -2)) * scale
-        valid = torch.ones_like(scores, dtype=torch.bool)
-        if is_causal:
-            valid &= cols <= torch.arange(r0, r1, device=dev)[:, None]
-        if attn_mask is not None:
-            mask = attn_mask[..., r0:r1, :] if attn_mask.shape[-2] == rows else attn_mask
-            if mask.dtype == torch.bool:
-                valid &= mask
-            else:
-                scores = scores + mask.float()
-        bad = valid & (scores.isnan() | (scores == math.inf))
-        visible = valid & ~bad & (scores > -math.inf)
-        n_visible = visible.sum(-1)
-        row_invalid = bad.any(-1)
-        row_masked = (n_visible == 0) & ~row_invalid
-        row_ok = ~row_invalid & ~row_masked
-        invalid_rows += row_invalid.sum()
-        masked_rows += row_masked.sum()
 
-        scores = scores.masked_fill(~visible, -math.inf)
-        max_logit = torch.maximum(max_logit, scores.amax(dim=(0, 2, 3)))
-        probs = torch.softmax(scores, dim=-1).nan_to_num(0.0) * row_ok.unsqueeze(-1)
-        ent = -(probs * torch.log(probs.clamp_min(1e-30))).sum(-1)
-        rich = row_ok & (n_visible >= 2)
-        entropy += (ent * rich).sum(dim=(0, 2))
-        share += (ent / n_visible.clamp_min(2).float().log() * rich).sum(dim=(0, 2))
-        informative += rich.sum(dim=(0, 2))
-
-        ok0 = row_ok[0].float()
-        heads_ok = ok0.sum(0)
-        sample = (probs[0] * ok0.unsqueeze(-1)).sum(0) / heads_ok.clamp_min(1).unsqueeze(-1)
-        pooled = sample.new_zeros(r1 - r0, out_cols).index_add_(1, col_bins, sample)
-        bins = torch.arange(r0, r1, device=dev) * out_rows // rows
-        attn_map.index_add_(0, bins, pooled)
-        row_hits.index_add_(0, bins, (heads_ok > 0).float())
-    attn_map /= row_hits.clamp_min(1).unsqueeze(1)
-    counted = informative.clamp_min(1)
-    none_counted = informative == 0
-    nan = torch.full_like(entropy, math.nan)
-    return {
-        "max_logit": max_logit,
-        "entropy": torch.where(none_counted, nan, entropy / counted),
-        "entropy_share": torch.where(none_counted, nan, share / counted),
-        "masked_rows": masked_rows,
-        "invalid_rows": invalid_rows,
-        "rows": batch * heads * rows,
-        "query_len": rows,
-        "key_len": keys,
-        "map": attn_map,
-    }
+def _dense_call(query, key, mask, causal, scale):
+    if query.ndim == 3:
+        query, key = query.unsqueeze(1), key.unsqueeze(1)
+        if mask is not None and mask.ndim == 3:
+            mask = mask.unsqueeze(1)
+    if key.size(-2) == 0:
+        raise ValueError("no keys")
+    return _AttentionCall(query, key, mask, causal, scale)
 
 
 def _materialize(stats: dict[str, Any]) -> dict[str, Any]:
     return {k: v.tolist() if isinstance(v, torch.Tensor) else v for k, v in stats.items()}
 
 
+_MAX_PENDING_BYTES = 256 << 20
+_MAX_PENDING_CALLS = 512
+_pending_lock = threading.Lock()
+_pending: WeakValueDictionary = WeakValueDictionary()
+
+
 @dataclass
 class _PendingAttention:
     reader: str
-    ready: Any
-    stats: dict[str, Any]
+    size: int
+    map_size: int
+    call: _AttentionCall | None = None
+    stats: dict | None = None
+    ready: Any = None
+
+
+def _snapshot(reader, call, map_size):
+    """Reserve space before copying on the producer stream. A discarded record
+    releases its reservation even when the probe or writer is interrupted."""
+    inputs = call.tensors()
+    deferred = call.cu_seqlens_q is not None or call.block_size is not None or call.padding_q is not None
+    if deferred:
+        size = sum(x.numel() * x.element_size() for x in inputs.values())
+    else:
+        size = (3 * call.query.size(1) + map_size * map_size) * 4 + 16
+    pending = _PendingAttention(reader, size, map_size)
+    with _pending_lock:
+        _check(len(_pending) < _MAX_PENDING_CALLS and
+               size + sum(x.size for x in _pending.values()) <= _MAX_PENDING_BYTES, "probe snapshot limit")
+        _pending[id(pending)] = pending
+    stream = torch.cuda.current_stream(call.query.device) if call.query.is_cuda else None
+    if stream is not None:
+        for tensor in inputs.values():
+            tensor.record_stream(stream)
+    if deferred:
+        pending.call = replace(call, **{key: tensor.detach().clone(memory_format=torch.contiguous_format)
+                                       for key, tensor in inputs.items()})
+    else:
+        with torch.no_grad(), _autocast_off(call.query.device):
+            pending.stats = reduce_attention(call, map_size, CHUNK_ELEMENTS)
+    if stream is not None:
+        pending.ready = stream.record_event()
+    return pending
+
+
+def _settle_attention(value):
+    if value.ready is not None:
+        value.ready.synchronize()
+    call = value.call
+    if call is None:
+        return _materialize(value.stats)
+    if call.query.is_cuda:
+        stream = torch.cuda.current_stream(call.query.device)
+        for tensor in call.tensors().values():
+            tensor.record_stream(stream)
+    with torch.no_grad(), _autocast_off(call.query.device):
+        return _materialize(reduce_attention(call, value.map_size, CHUNK_ELEMENTS))
 
 
 def _finish_attention(probe: dict[str, Any]) -> None:
-    """Read only reduced values on the writer, after the originating stream has finished them. An error that reading
-    them raises here, on the writer once for each probe record, is kept with its message cleaned by the shared cleaner
-    (`_reader_error`)."""
+    """Settle snapshots on the writer. No wait or host read occurs in the observer."""
     attention = probe.get("attention", {})
-    for label, value in list(attention.items()):
+    for label in tuple(attention):
+        value = attention[label]
         if isinstance(value, _PendingAttention):
             try:
-                if value.ready is not None:
-                    value.ready.synchronize()
-                attention[label] = _materialize(value.stats)
+                attention[label] = _settle_attention(value)
             except Exception as error:
                 del attention[label]
-                probe.setdefault("attention_not_read", {})[label] = f"{value.reader}: {_reader_error(error)}"
+                probe.setdefault("attention_not_read", {})[label] = f"{value.reader}: {_refusal_or_type(error)}"
+            finally:
+                value.call = value.stats = None
+                with _pending_lock:
+                    _pending.pop(id(value), None)
 
 
 _sdpa_lock = threading.Lock()
@@ -890,112 +879,189 @@ def _sdpa_arguments(query: Any, key: Any, value: Any, attn_mask: Any = None, dro
     return query, key, attn_mask, is_causal, scale
 
 
-def _note_attention(state: ProbeState, args: tuple, kwargs: dict, call: tuple[str, Any] | None = None) -> None:
-    """Record one call's statistics. The call itself has already returned; statistics that
-    cannot be read from inputs SDPA accepts (5-D query and key, no keys) are that entry's
-    `error`, and the rest of the probe goes on. Called inside the probe's forward, on the
-    training thread: an error is kept by its type's name alone, but a shipped observer's own refusal by its
-    fixed sentence (`readers._refusal_or_type`), and an observer is named by the name cleaned when it was
-    registered (`state.observer_name`)."""
+def record_probe_attention(state, name, query, key, **options) -> bool:
+    """Offer one call only to the current thread's innermost active probe."""
+    probes = _sdpa_probes.get(threading.get_ident())
+    if not probes or probes[-1] is not state or not state.active or state.observing or torch.jit.is_tracing():
+        return False
+    return _note_attention(state, (query, key), options, custom=name)
+
+
+_NATIVE = object()
+
+
+def _note_attention(state, args, kwargs, binding=None, custom=_NATIVE, failure=None) -> bool:
+    """An unread observation never substitutes a nested call or escapes into the model."""
+    native = binding is None and custom is _NATIVE
+    reader = "custom attention"
     try:
         name = state.block or "attention"
+        if custom is not _NATIVE:
+            valid = type(custom) is str and 0 < len(custom) <= 200 and custom.isprintable() and custom.strip()
+            name = sanitize_text(custom) if valid else "attention"
         label, n = name, 1
         while label in state.attention or label in state.attention_not_read:
             label, n = f"{name}#{n}", n + 1
         state.shown(label)
-    except Exception:  # noqa: BLE001  # bookkeeping never reaches the forward
-        return
+    except Exception:  # noqa: BLE001
+        return False
     try:
-        if call is None:
-            query, key, attn_mask, is_causal, scale = _sdpa_arguments(*args, **kwargs)
-            state.attention[label] = _attention_stats(query, key, attn_mask, is_causal, scale, state.map_size)
+        if native:
+            q, k, *options = _sdpa_arguments(*args, **kwargs)
+            inputs = (_values(q, state.tensor_readers), _values(k, state.tensor_readers), *options)
+            if inputs[0].device.type == "cpu":
+                state.attention[label] = _attention_stats(*inputs, state.map_size)
+                return True
+            call = _dense_call(*inputs)
+            reader = "SDPA"
+        elif binding is not None:
+            reader = binding.reader
+            if failure is not None:
+                state.attention_not_read[label] = f"{reader}: {type(failure).__name__}"
+                return False
+            call = binding.parse(binding.name, binding.original, args, kwargs)
+            if isinstance(call, tuple):
+                call = _dense_call(*call)
         else:
-            query, key, attn_mask, is_causal, scale = state.observer._arguments(*call, args, kwargs)
-            with _autocast_off(query.device):
-                stats = _attention_stats_fp32(query, key, attn_mask, is_causal, scale, state.map_size)
-                ready = torch.cuda.current_stream(query.device).record_event() if query.is_cuda else None
-            state.attention[label] = _PendingAttention(f"{state.observer_name} {call[0]}", ready, stats)
+            _check(valid, "invalid name")
+            square = kwargs["is_causal"] is True or kwargs["window_size"] is not None
+            call = _AttentionCall(*args, square_only=square, **kwargs)
+        state.attention[label] = _snapshot(reader, call.validated(state.tensor_readers), state.map_size)
+        return True
     except Exception as error:  # noqa: BLE001
-        if call is None:
+        if native:
             state.attention[label] = {"error": type(error).__name__}
         else:
-            state.attention_not_read[label] = f"{state.observer_name} {call[0]}: {_refusal_or_type(error)}"
+            state.attention_not_read[label] = f"{reader}: {_refusal_or_type(error)}"
+        return False
 
 
 _switch_owners: set[int] = set()
 _bindings: dict[tuple[Any, str], tuple[Any, Any, int]] = {}
 
 
-def _observe_call(original: Any, name: str, slot: tuple[Any, str]) -> Any:
+@dataclass(frozen=True)
+class _Binding:
+    reader: str
+    name: str
+    original: Any
+    parse: Callable
+    expected: str
+    targets: Mapping | None
+
+
+def _observe_call(original, slot):
     @functools.wraps(original)
     def observe(*args: Any, **kwargs: Any) -> Any:
         if torch.compiler.is_compiling():
             return original(*args, **kwargs)
         probes = _sdpa_probes.get(threading.get_ident())
         state = probes[-1] if probes else None
-        binding = _bindings.get(slot)
-        if (state is None or state.observer is None or state.observing or not state.active
-                or binding is None or binding[0] is not observe):
+        active = _bindings.get(slot)
+        if (state is None or state.observing or not state.active or slot not in state.bindings
+                or active is None or getattr(active[0], "__func__", active[0]) is not observe):
             return original(*args, **kwargs)
+        binding = state.bindings[slot]
+        if binding is not None:
+            target = binding.expected
+            if binding.targets is not None:
+                if not args or id(args[0]) not in binding.targets:
+                    return original(*args, **kwargs)
+                target = binding.targets[id(args[0])]
+            state.observed.add(target)
         state.observing = True
         try:
             result = original(*args, **kwargs)
-            state.observed = True
-            _note_attention(state, args, kwargs, (name, original))
+            if binding is not None:
+                _note_attention(state, args, kwargs, binding)
             return result
+        except Exception as error:
+            if binding is not None:
+                _note_attention(state, args, kwargs, binding, failure=error)
+            raise
         finally:
             state.observing = False
 
     return observe
 
 
-@contextlib.contextmanager
-def _observed(state: ProbeState, reader: Any, shown: str) -> Iterator[bool]:
-    """Bind `reader`'s observed calls for one probe pass; `shown` is the reader's name as cleaned once when it was
-    registered (`_AttentionChoice.shown`), which the calls it sees are named by."""
-    slots: list[tuple[Any, str]] = []
-    try:
-        with _sdpa_lock:
-            def prior(owner, attr):
-                bound = _bindings.get((owner, attr))
-                current = vars(owner)[attr]
-                return bound[1] if bound and bound[0] is current else current
+def _prior(owner, attr):
+    bound = _bindings.get((owner, attr))
+    current = vars(owner)[attr]
+    return bound[1] if bound and bound[0] is current else current
 
-            for owner, attr, name in reader._bindings(prior):
-                slot = owner, attr
-                current = vars(owner)[attr]
-                wrapper, original, count = _bindings.get(slot, (None, current, 0))
-                if count and wrapper is not current:
-                    continue
-                if not count:
-                    wrapper = _observe_call(original, name, slot)
-                    setattr(owner, attr, wrapper)
-                _bindings[slot] = wrapper, original, count + 1
-                slots.append(slot)
-        state.observed = False
-        state.observer, state.observer_name = reader, shown
-        yield bool(slots)
-    finally:
-        state.observer, state.observer_name = None, ""
+
+def _release(slot, choice, state):
+    owner, attr = slot
+    with _sdpa_lock:
+        wrapper, original, count = _bindings[slot]
+        if count > 1:
+            _bindings[slot] = wrapper, original, count - 1
+            return
+        del _bindings[slot]
+        try:
+            if vars(owner).get(attr) is original:
+                return
+            if vars(owner).get(attr) is not wrapper:
+                raise RuntimeError("binding replaced")
+            setattr(owner, attr, original)
+            # A lazy import can retain the wrapper beyond the last owner.
+            if hasattr(choice.reader, "_aliases"):
+                for alias, alias_name, _ in choice.reader._aliases():
+                    if vars(alias).get(alias_name) is wrapper:
+                        setattr(alias, alias_name, original)
+        except Exception as error:
+            state.attention_restore_failed[choice.shown] = choice.refuse(None, _refusal_or_type(error))
+
+
+def _observe(model, state, choice, undo, bindings, expected):
+    reader, shown = choice.reader, choice.shown
+    with contextlib.ExitStack() as installing:
+        added = {}
         with _sdpa_lock:
-            released = {}
-            for slot in reversed(slots):
-                wrapper, original, count = _bindings[slot]
-                if count > 1:
-                    _bindings[slot] = wrapper, original, count - 1
+            if getattr_static(reader, "_model_bindings", False):
+                sites = list(reader._bindings(_prior, model, choice.explicit))
+            else:
+                sites = list(reader._bindings(_prior))
+            if choice.explicit and not sites:
+                expected.add(shown)
+            for owner, attr, name, *scope in sites:
+                slot = owner, attr
+                targets = MappingProxyType(scope[0]) if scope and type(scope[0]) is dict else None
+                target = scope[0] if scope and type(scope[0]) is str else shown
+                if targets is not None:
+                    expected.update(targets.values())
                 else:
-                    del _bindings[slot]
-                    owner, attr = slot
-                    released[id(wrapper)] = (wrapper, original)
-                    if vars(owner).get(attr) is wrapper:
-                        vars(owner)[attr] = original
-            # A lazy import during the pass can retain a wrapper beyond the last owner.
-            if released and hasattr(reader, "_aliases"):
-                for owner, attr, _ in reader._aliases():
-                    current = vars(owner).get(attr)
-                    pair = released.get(id(current))
-                    if pair and current is pair[0]:
-                        vars(owner)[attr] = pair[1]
+                    expected.add(target)
+                if owner is None:
+                    continue
+                if slot in bindings or slot in added:
+                    old = bindings.get(slot) or added.get(slot)
+                    if old is not None:
+                        state.attention_not_read[old.expected] = "conflicting attention readers"
+                    state.attention_not_read[shown] = "conflicting attention readers"
+                    added[slot] = None
+                    continue
+                current = vars(owner)[attr]
+                wrapper, descriptor, count = _bindings.get(slot, (None, current, 0))
+                if count and wrapper is not current:
+                    raise RuntimeError("binding replaced")
+                original = descriptor.__func__ if isinstance(descriptor, staticmethod) else descriptor
+                if not count:
+                    wrapper = _observe_call(original, slot)
+                    if isinstance(descriptor, staticmethod):
+                        wrapper = staticmethod(wrapper)
+                _bindings[slot] = wrapper, descriptor, count + 1
+                installing.callback(_release, slot, choice, state)
+                if not count:
+                    setattr(owner, attr, wrapper)
+                parse = reader._arguments
+                if getattr_static(reader, "_reads_tensors", False):
+                    parse = functools.partial(parse, readers=state.tensor_readers)
+                display = sanitize_text(name)[:100] if type(name) is str else "call"
+                added[slot] = _Binding(f"{shown} {display}", name, original, parse, target, targets)
+        bindings.update(added)
+        undo.callback(installing.pop_all().close)
 
 
 def _uninstall_sdpa() -> None:
@@ -1088,6 +1154,7 @@ class _AttentionChoice:
     reader: Any
     selected: bool
     failure: str | None = None
+    explicit: bool = False
     shown: str = field(init=False, default="")
 
     def __post_init__(self) -> None:
@@ -1145,7 +1212,7 @@ def check_attention_readers(readers: Any, probe: Any, model: nn.Module) -> list[
         try:
             if not implicit:
                 reader = _copy_attention_reader(reader)
-            choices.append(_AttentionChoice(name, reader, selected))
+            choices.append(_AttentionChoice(name, reader, selected, explicit=not implicit))
         except Exception as error:
             choices.append(_AttentionChoice(name, None, True, f"copying it raised {_reader_error(error)}"))
     if readers and probe is None:
@@ -1159,7 +1226,8 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
     yields the notes of the readers that switched a module. Never raises: what raised is on `state`."""
     claimed: set[int] = set()
     owned: set[int] = set()
-    observers = contextlib.ExitStack()
+    bindings, expected = {}, set()
+    state.observed.clear()
     notes: list[str] = []
     undo = contextlib.ExitStack()
 
@@ -1172,7 +1240,6 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
     inside = {id(sub): name for name, block in state.blocks for sub in block.modules()}
     try:
         switch_note_only = False
-        prior_notes = 0
         if state.readers is None:
             state.readers = check_attention_readers(None, True, model)
         for choice in state.readers:
@@ -1183,9 +1250,10 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
             reader = choice.reader
             try:
                 if callable(getattr(reader, "_bindings", None)):
-                    prior_notes = len(notes)
-                    if observers.enter_context(_observed(state, reader, choice.shown)):
-                        break
+                    _observe(model, state, choice, undo, bindings, expected)
+                    continue
+                if bindings:
+                    # An earlier observer takes precedence over later backend switches.
                     continue
                 found = []
                 for name, module in reader.modules(model):
@@ -1248,16 +1316,16 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                 except Exception as error:  # noqa: BLE001  the probe's record is kept
                     state.attention_note_failed[choice.shown] = f"its note raised {type(error).__name__}"
                     notes.append(AttentionReader.note)
+        state.bindings = MappingProxyType(bindings)
         yield switch_note_only, notes
-        if state.observer is not None and not state.observed and len(notes) == prior_notes:
-            name = state.observer_name
+        for name in sorted(expected - state.observed - state.attention_not_read.keys()):
             reason = f"{state.shown(name)}: no call seen through a supported function"
             notes.append(reason)
             state.attention_not_read[name] = reason
     finally:
+        state.bindings = {}
         try:
-            with undo:
-                observers.close()
+            undo.close()
         finally:
             with _sdpa_lock:
                 _switch_owners.difference_update(owned)
@@ -1519,6 +1587,9 @@ def run_probe(
     try:
         with _units_held_gathered(model, state.shown) if across_ranks else contextlib.nullcontext() as unheld:
             switched, notes = _run_held(model, fn, state, devices, unheld)
+    except BaseException:
+        state.attention = {}
+        raise
     finally:
         _reshard(model, units, state)
     result: dict[str, Any] = {"histograms": state.histograms, "attention": state.attention}

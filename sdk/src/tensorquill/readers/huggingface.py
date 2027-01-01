@@ -114,6 +114,43 @@ class _AutoLogits:
 class _ShippedLayout(Layout):
     _logits = _AutoLogits
 
+    @property
+    def _raw(self):
+        return 1 if self.router == _at("llama4", "Llama4Router") else None
+
+    @property
+    def _slots(self):
+        if self.router == _at("deepseek_v3", "DeepseekV3TopkRouter"):
+            return ((3, 2), (2, 0))
+        if self.router in (_at("qwen3_next", "Qwen3NextTopKRouter"), _at("qwen3_5_moe", "Qwen3_5MoeTopKRouter")):
+            return ((3, 2),)
+        return ()
+
+    def _version_problem(self):
+        import sys
+
+        if self._raw is not None or self._slots == ((3, 2),):
+            version = getattr(sys.modules.get("transformers"), "__version__", None)
+            if type(version) is not str or version not in ("5.23.0", "5.27.1"):
+                return "this router layout was verified only on Transformers 5.23.0 and 5.27.1"
+        return None
+
+    @property
+    def _requested(self):
+        return self._raw is not None or bool(self._slots)
+
+
+def _unsafe_gate(cls, spec):
+    if spec.indices is not None or spec.counts is not None:
+        return None
+    if cls == _at("deepseek_v3", "DeepseekV3TopkRouter") and spec.bias_attr is None:
+        return ("a raw top-k may omit correction bias and group selection. "
+                "Read the returned expert IDs with indices= or use routers='auto'")
+    if cls == _at("llama4", "Llama4Router") and not (
+            spec.point == "requested" and getattr(spec.logits, "position", None) == 1):
+        return "the first output contains masked scores. Use routers='auto' to read the selection logits"
+    return None
+
 
 def _every_layer(config: Any) -> list[int]:
     return list(range(_int(config, "num_hidden_layers", 1)))
@@ -135,6 +172,13 @@ def _qwen_layers(config: Any) -> list[int]:
         raise _Absent(f"the model's configuration has mlp_only_layers={shown}, not a list of layer numbers")
     experts = _int(config, "num_experts", 0)
     return [i for i in range(n) if i not in dense and experts > 0 and (i + 1) % step == 0]
+
+
+def _llama4_layers(config: Any) -> list[int]:
+    layers = getattr(config, "moe_layers", None)
+    if type(layers) is not list:
+        raise _Absent("the model's configuration has no list of moe_layers")
+    return layers
 
 
 def _deepseek_layers(config: Any) -> list[int]:
@@ -192,6 +236,22 @@ _ENTRIES: tuple[Entry, ...] = (
                "gate's softmax, read at the last patch of 4.51 to 4.57, run on 4.51.3 and 4.57.6",
                owner=_at("qwen3_moe", "Qwen3MoeSparseMoeBlock")),
     ]),
+    _entry("Qwen3-Next", "qwen3_next", "Qwen3Next", "num_experts", "num_experts_per_tok",
+           _qwen_layers, _QWEN_LAYERS, [
+               _ShippedLayout("layers.{i}.mlp.gate", _at("qwen3_next", "Qwen3NextTopKRouter"), INDICES,
+                              "5.23.0 and 5.27.1, (logits, weights, indices)"),
+           ]),
+    Entry("Qwen3.5-MoE", {_at("qwen3_5_moe", "Qwen3_5MoeForCausalLM"): "model.",
+                          _at("qwen3_5_moe", "Qwen3_5MoeTextModel"): ""},
+          "num_experts", "num_experts_per_tok", _every_layer, "num_hidden_layers", (
+              _ShippedLayout("layers.{i}.mlp.gate", _at("qwen3_5_moe", "Qwen3_5MoeTopKRouter"), INDICES,
+                             "5.23.0 and 5.27.1, (logits, weights, indices)"),
+          )),
+    Entry("Llama 4", {_at("llama4", "Llama4ForCausalLM"): "model.", _at("llama4", "Llama4TextModel"): ""},
+          "num_local_experts", "num_experts_per_tok", _llama4_layers, "moe_layers", (
+              _ShippedLayout("layers.{i}.feed_forward.router", _at("llama4", "Llama4Router"), LOGITS,
+                             "5.23.0 and 5.27.1, raw top-k of output[1]"),
+          ), scoring="sigmoid"),
     _entry("DeepSeek-V3", "deepseek_v3", "DeepseekV3", "n_routed_experts", "num_experts_per_tok", _deepseek_layers,
            "num_hidden_layers and first_k_dense_replace", [
                _ShippedLayout("layers.{i}.mlp.gate", _at("deepseek_v3", "DeepseekV3TopkRouter"), INDICES,

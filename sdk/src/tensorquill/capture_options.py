@@ -34,6 +34,7 @@ from typing import Any, Callable, Mapping, Sequence
 import torch
 from torch import nn
 
+from .capture_tensors import plan_tensors
 from .probe import check_attention_readers, find_head, held_gathered_why, probe_callable
 from .sink import COMPRESS_ENV, COMPRESS_FORMS
 from . import manifest as _manifest
@@ -42,7 +43,7 @@ from . import readers as _readers
 from .identity import BOUNDS as _BOUNDS
 from .distributed import unwrap_local
 from .capture_stats import LayerFilter, _DTensor, _select_layers
-from .capture_routers import Router, _AutoIndices, _PositionLogits, _check_router, _entropy_refusal
+from .capture_routers import Router, _auto_routers, _check_router, _entropy_refusal, _prepare_routers
 from .capture_updates import check_readers
 from .capture_gradients import plan_gradients
 from .data import _CheckpointReaders, _DatasetReaders
@@ -259,6 +260,7 @@ class _Plan:
     replicas: list[tuple[str, torch.Tensor]]
     selected: list[tuple[str, nn.Module]]
     routers: dict[str, Router]
+    router_refused: dict[str, str]
     probe_blocks: list[tuple[str, nn.Module]]
     head: tuple[str | None, str | None, str | None]
     scaler: Any
@@ -270,6 +272,7 @@ class _Plan:
     probe_ranks: bool = False
     resumed: bool = False
     attention_readers: tuple[Any, ...] = ()
+    tensor_readers: tuple[Any, ...] = ()
     gradient_readers: tuple[Any, ...] = ()
     dataset_readers: Any = None
     checkpoint_readers: Any = None
@@ -277,6 +280,7 @@ class _Plan:
     def reader_names(self) -> dict[str, list[str]]:
         """The available readers, including those that can first match after init."""
         return {
+            "tensor": [getattr_static(r, "name") for r in self.tensor_readers],
             "gradient": [r.name for r in self.gradient_readers],
             "router": list(self.auto._families) if self.auto else [],
             "dataset": [name for name, _ in self.dataset_readers.choices],
@@ -326,36 +330,6 @@ def _update_name(reader: Any) -> str:
     return type.__dict__["__name__"].__get__(cls)
 
 
-def _auto_routers(found: Any) -> dict[str, Router]:
-    """Translate the matched layout into the same Router specs a plain loop uses.
-
-    All blocks share the indices reader and one logits reader per expert count.
-    PyTorch 2.6 guards a compiled hook on which object these are, so one each per router gave every router of
-    blocks compiled one by one a compiled entry of its own, up to PyTorch's limit of 8 (2.15 does not guard them;
-    both measured on the CPU on Dec 16, 2026)."""
-    family = found.entry.family if found.entry is not None else found.model_class
-    scoring = found.entry.scoring if found.entry is not None else "softmax"
-    by_ids = [n for n, _, form in found.routers.values() if form == _router_registry.INDICES]
-    layout = getattr(found, "layout", None)
-    indices = _AutoIndices(family, layout.indices if layout else None) if by_ids else None
-    extractor = getattr(layout, "_logits", None)
-    if extractor:
-        logits = {n: extractor(family, n) for n in set(by_ids)}
-    else:
-        selected = _PositionLogits(layout.logits) if layout and layout.logits is not None else None
-        logits = dict.fromkeys(by_ids, selected)
-    return {
-        name: Router(
-            n,
-            k,
-            indices=indices if form == _router_registry.INDICES else None,
-            logits=logits[n] if form == _router_registry.INDICES else None,
-            scoring=scoring,
-        )
-        for name, (n, k, form) in found.routers.items()
-    }
-
-
 def _plan_session(
     model: nn.Module,
     *,
@@ -381,6 +355,7 @@ def _plan_session(
     update_readers: Any = None,
     attention_readers: Any = None,
     gradient_readers: Any = None,
+    tensor_readers: Any = None,
     dataset_readers: Any = None,
     checkpoint_readers: Any = None,
     router_readers: Any = None,
@@ -470,6 +445,7 @@ def _plan_session(
     unknown = [name for name in planned_routers if name not in modules]
     if unknown:
         raise ValueError(f"no such router modules: {unknown}")
+    router_refused = _prepare_routers(model, planned_routers)
     probe_blocks: list[tuple[str, nn.Module]] = []
     head: tuple[str | None, str | None, str | None] = (None, None, None)
     if probe_fn is not None:
@@ -477,9 +453,9 @@ def _plan_session(
         head = find_head(model, probe_head, shown or (lambda n: n))
     entropy_refused: dict[str, str] = {}
     if token_entropy:
-        if not planned_routers and auto is None:
+        if not planned_routers and not router_refused and auto is None:
             raise ValueError("token_entropy=True reads routers' logits, and no router is named: pass routers=")
-        for name in auto.refused if auto is not None else ():
+        for name in (*router_refused, *(auto.refused if auto is not None else ())):
             entropy_refused[name] = ("its expert loads are not counted (moe_refused says why), so its logits are not "
                                      "read either")
         for name, spec in planned_routers.items():
@@ -489,12 +465,12 @@ def _plan_session(
     return _Plan(
         grad_every=grad_every, weight_every=weight_every, probe_fn=probe_fn, probe_off=probe_off, params=params,
         replicas=replicas,
-        selected=selected, routers=planned_routers, probe_blocks=probe_blocks, head=head,
+        selected=selected, routers=planned_routers, router_refused=router_refused, probe_blocks=probe_blocks, head=head,
         scaler=scaler if scaler is not None and scaler.is_enabled() else None,
         mirror_scalars=mirror_scalars, auto=auto,
         entropy_routers=tuple(name for name in planned_routers if token_entropy and name not in entropy_refused),
         entropy_refused=entropy_refused, update_table=update_table, probe_ranks=probe_ranks,
-        attention_readers=tuple(readers),
+        attention_readers=tuple(readers), tensor_readers=plan_tensors(model, tensor_readers),
         gradient_readers=plan_gradients(model, gradient_readers),
         dataset_readers=_DatasetReaders(dataset_readers),
         checkpoint_readers=_CheckpointReaders(checkpoint_readers, model),

@@ -536,6 +536,19 @@ fn from_record(
     };
     // Carry the exact validated value for numeric fields. A dynamic name can also name a sibling field.
     let mut add = |k: Key, v: &Value| emit(k, pos, Facts::new(v));
+    for (entity, source) in row["moe_source"].as_object().unwrap_or(&empty) {
+        let mut k = key("router", "moe_source");
+        k.kind = "summary";
+        k.entity = Some(entity.clone());
+        match (source["form"].as_str(), source["point"].as_str()) {
+            (Some(form @ "scores"), Some(point @ ("requested" | "unknown")))
+            | (Some(form @ ("indices" | "map" | "counts")), Some(point @ ("requested" | "dispatched" | "unknown"))) => {
+                k.semantics = json!({"routing_form":form,"routing_point":point}).to_string();
+                add(k, &json!({"form":form,"point":point}));
+            }
+            _ => add(k.refused("invalid"), &Value::Null),
+        }
+    }
     for (name, value) in scalars {
         let mut k = key("scalar", name);
         k.semantics = population(&row["whole"]);

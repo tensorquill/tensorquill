@@ -57,7 +57,7 @@ def test_reader_selection_is_frozen_before_the_first_batch(tmp_path):
         assert setup["readers"] == {
             "gradient": ["megatron"], "router": [], "dataset": ["huggingface"],
             "checkpoint": ["huggingface", "accelerate", "lightning", "peft", "torchdata"],
-            "attention": [], "update": [],
+            "attention": [], "update": [], "tensor": ["torchao", "transformer_engine"],
         }
         assert setup["capture"]["reader_overrides"] == []
         assert setup["capture"]["reader_matches"] == {}
@@ -81,6 +81,15 @@ def test_explicit_reader_choices_disable_or_replace_each_family():
     from tensorquill.readers.megatron import MegatronGradientReader
     from tensorquill.readers.torchdata import TorchDataCheckpointReader
     from tensorquill.router_registry import register
+
+    class Conversion:
+        name = "represented"
+
+        def matches(self, tensor_type):
+            return False
+
+        def to_plain_float(self, tensor):
+            raise AssertionError("conversion must wait for a matching tensor")
 
     class Corpus:
         name = "corpus"
@@ -149,18 +158,20 @@ def test_explicit_reader_choices_disable_or_replace_each_family():
                torch.optim.Rprop: unusual}
     with tq.init(model, sink=tq.MemorySink(), routers="auto", router_readers=register(_entry()),
                  probe=lambda model: model(torch.ones(2, 3)), gradient_readers=[MegatronGradientReader],
-                 attention_readers=[HuggingFaceAttentionReader()],
+                 attention_readers=[HuggingFaceAttentionReader()], tensor_readers=[Conversion()],
                  dataset_readers=datasets, checkpoint_readers=(TorchDataCheckpointReader,),
                  updates=True, update_readers=updates) as session:
         datasets.clear()
         updates.clear()
         expected = {
             "gradient": ["megatron"],
-            "router": ["Mixtral", "OLMoE", "Qwen2-MoE", "Qwen3-MoE", "DeepSeek-V3", "Granite-MoE", "local"],
+            "router": ["Mixtral", "OLMoE", "Qwen2-MoE", "Qwen3-MoE", "Qwen3-Next", "Qwen3.5-MoE",
+                       "Llama 4", "DeepSeek-V3", "Granite-MoE", "local"],
             "dataset": ["corpus"], "checkpoint": ["torchdata"],
             "attention": ["huggingface"],
             "update": ["delta", "custom", "partial", "Delta", "Change", "custom-change", "default",
                        "Child", "Child", "Inherited", "default"],
+            "tensor": ["represented"],
         }
         assert comparisons == []
         assert session.manifest["readers"] == expected
@@ -170,7 +181,7 @@ def test_explicit_reader_choices_disable_or_replace_each_family():
         assert capture["probe"] is True
         assert (capture["mode"], capture["grads"], capture["weights"]) == ("routers", 0, 0)
     with tq.init(model, sink=tq.MemorySink(), gradient_readers=(), router_readers=[], dataset_readers=(),
-                 checkpoint_readers=(), attention_readers=(), update_readers={}) as session:
+                 checkpoint_readers=(), attention_readers=(), update_readers={}, tensor_readers=[]) as session:
         assert session.manifest["readers"] == dict.fromkeys(expected, [])
         assert session.manifest["capture"]["reader_overrides"] == list(expected)
         assert session.manifest["capture"]["reader_matches"] == {}
@@ -432,7 +443,7 @@ def test_setup_bounds_observations_before_attachment(tmp_path):
     run = "a" * 171
     modules = {f"l{i:03}": torch.nn.Linear(1, 1) for i in range(59)}
     readers = [type(f"G{i}", (MegatronGradientReader,), {"name": chr(97 + i) * size})
-               for i, size in enumerate([62] * 9 + [26])]
+               for i, size in enumerate([56] * 9 + [26])]
     tags = [f"{i:02}" + "t" * 60 for i in range(15)] + ["t" * 45]
     assert len(compact(tags)) == 1024
     for supplied in (tags, tags + ["extra"] * 10):

@@ -8841,7 +8841,15 @@
     "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[generator]",
     "tests/test_clip_details.py::test_compiled_custom_clip_consumes_its_own_iterator[iterator]",
     "tests/test_mcp_calculations.py::test_restore_inputs_can_only_cross_attempts_to_the_named_save",
-    "tests/test_mcp_live_outputs.py::test_private_or_malformed_watchdog_fields_are_rejected_before_paging"
+    "tests/test_mcp_live_outputs.py::test_private_or_malformed_watchdog_fields_are_rejected_before_paging",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/flex_attention.py-sdist]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/flex_attention.py-wheel]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/torchtitan.py-sdist]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/torchtitan.py-wheel]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine.py-sdist]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine.py-wheel]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine_attention.py-sdist]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine_attention.py-wheel]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

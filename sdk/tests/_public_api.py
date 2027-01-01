@@ -347,6 +347,10 @@ def interfaces(package, read=None):
                 key = f"tq.{module}.{name}"
                 result[key] = Definition("reader", file, name, node.lineno)
                 result.update(_reader_options(node, key, file))
+    file, cls = _resolve(read, "TensorReader")
+    for name, method in _definitions(cls):
+        if not name.startswith("_") and isinstance(method, FUNCTION):
+            result[f"tq.TensorReader.{name}"] = Definition("method", file, name, method.lineno)
     file, cls = _resolve(read, "UpdateRounding")
     for name, method in _definitions(cls):
         if not name.startswith("_") and isinstance(method, FUNCTION):

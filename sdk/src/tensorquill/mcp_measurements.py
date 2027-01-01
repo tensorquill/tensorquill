@@ -18,7 +18,8 @@ _PROJECTION = {"id", "rank", "descriptor", "mode", "resolution", "history", "req
                "complete", "thinned", "omitted", "projection_omitted"}
 _OVERVIEW = {"requested_buckets", "effective_buckets", "support_gap"}
 _TILE = {"total_experts", "expert_from", "expert_to"}
-_NO_OVERVIEW = {("training", "boundary"), ("system", "device_snapshot"), ("training", "weights_unchanged")}
+_EXACT_ONLY = {("training", "boundary"), ("system", "device_snapshot"), ("router", "moe_source")}
+_NO_OVERVIEW = _EXACT_ONLY | {("training", "weights_unchanged")}
 
 
 def _selectors(query, rank):
@@ -76,7 +77,7 @@ def _descriptor(item, rank):
             keys.append("index")
         elif (item["kind"] in ("summary", "distribution") or item["family"] == "clipping"
               or item["family"] == "measurement" and item["kind"] in ("sample", "span", "event")):
-            if (item["family"], item["name"]) not in (("training", "boundary"), ("system", "device_snapshot")):
+            if (item["family"], item["name"]) not in _EXACT_ONLY:
                 keys.append("field")
         modes = ["point", "rows"]
         if (item["family"], item["name"]) not in _NO_OVERVIEW:

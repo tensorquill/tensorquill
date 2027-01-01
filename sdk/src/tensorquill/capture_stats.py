@@ -19,8 +19,7 @@ The two rules stated at the top of `capture.py` hold for every hook here. A hook
 is the one made there, as before the move; nothing in the package keys on a hook's `__module__` or
 `__qualname__`.
 
-Imports torch and the standard library only. It must not import `capture.py` or any other module of the
-package: `capture.py`, `capture_routers.py` and `capture_options.py` import it.
+It must not import `capture.py`: `capture.py`, `capture_routers.py` and `capture_options.py` import it.
 """
 
 from __future__ import annotations
@@ -33,6 +32,8 @@ from typing import Any, Callable, Sequence
 import torch
 from torch import nn
 from torch.nn.utils import parametrize
+
+from .capture_tensors import ACTIVATION_UNREAD, COMPILED_UNREAD_SUFFIX, tensor_values
 
 
 
@@ -54,7 +55,13 @@ def _first_tensor(output: Any, *, integer: bool) -> torch.Tensor | None:
     else:
         return None
     for item in candidates:
-        if not isinstance(item, torch.Tensor) or item.is_complex():
+        if not isinstance(item, torch.Tensor):
+            continue
+        if _compiled_subclass(item) and type(item) is not _DTensor:
+            if integer:
+                continue
+            return item
+        if item.is_complex():
             continue
         if item.is_floating_point() != integer and item.dtype != torch.bool:
             return item
@@ -136,6 +143,7 @@ def _stats_hook(
     problems: list[str] | None = None,
     held: _Held | None = None,
     traced: _Traced | None = None,
+    tensor_readers: tuple = (),
 ) -> Callable[..., None]:
     """The forward hook that writes a watched block's output statistics into row `row` of `buf`.
     Nothing in it raises into training. An output it cannot read leaves no entry for the block
@@ -152,14 +160,15 @@ def _stats_hook(
     holds an addend of the output, so no statistic of it would be true, and it is not read.
 
     The session says `problems` under `layers_not_read` (contract, part 7; lane AD3), once, for a
-    block whose output was never read on any step before it (`Session._layers_not_read`). An output
+    block whose output was never read on any step before it (`Session._layers_not_read`). A failed
+    tensor conversion invalidates this window even after earlier successes. An output
     with no real floating-point tensor is refused; an empty one is not (an expert given no tokens has
     no values on that forward and is read when it has some). A block refused on every step of the
     first block of steps written after its refusal stays named when it is read later: the note is
     written with those steps, and a later read cannot take it back (a stated limit).
 
     Under `torch.compile` the row is `index`, a one-element tensor of the hook's own; the integer is held only by
-    `kept_eager` and `write_eager`, which are never traced. PyTorch treats an integer a compiled hook reads as a
+    the eager-only helpers, which are never traced. PyTorch treats an integer a compiled hook reads as a
     constant, and 2.6 guards every value a function it traces inline closes over, read or not, so blocks compiled
     one by one (`Module.compile` on each) got a compiled entry each, for the hook on the block or for the block's
     forward with hooks on its layers, until PyTorch stopped at its limit of 8 and ran the rest uncompiled. A tensor is
@@ -177,6 +186,11 @@ def _stats_hook(
     def write_eager(stats: torch.Tensor) -> None:
         buf[row] = stats
 
+    def unread_eager() -> None:
+        problems[:] = [ACTIVATION_UNREAD]
+        buf[row].zero_()
+        buf[row, 2].fill_(-1)
+
     def refuse(why: Callable[[], str]) -> None:
         if torch.compiler.is_compiling():
             traced.why = why()
@@ -192,20 +206,25 @@ def _stats_hook(
                 "dict of them)"
             ))
             return
-        if _DTensor is not None and isinstance(x, _DTensor):
+        distributed = type(x) is _DTensor
+        if distributed:
             if any(placement.is_partial() for placement in x.placements):
                 refuse(lambda: (
                     "its output is a DTensor with a Partial placement: each rank holds an addend of the output, "
                     "not its values"
                 ))
                 return
-            x = x.detach().to_local()
+            with torch.no_grad():
+                x = x.to_local()
         if _compiled_subclass(x):
-            refuse(lambda: (
-                f"its output is a {type(x).__name__}, a tensor subclass, which TensorQuill does not read under "
-                "torch.compile"
-            ))
+            refuse(lambda: f"its output is a {type(x).__name__}{COMPILED_UNREAD_SUFFIX}")
+            _set_row_compiled(buf, index, -(stat_idx == 2).float())
             return
+        if type(x) not in _PLAIN_TYPES:
+            x = tensor_values(x, tensor_readers, strict=distributed)
+            if x is None:
+                unread_eager()
+                return
         wrong = _output_unread(x, buf.device)
         if wrong is not None:
             refuse(lambda: wrong)
@@ -224,7 +243,9 @@ def _stats_hook(
         if x.device != buf.device:
             mean, std, peak, zfrac = _move_statistics(torch.stack((mean, std, peak, zfrac)), buf).unbind()
         kept = _row_max_compiled(buf, index) if torch.compiler.is_compiling() else kept_eager()
-        amax = torch.maximum(peak, kept)
+        # A failed conversion invalidates every observation in this window, including a later valid one.
+        missing = kept < 0
+        amax = torch.where(missing, kept, torch.maximum(peak, kept))
         stats = torch.where(
             stat_idx == 0,
             mean,
@@ -234,7 +255,7 @@ def _stats_hook(
                 torch.where(
                     stat_idx == 2,
                     amax,
-                    torch.where(stat_idx == 3, zfrac, 1.0),
+                    torch.where(stat_idx == 3, zfrac, (~missing).float()),
                 ),
             ),
         )
@@ -372,11 +393,25 @@ class _NotRecomputed:
             self._meta["recompute"] = self._tag
 
 
+@torch.library.custom_op("tensorquill::router_add", mutates_args={"buffer"})
+def _router_add(buffer: torch.Tensor, added: torch.Tensor, peak: torch.Tensor | None) -> None:
+    """Keep the replay guard at runtime when checkpointing surrounds an AOT-compiled block."""
+    if torch._C._current_graph_task_id() == -1:
+        buffer.add_(added)
+        if peak is not None:
+            buffer[4] = torch.maximum(buffer[4], peak)
+
+
+@_router_add.register_fake
+def _router_add_fake(buffer, added, peak):
+    pass
+
+
 @torch.compiler.allow_in_graph
 def _add_compiled(counts: torch.Tensor, hits: torch.Tensor) -> None:
     if not _real(counts):
         with _NotRecomputed():
-            counts.add_(hits)
+            _router_add(counts, hits, None)
     elif torch._C._current_graph_task_id() == -1:
         version = counts._version
         counts.add_(hits)
@@ -390,8 +425,7 @@ def _entropy_update_compiled(entropy: torch.Tensor, added: torch.Tensor, max_abs
     (`max_abs_logit`), preserving the buffer's autograd version counter."""
     if not _real(entropy):
         with _NotRecomputed():
-            entropy.add_(added)
-            entropy[4] = torch.maximum(entropy[4], max_abs)
+            _router_add(entropy, added, max_abs)
     elif torch._C._current_graph_task_id() == -1:
         version = entropy._version
         entropy.add_(added)
@@ -408,11 +442,23 @@ def _row_max_compiled(buf: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
     return buf.index_select(0, index)[0, 2]
 
 
+@torch.library.custom_op("tensorquill::stats_write", mutates_args={"buf"})
+def _stats_write(buf: torch.Tensor, index: torch.Tensor, stats: torch.Tensor) -> None:
+    """Keep the backward check at execution time when an eager checkpoint replays an AOT graph."""
+    if torch._C._current_graph_task_id() == -1:
+        buf.index_put_((index,), stats.unsqueeze(0))
+
+
+@_stats_write.register_fake
+def _stats_write_fake(buf, index, stats):
+    pass
+
+
 @torch.compiler.allow_in_graph
 def _set_row_compiled(buf: torch.Tensor, index: torch.Tensor, stats: torch.Tensor) -> None:
     if not _real(buf):
         with _NotRecomputed():
-            buf.index_put_((index,), stats.unsqueeze(0))
+            _stats_write(buf, index, stats)
     elif torch._C._current_graph_task_id() == -1:
         version = buf._version
         buf.index_put_((index,), stats.unsqueeze(0))

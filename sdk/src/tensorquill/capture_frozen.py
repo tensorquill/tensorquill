@@ -8,17 +8,15 @@ first name `named_parameters` gives, with the others as its aliases; a frozen na
 trainable parameter is not watched (it is not frozen). Buffers (a BatchNorm's running statistics) are never watched.
 Refused by name, with the reason, and never compared: a parameter on meta, a DTensor (a shard is not gathered), a
 flattened FSDP1 parameter, a sparse or nested one, an empty one, a
-16-byte element type, a tensor subclass with its own dispatch (a class below `torch.Tensor` in its type's method
-resolution order defines `__torch_dispatch__` itself, which `nn.Parameter` does not: a packed or quantized weight
-whose dispatch decides what an op on it returns, so its elements are never read, and the check neither runs an op it
-refuses nor makes a copy of it), and every parameter of a model `capture_options._sharded` finds sharded across
+16-byte element type, a tensor subclass with its own dispatch and no usable tensor reader, and every parameter
+of a model `capture_options._sharded` finds sharded across
 ranks. A tensor that becomes refused after `init` (a replaced attribute) is refused at the next check, with the same
 words and under the same key of the records as one refused at `init`; it stays counted in a record's `watched`, the
 tensors registered at `init`, where one refused at `init` was never registered, and `compared` counts those compared
 at the check. A Python subclass of `nn.Parameter` with no dispatch of its own is read as a `Parameter` is: its stored
-values are what is compared, so a base of another library whose codes are the parameter is compared by its codes, and
-scales such a class keeps in an attribute are not watched. A refusal makes the kind unavailable even when other
-weights are still compared. Planning skips the storage check for trainable parameters still uninitialized at `init`.
+values are compared unless a tensor reader claims the class. For a converted parameter the check reads the
+represented values at each observation and identifies the original parameter, never a temporary conversion.
+A refusal makes the kind unavailable even when other weights are still compared. Planning skips the storage check for trainable parameters still uninitialized at `init`.
 
 The method, for each watched tensor: `samples` positions (64 by default; all of them for a smaller tensor), one in
 each of `samples` equal stretches of its elements in row-major order, at a place inside the stretch fixed by its name
@@ -66,6 +64,7 @@ import torch
 from torch import nn
 
 from .capture_stats import _message
+from .capture_tensors import tensor_values
 from .distributed import DTensor
 from .manifest import sanitize_text
 
@@ -154,10 +153,10 @@ def _storage_key(t: torch.Tensor) -> tuple[Any, ...] | None:
 
 
 def _identity(t: torch.Tensor) -> tuple[Any, ...]:
-    return (t.data_ptr(), t.dtype, str(t.device), tuple(t.shape), tuple(t.stride()))
+    return (id(t) if _own_dispatch(type(t)) else t.data_ptr(), t.dtype, str(t.device), tuple(t.shape), tuple(t.stride()))
 
 
-def _refusal(param: torch.Tensor) -> str | None:
+def _refusal(param: torch.Tensor, *, converted: bool = False) -> str | None:
     if DTensor is not None and isinstance(param, DTensor):
         return (f"a DTensor ({', '.join(type(p).__name__ for p in param.placements)}): its shard on this rank is not "
                 "the parameter, and the check does not gather it")
@@ -171,7 +170,7 @@ def _refusal(param: torch.Tensor) -> str | None:
         return "it holds no elements"
     if param.element_size() not in _BITS:
         return f"its element type ({param.dtype}) is {param.element_size()} bytes, which has no integer view"
-    if _own_dispatch(type(param)):
+    if not converted and _own_dispatch(type(param)):
         return (f"a tensor subclass ({type(param).__name__}) with its own dispatch, whose elements the check does not "
                 "read")
     return None
@@ -270,7 +269,8 @@ class FrozenWatch:
     `Session._commit` at every step end, before the step's scaler entries go to the ring."""
 
     def __init__(self, model: nn.Module, scope: Any, samples: int, every: int,
-                 warn: Callable[[str], None], sharded: str | None) -> None:
+                 warn: Callable[[str], None], sharded: str | None, tensor_readers: tuple = ()) -> None:
+        self._tensor_readers = tensor_readers
         self.samples = int(samples)
         self.every = int(every)
         self._warn = warn
@@ -292,6 +292,15 @@ class FrozenWatch:
         except Exception as error:  # noqa: BLE001
             self.entries, self._by_name = [], {}
             self.off = f"planning it raised {_said(error)}"
+
+    def _values(self, param: torch.Tensor) -> torch.Tensor | str:
+        why = _refusal(param, converted=True)
+        if why is not None:
+            return why
+        data = tensor_values(param, self._tensor_readers, strict=_own_dispatch(type(param)))
+        if data is None:
+            return _refusal(param) or "frozen tensor conversion unavailable"
+        return data
 
     def _plan(self, model: nn.Module, scope: Any, sharded: str | None) -> None:
         named = list(model.named_parameters(remove_duplicate=False))
@@ -321,11 +330,11 @@ class FrozenWatch:
             if sharded is not None:
                 self.refused[name] = f"the model is sharded across ranks ({sharded}); the check does not gather shards"
                 continue
-            why = _refusal(p)
-            if why is not None:
-                self.refused[name] = why
+            data = self._values(p)
+            if isinstance(data, str):
+                self.refused[name] = data
                 continue
-            key = _storage_key(p.detach())
+            key = _storage_key(p.detach()) if not _own_dispatch(type(p)) else None
             if key is not None and key in trainable_keys:
                 self.refused[name] = f"it shares its storage with the trainable parameter {trainable_keys[key]!r}"
                 continue
@@ -499,8 +508,11 @@ class FrozenWatch:
         declared = self.declared
         baselined: list[tuple[str, str]] = []
         left_out: list[tuple[str, str]] = []
-        for index, reason in why.items():
-            e = self.entries[index]
+        converted = {}
+        for index, e in enumerate(self.entries):
+            reason = why.get(index)
+            if reason is None and type(e.ref()) is nn.Parameter:
+                continue
             if reason in ("trainable", "removed"):
                 left_out.append((e.name, reason))
                 e.bits = e.norm = None
@@ -508,8 +520,10 @@ class FrozenWatch:
                 continue
             if declared is not None:
                 continue
-            refusal = _refusal(e.ref())
-            if refusal is not None:
+            data = self._values(e.ref())
+            if isinstance(data, str):
+                refusal = data
+                why[index] = e.invalid = "unavailable at the previous check"
                 left_out.append((e.name, refusal))
                 for name in (e.name, *e.aliases):
                     self.refused[name] = refusal
@@ -517,7 +531,15 @@ class FrozenWatch:
                 e.bits = e.norm = None
                 e.since = None
                 continue
-            self._baseline(e, step)
+            if data.dtype != e.dtype:
+                e.dtype = data.dtype
+                why[index] = reason = reason or "its represented dtype changed"
+            if reason is None:
+                if data is not e.ref():
+                    converted[e] = (_gather(data, e.positions),
+                                    next(iter(_norms([data], _float_dtype(data.device)))) if e.norm is not None else None)
+                continue
+            self._baseline(e, step, data.detach())
             e.invalid = None
             baselined.append((e.name, reason))
             self._dirty = True
@@ -553,7 +575,7 @@ class FrozenWatch:
                 if group is None or group.entries != members:
                     group = _Group(members)
                     self._groups[key] = group
-                values = self._compare(group)
+                values = self._compare(group, converted) if converted else self._compare(group)
                 for j, value in enumerate(values):
                     out[f"{_VALUE}{g}_{j}"] = value
                 meta["groups"].append({
@@ -568,9 +590,7 @@ class FrozenWatch:
         meta["elements"] = sum(sum(group["numel"]) for group in meta["groups"])
         return {_META: meta, **out}
 
-    def _baseline(self, e: _Entry, step: int) -> None:
-        p = e.ref()
-        data = p.detach()
+    def _baseline(self, e: _Entry, step: int, data: torch.Tensor) -> None:
         e.k = sample_count(e.numel, self.samples)
         e.positions = _device_positions(e.name, e.numel, self.samples, data.device)
         e.bits = _gather(data, e.positions).view(_BITS[data.element_size()]).clone()
@@ -582,14 +602,17 @@ class FrozenWatch:
                 e.norm = None
         e.since = step
 
-    def _compare(self, group: _Group) -> list[torch.Tensor]:
+    def _compare(self, group: _Group, converted=None) -> list[torch.Tensor]:
         """The group's result as 0-dim floating tensors on its device: the count of changed tensors, then for the
         first `FROZEN_NAMED` of them (by order): index, changed flag, positions changed, largest difference, first
         changed sample and whether the norm changed."""
         device, n = group.device, len(group.entries)
         fdt = _float_dtype(device)
-        params = [e.ref().detach() for e in group.entries]
-        current = torch.cat([_gather(t, e.positions) for t, e in zip(params, group.entries)])
+        converted = converted or {}
+        params = [e.ref().detach() for e in group.entries if e not in converted]
+        plain = iter(params)
+        current = torch.cat([converted[e][0] if e in converted else _gather(next(plain), e.positions)
+                             for e in group.entries])
         baseline = torch.cat([e.bits for e in group.entries])
         bits = current.view(_BITS[current.element_size()])
         differ = bits != baseline
@@ -608,7 +631,8 @@ class FrozenWatch:
         first = torch.full((n,), big, dtype=fdt, device=device).scatter_reduce_(
             0, group.owner, torch.where(differ, sample, torch.full_like(sample, big)), "amin")
         if group.has_norm and group.norms is not None:
-            norms = torch.stack(list(_norms(params, fdt)))
+            plain_norms = iter(_norms(params, fdt)) if params else iter(())
+            norms = torch.stack([converted[e][1] if e in converted else next(plain_norms) for e in group.entries])
             norm_bits = _BITS[norms.element_size()]
             norm_changed = (norms.view(norm_bits) != group.norms.view(norm_bits)).to(fdt)
         else:
@@ -643,7 +667,7 @@ def _count_reasons(items: Sequence[tuple[str, str]]) -> dict[str, int]:
 
 
 def start(model: nn.Module, frozen_check: Any, frozen_samples: int, every: int,
-          warn: Callable[[str], None]) -> FrozenWatch:
+          warn: Callable[[str], None], tensor_readers: tuple = ()) -> FrozenWatch:
     """The session's `FrozenWatch`, its load hooks registered. A failure while planning (not an option's check,
     which `check_options` made first) gives a watch that is off, with the reason, never an exception. Whether the
     model is sharded is `capture_options._sharded`'s answer, looked up there at the call."""
@@ -653,7 +677,7 @@ def start(model: nn.Module, frozen_check: Any, frozen_samples: int, every: int,
         how = capture_options._sharded(model)
     except Exception:  # noqa: BLE001
         how = None
-    watch = FrozenWatch(model, frozen_check, frozen_samples, every, warn, how)
+    watch = FrozenWatch(model, frozen_check, frozen_samples, every, warn, how, tensor_readers)
     try:
         watch.hook_modules(model)
     except Exception as error:  # noqa: BLE001

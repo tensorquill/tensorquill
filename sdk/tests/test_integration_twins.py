@@ -95,7 +95,7 @@ def assert_saved_metadata(path, *, auto_step=False, updates=False, data_wait=Fal
         "python_version": ".".join(map(str, sys.version_info[:3])),
         "pinned_flush": False,
         "readers": {
-            "gradient": ["megatron"], "router": [], "attention": [], "update": [],
+            "tensor": ["torchao", "transformer_engine"], "gradient": ["megatron"], "router": [], "attention": [], "update": [],
             "dataset": ["huggingface"], "checkpoint": ["huggingface", "accelerate", "lightning", "peft", "torchdata"],
         },
         "capture": {

@@ -4,7 +4,7 @@ import { h, on } from "../dom.js";
 import { expertReader } from "../expert-data.js";
 import { catalogFailure } from "../logic/catalog.js";
 import { expertGroup, expertMode, expertValues, starvation } from "../logic/experts.js";
-import { cellValues, measures, percentage, routingCursor, routingGaps, routingGroups, routingPoint, observedPlots, routingRanks, routingSupport, routerMembership } from "../logic/route-view.js";
+import { assignmentLabel, cellValues, measures, percentage, routingCursor, routingGaps, routingGroups, routingPoint, observedPlots, routingRanks, routingSupport, routerMembership } from "../logic/route-view.js";
 import { utcText } from "../logic/words.js";
 import { ReadFailure } from "../api.js";
 
@@ -397,6 +397,7 @@ export function modelExperts(run, ctx, request) {
       const ranks = routingRanks(verified);
       const gaps = routingGaps(result.items, group?.items, range);
       const complete = !!win?.complete && result.complete && !gaps.length;
+      const sources = result.complete && !gaps.length ? result.items : [];
       const model = expertValues(win?.pages ?? [], complete, [], group?.split ? [] : ranks, routingSupport(verified), win?.calculations);
       membership = currentMembership();
       view?.close();
@@ -422,12 +423,13 @@ export function modelExperts(run, ctx, request) {
             h("div", null, h("dt", null, "Rank ", rank), h("dd", null, attempt))))) : undefined;
         if (attempts) attempts.open = !!state.attemptsOpen;
         view = detail({ ...plot, run, generation: result.generation, partial: !complete }, ctx, state, () => !holder.disabled && valid());
+        const assignment = assignmentLabel(plot.segment, sources);
         display.replaceChildren(h("p", { class: "small expert-scope" }, plot.label),
           h("div", { class: "expert-meta" }, h("p", { class: "small expert-support" },
+          assignment && h("strong", null, assignment), assignment && " · ",
           plot.range.first === plot.range.last ? "1 observed step" :
             plot.segment.columns.length + " observed of " + (plot.range.last - plot.range.first + 1) + " steps",
-          !plot.segment.window && " · Window unavailable",
-          " · Scroll the measures for logits, exclusions and losses."), attempts), view.element);
+          !plot.segment.window && " · Window unavailable"), attempts), view.element);
       }
       if (plots.length) {
         holder.append(choice, display);

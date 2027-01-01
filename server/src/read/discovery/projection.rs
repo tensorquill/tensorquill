@@ -147,7 +147,7 @@ impl<'a> Selection<'a> {
         }
         if matches!(
             (key.family, key.name.as_str()),
-            ("training", "boundary") | ("system", "device_snapshot")
+            ("training", "boundary") | ("system", "device_snapshot") | ("router", "moe_source")
         ) && (!matches!(self.mode, "point" | "rows") || self.field.is_some())
         {
             return Err(invalid());

@@ -132,7 +132,15 @@ impl Requests {
                 }
                 _ => (),
             }
-            for family in ["gradient", "router", "dataset", "checkpoint", "attention", "update"] {
+            for family in [
+                "gradient",
+                "router",
+                "dataset",
+                "checkpoint",
+                "attention",
+                "update",
+                "tensor",
+            ] {
                 if let Some(readers) = self.readers.get(family) {
                     let reason = match readers.as_array() {
                         Some(v) if v.is_empty() => Some("missing_reader"),

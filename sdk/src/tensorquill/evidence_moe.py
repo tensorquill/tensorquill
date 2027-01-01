@@ -631,7 +631,7 @@ def moe_source_words(evidence: Mapping[str, Any]) -> dict[str, str]:
     found = evidence.get("moe_source")
     if not isinstance(found, Mapping):
         return {}
-    return {str(router): MOE_SOURCE_WORDS.get(source.get("point"), MOE_SOURCE_WORDS["unknown"])  # type: ignore[arg-type]
+    return {str(router): MOE_SOURCE_WORDS.get(_ev_common._routing_source(source).get("point"), MOE_SOURCE_WORDS["unknown"])  # type: ignore[arg-type]
             for router, source in found.items() if isinstance(source, Mapping)}
 
 

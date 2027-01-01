@@ -185,6 +185,24 @@ export function routingGaps(descriptors, entries, range) {
       item.first && item.last && "steps " + item.first.step + "–" + item.last.step, item.reason ?? item.status].filter(Boolean).join(" · "));
 }
 
+/** @param {ExpertSegment} segment @param {RecordDescriptor[]} descriptors */
+export function assignmentLabel(segment, descriptors) {
+  if (segment.stage != null) return "";
+  const unknown = "Assignment point unknown";
+  const forms = { counts: "Counts", indices: "Selected IDs", map: "Assignment map", scores: "Scores" };
+  const labels = new Set();
+  for (const { rank, attempt } of segment.members ?? [segment]) {
+    const sources = descriptors.filter(d => d.family === "router" && d.name === "moe_source" &&
+      d.entity === segment.router && d.rank === rank && d.attempt === attempt);
+    if (sources.length !== 1) return unknown;
+    const { status, label_omitted, routing_form: form, routing_point: point } = sources[0];
+    if (status !== "available" || label_omitted || typeof form !== "string" || !Object.hasOwn(forms, form) ||
+        (point !== "requested" && point !== "dispatched") || (form === "scores" && point !== "requested")) return unknown;
+    labels.add((point === "requested" ? "Requested" : "Dispatched") + " · " + forms[form]);
+  }
+  return labels.size === 1 ? [...labels][0] : unknown;
+}
+
 /** @param {ExpertSegment} segment */
 export function segmentLabel(segment) {
   const { rank, ranks, attempt, config, call, topK, scoring, stage, expertSet, mask, replica, shard } = segment;

@@ -234,9 +234,9 @@ def test_setup_distinguishes_observed_declared_redacted_and_truncated_values(tmp
         different = tq.compare_runs("one", "changed", source=tmp_path)["setup"]
         assert [item["field"] for item in different["differs"]] == ["config.data"]
 
-    readers = dict.fromkeys(("gradient", "router", "attention", "dataset", "checkpoint", "update"), [])
+    readers = dict.fromkeys(("gradient", "router", "attention", "dataset", "checkpoint", "update", "tensor"), [])
     opened = []
-    for i, selected in enumerate((dict(readers, dataset=["custom"]), readers, {"router": []})):
+    for i, selected in enumerate((dict(readers, dataset=["custom"], tensor=["torchao"]), readers, {"router": []})):
         doc = manifest.build_manifest(run_id=f"r{i}", run_id_source="explicit", name="test", project="redacted",
                                       config={"password": "PRIVATE"})
         doc.update(readers=selected, capture={"layers": ["x" * 126 + str(i)]},
@@ -248,6 +248,7 @@ def test_setup_distinguishes_observed_declared_redacted_and_truncated_values(tmp
     assert setup["not_comparable"]["readers"] == {"C": "not_recorded_older_sdk"}
     change, = [d for d in setup["differs"] if d["field"] == "readers"]
     assert change["values"]["A"]["dataset"] == ["custom"] and change["values"]["B"]["dataset"] == []
+    assert change["values"]["A"]["tensor"] == ["torchao"] and change["values"]["B"]["tensor"] == []
     assert "C" not in change["values"]
     assert "project" not in setup["same"] and setup["not_comparable"]["project"]["A"] == "not_recorded_older_sdk"
     assert "field-specific reason was not recorded" in setup["provenance"]["A"]["identity"]["project"]["detail"]

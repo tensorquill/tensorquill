@@ -97,7 +97,7 @@ class SubModel(nn.Module):
 
 
 def _sub_run(wrap: str, *, backend: str | None, fullgraph: bool = False, hooked: bool = True,
-             indices: bool = False) -> list[dict]:
+             indices: bool = False, tensor_readers=None) -> list[dict]:
     torch._dynamo.reset()
     torch.manual_seed(0)
     model = SubModel(WRAPS[wrap])
@@ -106,7 +106,8 @@ def _sub_run(wrap: str, *, backend: str | None, fullgraph: bool = False, hooked:
     if hooked:
         spec = (tensorquill.Router(4, 2, indices=lambda out: out.topk(2, dim=-1).indices) if indices
                 else tensorquill.Router(4, 2))
-        session = tensorquill.init(model, sink=sink, every=1, routers={"router": spec}, layers=["blocks.0"])
+        session = tensorquill.init(model, sink=sink, every=1, routers={"router": spec}, layers=["blocks.0"],
+                                   tensor_readers=tensor_readers)
     forward = model if backend is None else torch.compile(model, backend=backend, fullgraph=fullgraph)
     opt = torch.optim.SGD(model.parameters(), lr=0.01)
     try:
@@ -139,7 +140,21 @@ def test_a_strict_subclass_is_refused_under_compile_not_raised(fullgraph, indice
     and Strict", and as a watched block's output "aten.maximum.default got mixed", out of training
     under backend="eager". Now both are refused: the router in `moe_refused`, the block left out."""
     _sub_control("strict", "eager", fullgraph)
-    records = _sub_run("strict", backend="eager", fullgraph=fullgraph, indices=indices)
+    calls = []
+
+    class Trap(tensorquill.TensorReader):
+        name = "trap"
+
+        def matches(self, tensor_type):
+            calls.append(tensor_type)
+            raise RuntimeError("a custom matcher ran under compile")
+
+        def to_plain_float(self, tensor):
+            calls.append(tensor)
+            return None
+
+    records = _sub_run("strict", backend="eager", fullgraph=fullgraph, indices=indices, tensor_readers=[Trap()])
+    assert not calls
     assert [r["step"] for r in records] == [0, 1, 2]
     assert all("moe" not in r and r["layers"] == {} for r in records)
     reason = records[0]["moe_refused"]["router"]

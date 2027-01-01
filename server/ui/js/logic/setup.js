@@ -54,7 +54,7 @@ const hardwareSources = {
   machine: ["platform.machine()"],
   platform: ["platform.system(), platform.release()"],
 };
-const readers = "gradient router attention dataset checkpoint update";
+const readers = "gradient router attention dataset checkpoint update tensor";
 const numerical = [
   "torch.are_deterministic_algorithms_enabled()", "torch.is_deterministic_algorithms_warn_only_enabled()",
   "torch.backends.cudnn.deterministic", "torch.backends.cudnn.benchmark", "torch.backends.cuda.matmul.allow_tf32",

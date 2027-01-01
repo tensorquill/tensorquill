@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .manifest import sanitize_text as _sanitize_text
 from .readers import _reader_error
-from .readers._routers import Entry, Layout, INDICES, LOGITS, LINEAR, _Absent, _int, _defaults, _shipped
+from .readers._routers import Entry, Layout, INDICES, LOGITS, LINEAR, _Absent, _int, _defaults, _shipped, _module_routers, _MODULE_FAMILIES
 
 
 def qualified(cls: type) -> str:
@@ -108,6 +108,8 @@ class Resolution:
     routers: dict[str, tuple[int, int, str]] = field(default_factory=dict)
     refused: dict[str, str] = field(default_factory=dict)
     missing: set[str] = field(default_factory=set)
+    _slots: tuple[tuple[int, int], ...] = field(default=(), init=False, repr=False, compare=False)
+    _matches: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
     _families: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
 
 
@@ -232,6 +234,8 @@ def _source(entry: Entry) -> str:
 def _problem(name: str, module: Any, owner: Any, layout: Layout, entry: Entry, n_experts: int, top_k: int) -> str | None:
     """Why one router of the chosen layout does not fit the model in hand; None when it does."""
     source = entry.source or "model"
+    if _shipped(layout) and (problem := layout._version_problem()):
+        return problem
     if module is None:
         return (f"there is no module {name}, where {_source(entry)} ({entry.layers_from}) puts a "
                 f"{layout.router.rsplit('.', 1)[-1]}")
@@ -273,6 +277,10 @@ def _resolve(model: Any, router_readers: Sequence[Entry] | None, shown: Callable
     entries = ENTRIES if router_readers is None else _snapshot(router_readers)
     found._families = tuple(e.family for e in entries)
     entry = REGISTRY.get(cls) if entries is ENTRIES else next((e for e in entries if cls in e.heads), None)
+    if router_readers is None:
+        found._families += _MODULE_FAMILIES
+        if entry is None and _module_routers(model, found, lambda cls: qualified(_original_class(cls))):
+            return found
     if entry is None:
         found.refused[cls] = (
             f"routers=\"auto\" found no router: the model's class {cls} is not in TensorQuill's router registry, "

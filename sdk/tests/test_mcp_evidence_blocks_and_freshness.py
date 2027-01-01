@@ -577,6 +577,8 @@ def test_the_routing_source_is_said_in_the_cases_words(tmp_path):
         # From an evidence document holding the key, as the engines will write it.
         doc = document(**({"moe_source": want["moe_source"]} if want["moe_source"] is not None else {}),
                        incidents=[expected("start_ten_samples_is_reported")["incident"]])
+        if want["moe_source"]:
+            doc["moe_source"] = {key: dict(entry, extra="private-host") for key, entry in want["moe_source"].items()}
         path = served(folder, doc)
         listed, incident = call(path, "list_incidents"), call(path, "get_incident", {"id": "moe_imbalance@0"})
         for answer in (series, listed, incident):

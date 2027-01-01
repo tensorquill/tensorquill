@@ -18,6 +18,9 @@ function catalog() {
 }
 export const tests = {
   "a shortened setup layer list directs readers to recorded layers without exposing omitted names"() {
+    const setup = setupView({ readers: {tensor: ["torchao"]}, capture: {reader_matches: {tensor: ["custom"]}} });
+    assert.ok(setup.shown.includes("readers.tensor: torchao"));
+    assert.ok(setup.shown.includes("capture.reader_matches.tensor: custom"));
     const layers = Array.from({ length: 24 }, (_, i) => "blocks." + i + ".mlp");
     const { shown } = setupView({ capture: { layers: ["private/path", ...layers] } });
     const index = shown.findIndex(line => line.startsWith("capture.layers:"));

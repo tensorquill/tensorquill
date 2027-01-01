@@ -113,6 +113,14 @@ class DisabledSession:
     def state_dict(self) -> dict[str, Any]:
         return {}
 
+    def record_probe_attention(
+        self, name: str, query: Any, key: Any, *, attn_mask: Any = None, is_causal: bool = False,
+        scale: float | None = None, window_size: tuple[int, int] | None = None, softcap: float | None = None,
+        score_mod: Any = None, mask_mod: Any = None, cu_seqlens_q: Any = None, cu_seqlens_k: Any = None,
+    ) -> bool:
+        """Disabled capture never inspects probe inputs."""
+        return False
+
     def record_grads(self) -> None:
         return None
 

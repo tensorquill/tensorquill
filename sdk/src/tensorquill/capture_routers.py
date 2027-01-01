@@ -24,13 +24,15 @@ from __future__ import annotations
 
 import math
 import operator
-from dataclasses import dataclass
+import weakref
+from dataclasses import KW_ONLY, dataclass, field
 from typing import Any, Callable, Sequence
 
 import torch
 from torch import nn
 
-from .readers._routers import _shipped
+from .readers._routers import INDICES, LINEAR, MAP_OR_INDICES, _post_logit_problem, _shipped
+from .router_registry import qualified, _original_class
 from .capture_stats import (
     _first_tensor,
     _compiled_subclass,
@@ -91,7 +93,17 @@ class Router:
     its normalised scores, p_e = sigmoid(l_e) / sum over e' of sigmoid(l_e'), and no `z_loss`, a softmax quantity
     such a router does not have; its entry says `"scoring": "sigmoid"` (`_entropy_entry`). `routers="auto"` sets
     it from the registry entry (`router_registry.Entry.scoring`). `init` refuses any other value with a
-    ValueError. Counting the router's experts does not read it.
+    ValueError. Plain top-k selection is unchanged unless bias or groups are declared.
+
+    `counts=` extracts one dense integer vector in global expert order. Do not include
+    artificial padding, local-only expert slices or duplicate replicas in dispatched counts.
+    `point=` declares `requested`, `dispatched` or `unknown`. Only declare dispatch at a
+    verified observation after drops. Scores default to requested, other forms to unknown.
+    A separate `logits=` for counts must describe the same tokens and experts.
+
+    For raw gates using sigmoid selection, `bias_attr=` names a live floating vector
+    on the gate or its sole parent. `n_groups=` and `topk_group=` select groups by
+    their top two corrected scores. Neither modification affects entropy.
     """
 
     n_experts: int
@@ -99,6 +111,21 @@ class Router:
     indices: Callable[[Any], torch.Tensor] | None = None
     logits: Callable[[Any], torch.Tensor | None] | None = None
     scoring: str = "softmax"
+    _: KW_ONLY
+    counts: Callable[[Any], torch.Tensor] | None = None
+    point: str | None = None
+    bias_attr: str | None = None
+    n_groups: int | None = None
+    topk_group: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _BoundRouter(Router):
+    owner: weakref.ReferenceType[nn.Module] = field(repr=False)
+
+
+class _ReturnedChoices(Router):
+    """This module returns a pair with actual indices or a map. Never reconstruct from scores."""
 
 
 _SCORINGS = ("softmax", "sigmoid")
@@ -109,12 +136,17 @@ def _detached(output: Any) -> Any:
     tuple, list or dict of what it holds, detached; any other output as it is. Only the top
     level, as `_first_tensor` reads it, and only the exact container types, so a named tuple or
     a model's own output class reaches the function unchanged."""
+    def detached(x):
+        if isinstance(x, torch.Tensor):
+            return None if _compiled_subclass(x) else x.detach()
+        return x
+
     if isinstance(output, torch.Tensor):
-        return output.detach()
+        return detached(output)
     if type(output) in (tuple, list):
-        return type(output)(x.detach() if isinstance(x, torch.Tensor) else x for x in output)
+        return type(output)(detached(x) for x in output)
     if type(output) is dict:
-        return {k: v.detach() if isinstance(v, torch.Tensor) else v for k, v in output.items()}
+        return {k: detached(v) for k, v in output.items()}
     return output
 
 
@@ -144,17 +176,20 @@ def _routing_map(output: Any, n_experts: int, tokens: int | None) -> tuple[torch
         return None
     found = None
     for item in candidates:
-        if isinstance(item, torch.Tensor) and item.dtype == torch.bool and item.ndim >= 1 and item.shape[-1] == n_experts:
+        if (isinstance(item, torch.Tensor) and not _compiled_subclass(item) and item.dtype == torch.bool
+                and item.ndim >= 1 and item.shape[-1] == n_experts):
             rows = item.numel() // n_experts if n_experts > 0 else None
             if tokens and type(rows) is int and rows != tokens:
                 continue
             found = item
             break
-    if found is None or not any(isinstance(item, torch.Tensor) and item.is_floating_point() for item in candidates):
+    if found is None or not any(isinstance(item, torch.Tensor) and not _compiled_subclass(item)
+                                and item.is_floating_point() for item in candidates):
         return None
     paired = None
     for item in candidates:
-        if isinstance(item, torch.Tensor) and item.is_floating_point() and item.shape == found.shape:
+        if (isinstance(item, torch.Tensor) and not _compiled_subclass(item) and item.is_floating_point()
+                and item.shape == found.shape):
             paired = item
             break
     return found, paired
@@ -164,7 +199,7 @@ def _tokens(args: Any) -> int | None:
     """How many tokens a router was called on: every dimension of its first tensor argument
     but the last. None when that cannot be read from the shapes alone."""
     x = args[0] if isinstance(args, (tuple, list)) and args else args
-    if not isinstance(x, torch.Tensor) or x.ndim < 2:
+    if not isinstance(x, torch.Tensor) or _compiled_subclass(x) or x.ndim < 2:
         return None
     width = x.shape[-1]
     if type(width) is not int or width <= 0:
@@ -173,20 +208,41 @@ def _tokens(args: Any) -> int | None:
     return total // width if type(total) is int else None
 
 
-def _index_range_problem(spec: Router, counts: torch.Tensor, n: int, steps: Sequence[int]) -> tuple[str, None] | None:
-    """The refusal of a router whose expert ids reached `n_experts` on a step of a block, from its counts
-    on the CPU (`_judge_index_ranges`, and the pinned path's `_settle_refusals`); None when none did."""
-    width = _count_width(spec)
-    outside = counts.reshape(n, width)[:, spec.n_experts + 1].tolist()
-    bad = next((i for i, v in enumerate(outside) if v), None)
-    if bad is None:
+def _forms(spec: Router, counts: torch.Tensor, n: int) -> set[str]:
+    rows = counts.reshape(n, _count_width(spec))[:, 2 * spec.n_experts + 2:].tolist()
+    return {form for row in rows for i, form in ((0, "indices"), (2, "map"), (3, "scores"), (5, "counts"))
+            if row[i]}
+
+
+def _router_source(spec: Router, counts: torch.Tensor, n: int) -> dict[str, str] | None:
+    forms = _forms(spec, counts, n)
+    if not forms:
         return None
-    source = "its indices= function returned" if spec.indices is not None else "its output's first integer tensor held"
-    return (
-        f"{source} {outside[bad]} value{'s' if outside[bad] != 1 else ''} "
-        f"outside 0 to {spec.n_experts - 1} at step {steps[bad]}, which match no expert",
-        None,
-    )
+    form, = forms
+    return {"form": form, "point": spec.point or ("requested" if form == "scores" else "unknown")}
+
+
+def _index_range_problem(spec: Router, counts: torch.Tensor, n: int, steps: Sequence[int],
+                         previous: str | None = None) -> tuple[str, None] | None:
+    """Settle invalid inputs and source changes on the existing host snapshot before publication."""
+    rows = counts.reshape(n, _count_width(spec))
+    for i, outside in enumerate(rows[:, spec.n_experts + 1].tolist()):
+        if outside:
+            source = "its indices= function returned" if spec.indices is not None else "its output's first integer tensor held"
+            return (
+                f"{source} {outside} value{'s' if outside != 1 else ''} "
+                f"outside 0 to {spec.n_experts - 1} at step {steps[i]}, which match no expert",
+                None,
+            )
+    for i, invalid in enumerate(rows[:, -1].tolist()):
+        if invalid:
+            return f"its counts were negative or would overflow int64 at step {steps[i]}", None
+    forms = _forms(spec, counts, n)
+    if "scores" in forms and spec.point == "dispatched":
+        return "scores cannot establish dispatched assignments", None
+    if len(forms) > 1 or (previous and forms and previous not in forms):
+        return "its measured assignment form changed during capture", None
+    return None
 
 
 def _refusal(name: str, spec: Router, why: str, fix: str | None = None, device: Any = None,
@@ -202,6 +258,8 @@ def _refusal(name: str, spec: Router, why: str, fix: str | None = None, device: 
     `auto`, for a router `routers="auto"` chose (lane SR2), names the class and entry that chose it.
     Its reason then says how the registry reads the router (an `indices=` of TensorQuill's, `_AutoIndices`,
     not the user's), and the fix is the one way left: the router given by hand."""
+    if spec.counts is not None:
+        return f"{why}. Supply counts= returning one nonnegative integer per expert on {device}"
     if auto is not None:
         position = spec.indices.position if isinstance(spec.indices, _AutoIndices) else None
         where = "as the first integer tensor of its output" if position is None else f"at output[{position}]"
@@ -283,13 +341,23 @@ class _AutoIndices:
     the choice to its parent would count other experts
     with no refusal. Reads types only and never raises, so it is the same under `torch.compile`."""
 
-    __slots__ = ("family", "position")
+    __slots__ = ("family", "position", "slots")
 
-    def __init__(self, family: str, position: int | None = None) -> None:
+    def __init__(self, family: str, position: int | None = None, slots=()) -> None:
         self.family = family
         self.position = position
+        self.slots = slots
 
     def __call__(self, output: Any) -> Any:
+        if self.slots:
+            if isinstance(output, tuple):
+                for size, index in self.slots:
+                    if len(output) == size:
+                        return output[index]
+            # Keep the diagnostic for earlier layouts which returned only logits.
+            if isinstance(output, torch.Tensor) and not _compiled_subclass(output) and output.is_floating_point():
+                return output
+            return None
         if self.position is not None:
             return _position(output, self.position)
         found = _first_tensor(output, integer=True)
@@ -483,12 +551,69 @@ def _count_width(spec: Router) -> int:
       where one was held and none of `2E + 2`, `2E + 4` and `2E + 5` counts a forward, nothing of the
       step's forward was read, and the router is left out of that record (AUD-1, wave AG).
 
-    The last four tell `moe_source`'s form (`_moe_forms`) from the counts the flush copies anyway, so
-    the hooks keep no Python state of their own, which under `torch.compile` would be guarded on. They
-    also tell the flush whether a router asked for its token entropy (`token_entropy=True`) was read from
-    its logits (`2E + 5`) or from expert ids or a routing map, where it has no logits to read. The token
-    entropy itself is a float and has a buffer of its own (`_token_entropy`)."""
-    return 2 * spec.n_experts + 7
+    - `2E + 7`: forwards with a count vector, including an all-zero vector;
+    - `2E + 8`: invalid vector inputs, latched before accumulation until settlement.
+    """
+    return 2 * spec.n_experts + 9
+
+
+def _bias_valid(bias: Any, experts: int) -> bool:
+    return (type(bias) in (torch.Tensor, nn.Parameter) and bias.layout == torch.strided
+            and not bias.is_nested and bias.shape == (experts,) and bias.is_floating_point()
+            and bias.dtype.itemsize > 1)
+
+
+def _select(logits: torch.Tensor, top_k: int, bias: torch.Tensor | None, groups: int | None,
+            keep: int | None) -> torch.Tensor:
+    scores = logits.float().sigmoid()
+    if bias is not None:
+        scores = scores + bias.detach().float()
+    if groups is not None:
+        grouped = scores.unflatten(-1, (groups, scores.shape[-1] // groups))
+        totals = grouped.topk(2, dim=-1).values.sum(-1)
+        chosen = totals.topk(keep, dim=-1, sorted=False).indices
+        selected = torch.zeros_like(totals, dtype=torch.bool).scatter_(-1, chosen, True)
+        scores = grouped.masked_fill(~selected.unsqueeze(-1), -torch.inf).flatten(-2)
+    return scores.topk(top_k, dim=-1, sorted=False).indices
+
+
+def _vector_hits(counts: torch.Tensor, vector: torch.Tensor, experts: int) -> torch.Tensor:
+    """Check every addend before addition, including overflow that could later wrap back."""
+    values = vector.detach().to(torch.int64)
+    invalid = (values < 0) | (values > (2**63 - 1) - counts[:experts])
+    hits = torch.zeros_like(counts)
+    hits[:experts] = values.masked_fill(invalid, 0)
+    hits[-2] = 1
+    hits[-1] = invalid.any()
+    return hits
+
+
+def _converted(tensor, readers):
+    if type(tensor) in (torch.Tensor, nn.Parameter) or _compiled_subclass(tensor) or readers is None:
+        return tensor
+    from .capture_tensors import tensor_values
+
+    if _DTensor is not None and isinstance(tensor, _DTensor):
+        return tensor
+    return tensor_values(tensor, readers)
+
+
+def _extra_entropy(spec, output, tokens, entropy, sigmoid, tensor_readers):
+    if entropy is None or spec.logits is None:
+        return
+    try:
+        with torch.no_grad():
+            extracted = spec.logits(_detached(output))
+            if isinstance(extracted, torch.Tensor):
+                extracted = _converted(extracted, tensor_readers)
+            if (isinstance(extracted, torch.Tensor)
+                    and _unusable(extracted, entropy.device, "its logits tensor") is None
+                    and extracted.is_floating_point() and extracted.ndim >= 1
+                    and extracted.shape[-1] == spec.n_experts
+                    and (tokens is None or extracted.numel() == tokens * spec.n_experts)):
+                _token_entropy(extracted.detach(), entropy, sigmoid)
+    except Exception:  # noqa: BLE001 invalid optional logits must not discard valid assignments
+        return
 
 
 def _router_hook(
@@ -500,6 +625,7 @@ def _router_hook(
     entropy: torch.Tensor | None = None,
     traced: _Traced | None = None,
     custom: bool = False,
+    tensor_readers=None,
 ) -> Callable[..., None]:
     """The forward hook that adds a router's chosen experts to `counts`. Nothing in it raises
     into training: what cannot be counted refuses the router for the session (`problems`,
@@ -509,10 +635,8 @@ def _router_hook(
     error's message, so none is kept. A forward that is not training (`_evaluating`) is left
     out before anything is read, so an evaluation batch is neither counted nor refused.
 
-    `entropy` (`token_entropy=True`, a router given with no `indices=`): the router's token entropy is
-    added to it on the top-k-of-logits path only, the one path where the hooked module's output is its
-    logits (`_token_entropy`). Without it the hook is the one it was: the choice is made here, before
-    any trace, not inside the hook. So is the entropy's formula: `spec.scoring` is read here, once."""
+    `entropy` accumulates token entropy independently from selection, from raw scores
+    or a separate matching logits tensor. Missing logits leave measured assignments intact."""
     phase = phase or _Evaluating()
     sigmoid = spec.scoring == "sigmoid"
     traced = _Traced() if traced is None else traced
@@ -524,8 +648,8 @@ def _router_hook(
     scores_start[2 * experts + 5] = 1
     ids_start32, scores_start32 = ids_start.to(torch.int32), scores_start.to(torch.int32)
     no_ids = torch.zeros(2, dtype=counts.dtype, device=counts.device)
-    map_checked = torch.tensor([0, 1, 1, 0, 0], dtype=counts.dtype, device=counts.device)
-    unchecked_map = torch.zeros(experts + 7, dtype=counts.dtype, device=counts.device)
+    map_checked = torch.tensor([0, 1, 1, 0, 0, 0, 0], dtype=counts.dtype, device=counts.device)
+    unchecked_map = torch.zeros(experts + 9, dtype=counts.dtype, device=counts.device)
     unchecked_map[experts + 4] = 1
 
     def refuse(why: Callable[[], str], fix: str | None = None) -> None:
@@ -538,7 +662,31 @@ def _router_hook(
 
     def count(args: Any, output: Any) -> None:
         logits = None
-        if spec.indices is not None:
+        if isinstance(output, torch.Tensor) and _compiled_subclass(output):
+            wrong = _unusable(output, counts.device, "its output's first floating-point tensor")
+            refuse(lambda: wrong[0], wrong[1])
+            return
+        if spec.counts is not None:
+            try:
+                with torch.no_grad():
+                    vector = spec.counts(_detached(output))
+            except Exception:  # noqa: BLE001
+                refuse(lambda: "its counts= function failed")
+                return
+            if (type(vector) not in (torch.Tensor, nn.Parameter)
+                    or vector.dtype not in (torch.int8, torch.uint8, torch.int16, torch.int32, torch.int64,
+                                            torch.uint16, torch.uint32, torch.uint64)
+                    or vector.device != counts.device or vector.layout != torch.strided
+                    or vector.is_nested or vector.shape != (experts,)):
+                refuse(lambda: "its counts= function did not return a dense integer vector on the counts device")
+                return
+            if spec.top_k > experts:
+                refuse(lambda: f"its top_k is {spec.top_k} but it has {experts} experts", "top_k")
+                return
+            hits = _vector_hits(counts, vector, experts)
+            _extra_entropy(spec, output, _tokens(args), entropy, sigmoid, tensor_readers)
+            idx = None
+        elif spec.indices is not None:
             try:
                 with torch.no_grad():
                     idx = spec.indices(_detached(output))
@@ -550,7 +698,7 @@ def _router_hook(
                 refuse(lambda: wrong)
                 return
             tokens, chosen = _tokens(args), idx.numel()
-            if custom and tokens == 0 and type(chosen) is int and chosen:
+            if (custom or isinstance(spec.indices, _AutoIndices)) and tokens == 0 and type(chosen) is int and chosen:
                 refuse(lambda: "its indices= function returned expert ids for an empty input")
                 return
             if tokens and type(chosen) is int and (chosen < tokens or chosen % tokens):
@@ -566,29 +714,29 @@ def _router_hook(
             if spec.top_k > spec.n_experts:
                 refuse(lambda: f"its top_k is {spec.top_k} but it has {spec.n_experts} experts", "top_k")
                 return
-            if entropy is not None and spec.logits is not None:
-                if torch.compiler.is_compiling():
-                    with torch.no_grad():
-                        extracted = spec.logits(_detached(output))
-                else:
-                    try:
-                        with torch.no_grad():
-                            extracted = spec.logits(_detached(output))
-                    except Exception:  # noqa: BLE001
-                        extracted = None
-                if (
-                    isinstance(extracted, torch.Tensor)
-                    and extracted.is_floating_point()
-                    and extracted.ndim >= 1
-                    and extracted.shape[-1] == spec.n_experts
-                    and _unusable(extracted, entropy.device, "its logits tensor") is None
-                    and (not isinstance(spec.logits, _PositionLogits) or tokens is None
-                         or extracted.numel() == tokens * spec.n_experts)
-                ):
-                    _token_entropy(extracted.detach(), entropy, sigmoid)
+            _extra_entropy(spec, output, tokens, entropy, sigmoid, tensor_readers)
         else:
-            if custom:
-                if not isinstance(output, torch.Tensor) or not output.is_floating_point():
+            if isinstance(spec, _ReturnedChoices):
+                if (not isinstance(output, tuple) or len(output) != 2
+                        or not all(isinstance(v, torch.Tensor) and not _compiled_subclass(v) for v in output)
+                        or not output[0].is_floating_point() or output[1].is_floating_point()
+                        or (output[1].dtype == torch.bool and output[0].shape != output[1].shape)):
+                    refuse(lambda: "its output does not contain the expected pair of weights and assignments")
+                    return
+            if isinstance(spec.logits, _PositionLogits):
+                if (not isinstance(output, tuple) or len(output) != 2
+                        or not all(isinstance(t, torch.Tensor) and not _compiled_subclass(t) for t in output)
+                        or not output[0].is_floating_point() or output[0].shape != output[1].shape):
+                    refuse(lambda: "its selection logits are not in the expected pair")
+                    return
+                output = spec.logits(output)
+            if isinstance(output, torch.Tensor) and type(output) not in (torch.Tensor, nn.Parameter):
+                output = _converted(output, tensor_readers)
+                if output is None:
+                    refuse(lambda: "its logits could not be converted to plain values")
+                    return
+            if custom or isinstance(spec.logits, _PositionLogits):
+                if not isinstance(output, torch.Tensor) or _compiled_subclass(output) or not output.is_floating_point():
                     refuse(lambda: "its output is not a floating-point logits tensor")
                     return
                 tokens = _tokens(args)
@@ -633,6 +781,9 @@ def _router_hook(
                     routed = kept.reshape(-1, experts).sum(0) - left
                     hits = torch.cat([routed, no_ids, left, map_checked])
             else:
+                if isinstance(spec, _ReturnedChoices):
+                    refuse(lambda: "its output does not contain valid expert indices or a matching routing map")
+                    return
                 logits = _first_tensor(output, integer=False)
                 if logits is None:
                     refuse(lambda: (
@@ -641,6 +792,10 @@ def _router_hook(
                         else f"its output, a {type(output).__name__}, holds no integer or floating-point tensor "
                         f"at its top level"
                     ))
+                    return
+                if _compiled_subclass(logits):
+                    wrong = _unusable(logits, counts.device, "its output's first floating-point tensor")
+                    refuse(lambda: wrong[0], wrong[1])
                     return
                 if logits.ndim < 1 or logits.shape[-1] != spec.n_experts:
                     refuse(lambda: (
@@ -651,16 +806,35 @@ def _router_hook(
                 if spec.n_experts < max(spec.top_k, 1):
                     refuse(lambda: f"its top_k is {spec.top_k} but it has {spec.n_experts} experts", "top_k")
                     return
+                if logits is not output:
+                    logits = _converted(logits, tensor_readers)
+                if logits is None:
+                    refuse(lambda: "its logits could not be converted to plain values")
+                    return
                 wrong = _unusable(logits, counts.device, "its output's first floating-point tensor")
                 if wrong is not None:
                     refuse(lambda: wrong[0], wrong[1])
                     return
                 logits = logits.detach()
-                idx = (
-                    logits.argmax(dim=-1)
-                    if spec.top_k <= 1
-                    else logits.topk(spec.top_k, dim=-1).indices
-                )
+                if spec.bias_attr is not None or spec.n_groups is not None:
+                    bias = None
+                    if spec.bias_attr is not None:
+                        bias = getattr(spec.owner(), spec.bias_attr, None)
+                        if not _bias_valid(bias, experts) or bias.device != logits.device:
+                            refuse(lambda: "its live selection bias is not a compatible floating vector")
+                            return
+                    idx = _select(logits, spec.top_k, bias, spec.n_groups, spec.topk_group)
+                elif isinstance(spec.logits, _PositionLogits):
+                    if logits.ndim != 2:
+                        refuse(lambda: "its selection logits must be a matrix")
+                        return
+                    idx = logits.topk(spec.top_k, dim=1).indices
+                else:
+                    idx = (
+                        logits.argmax(dim=-1)
+                        if spec.top_k <= 1
+                        else logits.topk(spec.top_k, dim=-1).indices
+                    )
                 if entropy is not None:
                     _token_entropy(logits, entropy, sigmoid)
         if idx is not None:
@@ -716,18 +890,20 @@ def _same_reading(a: Router, b: Router) -> bool:
         if type(x) is not type(y):
             return False
         if type(x) is _AutoIndices:
-            return (x.family, x.position) == (y.family, y.position)
+            return (x.family, x.position, x.slots) == (y.family, y.position, y.slots)
         return type(x) is _PositionLogits and x.position == y.position
 
-    return ((a.n_experts, a.top_k, a.scoring) == (b.n_experts, b.top_k, b.scoring)
-            and same(a.indices, b.indices) and same(a.logits, b.logits))
+    return (type(a) is type(b) and (a.n_experts, a.top_k, a.scoring) == (b.n_experts, b.top_k, b.scoring)
+            and (a.point, a.bias_attr, a.n_groups, a.topk_group) == (b.point, b.bias_attr, b.n_groups, b.topk_group)
+            and getattr(a, "owner", None) is getattr(b, "owner", None)
+            and a.counts is b.counts and same(a.indices, b.indices) and same(a.logits, b.logits))
 
 
 def _check_router(name: Any, spec: Any) -> None:
     """A router given by hand to `init(routers=...)`, checked before anything is made: its expert count (a bare
     count, or a `Router`'s `n_experts`) and its `top_k` must each be an integer of 1 or more, not a bool. Raises
     ValueError otherwise. Before, a count below 1 raised a torch error from deep inside `init` (the counts buffer has
-    `2 * n_experts + 7` slots), and a `top_k` of 0 was written into every record as `moe_top_k`, which no share
+    `_count_width(spec)` slots), and a `top_k` of 0 was written into every record as `moe_top_k`, which no share
     can be judged against. A `top_k` above the count is not refused here: the hook refuses that router by name."""
     if isinstance(spec, Router):
         if not isinstance(spec.scoring, str) or spec.scoring not in _SCORINGS:
@@ -744,6 +920,96 @@ def _check_router(name: Any, spec: Any) -> None:
         if whole is None or whole < 1 or (isinstance(value, float) and value != whole):
             shown = repr(value) if isinstance(value, (bool, int, float, str)) else type(value).__name__
             raise ValueError(f"routers[{name!r}]: {what} must be an integer of 1 or more, not {shown}")
+
+
+    if not isinstance(spec, Router):
+        return
+    error = f"routers[{name!r}]: "
+    if spec.point is not None and (type(spec.point) is not str or spec.point not in ("requested", "dispatched", "unknown")):
+        raise ValueError(error + "point must be requested, dispatched or unknown")
+    if spec.counts is not None and (not callable(spec.counts) or spec.indices is not None):
+        raise ValueError(error + "counts must be a callable and cannot be combined with indices")
+    if spec.counts is not None and spec.logits is not None and not callable(spec.logits):
+        raise ValueError(error + "logits must be a callable")
+    if spec.bias_attr is not None and (type(spec.bias_attr) is not str or not spec.bias_attr.isidentifier()):
+        raise ValueError(error + "bias_attr must name a single attribute")
+    groups = spec.n_groups
+    keep = spec.topk_group
+    if groups is not None or keep is not None:
+        if (type(groups) is not int or type(keep) is not int or not 1 <= keep <= groups
+                or spec.n_experts % groups or spec.n_experts // groups < 2
+                or spec.n_experts // groups * keep < spec.top_k):
+            raise ValueError(error + "n_groups and topk_group must select enough equal groups of at least two experts")
+    if spec.bias_attr is not None or groups is not None:
+        if (spec.scoring != "sigmoid" or spec.counts is not None or spec.indices is not None
+                or spec.point == "dispatched"):
+            raise ValueError(error + "bias and grouping require raw sigmoid selection, before dispatch")
+
+
+def _prepare_routers(model: nn.Module, routers: dict[str, Router]) -> dict[str, str]:
+    """Bind live correction vectors. Reject known unobservable choices before installing hooks."""
+    refused = {}
+    if not routers:
+        return refused
+    modules = dict(model.named_modules())
+    parents = {}
+    for parent in modules.values():
+        for child in parent._modules.values():
+            parents.setdefault(id(child), {})[id(parent)] = parent
+    for name, spec in list(routers.items()):
+        gate = modules[name]
+        owners = tuple(parents.get(id(gate), {}).values())
+        cls = qualified(_original_class(type(gate)))
+        if spec.point == "dispatched" and cls == LINEAR and spec.indices is None and spec.counts is None:
+            raise ValueError(f"routers[{name!r}]: logits cannot establish dispatch")
+        if spec.bias_attr is not None:
+            if len(owners) > 1:
+                raise ValueError(f"routers[{name!r}]: ambiguous parent for bias_attr")
+            candidates = [obj for obj in (gate, *owners) if hasattr(obj, spec.bias_attr)]
+            if len(candidates) != 1 or not _bias_valid(getattr(candidates[0], spec.bias_attr), spec.n_experts):
+                raise ValueError(f"routers[{name!r}]: bias_attr must identify one floating vector of length n_experts")
+            routers[name] = _BoundRouter(**vars(spec), owner=weakref.ref(candidates[0]))
+        problem = _post_logit_problem(cls, gate, owners, spec)
+        if problem:
+            refused[name] = problem
+            del routers[name]
+    return refused
+
+
+def _auto_routers(found: Any) -> dict[str, Router]:
+    """Translate the matched layout into the same Router specs a plain loop uses.
+
+    All blocks share the indices reader and one logits reader per expert count.
+    PyTorch 2.6 guards a compiled hook on which object these are, so one each per router gave every router of
+    blocks compiled one by one a compiled entry of its own, up to PyTorch's limit of 8 (2.15 does not guard them;
+    both measured on the CPU on Dec 16, 2026)."""
+    family = found.entry.family if found.entry is not None else found.model_class
+    scoring = found.entry.scoring if found.entry is not None else "softmax"
+    by_ids = [n for n, _, form in found.routers.values() if form == INDICES]
+    layout = getattr(found, "layout", None)
+    direct = bool(getattr(found, "_matches", ()))
+    slots = getattr(layout, "_slots", ()) or getattr(found, "_slots", ())
+    position = slots[0][1] if slots else layout.indices if layout else None
+    requested = getattr(layout, "_requested", False)
+    indices = _AutoIndices(family, position, slots) if by_ids else None
+    extractor = getattr(layout, "_logits", None)
+    if extractor:
+        logits = {n: extractor(family, n) for n in set(by_ids)}
+    else:
+        selected = _PositionLogits(layout.logits) if layout and layout.logits is not None else None
+        logits = dict.fromkeys(by_ids, selected)
+    raw = _PositionLogits(layout._raw) if getattr(layout, "_raw", None) is not None else None
+    return {
+        name: (_ReturnedChoices if form == MAP_OR_INDICES else Router)(
+            n,
+            k,
+            indices=indices if form == INDICES else None,
+            logits=logits[n] if form == INDICES else raw,
+            scoring=scoring,
+            point="requested" if requested or (form == INDICES and direct) else None,
+        )
+        for name, (n, k, form) in found.routers.items()
+    }
 
 
 def _entropy_fix(spec: Router) -> str:
@@ -769,13 +1035,15 @@ def _custom_family(auto: Any) -> str | None:
 
 def _entropy_refusal(name: str, spec: Router, auto: Any) -> str | None:
     """Why a router's token entropy is not read (`token_entropy=True`), from its `Router` alone, before any hook;
-    None when it is read. A router is read when it has no `indices=` (hooked module's output is its logits) OR
-    when it supplies `logits=`, including an extractor supplied by an automatic router layout.
+    None when it is read. A router supplies raw logits, or a separate `logits=` extractor,
+    including one supplied by an automatic router layout.
     A router with fewer than two experts has no entropy to speak of."""
     family = _custom_family(auto)
     prefix = f"router reader {family}: " if family else ""
     if spec.n_experts < 2:
         return prefix + f"it has {spec.n_experts} expert{'s' if spec.n_experts != 1 else ''}, and a token's entropy over fewer than two says nothing"
+    if spec.counts is not None and spec.logits is None:
+        return prefix + "per-expert counts cannot supply token entropy; supply matching pre-score logits with logits="
     if spec.indices is not None and spec.logits is None:
         return prefix + (
             "its chosen experts are read through its indices= function, not from its logits, and token_entropy "

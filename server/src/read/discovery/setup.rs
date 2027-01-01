@@ -31,7 +31,9 @@ fn kind(name: &str) -> Option<&str> {
         ("seed" | "tie" | "alias" | "intent" | "adapter" | "embedding" | "preflight", key) if alias(key, 62) => {
             Some(family)
         }
-        ("reader", "gradient" | "router" | "attention" | "dataset" | "checkpoint" | "update") => Some("reader"),
+        ("reader", "gradient" | "router" | "attention" | "dataset" | "checkpoint" | "update" | "tensor") => {
+            Some("reader")
+        }
         (
             "requested" | "effective",
             "batch_size" | "every" | "grads" | "weights" | "precision" | "attention" | "experts" | "sharding"

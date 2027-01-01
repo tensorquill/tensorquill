@@ -5,6 +5,23 @@ the enclosing condition. Keep framework vocabulary independent of these selectio
 """
 
 ALLOWED = [
+    ('Attention requires a complete local view. Tensor conversions must preserve shard ownership and avoid tracing callbacks.', [
+        ('probe_attention.py', '_values', 'if type(x) is DTensor:', 1),
+        ('probe_attention.py', '_values', '_check(all(p.is_replicate() for p in x.placements), "incomplete attention input")', 1),
+        ('capture_stats.py', '_stats_write', 'if torch._C._current_graph_task_id() == -1:', 1),
+        ('capture_tensors.py', 'known_tensor_readers', 'if type(tensor) is DTensor:', 1),
+        ('capture_tensors.py', 'known_tensor_readers', 'tensor = tensor.to_local()', 1),
+        ('capture_tensors.py', 'tensor_values', 'if torch.compiler.is_dynamo_compiling():', 1),
+        ('capture_tensors.py', 'tensor_values', 'if type(tensor) is DTensor:', 1),
+        ('capture_tensors.py', 'tensor_values', 'if any(not (p.is_shard() or p.is_replicate()) for p in tensor.placements):', 1),
+        ('capture_tensors.py', 'tensor_values', 'tensor = tensor.to_local()', 1),
+        ('capture_tensors.py', 'tensor_values', 'if DTensor is not None and isinstance(tensor, DTensor):', 1),
+    ]),
+    ('Count only complete router outputs, match a unique owner and omit backward recomputation.', [
+        ('capture_routers.py', '_converted', 'if _DTensor is not None and isinstance(tensor, _DTensor):', 1),
+        ('capture_routers.py', '_prepare_routers', 'for child in parent._modules.values():', 1),
+        ('capture_stats.py', '_router_add', 'if torch._C._current_graph_task_id() == -1:', 1),
+    ]),
     ('Leave phase and loader observations out of a compiled graph without importing PyTorch.', [
         ('capture_phases.py', '_compiling', 'torch = sys.modules.get("torch")', 1),
         ('capture_phases.py', '_compiling', 'return torch is not None and hasattr(torch, "compiler") and torch.compiler.is_dynamo_compiling()', 1),
@@ -124,9 +141,9 @@ ALLOWED = [
     ('Distributed tensor representation. Local stats, exclusions and whole-norm coverage.', [
         ('capture_options.py', '_sharded_ranks', 'if _DTensor is None:', 1),
         ('capture_options.py', '_sharded_ranks', 'sizes = [int(p.device_mesh.size()) for p in model.parameters() if isinstance(p, _DTensor)]', 1),
-        ('capture_stats.py', '_stats_hook.read', 'if _DTensor is not None and isinstance(x, _DTensor):', 1),
+        ('capture_stats.py', '_stats_hook.read', 'distributed = type(x) is _DTensor', 1),
         ('capture_stats.py', '_stats_hook.read', 'if any(placement.is_partial() for placement in x.placements):', 1),
-        ('capture_stats.py', '_stats_hook.read', 'x = x.detach().to_local()', 1),
+        ('capture_stats.py', '_stats_hook.read', 'x = x.to_local()', 1),
         ('capture_stats.py', '<module>', 'from torch.distributed.tensor import DTensor as _DTensor', 1),
         ('distributed.py', '<module>', 'from torch.distributed.tensor import DTensor', 1),
         ('distributed.py', 'unwrap_local', 'if DTensor is not None and isinstance(tensor, DTensor):', 1),
@@ -659,7 +676,7 @@ ALLOWED = [
     ]),
     ('Install the two permanent statistic hooks before tracing.', [
         ('capture.py', 'Session._install', 'self._handles.append(module.register_forward_hook(hook))', 1),
-        ('capture.py', 'Session._install', 'self._handles.append(modules[name].register_forward_hook( _router_hook( self._counts[name], spec, self._router_problems[name], self._evaluating, self._held_forwards[len(plan.selected) + i], self._entropy.get(name), self._router_traced[name], custom=self._router_family is not None, ) ))', 1),
+        ('capture.py', 'Session._install', 'self._handles.append(modules[name].register_forward_hook( _router_hook( self._counts[name], spec, self._router_problems[name], self._evaluating, self._held_forwards[len(plan.selected) + i], self._entropy.get(name), self._router_traced[name], custom=self._router_family is not None, tensor_readers=self._tensor_readers, ) ))', 1),
     ]),
     ('Identify the owner, replaced weights and overlap before attributing a write.', [
         ('capture.py', 'Session._owns', 'groups = optimizer.param_groups', 1),
@@ -683,7 +700,7 @@ ALLOWED = [
         ('capture_options.py', '_group_across_ranks', 'dist = sys.modules.get("torch.distributed")', 1),
     ]),
     ('Keep only an enabled scaler in the session plan, independently of validating ends_step.', [
-        ('capture_options.py', '_plan_session', 'return _Plan( grad_every=grad_every, weight_every=weight_every, probe_fn=probe_fn, probe_off=probe_off, params=params, replicas=replicas, selected=selected, routers=planned_routers, probe_blocks=probe_blocks, head=head, scaler=scaler if scaler is not None and scaler.is_enabled() else None, mirror_scalars=mirror_scalars, auto=auto, entropy_routers=tuple(name for name in planned_routers if token_entropy and name not in entropy_refused), entropy_refused=entropy_refused, update_table=update_table, probe_ranks=probe_ranks, attention_readers=tuple(readers), gradient_readers=plan_gradients(model, gradient_readers), dataset_readers=_DatasetReaders(dataset_readers), checkpoint_readers=_CheckpointReaders(checkpoint_readers, model), )', 1),
+        ('capture_options.py', '_plan_session', 'return _Plan( grad_every=grad_every, weight_every=weight_every, probe_fn=probe_fn, probe_off=probe_off, params=params, replicas=replicas, selected=selected, routers=planned_routers, router_refused=router_refused, probe_blocks=probe_blocks, head=head, scaler=scaler if scaler is not None and scaler.is_enabled() else None, mirror_scalars=mirror_scalars, auto=auto, entropy_routers=tuple(name for name in planned_routers if token_entropy and name not in entropy_refused), entropy_refused=entropy_refused, update_table=update_table, probe_ranks=probe_ranks, attention_readers=tuple(readers), tensor_readers=plan_tensors(model, tensor_readers), gradient_readers=plan_gradients(model, gradient_readers), dataset_readers=_DatasetReaders(dataset_readers), checkpoint_readers=_CheckpointReaders(checkpoint_readers, model), )', 1),
     ]),
     ('Classify trainable weights missing from optimizer ownership.', [
         ('capture_options.py', '_ownership', 'held = {id(p) for optimizer in holding for group in optimizer.param_groups for p in group["params"]}', 1),
@@ -696,7 +713,6 @@ ALLOWED = [
     ]),
     ('Keep refusal and count buffer updates traceable without user code in the graph.', [
         ('capture_routers.py', '_router_hook.refuse', 'if torch.compiler.is_compiling():', 1),
-        ('capture_routers.py', '_router_hook.count', 'if torch.compiler.is_compiling():', 1, 'entropy is not None and spec.logits is not None'),
         ('capture_routers.py', '_router_hook.count', 'if torch.compiler.is_compiling():', 1, ''),
         ('capture_routers.py', '_router_hook.hook', 'if torch.compiler.is_compiling():', 1),
     ]),
@@ -936,7 +952,7 @@ CONVENTIONS = [
         ('capture_stats.py', '_first_tensor', 'elif isinstance(output, (tuple, list)):', 1),
         ('capture_stats.py', '_first_tensor', 'elif isinstance(output, dict):', 1),
         ('capture_stats.py', '_first_tensor', 'candidates = output.values()', 1),
-        ('capture_stats.py', '_first_tensor', 'if not isinstance(item, torch.Tensor) or item.is_complex():', 1),
+        ('capture_stats.py', '_first_tensor', 'if _compiled_subclass(item) and type(item) is not _DTensor:', 1),
         ('capture_stats.py', '_first_tensor', 'if item.is_floating_point() != integer and item.dtype != torch.bool:', 1),
         ('probe.py', '_first_float', 'if isinstance(output, (tuple, list)):', 1),
         ('probe.py', '_first_float', 'elif isinstance(output, dict):', 1),
@@ -965,7 +981,6 @@ CONVENTIONS = [
         ('capture_routers.py', '_routing_map', 'if isinstance(output, torch.Tensor):', 1),
         ('capture_routers.py', '_routing_map', 'elif isinstance(output, (tuple, list)):', 1),
         ('capture_routers.py', '_routing_map', 'elif isinstance(output, dict):', 1),
-        ('capture_routers.py', '_routing_map', 'if isinstance(item, torch.Tensor) and item.dtype == torch.bool and item.ndim >= 1 and item.shape[-1] == n_experts:', 1),
         ('capture_routers.py', '_router_hook.count', 'left = (kept & (paired.detach() == 0)).reshape(-1, experts).sum(0)', 1),
         ('capture_routers.py', '_router_hook.count', 'routed = kept.reshape(-1, experts).sum(0) - left', 1),
     ]),
@@ -977,10 +992,8 @@ CONVENTIONS = [
         ('capture_routers.py', '_AutoIndices.__call__', 'found = _first_tensor(output, integer=True)', 1),
         ('capture_routers.py', '_AutoIndices.__call__', 'other = _first_tensor(output, integer=False)', 1),
         ('capture_routers.py', '_tokens', 'x = args[0] if isinstance(args, (tuple, list)) and args else args', 1),
-        ('capture_routers.py', '_tokens', 'if not isinstance(x, torch.Tensor) or x.ndim < 2:', 1),
         ('capture_routers.py', '_tokens', 'width = x.shape[-1]', 1),
         ('capture_routers.py', '_tokens', 'return total // width if type(total) is int else None', 1),
-        ('capture_routers.py', '_router_hook.count', 'if not isinstance(output, torch.Tensor) or not output.is_floating_point():', 1),
         ('capture_routers.py', '_router_hook.count', 'if tokens is not None and output.numel() != tokens * spec.n_experts:', 1),
         ('capture_routers.py', '_router_hook.count', 'idx = _first_tensor(output, integer=True)', 1),
         ('capture_routers.py', '_router_hook.count', 'logits = _first_tensor(output, integer=False)', 1),

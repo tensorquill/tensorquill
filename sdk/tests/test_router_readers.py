@@ -125,7 +125,7 @@ sys.modules["transformers"] = None
 import tensorquill.{first}
 from tensorquill import router_registry
 from tensorquill.readers import huggingface
-assert len(router_registry.ENTRIES) == 6 and len(router_registry.REGISTRY) == 12
+assert len(router_registry.ENTRIES) == 9 and len(router_registry.REGISTRY) == 18
 assert "torch" not in sys.modules
 """], check=True)
 

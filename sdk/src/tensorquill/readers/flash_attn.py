@@ -1,7 +1,6 @@
 """FlashAttention 2 and Hopper Python call sites. Only loaded modules participate."""
 
 import inspect
-import math
 import sys
 from typing import Any
 
@@ -21,8 +20,9 @@ _FA3_PACKED = ("softmax_scale causal q_descale k_descale v_descale window_size a
 
 
 class FlashAttentionReader:
-    """Observe the arguments of late-bound dense FlashAttention calls during the probe."""
+    """Observe the arguments of late-bound dense or packed FlashAttention calls during the probe."""
 
+    _reads_tensors = True
     name = "flash_attn"
     _aliases = staticmethod(_flash_aliases)
 
@@ -43,58 +43,88 @@ class FlashAttentionReader:
                 yield owner, attr, name
 
     @staticmethod
-    def _arguments(name: str, function: Any, args: tuple, kwargs: dict) -> tuple:
-        import torch
+    def _arguments(name: str, function: Any, args: tuple, kwargs: dict, *, readers=None):
+        from ..probe_attention import _AttentionCall, _check, _tensor, _values
 
-        if "varlen" in name:
-            raise _Refused(ValueError, "document boundaries require reading cumulative lengths")
         if "kvcache" in name:
             raise _Refused(ValueError, "cached keys are unavailable")
+        packed = "varlen" in name
+        prefix = _DENSE[name.replace("_varlen", "")]
+        if packed:
+            prefix += (" cu_seqlens max_seqlen" if prefix == "qkv"
+                       else " cu_seqlens_q cu_seqlens_k max_seqlen_q max_seqlen_k")
+        fa2 = _FA2 + (" block_table" if name == "flash_attn_varlen_func" else "")
+        forms = [fa2, fa2.replace("softcap ", "")]
+        if name in ("flash_attn_func", "flash_attn_qkvpacked_func", "flash_attn_varlen_func"):
+            fa3 = _FA3_PACKED if "qkvpacked" in name else _FA3
+            if packed:
+                fa3 = "seqused_q seqused_k " + fa3
+            forms.extend([fa3, fa3 + " return_attn_probs"])
         signature = inspect.signature(function, follow_wrapped=False)
-        prefix = _DENSE[name] + " "
-        forms = [_FA2, _FA2.replace("softcap ", "")]
-        if name == "flash_attn_func":
-            forms.append(_FA3)
-        if name == "flash_attn_qkvpacked_func":
-            forms.append(_FA3_PACKED)
-        if not any(list(signature.parameters) == (prefix + form).split() for form in forms):
-            raise _Refused(ValueError, "unsupported signature")
+        _check(any(list(signature.parameters) == (prefix + " " + form).split() for form in forms),
+               "unsupported signature")
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
         given = bound.arguments
-        for key in ("dropout_p", "softcap", "attention_chunk"):
+        hopper = "attention_chunk" in given
+        for key in ("dropout_p", "attention_chunk"):
             value = given.get(key, 0)
-            if type(value) not in (float, int) or value != 0:
-                raise _Refused(ValueError, f"unsupported {key}")
-        for key in ("alibi_slopes", "qv", "q_descale", "k_descale", "v_descale"):
-            if given.get(key) is not None:
-                raise _Refused(ValueError, f"unsupported {key}")
-        window = given["window_size"]
-        if type(window) not in (tuple, list) or len(window) != 2 or any(type(x) is not int or x != -1 for x in window):
-            raise _Refused(ValueError, "unsupported window_size")
-        scale = given["softmax_scale"]
-        if scale is not None and (type(scale) not in (float, int) or not math.isfinite(scale)):
-            raise _Refused(ValueError, "softmax_scale is not a finite host number")
-        for key in _DENSE[name].split():
-            tensor = given[key]
-            if (type(tensor) is not torch.Tensor or tensor.layout != torch.strided or tensor.is_nested
-                    or tensor.is_meta or not tensor.is_floating_point() or not all(tensor.shape)
-                    or tensor.ndim != (5 if "kv" in key else 4)):
-                raise _Refused(ValueError, f"unsupported {key} layout")
+            _check(type(value) in (float, int) and value == 0, f"unsupported {key}")
+        for key in ("alibi_slopes", "qv", "q_descale", "k_descale", "v_descale",
+                    "seqused_q", "seqused_k", "block_table"):
+            _check(given.get(key) is None, f"unsupported {key}")
+        tensors = []
+        for key in ("qkv", "q", "kv", "k", "v"):
+            if key in given:
+                given[key] = _values(given[key], readers)
+                tensors.append(given[key])
+        _check(all(_tensor(x) and x.is_floating_point() for x in tensors), "unsupported layout")
+        heads = given.get("num_heads_q")
         if "qkv" in given:
-            q, k, v = given["qkv"].unbind(2)
+            tensor = given["qkv"]
+            if hopper and tensor.ndim == 4:
+                _check(type(heads) is int and heads > 0, "unsupported heads")
+                groups = (tensor.size(-2) - heads) // 2
+                q, k, v = tensor.split([heads, groups, groups], dim=-2)
+            else:
+                q, k, v = tensor.unbind(-3)
         elif "kv" in given:
             q = given["q"]
-            k, v = given["kv"].unbind(2)
+            k, v = given["kv"].unbind(-3)
         else:
-            q, k, v = given["q"], given["k"], given["v"]
-        if (q.shape[0] != k.shape[0] or q.shape[-1] != k.shape[-1] or k.shape[:3] != v.shape[:3]
-                or q.device != k.device or q.device != v.device or q.dtype != k.dtype or q.dtype != v.dtype):
-            raise _Refused(ValueError, "incompatible query, key or value")
-        heads = given.get("num_heads_q")
-        if q.shape[2] % k.shape[2] or (heads is not None and (type(heads) is not int or heads != q.shape[2])):
-            raise _Refused(ValueError, "incompatible heads")
+            q, k, v = tensors
+        _check(q.ndim == k.ndim == v.ndim == (3 if packed else 4) and k.shape[:-1] == v.shape[:-1]
+               and (packed or q.size(0) == k.size(0)) and q.device == k.device == v.device
+               and q.dtype == k.dtype == v.dtype, "incompatible query, key or value")
+        _check(heads is None or (type(heads) is int and heads == q.size(-2)), "unsupported heads")
+        cq = ck = None
+        if packed:
+            cq = given.get("cu_seqlens", given.get("cu_seqlens_q"))
+            ck = given.get("cu_seqlens", given.get("cu_seqlens_k"))
+            mq = given.get("max_seqlen", given.get("max_seqlen_q"))
+            mk = given.get("max_seqlen", given.get("max_seqlen_k"))
+            _check(type(mq) is int and type(mk) is int and mq >= 0 and mk >= 0, "invalid maximum length")
+        else:
+            mq, mk = q.size(1), k.size(1)
+            q, k = q.transpose(1, 2), k.transpose(1, 2)
         causal = given["causal"]
-        if type(causal) is not bool or (causal and q.shape[1] != k.shape[1]):
-            raise _Refused(ValueError, "ambiguous causal alignment")
-        return q.transpose(1, 2), k.transpose(1, 2), None, causal, scale
+        _check(type(causal) is bool, "invalid causal flag")
+        window = given["window_size"]
+        _check(type(window) in (tuple, list) and len(window) == 2 and all(
+            type(x) is int and -1 <= x < 2**31 for x in window), "unsupported window_size")
+        left, right = window
+        if hopper:
+            left = -1 if left >= mk - 1 else left
+            right = -1 if right >= mq - 1 else right
+        else:
+            left = -1 if left >= mk else left
+            right = -1 if right >= mk else right
+            if causal:
+                right = 0
+            if left >= 0 and right == -1:
+                right = mk
+            elif left == -1 and right >= 0:
+                left = mk
+        return _AttentionCall(q, k, is_causal=causal, scale=given["softmax_scale"], window_size=(left, right),
+                              softcap=given.get("softcap"), bottom_right=True, cu_seqlens_q=cq, cu_seqlens_k=ck,
+                              max_q=mq, max_k=mk)

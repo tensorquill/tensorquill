@@ -5,6 +5,7 @@ from typing import Any
 
 import torch
 
+from .capture_tensors import GRADIENT_UNREAD, tensor_values
 from .distributed import unwrap_local
 from .manifest import sanitize_text
 from .readers import _gradient_defaults, _gradient_policy, _reader_error
@@ -65,7 +66,7 @@ class _Reader:
             prepared[key] = why
         return why
 
-    def read(self, param, parameters, shard_view, prepared):
+    def read(self, param, parameters, shard_view, prepared, tensor_readers=()):
         """The gradient of `param` as the reader gives it, or why not. Called by `Session._read_grads` on the training
         thread at each step's reading of the gradients. An error `begin_read` or `read` raises is said by its type's name
         alone: its message is never read there, so none is kept; a reason the reader gives as text is cleaned."""
@@ -89,7 +90,10 @@ class _Reader:
                 return value if self.shipped else self.refuse(value, prepared)
             if not isinstance(value, torch.Tensor):
                 return self.refuse("expected a tensor, None or a reason")
-            value = unwrap_local(value)
+            value = tensor_values(value, tensor_readers, strict=True)
+            if value is None:
+                self.refuse(GRADIENT_UNREAD, prepared)
+                return GRADIENT_UNREAD
             if type(value) is not torch.Tensor or value.is_nested or value.is_meta:
                 return self.refuse("expected a plain local tensor with values")
             if value.layout != torch.strided or not value.is_floating_point():

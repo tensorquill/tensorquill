@@ -23,6 +23,18 @@ export const tests = {
     const result = await reader.catalog();
     assert.deepEqual(result.items, [counts]);
     assert.equal(result.complete, true);
+    const { assignmentLabel } = await import("../../ui/js/logic/route-view.js");
+    const source = { ...counts, id: "c".repeat(64), name: "moe_source", kind: "summary",
+      routing_form: "counts", routing_point: "dispatched" };
+    const data = await expertReader("run", async () => ({ ...catalog, items: [counts, source] })).catalog();
+    const segment = { router: "gate", rank: 0, attempt: "5", stage: null };
+    assert.equal(assignmentLabel(segment, data.items), "Dispatched · Counts");
+    const requested = { ...source, routing_point: "requested", routing_form: "scores" };
+    assert.equal(assignmentLabel(segment, [requested]), "Requested · Scores");
+    for (const values of [[], [{ ...source, attempt: "4" }], [{ ...source, rank: 1 }], [source, requested],
+      [{ ...source, routing_form: "scores" }], [{ ...source, routing_point: "secret" }]]) {
+      assert.equal(assignmentLabel(segment, values), "Assignment point unknown");
+    }
     generationChange = true;
     await assert.rejects(reader.catalog(), { status: 409 });
   },

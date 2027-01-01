@@ -713,7 +713,7 @@ function recordedDetails(row) {
     }
     facts.push(["Input precision", text(s.input_dtype)], ["Weight precision", text(s.weight_dtype)]);
   } else if (row.stage === "attention") {
-    context = "Recorded attention · Entropy over rows with multiple visible keys · Pooled map of sample 0";
+    context = "Recorded attention · Entropy over rows with multiple visible keys · Map spans the first sample or packed sequence";
     for (const field of ["rows", "masked_rows", "invalid_rows", "valid_rows", "query_len", "key_len"]) {
       facts.push([attention[field], text(/** @type {ProbeCell} */ (s[field]))]);
     }
@@ -724,7 +724,7 @@ function recordedDetails(row) {
     if (row.map) {
       const value = row.map.flat();
       matrix = { item: { shape: [row.map.length, row.map[0].length] }, sample: { value, mask: value.map((x) => x != null) } };
-      tables.push({ title: "Pooled map · sample 0", columns: ["Query bin", ...row.map[0].map((_, i) => "Key " + (i + 1))],
+      tables.push({ title: "Exact pooled map", columns: ["Query bin", ...row.map[0].map((_, i) => "Key " + (i + 1))],
         rows: row.map.map((r, i) => [i + 1, ...r.map(text)]) });
     }
   }
