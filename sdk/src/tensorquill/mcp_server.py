@@ -398,38 +398,58 @@ def _sdk_server(source: Source) -> Any:
     same code and message. The SDK serves `initialize`, `server/discover`, `ping` and the revisions; a tool's
     answer is text only (no structured content, no output schema).
 
-    `call_tool` runs on a daemon thread of its own, one call at a time (a lock the thread takes), so a long read
-    does not hold up the SDK's work on the connection, and the process can end with a call still running (after
+    Each SDK session runs `call_tool` in order on one daemon thread. The session signals it to stop without
+    waiting for a tool that may never return, so the process can end with a call still running (after
     SIGINT, or once `ANSWER_WAIT_SECONDS` are over). On the 2026-07-28 revision the SDK adds `resultType` and its
     `_meta` server stamp to each answer, so `call_tool` is given that many bytes as a margin there, and the reply
     line holds to `MAX_ANSWER_BYTES` on every revision. Last, the guidance is attached as the skill of `mcp_skill`,
     whose replies go out by the SDK's own path. Raises ImportError without the `mcp` package."""
     import asyncio
+    import queue
     import threading
+    from contextlib import asynccontextmanager
 
     import mcp.types as types
     from mcp.server.lowlevel import Server
-    import queue
     from mcp.shared.exceptions import MCPError
     from mcp_types import SERVER_INFO_META_KEY
     from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
     tools = [types.Tool.model_validate(tool) for tool in TOOLS]
     envelope: list[int] = []
-    work_queue: queue.Queue[tuple[asyncio.AbstractEventLoop, asyncio.Future[Any], tuple[Any, ...],
-                                 _mcp_reader.LiveCall | None]] = queue.Queue()
+    WorkQueue = queue.SimpleQueue[Callable[[], None] | None]
 
-    def _worker() -> None:
-        while True:
-            loop, future, args, live = work_queue.get()
+    @asynccontextmanager
+    async def lifespan(server: Any):
+        work_queue = WorkQueue()
 
-            def settle(outcome: tuple[bool, Any], fut: asyncio.Future[Any] = future) -> None:
-                if not fut.done():
-                    fut.set_result(outcome[1]) if outcome[0] else fut.set_exception(outcome[1])
+        def worker() -> None:
+            while (job := work_queue.get()) is not None:
+                job()
+                del job  # Release the request and its future while idle.
 
+        threading.Thread(target=worker, name="tensorquill-mcp tool call", daemon=True).start()
+        try:
+            yield work_queue
+        finally:
+            work_queue.put(None)
+
+    async def on_a_daemon_thread(work_queue: WorkQueue, *args: Any) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[Any] = loop.create_future()
+        _, request_id, asked, margin = args
+        live = None
+        if source.live and asked["name"] in ("list_measurements", "get_measurement", "list_outputs", "get_output"):
+            live = _mcp_reader.LiveCall()
+
+        def settle(outcome: tuple[bool, Any]) -> None:
+            if not future.done():
+                future.set_result(outcome[1]) if outcome[0] else future.set_exception(outcome[1])
+
+        def execute() -> None:
             try:
                 if live and live.expired():
-                    continue
+                    return
                 with _mcp_reader.operation(live):
                     outcome: tuple[bool, Any] = (True, call_tool(*args))
             except KeyboardInterrupt:
@@ -441,16 +461,7 @@ def _sdk_server(source: Source) -> Any:
             except RuntimeError:
                 pass
 
-    threading.Thread(target=_worker, name="tensorquill-mcp tool call", daemon=True).start()
-
-    async def on_a_daemon_thread(*args: Any) -> dict[str, Any]:
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[Any] = loop.create_future()
-        _, request_id, asked, margin = args
-        live = None
-        if source.live and asked["name"] in ("list_measurements", "get_measurement", "list_outputs", "get_output"):
-            live = _mcp_reader.LiveCall()
-        work_queue.put((loop, future, args, live))
+        work_queue.put(execute)
         if live is None:
             return await future
         try:
@@ -468,7 +479,7 @@ def _sdk_server(source: Source) -> Any:
     async def answer(ctx: Any, params: Any) -> Any:
         asked = {"name": params.name, "arguments": params.arguments}
         margin = envelope[0] if ctx.protocol_version in MODERN_PROTOCOL_VERSIONS else 0
-        reply = await on_a_daemon_thread(source, ctx.request_id, asked, margin)
+        reply = await on_a_daemon_thread(ctx.lifespan_context, source, ctx.request_id, asked, margin)
         if "error" in reply:
             raise MCPError(code=reply["error"]["code"], message=reply["error"]["message"][:4000])
         result = reply["result"]
@@ -476,7 +487,7 @@ def _sdk_server(source: Source) -> Any:
                                     is_error=result["isError"])
 
     server = Server(SERVER_NAME, version=__version__, title="TensorQuill evidence (read-only)", instructions=INSTRUCTIONS,
-                    on_list_tools=list_tools, on_call_tool=answer)
+                    lifespan=lifespan, on_list_tools=list_tools, on_call_tool=answer)
     added = {"resultType": "complete", "_meta": {SERVER_INFO_META_KEY: server.server_info_stamp}}
     envelope.append(len(json.dumps(added, separators=(",", ":"), ensure_ascii=False).encode()) - 1)
     _mcp_skill.attach(server)

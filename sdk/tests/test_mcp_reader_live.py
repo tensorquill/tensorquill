@@ -4,6 +4,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -154,18 +155,22 @@ def test_store_change_is_permanent_after_an_unavailable_probe(monkeypatch, tmp_p
     assert len(started) == 1 and len(trace()) == 2
 
 
-def worker(monkeypatch, source):
+async def run_with_worker(monkeypatch, source, run):
     needs_mcp()
     import mcp.server.lowlevel
 
     original = mcp.server.lowlevel.Server
     handlers = {}
+    workers = set()
 
     def install(*args, **kwargs):
         handlers.update(kwargs)
-        return original(*args, **kwargs)
+        server = original(*args, **kwargs)
+        handlers["lifespan"] = server.lifespan
+        return server
 
     def call(src, request_id, requested, margin):
+        workers.add(threading.current_thread())
         try:
             value = src.reader.request("live_progress", requested["arguments"])
             return mcp_server._tool_reply(request_id, json.dumps(value), False)
@@ -174,13 +179,18 @@ def worker(monkeypatch, source):
 
     monkeypatch.setattr(mcp.server.lowlevel, "Server", install)
     monkeypatch.setattr(mcp_server, "call_tool", call)
-    mcp_server._sdk_server(source)
+    server = mcp_server._sdk_server(source)
 
     async def answer(request_id, rank):
-        ctx = SimpleNamespace(protocol_version="2025-11-25", request_id=request_id)
+        ctx = SimpleNamespace(protocol_version="2025-11-25", request_id=request_id, lifespan_context=state)
         params = SimpleNamespace(name="list_outputs", arguments={"rank": rank})
         return await handlers["on_call_tool"](ctx, params)
-    return answer
+
+    async with handlers["lifespan"](server) as state:
+        await run(answer)
+    thread, = workers
+    thread.join(timeout=2)
+    assert not thread.is_alive()
 
 
 def run_isolated(coroutine):
@@ -199,9 +209,8 @@ async def wait_for_read(trace):
 def test_sdk_and_pipe_cancellation_target_only_the_active_operation(monkeypatch, tmp_path, case):
     started, trace = scripted(tmp_path, monkeypatch, case)
     source = live(tmp_path)
-    answer = worker(monkeypatch, source)
 
-    async def run():
+    async def run(answer):
         active = asyncio.create_task(answer("7", 1))
         await wait_for_read(trace)
         queued = asyncio.create_task(answer(9, 2))
@@ -223,16 +232,15 @@ def test_sdk_and_pipe_cancellation_target_only_the_active_operation(monkeypatch,
         assert trace()[-1]["selectors"] == {"rank": 3}
 
     with mcp_reader.session(source):
-        run_isolated(run())
+        run_isolated(run_with_worker(monkeypatch, source, run))
     assert len(started) == 1 and started[0][1].returncode is not None
 
 
 def test_live_deadline_is_for_the_whole_queued_call(monkeypatch, tmp_path):
     started, trace = scripted(tmp_path, monkeypatch, "cancel")
     source = live(tmp_path)
-    answer = worker(monkeypatch, source)
 
-    async def run():
+    async def run(answer):
         monkeypatch.setattr(mcp_reader, "_WAIT", .4)
         active = asyncio.create_task(answer(1, 1))
         await wait_for_read(trace)
@@ -246,7 +254,7 @@ def test_live_deadline_is_for_the_whole_queued_call(monkeypatch, tmp_path):
         assert trace()[-1]["selectors"] == {"rank": 3}
 
     with mcp_reader.session(source):
-        run_isolated(run())
+        run_isolated(run_with_worker(monkeypatch, source, run))
     assert len(started) == 1
 
 
