@@ -183,6 +183,12 @@ def worker(monkeypatch, source):
     return answer
 
 
+def run_isolated(coroutine):
+    # The session Playwright fixture can keep a loop running on the pytest thread.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coroutine).result()
+
+
 async def wait_for_read(trace):
     async with asyncio.timeout(2):
         while len(trace()) < 2:
@@ -217,7 +223,7 @@ def test_sdk_and_pipe_cancellation_target_only_the_active_operation(monkeypatch,
         assert trace()[-1]["selectors"] == {"rank": 3}
 
     with mcp_reader.session(source):
-        asyncio.run(run())
+        run_isolated(run())
     assert len(started) == 1 and started[0][1].returncode is not None
 
 
@@ -240,7 +246,7 @@ def test_live_deadline_is_for_the_whole_queued_call(monkeypatch, tmp_path):
         assert trace()[-1]["selectors"] == {"rank": 3}
 
     with mcp_reader.session(source):
-        asyncio.run(run())
+        run_isolated(run())
     assert len(started) == 1
 
 
@@ -253,7 +259,7 @@ def test_session_shutdown_closes_the_live_pipe_without_waiting_for_the_reader_lo
         with mcp_reader.session(source):
             child = started[0][1]
             request = pool.submit(source.reader.request, "live_progress", {})
-            asyncio.run(wait_for_read(trace))
+            run_isolated(wait_for_read(trace))
             begin = time.monotonic()
         elapsed = time.monotonic() - begin
         assert child.stdin.closed and child.stdout.closed and child.returncode is not None
