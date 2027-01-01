@@ -36,3 +36,9 @@ test-group = 'heavy-timing'
 [[profile.ci.overrides]]
 filter = 'binary_id(=tensorquill-server) & test(=manifest::restart::tests::a_restart_keeps_a_bounded_history)'
 success-output = "immediate"
+
+# This debug reader revalidates a multi-megabyte UTF-8 value on each request.
+# Keep its real per-request deadline while other memory-intensive tests wait.
+[[profile.ci.overrides]]
+filter = 'binary_id(=tensorquill-server::read_api) & test(/::one_oversized_occurrence_reassembles_before_the_next_row$/)'
+threads-required = "num-test-threads"
