@@ -146,22 +146,42 @@ def test_a_failed_conversion_invalidates_its_window_and_preserves_the_neighbor()
 def test_replaying_a_compiled_block_does_not_replace_the_last_activation():
     from torch.utils.checkpoint import checkpoint
 
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(2, 2, bias=False)
+
+        def forward(self, x):
+            return self.linear(x).sigmoid()
+
     torch._dynamo.reset()
-    block = nn.Sequential(nn.Linear(2, 2, bias=False), nn.Sigmoid())
+    block = Block()
     with torch.no_grad():
-        block[0].weight.copy_(torch.eye(2))
+        block.linear.weight.copy_(torch.eye(2))
     sink = tensorquill.MemorySink()
+    calls = []
+
+    def run(x):
+        calls.append(x[0, 0].item())
+        return block(x)
+
+    first = torch.full((2, 2), 5., requires_grad=True)
+    second = torch.ones(2, 2, requires_grad=True)
     try:
-        with tensorquill.init(block, layers=["0"], sink=sink, auto_step=False, every=1) as session:
+        with tensorquill.init(block, layers=["linear"], sink=sink, auto_step=False, every=1) as session:
             block.compile(backend="aot_eager", fullgraph=True)
-            a = checkpoint(block, torch.full((2, 2), 5., requires_grad=True), use_reentrant=False)
-            b = checkpoint(block, torch.ones(2, 2, requires_grad=True), use_reentrant=False)
+            a = checkpoint(run, first, use_reentrant=False)
+            b = checkpoint(run, second, use_reentrant=False)
             (a + b).sum().backward()
             session.step()
     finally:
         torch._dynamo.reset()
+    assert calls == [5., 1., 1., 5.]
+    for x in (first, second):
+        y = x.detach().sigmoid()
+        torch.testing.assert_close(x.grad, y * (1 - y))
     record, = sink.records
-    assert record["layers"]["0"] == {"mean": 1., "std": 0., "abs_max": 5., "zero_frac": 0.}
+    assert record["layers"]["linear"] == {"mean": 1., "std": 0., "abs_max": 5., "zero_frac": 0.}
 
 
 def test_partial_values_invalidate_the_observation_but_not_the_next_one(one_gloo_rank):  # noqa: F811
