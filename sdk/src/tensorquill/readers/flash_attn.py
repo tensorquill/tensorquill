@@ -43,6 +43,17 @@ class FlashAttentionReader:
                 yield owner, attr, name
 
     @staticmethod
+    def _kernel(function):
+        try:
+            return "fa3" if "attention_chunk" in inspect.signature(function, follow_wrapped=False).parameters else "fa2"
+        except (TypeError, ValueError):
+            return "unknown"
+
+    @staticmethod
+    def _packed(name, args, kwargs):
+        return "varlen" in name
+
+    @staticmethod
     def _arguments(name: str, function: Any, args: tuple, kwargs: dict, *, readers=None):
         from ..probe_attention import _AttentionCall, _check, _tensor, _values
 

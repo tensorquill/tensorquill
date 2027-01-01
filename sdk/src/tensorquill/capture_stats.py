@@ -33,7 +33,7 @@ import torch
 from torch import nn
 from torch.nn.utils import parametrize
 
-from .capture_tensors import ACTIVATION_UNREAD, COMPILED_UNREAD_SUFFIX, tensor_values
+from .capture_tensors import ACTIVATION_UNREAD, COMPILED_UNREAD_SUFFIX, PARTIAL_UNREAD, tensor_values
 
 
 
@@ -45,7 +45,8 @@ _LOW_PRECISION = (torch.float16, torch.bfloat16)
 LayerFilter = Callable[[str, nn.Module], bool]
 
 
-def _first_tensor(output: Any, *, integer: bool) -> torch.Tensor | None:
+def _first_tensor(output: Any, *, integer: bool, tensor_readers: tuple | None = None) -> torch.Tensor | str | None:
+    """When reading activations, select by represented dtype, including integer-backed floating values."""
     if isinstance(output, torch.Tensor):
         candidates = (output,)
     elif isinstance(output, (tuple, list)):
@@ -57,7 +58,20 @@ def _first_tensor(output: Any, *, integer: bool) -> torch.Tensor | None:
     for item in candidates:
         if not isinstance(item, torch.Tensor):
             continue
-        if _compiled_subclass(item) and type(item) is not _DTensor:
+        if tensor_readers is not None and type(item) not in _PLAIN_TYPES:
+            distributed = type(item) is _DTensor
+            if distributed:
+                if any(placement.is_partial() for placement in item.placements):
+                    return PARTIAL_UNREAD
+                with torch.no_grad():
+                    item = item.to_local()
+            if _compiled_subclass(item):
+                return item
+            if type(item) not in _PLAIN_TYPES:
+                item = tensor_values(item, tensor_readers, strict=distributed)
+                if item is None:
+                    return ACTIVATION_UNREAD
+        elif _compiled_subclass(item) and type(item) is not _DTensor:
             if integer:
                 continue
             return item
@@ -186,8 +200,8 @@ def _stats_hook(
     def write_eager(stats: torch.Tensor) -> None:
         buf[row] = stats
 
-    def unread_eager() -> None:
-        problems[:] = [ACTIVATION_UNREAD]
+    def unread_eager(reason: str) -> None:
+        problems[:] = [reason]
         buf[row].zero_()
         buf[row, 2].fill_(-1)
 
@@ -199,32 +213,21 @@ def _stats_hook(
             problems.append(why())
 
     def read(output: Any) -> None:
-        x = _first_tensor(output, integer=False)
+        x = _first_tensor(output, integer=False, tensor_readers=tensor_readers)
         if x is None:
             refuse(lambda: (
                 "its output holds no real floating-point tensor at its top level (a tensor, or a tuple, list or "
                 "dict of them)"
             ))
             return
-        distributed = type(x) is _DTensor
-        if distributed:
-            if any(placement.is_partial() for placement in x.placements):
-                refuse(lambda: (
-                    "its output is a DTensor with a Partial placement: each rank holds an addend of the output, "
-                    "not its values"
-                ))
-                return
-            with torch.no_grad():
-                x = x.to_local()
-        if _compiled_subclass(x):
-            refuse(lambda: f"its output is a {type(x).__name__}{COMPILED_UNREAD_SUFFIX}")
-            _set_row_compiled(buf, index, -(stat_idx == 2).float())
+        if isinstance(x, str) or _compiled_subclass(x):
+            reason = x if isinstance(x, str) else f"its output is a {type(x).__name__}{COMPILED_UNREAD_SUFFIX}"
+            if torch.compiler.is_compiling():
+                traced.why = reason
+                _set_row_compiled(buf, index, -(stat_idx == 2).float())
+            else:
+                unread_eager(reason)
             return
-        if type(x) not in _PLAIN_TYPES:
-            x = tensor_values(x, tensor_readers, strict=distributed)
-            if x is None:
-                unread_eager()
-                return
         wrong = _output_unread(x, buf.device)
         if wrong is not None:
             refuse(lambda: wrong)

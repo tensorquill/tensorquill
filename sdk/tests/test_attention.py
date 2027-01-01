@@ -83,6 +83,8 @@ def test_collapse_held_on_two_probes_is_dated_at_the_first():
     assert hit["module"] == "a" and math.isclose(hit["value"], 0.15) and math.isclose(hit["baseline"], 0.4)
     assert math.isclose(hit["ratio"], 0.375) and (hit["baseline_probes"], hit["heads"]) == (5, HEADS)
     assert (found[0]["affected"], found[0]["affected_probes"], found[0]["probes"]) == (1, 3, 8)
+    run[69]["probe"] = {"attention": {}, "attention_not_read": {"a": "unavailable"}}
+    assert kinds(run) == []
 
 
 def test_collapse_needs_the_fall_held_and_deep_enough():

@@ -925,6 +925,7 @@ pub(super) fn probe_summary(summary: &Value, head: bool) -> Option<Value> {
                             .as_f64()
                             .is_some_and(|n| n >= 0. || matches!(key.as_str(), "mean" | "log_z"))
             }
+            (false, "map_scope") => value == "packed",
             (false, "entropy" | "entropy_share" | "max_logit") => {
                 let values = value.as_array()?;
                 (1..=4096).contains(&values.len())

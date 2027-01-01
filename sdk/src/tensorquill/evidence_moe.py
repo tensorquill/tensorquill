@@ -596,32 +596,42 @@ MOE_SOURCE_WORDS = {
 
 
 def moe_source(records: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]] | None:
-    """Each router's `moe_source` as the capture said it, once (the first record that names the
-    router), or None when no record carries the key (a capture from before it)."""
+    """Keep only a common assignment source across the resolved attempts."""
     return _MoeSource().feed(records).result()
 
 
 class _MoeSource:
-    """`moe_source`'s state, fed records in step order."""
-
-    __slots__ = ("found",)
+    """The first declaration per router and attempt. A missing declaration is not a match."""
 
     def __init__(self) -> None:
-        self.found: dict[str, dict[str, Any]] = {}
+        self.attempts: dict[str, dict[int, dict[str, str] | None]] = {}
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "_MoeSource":
-        found = self.found
         for record in records:
-            said = record.get("moe_source")
-            if not isinstance(said, Mapping):
+            attempt = record.get("attempt", 0)
+            if type(attempt) is not int:
                 continue
-            for router, source in said.items():
-                if isinstance(source, Mapping) and str(router) not in found:
-                    found[str(router)] = {key: source[key] for key in ("form", "point") if key in source}
+            for name in _ev_common._object(record, "moe"):
+                self.attempts.setdefault(str(name), {}).setdefault(attempt, None)
+            for name, entry in _ev_common._object(record, "moe_source").items():
+                if not isinstance(entry, Mapping):
+                    continue
+                own = self.attempts.setdefault(str(name), {})
+                if own.get(attempt) is None:
+                    form = entry.get("form")
+                    own[attempt] = ({"form": form} if "point" not in entry and form in ("scores", "map", "indices", "counts")
+                                    else _ev_common._routing_source(entry))
         return self
 
+    def conflicts(self) -> set[str]:
+        return {name for name, attempts in self.attempts.items()
+                if len(attempts) > 1 and any(v != next(iter(attempts.values())) for v in attempts.values())}
+
     def result(self) -> dict[str, dict[str, Any]] | None:
-        return copy.deepcopy(self.found) or None
+        conflicts = self.conflicts()
+        return {name: {} if name in conflicts else dict(entry)
+                for name, attempts in self.attempts.items()
+                if (entry := next((v for v in attempts.values() if v is not None), None)) is not None} or None
 
 
 def moe_source_words(evidence: Mapping[str, Any]) -> dict[str, str]:
@@ -843,6 +853,9 @@ class _RoutersRead:
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "_RoutersRead":
         read = self.read
         for record in records:
+            for name, top_k in _ev_common._object(record, "moe_top_k").items():
+                if type(top_k) is int and top_k > 0:
+                    read.setdefault(str(name), False)
             moe = record.get("moe")
             if not isinstance(moe, Mapping):
                 continue
@@ -1250,7 +1263,8 @@ class _ExpertLoad:
                     window.invalid.add("left_out")
         return self
 
-    def block(self, repeated: Iterable[int], attempts: Mapping[Any, set[int]]) -> dict[str, Any] | None:
+    def block(self, repeated: Iterable[int], attempts: Mapping[Any, set[int]],
+              conflicts: Iterable[str] = ()) -> dict[str, Any] | None:
         """The block, or None when no router held counts. `repeated` are the rank's steps written more than once
         (`_RepeatedSteps.steps`): a window that holds one read more than once, or read in the attempt the window
         starts in, is not complete. `attempts` includes the steps a resume replaced."""
@@ -1265,7 +1279,7 @@ class _ExpertLoad:
                                if step in self.twice or (step in self.read and self.read[step] == starts_in))
         routers: dict[str, Any] = {}
         for name, window in self.routers.items():
-            if window.counts is None:
+            if window.counts is None or name in conflicts:
                 continue
             found = _load_ratios(window.counts)
             missing = found.pop("not_computed", {})
@@ -1316,7 +1330,8 @@ def _known_load_steps(window: Any) -> bool:
     return steps == last - first + 1 or (steps == 2 and first < last)
 
 
-def _group_load(by_rank: Mapping[int, Any], ranks: Iterable[int], world: Any = None) -> dict[str, Any] | None:
+def _group_load(by_rank: Mapping[int, Any], ranks: Iterable[int], world: Any = None,
+                sources: Mapping[int, Any] | None = None) -> dict[str, Any] | None:
     """The all-ranks view's `expert_load`: for each router some rank's block holds, the ranks' counts summed per
     expert before `_load_ratios`, only when every rank of `ranks` gives a complete window (`_ExpertLoad`) with the
     same steps, experts and `top_k`. Equal summaries on several ranks establish the same steps only when consecutive
@@ -1354,7 +1369,14 @@ def _group_load(by_rank: Mapping[int, Any], ranks: Iterable[int], world: Any = N
         held = {rank: entry for rank in ranks if isinstance(entry := entries_of[rank].get(name), Mapping)}
         missing_ranks = [rank for rank in ranks if rank not in held]
         got = list(held.values())
+        claims = [_ev_common._object(sources or {}, rank).get(name) for rank in held]
+        declared = [_ev_common._routing_source(c) for c in claims]
+        # Legacy per-rank counts were local. A new vector may already cover all ranks.
+        unsuitable = len(got) > 1 and any(c is not None for c in claims) and (
+            not declared[0] or declared[0]["form"] == "counts" or declared[0]["point"] == "dispatched"
+            or any(value != declared[0] for value in declared))
         why = ("rank_missing" if missing_ranks or beyond
+               else "ownership_unknown" if unsuitable
                else "rank_incomplete" if not all(e.get("complete") is True for e in got)
                else "experts_differ" if len({e.get("experts") for e in got}) != 1
                else "top_k_differs" if len({e.get("top_k") for e in got}) != 1

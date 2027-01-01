@@ -30,6 +30,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .capture_tensors import ACTIVATION_UNREAD
 from .distributed import DTensor, SIGNATURE_NAME, _dtype_word, _mix, _signed, dtype_name, fold64_finish, fold64_sum
 from .manifest import sanitize_text
 from .probe_attention import _AttentionCall, _check, _values, reduce_attention
@@ -82,6 +83,8 @@ class ProbeState:
         self.tensor_readers = None
         self.observing = False
         self.observed: set[str] = set()
+        self.attention_scope: str | None = None
+        self.attention_owners: dict[str, tuple] = {}
         self.warned: set[str] = set()
         self.blocks: list[tuple[str, nn.Module]] = []
         self.attention_not_read: dict[str, str] = {}
@@ -108,8 +111,11 @@ def install_probe_hooks(
 
         def post(_module: nn.Module, _args: Any, output: Any, name: str = name) -> None:
             if state.active and state.thread == threading.get_ident():
-                tensor = _first_float(output)
-                why = "its output holds no floating-point tensor" if tensor is None else _output_unread(tensor)
+                try:
+                    tensor = _first_float(output, state.tensor_readers)
+                    why = "its output holds no floating-point tensor" if tensor is None else _output_unread(tensor)
+                except Exception:  # noqa: BLE001
+                    tensor, why = None, ACTIVATION_UNREAD
                 if why is None:
                     state.histograms[name] = _histogram(tensor, state.bins)
                     state.histograms_unread.pop(name, None)
@@ -117,7 +123,11 @@ def install_probe_hooks(
                     state.histograms.pop(name, None)
                     state.histograms_unread[name] = why
                 if state.compare:
-                    _note_block(state, name, tensor)
+                    if why is None:
+                        _note_block(state, name, tensor)
+                    else:
+                        state.compare_blocks.pop(name, None)
+                        state.compare_unread[name] = why
                 state.block = None
 
         handles.append(module.register_forward_pre_hook(pre))
@@ -125,9 +135,16 @@ def install_probe_hooks(
     return handles
 
 
-def _first_float(output: Any) -> torch.Tensor | None:
-    """The first floating-point tensor of a block's output: the output itself, or one of a
-    tuple's, list's or dict's (a Hugging Face `ModelOutput` too) items, as `capture` reads them."""
+def _probe_values(tensor, readers):
+    """Only CPU conversions can feed the probe's synchronous host summaries."""
+    if type(tensor) in (torch.Tensor, nn.Parameter):
+        return tensor
+    _check(tensor.device.type == "cpu", "unverified probe tensor conversion")
+    return _values(tensor, readers)
+
+
+def _first_float(output: Any, readers) -> torch.Tensor | None:
+    """Select by represented dtype, so integer storage can supply a floating output."""
     if isinstance(output, (tuple, list)):
         items: Any = output
     elif isinstance(output, dict):
@@ -135,8 +152,10 @@ def _first_float(output: Any) -> torch.Tensor | None:
     else:
         items = (output,)
     for item in items:
-        if isinstance(item, torch.Tensor) and item.is_floating_point():
-            return item
+        if isinstance(item, torch.Tensor):
+            tensor = _probe_values(item, readers)
+            if tensor.is_floating_point():
+                return tensor
     return None
 
 
@@ -198,6 +217,7 @@ def _note_buffers(state: ProbeState, model: nn.Module) -> None:
     state.compare_buffers, state.compare_buffers_unread = [], None
     try:
         for name, buffer in model.named_buffers():
+            buffer = _probe_values(buffer, state.tensor_readers)
             if buffer.is_meta or buffer.is_sparse or getattr(buffer, "is_nested", False):
                 text = " ".join(f"ValueError: {name!r} is a {'meta' if buffer.is_meta else 'sparse or nested'} tensor".split())
                 state.compare_buffers, state.compare_buffers_unread = [], (
@@ -322,6 +342,7 @@ def input_signature(probe: Any) -> dict[str, Any]:
 
 
 def _tensor_signature(tensor: torch.Tensor) -> dict[str, Any]:
+    _check(type(tensor) in (torch.Tensor, nn.Parameter), "unverified input tensor subclass")
     name, shape = dtype_name(tensor.dtype), list(tensor.shape)
     return {"sig": str(fold64_finish(int(fold64_sum(tensor.detach())), name, shape)), "shape": shape, "dtype": name}
 
@@ -388,7 +409,7 @@ def _not_plain_linear(module: nn.Module) -> str | None:
         return f"is a {named}, not an nn.Linear"
     if type(module).forward is not nn.Linear.forward:
         return f"is a {named}, a subclass of nn.Linear with its own forward"
-    if not module.weight.is_floating_point():
+    if type(module.weight) in (torch.Tensor, nn.Parameter) and not module.weight.is_floating_point():
         return f"has a {module.weight.dtype} weight"
     return None
 
@@ -485,7 +506,7 @@ def install_head_hook(head: nn.Module, state: ProbeState) -> list[Any]:
         if not state.active or state.thread != threading.get_ident() or state.head_problem is not None:
             return
         hidden = args[0] if args else None
-        if not isinstance(hidden, torch.Tensor) or not hidden.is_floating_point():
+        if not isinstance(hidden, torch.Tensor):
             state.head_problem = "the head was called without a floating-point tensor as its first input"
             return
         weight, bias = module.weight, module.bias
@@ -493,11 +514,18 @@ def install_head_hook(head: nn.Module, state: ProbeState) -> list[Any]:
             state.head_problem = "the head's weight is a sharded DTensor at the call; its logits are not whole here"
             return
         try:
+            hidden = _probe_values(hidden, state.tensor_readers)
+            if not hidden.is_floating_point():
+                state.head_problem = "the head was called without a floating-point tensor as its first input"
+                return
+            weight = _probe_values(weight, state.tensor_readers)
+            if bias is not None:
+                bias = _probe_values(bias, state.tensor_readers)
             with _autocast_off(hidden.device):
                 sums: dict[str, Any] = _head_logit_sums(hidden, weight, bias)
             state.head_calls.append({**sums, "input_dtype": str(hidden.dtype), "weight_dtype": str(weight.dtype)})
         except Exception as error:  # noqa: BLE001  # loses the head's numbers, not the probe
-            state.head_problem = type(error).__name__
+            state.head_problem = _refusal_or_type(error)
 
     return [head.register_forward_pre_hook(pre)]
 
@@ -744,21 +772,8 @@ def _attention_stats(
     (`_histogram`: `isfinite`, `aminmax`, `histc`), calls no op that autocast casts to a lower
     precision on the CPU, CUDA or MPS (PyTorch's `autocast_mode.cpp`).
     """
-    with _autocast_off(query.device):
-        return _materialize(_attention_stats_fp32(query, key, attn_mask, is_causal, scale, map_size))
-
-
-def _attention_stats_fp32(
-    query: torch.Tensor,
-    key: torch.Tensor,
-    attn_mask: torch.Tensor | None,
-    is_causal: bool,
-    scale: float | None,
-    map_size: int,
-) -> dict[str, Any]:
-    """SDPA also accepts a rank-three batch without an explicit head axis."""
     call = _dense_call(query, key, attn_mask, is_causal, scale)
-    return reduce_attention(call.validated(), map_size, CHUNK_ELEMENTS)
+    return _settle_attention(_snapshot("SDPA", call.validated(), map_size))
 
 
 def _dense_call(query, key, mask, causal, scale):
@@ -831,7 +846,10 @@ def _settle_attention(value):
         for tensor in call.tensors().values():
             tensor.record_stream(stream)
     with torch.no_grad(), _autocast_off(call.query.device):
-        return _materialize(reduce_attention(call, value.map_size, CHUNK_ELEMENTS))
+        stats = _materialize(reduce_attention(call, value.map_size, CHUNK_ELEMENTS))
+        if call.cu_seqlens_q is not None:
+            stats["map_scope"] = "packed"
+        return stats
 
 
 def _finish_attention(probe: dict[str, Any]) -> None:
@@ -890,49 +908,77 @@ def record_probe_attention(state, name, query, key, **options) -> bool:
 _NATIVE = object()
 
 
-def _note_attention(state, args, kwargs, binding=None, custom=_NATIVE, failure=None) -> bool:
+def _target_label(state, name, source):
+    label = f"{state.shown(name)}.{source}"
+    state.shown(label)
+    return label
+
+
+def _call_label(state, name, source, packed, legacy):
+    """Number repeated calls within a target. Never lend one kernel's series to another."""
+    identity = name, source, packed
+    separator = "#" if legacy and not packed else "."
+    stem = _target_label(state, name, "packed") if packed else name
+    label, n = stem, 1
+    while (label in state.attention or label in state.attention_not_read
+           or state.attention_owners.get(label, identity) != identity):
+        label, n = f"{state.shown(stem)}{separator}{n}", n + 1
+    state.shown(label)
+    state.attention_owners[label] = identity
+    return label
+
+
+def _note_attention(state, args, kwargs, binding=None, custom=_NATIVE, failure=None, target=None) -> bool:
     """An unread observation never substitutes a nested call or escapes into the model."""
     native = binding is None and custom is _NATIVE
-    reader = "custom attention"
+    legacy = native or (binding is not None and not binding.qualified)
+    reader, source = ("SDPA", "SDPA") if native else ("custom attention", "custom")
+    name = state.block or "attention"
+    packed = malformed = False
     try:
-        name = state.block or "attention"
-        if custom is not _NATIVE:
-            valid = type(custom) is str and 0 < len(custom) <= 200 and custom.isprintable() and custom.strip()
-            name = sanitize_text(custom) if valid else "attention"
-        label, n = name, 1
-        while label in state.attention or label in state.attention_not_read:
-            label, n = f"{name}#{n}", n + 1
-        state.shown(label)
-    except Exception:  # noqa: BLE001
-        return False
-    try:
-        if native:
-            q, k, *options = _sdpa_arguments(*args, **kwargs)
-            inputs = (_values(q, state.tensor_readers), _values(k, state.tensor_readers), *options)
-            if inputs[0].device.type == "cpu":
-                state.attention[label] = _attention_stats(*inputs, state.map_size)
-                return True
-            call = _dense_call(*inputs)
-            reader = "SDPA"
-        elif binding is not None:
-            reader = binding.reader
-            if failure is not None:
-                state.attention_not_read[label] = f"{reader}: {type(failure).__name__}"
-                return False
-            call = binding.parse(binding.name, binding.original, args, kwargs)
-            if isinstance(call, tuple):
-                call = _dense_call(*call)
-        else:
-            _check(valid, "invalid name")
-            square = kwargs["is_causal"] is True or kwargs["window_size"] is not None
-            call = _AttentionCall(*args, square_only=square, **kwargs)
-        state.attention[label] = _snapshot(reader, call.validated(state.tensor_readers), state.map_size)
-        return True
-    except Exception as error:  # noqa: BLE001
-        if native:
-            state.attention[label] = {"error": type(error).__name__}
-        else:
+        try:
+            if native:
+                q, k, *options = _sdpa_arguments(*args, **kwargs)
+                q, k = _values(q, state.tensor_readers), _values(k, state.tensor_readers)
+                malformed = q.ndim not in (3, 4) or k.ndim not in (3, 4) or k.size(-2) == 0
+                if q.device.type == "cpu":
+                    result = _attention_stats(q, k, *options, state.map_size)
+                    state.attention[_call_label(state, name, source, False, legacy)] = result
+                    return True
+                call = _dense_call(q, k, *options)
+            elif binding is not None:
+                reader = binding.reader
+                source = (binding.expected, binding.name, binding.kernel)
+                if target is not None:
+                    name = target
+                elif binding.qualified:
+                    name = _target_label(state, name, binding.expected)
+                if binding.packed is not None:
+                    packed = binding.packed(binding.name, args, kwargs)
+                if failure is not None:
+                    label = _call_label(state, name, source, packed, legacy)
+                    state.attention_not_read[label] = f"{reader}: {type(failure).__name__}"
+                    return False
+                call = binding.parse(binding.name, binding.original, args, kwargs)
+                if isinstance(call, tuple):
+                    call = _dense_call(*call)
+            else:
+                _check(type(custom) is str and 0 < len(custom) <= 200 and custom.isprintable()
+                       and custom.strip(), "invalid name")
+                name = custom
+                square = kwargs["is_causal"] is True or kwargs["window_size"] is not None
+                call = _AttentionCall(*args, square_only=square, **kwargs)
+            packed = call.cu_seqlens_q is not None or call.cu_seqlens_k is not None
+            result = _snapshot(reader, call.validated(state.tensor_readers), state.map_size)
+        except Exception as error:  # noqa: BLE001
+            label = _call_label(state, name, source, packed, legacy)
             state.attention_not_read[label] = f"{reader}: {_refusal_or_type(error)}"
+            if malformed:
+                state.attention[label] = {"error": type(error).__name__}
+            return False
+        state.attention[_call_label(state, name, source, packed, legacy)] = result
+        return True
+    except Exception:  # noqa: BLE001  bookkeeping must not escape into the model
         return False
 
 
@@ -943,11 +989,15 @@ _bindings: dict[tuple[Any, str], tuple[Any, Any, int]] = {}
 @dataclass(frozen=True)
 class _Binding:
     reader: str
-    name: str
+    name: str | None
     original: Any
     parse: Callable
     expected: str
     targets: Mapping | None
+    sites: tuple[str, ...]
+    qualified: bool
+    packed: Callable | None
+    kernel: str | None
 
 
 def _observe_call(original, slot):
@@ -962,22 +1012,36 @@ def _observe_call(original, slot):
                 or active is None or getattr(active[0], "__func__", active[0]) is not observe):
             return original(*args, **kwargs)
         binding = state.bindings[slot]
+        target = None
         if binding is not None:
-            target = binding.expected
             if binding.targets is not None:
                 if not args or id(args[0]) not in binding.targets:
                     return original(*args, **kwargs)
                 target = binding.targets[id(args[0])]
-            state.observed.add(target)
+                if binding.name is None:
+                    prior, state.attention_scope = state.attention_scope, target
+                    try:
+                        return original(*args, **kwargs)
+                    finally:
+                        state.attention_scope = prior
+            if binding.sites:
+                if state.attention_scope in binding.sites:
+                    target = state.attention_scope
+                elif len(binding.sites) == 1:
+                    target = binding.sites[0]
+                else:
+                    binding = None
+            if binding is not None:
+                state.observed.add(target or binding.expected)
         state.observing = True
         try:
             result = original(*args, **kwargs)
             if binding is not None:
-                _note_attention(state, args, kwargs, binding)
+                _note_attention(state, args, kwargs, binding, target=target)
             return result
         except Exception as error:
             if binding is not None:
-                _note_attention(state, args, kwargs, binding, failure=error)
+                _note_attention(state, args, kwargs, binding, failure=error, target=target)
             raise
         finally:
             state.observing = False
@@ -1025,14 +1089,20 @@ def _observe(model, state, choice, undo, bindings, expected):
                 sites = list(reader._bindings(_prior))
             if choice.explicit and not sites:
                 expected.add(shown)
+            qualified = getattr_static(reader, "_model_bindings", False) or sum(
+                getattr_static(item.reader, "_bindings", None) is not None for item in state.readers) > 1
             for owner, attr, name, *scope in sites:
                 slot = owner, attr
-                targets = MappingProxyType(scope[0]) if scope and type(scope[0]) is dict else None
-                target = scope[0] if scope and type(scope[0]) is str else shown
-                if targets is not None:
+                targets, paths = None, ()
+                if scope and type(scope[0]) is dict:
+                    targets = MappingProxyType({key: _target_label(state, path, shown)
+                                                for key, path in scope[0].items()})
                     expected.update(targets.values())
+                elif scope:
+                    paths = tuple(_target_label(state, path, shown) for path in scope[0])
+                    expected.update(paths)
                 else:
-                    expected.add(target)
+                    expected.add(shown)
                 if owner is None:
                     continue
                 if slot in bindings or slot in added:
@@ -1059,7 +1129,9 @@ def _observe(model, state, choice, undo, bindings, expected):
                 if getattr_static(reader, "_reads_tensors", False):
                     parse = functools.partial(parse, readers=state.tensor_readers)
                 display = sanitize_text(name)[:100] if type(name) is str else "call"
-                added[slot] = _Binding(f"{shown} {display}", name, original, parse, target, targets)
+                kernel = getattr(reader, "_kernel", None)
+                added[slot] = _Binding(f"{shown} {display}", name, original, parse, shown, targets, paths,
+                                       qualified, getattr(reader, "_packed", None), kernel(original) if kernel else None)
         bindings.update(added)
         undo.callback(installing.pop_all().close)
 

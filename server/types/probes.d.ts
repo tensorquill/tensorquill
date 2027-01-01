@@ -23,6 +23,7 @@ export type Distribution = {
   finite: number, nan: number, posinf: number, neginf: number
 }
 export type LegacySummary = {
+  map_scope?: "packed",
   rows?: number, masked_rows?: number, invalid_rows?: number, query_len?: number, key_len?: number,
   entropy?: (number | string)[], entropy_share?: (number | string)[], max_logit?: (number | string)[],
   positions?: number, nonfinite_positions?: number, overflow_positions?: number, vocab?: number, calls?: number,

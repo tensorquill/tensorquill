@@ -220,7 +220,9 @@ class _Run:
         trained = [record for record in own if not is_scalar_record(record)]
         kept, scalar_only = set_apart_scalars(kept)
         self.replaced = len(trained) - len(kept)
-        from .evidence_moe import routers_refused
+        from .evidence_moe import moe_source, routers_refused
+
+        self.provenance["moe_source"] = moe_source(kept) or {}
 
         for record in routers_refused(kept)[0]:
             self.records += 1
@@ -251,7 +253,7 @@ class _Run:
             if key in _IDENTITY_KEYS or key in _NOTE_KEYS or value is None:
                 continue
             if key in _PROVENANCE_KEYS:
-                if isinstance(value, Mapping):
+                if key != "moe_source" and isinstance(value, Mapping):
                     for name, said in value.items():
                         self.provenance[key].setdefault(str(name), copy.deepcopy(said))
             elif key in WALL_CLOCK_KEYS:

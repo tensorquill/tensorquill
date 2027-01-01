@@ -861,6 +861,8 @@ def test_direct_dispatch_is_not_a_forward_and_router_requests_include_padding():
     _named(Router, "torchtitan.models.common.moe.moe.TokenChoiceTopKRouter")
     model = nn.ModuleDict({"router": Router(), "dispatcher": Dispatcher(), "other": nn.Linear(4, 4)})
     model["other"].expert_bias = torch.ones(4)
+    line = router_registry.chosen_line(router_registry.resolve(model))
+    assert "TorchTitan" in line and "router" in line and "indices" in line
     manual = {"router.gate": 4, "other": 4}
     findings = [f for f in tensorquill.scan(model, routers=manual) if f["check"] == "router_post_logit_routing"]
     assert len(findings) == 1 and findings[0]["names"] == ["router.gate"] and "indices=" in findings[0]["why"]
@@ -939,6 +941,8 @@ def test_auto_megatron_uses_the_returned_map_after_variable_width_group_selectio
     _named(Gate, "megatron.core.transformer.moe.router.TopKRouter")
     model = nn.Sequential(Gate(), Gate(), nn.Linear(8, 8))
     model[1].forward = lambda x: x
+    line = router_registry.chosen_line(router_registry.resolve(model))
+    assert "Megatron-LM" in line and "n_experts=8" in line and "top_k=3" in line
     x = torch.logit(torch.tensor([[.9, .9, .01, .01, .7, .7, .7, .01]]))
     sink = tensorquill.MemorySink()
     with warnings.catch_warnings():
@@ -951,3 +955,51 @@ def test_auto_megatron_uses_the_returned_map_after_variable_width_group_selectio
     assert first["moe"] == {"0": [0, 0, 0, 0, 1, 1, 1, 0]}
     assert first["moe_source"]["0"] == {"form": "map", "point": "unknown"}
     assert "1" in first["moe_refused"]
+
+
+def test_correction_bias_does_not_qualify_a_logits_only_grouped_gate():
+    gate = _named(type("Gate", (nn.Identity,), {}), f"{DEEPSEEK_V3}.DeepseekV3TopkRouter")
+    owner = _named(type("MoE", (nn.Module,), {}), f"{DEEPSEEK_V3}.DeepseekV3MoE")
+    x = torch.logit(torch.tensor([[.95, .01, .8, .7]]))
+    for grouping in ({}, {"n_groups": 2, "topk_group": 2}):
+        model = owner()
+        model.gate, model.n_group, model.topk_group = gate(), 2, 1
+        model.gate.register_buffer("e_score_correction_bias", torch.zeros(4))
+        model.scale = nn.Parameter(torch.ones(()))
+        spec = tensorquill.Router(4, scoring="sigmoid", bias_attr="e_score_correction_bias", **grouping)
+        findings = tensorquill.scan(model, routers={"gate": spec})
+        assert any(f["check"] == "router_post_logit_routing" and f["names"] == ["gate"] for f in findings)
+        sink = tensorquill.MemorySink()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with tensorquill.init(model, routers={"gate": spec}, sink=sink, every=1, auto_step=False) as session:
+                scores = model.gate(model.scale * x).sigmoid() + model.gate.e_score_correction_bias
+                best_group = scores.view(2, 2).sum(-1).argmax()
+                assert scores.argmax() == 0 and best_group == 1
+                session.step()
+        assert "gate" in sink.records[0]["moe_refused"] and "moe" not in sink.records[0]
+
+
+def test_round_robin_gate_cannot_establish_which_experts_its_parent_chose():
+    class Router(nn.Module):
+        num_experts, top_k = 4, 2
+
+        def __init__(self):
+            super().__init__()
+            self.gate = nn.Linear(4, 4, bias=False)
+
+        def forward(self, x):
+            scores = self.gate(x).sigmoid()
+            ids = torch.arange(8).reshape(4, 2) % 4
+            return scores.gather(1, ids), ids, torch.zeros_like(scores, dtype=torch.bool).scatter_(1, ids, True)
+
+    _named(Router, "torchtitan.models.common.moe.moe.RoundRobinTokenChoiceTopKRouter")
+    model = nn.Sequential(Router())
+    findings = tensorquill.scan(model, routers={"0.gate": tensorquill.Router(4, 2)})
+    assert any(f["check"] == "router_post_logit_routing" and f["names"] == ["0.gate"] for f in findings)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, routers="auto", sink=sink, every=1, auto_step=False) as session:
+        model(torch.ones(4, 4))
+        session.step()
+    assert sink.records[0]["moe"] == {"0": [2, 2, 2, 2]}
+    assert sink.records[0]["moe_source"]["0"] == {"form": "indices", "point": "requested"}

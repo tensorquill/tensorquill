@@ -368,6 +368,13 @@ def _resolve(model: Any, router_readers: Sequence[Entry] | None, shown: Callable
 
 def chosen_line(found: Resolution) -> str:
     """The one line `init` logs for what `resolve` chose."""
+    if found._matches:
+        choices = ", ".join(
+            f"{name or '<root>'} ({form}, n_experts={n}, top_k={k})"
+            for name, (n, k, form) in found.routers.items()
+        )
+        return (f'routers="auto": {found.model_class} matched {", ".join(found._matches)} modules. '
+                f'Counting {len(found.routers)} router(s): {choices or "none"}')
     entry, layout = found.entry, found.layout
     assert entry is not None and layout is not None
     return (

@@ -158,6 +158,10 @@ export const tests = {
       report: { rank, attempt, expert_load: { routers: { gate: { complete: true } } } } }));
     const pooled = (pages, ranks = [0, 1]) => expertValues(pages, true, [], ranks, reports).segments.find(s => s.rank === null);
     const { window, columns, members } = pooled(pair);
+    const vectors = [5, 99].map((attempt, rank) => ({ family: "router", name: "moe_source", entity: "gate",
+      rank, attempt: String(attempt), routing_form: "counts", routing_point: "dispatched", status: "available" }));
+    const separate = expertValues(pair, true, [], [0, 1], reports, undefined, vectors);
+    assert.deepEqual(separate.segments.map(s => s.rank).sort(), [0, 1]);
     assert.deepEqual(members, [{ rank: 0, attempt: "5" }, { rank: 1, attempt: "99" }]);
     assert.equal(window.assignments, "12");
     assert.equal(window.peak, 2.25);

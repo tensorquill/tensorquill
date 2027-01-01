@@ -197,8 +197,9 @@ export function assignmentLabel(segment, descriptors) {
     if (sources.length !== 1) return unknown;
     const { status, label_omitted, routing_form: form, routing_point: point } = sources[0];
     if (status !== "available" || label_omitted || typeof form !== "string" || !Object.hasOwn(forms, form) ||
-        (point !== "requested" && point !== "dispatched") || (form === "scores" && point !== "requested")) return unknown;
-    labels.add((point === "requested" ? "Requested" : "Dispatched") + " · " + forms[form]);
+        (point !== "requested" && point !== "dispatched" && point !== "unknown") ||
+        (form === "scores" && point === "dispatched")) return unknown;
+    labels.add((point === "unknown" ? unknown : point === "requested" ? "Requested" : "Dispatched") + " · " + forms[form]);
   }
   return labels.size === 1 ? [...labels][0] : unknown;
 }

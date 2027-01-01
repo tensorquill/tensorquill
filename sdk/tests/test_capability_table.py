@@ -264,7 +264,7 @@ PUBLIC_NAMES = [
     "tq.reply_endings.reply_endings_for", "tq.resolve_run", "tq.resume_config.build_config", "tq.resume_position",
     "tq.routing_colors", "tq.sampler_info", "tq.scalar_context", "tq.scan", "tq.scan.frozen_check",
     "tq.scan.parameter_intent", "tq.scan.reply_endings", "tq.scan.router_readers", "tq.scan.routers",
-    "tq.scan.tokenizer", "tq.scan.update_readers", "tq.scan.weight_ties", "tq.spread_from_fingerprints",
+    "tq.scan.tensor_readers", "tq.scan.tokenizer", "tq.scan.update_readers", "tq.scan.weight_ties", "tq.spread_from_fingerprints",
     "tq.tap_sampler", "tq.training_config", "tq.training_loss", "tq.trigger.DeliveryHistory",
     "tq.trigger.Trigger", "tq.trigger.Trigger.close", "tq.trigger.Trigger.confirm_receipt",
     "tq.trigger.Trigger.deliveries", "tq.trigger.Trigger.history_bytes", "tq.trigger.Trigger.look",

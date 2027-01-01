@@ -598,6 +598,31 @@ def _converted(tensor, readers):
     return tensor_values(tensor, readers)
 
 
+def _represented_output(output, readers):
+    """Resolve top-level tuple, list and dictionary slots before assigning roles by dtype.
+
+    A refused slot cannot serve as map weights or raw logits. An independent slot
+    holding integer assignments remains usable.
+    """
+    if not isinstance(output, (tuple, list, dict)):
+        return output, False
+    items = output.values() if isinstance(output, dict) else output
+    if not any(isinstance(t, torch.Tensor) and type(t) not in (torch.Tensor, nn.Parameter) for t in items):
+        return output, False
+    values = []
+    unread = False
+    for t in items:
+        if isinstance(t, torch.Tensor) and type(t) not in (torch.Tensor, nn.Parameter):
+            t = _converted(t, readers)
+            if type(t) not in (torch.Tensor, nn.Parameter):
+                t = None
+                unread = True
+        values.append(t)
+    if isinstance(output, dict):
+        return dict(zip(output, values)), unread
+    return tuple(values) if isinstance(output, tuple) else values, unread
+
+
 def _extra_entropy(spec, output, tokens, entropy, sigmoid, tensor_readers):
     if entropy is None or spec.logits is None:
         return
@@ -666,6 +691,11 @@ def _router_hook(
             wrong = _unusable(output, counts.device, "its output's first floating-point tensor")
             refuse(lambda: wrong[0], wrong[1])
             return
+        if spec.counts is None and (spec.indices is None or isinstance(spec.indices, _AutoIndices)):
+            output, unread = _represented_output(output, tensor_readers)
+            if unread and spec.indices is None and _first_tensor(output, integer=True) is None:
+                refuse(lambda: "a router output could not be converted to plain values")
+                return
         if spec.counts is not None:
             try:
                 with torch.no_grad():
@@ -692,6 +722,9 @@ def _router_hook(
                     idx = spec.indices(_detached(output))
             except Exception as error:  # noqa: BLE001, F841 the lambda below reads it, and refuse calls that lambda at once
                 refuse(lambda: f"its indices= function raised {type(error).__name__}")  # noqa: F821 refuse calls this lambda at once, inside the except
+                return
+            if isinstance(idx, torch.Tensor) and type(idx) not in (torch.Tensor, nn.Parameter):
+                refuse(lambda: "its indices= function returned a tensor subclass, not plain expert IDs")
                 return
             wrong = _not_indices(idx, counts.device)
             if wrong is not None:
@@ -805,11 +838,6 @@ def _router_hook(
                     return
                 if spec.n_experts < max(spec.top_k, 1):
                     refuse(lambda: f"its top_k is {spec.top_k} but it has {spec.n_experts} experts", "top_k")
-                    return
-                if logits is not output:
-                    logits = _converted(logits, tensor_readers)
-                if logits is None:
-                    refuse(lambda: "its logits could not be converted to plain values")
                     return
                 wrong = _unusable(logits, counts.device, "its output's first floating-point tensor")
                 if wrong is not None:

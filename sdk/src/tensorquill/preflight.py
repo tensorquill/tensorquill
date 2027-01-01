@@ -46,6 +46,7 @@ from .capture_options import (
     _holds_shard_view, _ownership, _sharded,
 )
 from .capture_routers import Router, _auto_refusal, _auto_routers, _check_router, _entropy_refusal, _prepare_routers
+from .capture_tensors import plan_tensors
 from .capture_frozen import FROZEN_SAMPLES, FrozenWatch, check_options as _frozen_options, enabled as _frozen_enabled
 from .reply_endings import TEMPLATE_CHECK, check_template
 
@@ -280,7 +281,7 @@ def _router_checks(m: _Model, routers: Any, router_readers: Any) -> list[dict[st
     return out
 
 
-def _frozen_checks(m: _Model, optimizers: Any, frozen_check: Any) -> list[dict[str, Any]]:
+def _frozen_checks(m: _Model, optimizers: Any, frozen_check: Any, tensor_readers: Any) -> list[dict[str, Any]]:
     """What `init(frozen_check=...)` would watch (`frozen_check_scope`: the tensors, the refused names with their
     reasons and the patterns that matched nothing, planned by `capture_frozen.FrozenWatch` with no hook and no device
     work), and the frozen parameters an optimizer given holds (`frozen_held_by_optimizer`): PyTorch's optimizers
@@ -289,7 +290,8 @@ def _frozen_checks(m: _Model, optimizers: Any, frozen_check: Any) -> list[dict[s
     _frozen_options(frozen_check, FROZEN_SAMPLES)
     out: list[dict[str, Any]] = []
     if _frozen_enabled(frozen_check):
-        plan = FrozenWatch(m.module, frozen_check, FROZEN_SAMPLES, 1, lambda _: None, _sharded(m.module))
+        plan = FrozenWatch(m.module, frozen_check, FROZEN_SAMPLES, 1, lambda _: None, _sharded(m.module),
+                           plan_tensors(m.module, tensor_readers), preflight=True)
         watched = [e.name for e in plan.entries]
         aliases = sum(len(e.aliases) for e in plan.entries)
         if plan.off is not None:
@@ -298,9 +300,15 @@ def _frozen_checks(m: _Model, optimizers: Any, frozen_check: Any) -> list[dict[s
         elif plan.refused or plan.unmatched:
             parts = [f"{name}: {why}" for name, why in plan.refused.items()]
             parts += [f"the pattern {p!r} matches no parameter name" for p in plan.unmatched]
+            pending = (". Conversion is pending for " + ", ".join(plan.provisional) + "." if plan.provisional else "")
+            confirmed = len(watched) - len(plan.provisional)
             out.append(_finding("frozen_check_scope", OBSERVATION, FOUND,
-                                f"{len(watched)} frozen tensor{'s' if len(watched) != 1 else ''} would be watched; "
-                                "not watched: " + "; ".join(parts), [*plan.refused, *plan.unmatched]))
+                                f"{confirmed} frozen tensor{'s' if confirmed != 1 else ''} would be watched; "
+                                "not watched: " + "; ".join(parts) + pending, [*plan.refused, *plan.unmatched]))
+        elif plan.provisional:
+            out.append(_finding("frozen_check_scope", OBSERVATION, NOT_CHECKED,
+                                "A tensor reader matches these frozen weights. Their values can be checked only "
+                                "when capture converts them.", plan.provisional))
         else:
             out.append(_finding("frozen_check_scope", OBSERVATION, OK,
                                 f"{len(watched)} frozen tensor{'s' if len(watched) != 1 else ''} would be watched"
@@ -641,7 +649,7 @@ def _adapter_checks(fields, params, modules, unavailable):
 def scan(
     model: nn.Module, optimizers: Any = None, *, routers: Any = None, frozen_check: Any = None, tokenizer: Any = None,
     reply_endings: Any = None, update_readers: Any = None, router_readers: Any = None,
-    parameter_intent: Any = None, weight_ties: Any = None,
+    parameter_intent: Any = None, weight_ties: Any = None, tensor_readers: Any = None,
 ) -> list[dict[str, Any]]:
     """The pre-flight findings for `model` (and `optimizers`: one optimizer, or a list or tuple of them; and
     `routers`: `"auto"` or a mapping as `init` takes them), in a fixed order: `init_before_compile`,
@@ -653,6 +661,9 @@ def scan(
     `tensorquill.reply_endings.ReplyEndings`) declares (`reply_endings.check_template`; an observation, a template
     risk), then, with `update_readers` (as `init` takes them; an empty mapping asks about the optimizers' own and the
     built-in readers alone), `update_reader` (`_update_reader_check`).
+
+    For `frozen_check`, pass the same `tensor_readers` as at initialization. A matched type remains
+    provisional because the scan does not convert its values.
 
     Optional `parameter_intent` is a dict of exact paths. Give lists or tuples of parameter names in
     `trainable` and `frozen`, module paths to adapter names in `lora_targets`, and embedding paths to
@@ -699,7 +710,7 @@ def scan(
             findings.append(_finding("router_readable", OBSERVATION, NOT_CHECKED, _raised(error)))
         if frozen_check is not None:
             try:
-                findings.extend(_frozen_checks(m, optimizers, frozen_check))
+                findings.extend(_frozen_checks(m, optimizers, frozen_check, tensor_readers))
             except Exception as error:  # noqa: BLE001
                 findings.append(_finding("frozen_check_scope", OBSERVATION, NOT_CHECKED, _raised(error)))
     if tokenizer is not None:

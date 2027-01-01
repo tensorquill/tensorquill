@@ -24,6 +24,13 @@ class TransformerEngineAttentionReader:
             yield type(targets[0][1]), "forward", "DotProductAttention", {id(m): n for n, m in targets}
 
     @staticmethod
+    def _packed(name, args, kwargs):
+        layout = args[5] if len(args) > 5 else kwargs.get("qkv_format")
+        if layout is None:
+            layout = args[0].qkv_format
+        return type(layout) is str and layout == "thd"
+
+    @staticmethod
     def _arguments(name, function, args, kwargs, *, readers=None):
         import torch
 

@@ -919,7 +919,7 @@ def _combine_rank_evidence(per_rank, *, status, status_expected, unknown_ranks=N
         **_rank_blocks({n: per_rank[n] for n in judged}),
         **({"expert_load": group} if (group := _ev_moe._group_load(
             {n: per_rank[n].get("expert_load") for n in judged}, set(counted) | set(unknown),
-            (status or {}).get("world_size"))) else {}),
+            (status or {}).get("world_size"), {n: per_rank[n].get("moe_source") for n in judged})) else {}),
         **({"not_checked_by_rank": unchecked} if (unchecked := _not_checked_by_rank(own)) else {}),
         **({"not_checked": [dict(item) for item in unread]} if unread else {}),
         **({"watchdog": {**{k: status[k] for k in (
@@ -1526,7 +1526,8 @@ def _all_ranks_evidence(
             {n: looks[n]["report"].get("checkpoint_tensors") for n in judged})) else {}),
         **_rank_blocks({n: looks[n]["report"] for n in judged}),
         **({"expert_load": group} if (group := _ev_moe._group_load(
-            {n: looks[n]["report"].get("expert_load") for n in judged}, looks, (status or {}).get("world_size"))) else {}),
+            {n: looks[n]["report"].get("expert_load") for n in judged}, looks, (status or {}).get("world_size"),
+            {n: looks[n]["report"].get("moe_source") for n in judged})) else {}),
         "ranks": entries,
         **({"not_checked": not_checked} if not_checked else {}),
         **({"flight_recorder": recorder_summary} if recorder_summary else {}),

@@ -143,9 +143,9 @@ class _ShippedLayout(Layout):
 def _unsafe_gate(cls, spec):
     if spec.indices is not None or spec.counts is not None:
         return None
-    if cls == _at("deepseek_v3", "DeepseekV3TopkRouter") and spec.bias_attr is None:
-        return ("a raw top-k may omit correction bias and group selection. "
-                "Read the returned expert IDs with indices= or use routers='auto'")
+    if cls == _at("deepseek_v3", "DeepseekV3TopkRouter"):
+        return ("the gate alone cannot verify the parent's bias and group selection. "
+                "Read returned expert IDs with indices= or use counts= on the actual selection")
     if cls == _at("llama4", "Llama4Router") and not (
             spec.point == "requested" and getattr(spec.logits, "position", None) == 1):
         return "the first output contains masked scores. Use routers='auto' to read the selection logits"

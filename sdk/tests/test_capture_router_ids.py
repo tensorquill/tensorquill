@@ -325,6 +325,8 @@ def test_count_vectors_latch_bad_addends_before_cancellation_and_preserve_peers(
     assert set(failed["moe_refused"]) == {"bad", "overflow"}
     assert failed["moe"] == {"good": [1, 0]} and later["moe"] == {"good": [2, 0]}
     assert "moe_source" not in failed and "moe_refused" not in later
+    gaps = tensorquill.build_evidence(sink.records)["not_checked"]
+    assert any(g["check"] == "moe_routing" and g["routers"] == ["unused"] for g in gaps)
 
 
 def test_vector_entropy_is_independent_and_requires_matching_logits_on_every_forward():
@@ -432,3 +434,39 @@ def test_vector_shape_type_device_and_range_are_checked_before_accumulation():
             session.step()
     assert sink.records[0]["moe"] == {"valid": [1, 2]}
     assert set(sink.records[0]["moe_refused"]) == set(wrong)
+
+
+def test_wrapped_outputs_use_represented_values_before_selecting_ids_or_excluding_zero_weights():
+    class Codes(torch.Tensor):
+        pass
+
+    class Reader:
+        name = "offset"
+
+        def matches(self, cls):
+            return cls is Codes
+
+        def to_plain_float(self, tensor):
+            if tensor.dtype == torch.int8:
+                return None
+            return 1 - tensor.detach().as_subclass(torch.Tensor).float()
+
+    model = nn.ModuleDict({key: nn.Identity() for key in ("paired", "ids", "invalid", "logits")})
+    model.scale = nn.Parameter(torch.ones(()))
+    weights = torch.tensor([[1., 0.], [1., 0.]])
+    routing = torch.ones_like(weights, dtype=torch.bool)
+    sink = tensorquill.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with tensorquill.init(model, routers={key: 2 for key in model}, tensor_readers=[Reader()],
+                              sink=sink, every=1, auto_step=False) as session:
+            model["paired"]((weights.as_subclass(Codes), routing))
+            model["ids"]([weights.byte().as_subclass(Codes), torch.tensor([[1], [1]])])
+            model["invalid"]((weights.to(torch.int8).as_subclass(Codes), routing))
+            model["logits"]({"logits": weights.byte().as_subclass(Codes)})
+            session.step()
+    row, = sink.records
+    assert row["moe"] == {"paired": [0, 2], "ids": [0, 2], "logits": [0, 2]}
+    assert row["moe_left_out"] == {"paired": [2, 0]}
+    assert set(row["moe_refused"]) == {"invalid"}
+    assert row["moe_source"]["logits"]["form"] == "scores"

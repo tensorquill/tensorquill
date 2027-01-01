@@ -116,7 +116,14 @@ def test_flash_call_matches_sdpa(monkeypatch):
         sdpa(a, b, c)
         sdpa(a, b, c, is_causal=True, scale=.23)
 
-    got = _probe(flash, [FlashAttentionReader()])["attention"]
+    repeats = iter((flash, lambda: hopper.flash_attn_func(q, k, v, .23, True)))
+    sink = tq.MemorySink()
+    with tq.init(Toy(), sink=sink, auto_step=False, probe=lambda m: next(repeats)(), probe_every=1,
+                 attention_readers=[FlashAttentionReader()], heartbeat_seconds=None) as session:
+        session.step()
+        session.step()
+    got, later = [row["probe"]["attention"] for row in sink.records]
+    assert later == {"attention#3": got["attention#3"]}
     assert mod.flash_attn_func is dense and len(calls) == 2 and calls[0] == (q, .17, True, True)
     assert len(outputs) == 1 and outputs[0] is diagnostic
     want = _probe(reference, [])["attention"]
@@ -176,11 +183,11 @@ def test_flash_refusals_and_early_binding(monkeypatch, tmp_path):
 
     result = _probe(unsupported, readers)
     assert list(result["attention"]) == ["attention"]
-    reasons = list(result["attention_not_read"].values())
-    assert len(reasons) == 9 and all("flash_attn" in reason for reason in reasons)
-    for reason, word in zip(reasons, ("varlen", "kvcache", "dropout", "window", "alibi", "softcap",
-                                     "causal", "heads", "scale")):
-        assert word in reason
+    reasons = result["attention_not_read"]
+    assert len(reasons) == 9 and all("flash_attn" in reason for reason in reasons.values())
+    assert "varlen" in reasons["attention.packed"]
+    for i, word in enumerate(("kvcache", "dropout", "window", "alibi", "softcap", "causal", "heads", "scale"), 1):
+        assert word in reasons[f"attention#{i}"]
     mod.flash_attn_func = lambda *args: q
     refused = _probe(lambda: mod.flash_attn_func(q, q, q), readers)
     assert "signature" in refused["attention_not_read"]["attention"]

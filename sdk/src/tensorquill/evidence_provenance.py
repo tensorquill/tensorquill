@@ -24,7 +24,8 @@ _OLDER = "not_recorded_older_sdk"
 _LATER = "not_collected_in_0_1_0"
 _CUT = "field_truncated_size_limit"
 _HISTORY_BYTES = 20_480
-_FAMILIES = ("gradient", "router", "attention", "dataset", "checkpoint", "update", "tensor")
+_LEGACY_FAMILIES = ("gradient", "router", "attention", "dataset", "checkpoint", "update")
+_FAMILIES = (*_LEGACY_FAMILIES, "tensor")
 _DATASET = ("name", "revision", "config", "split")
 _HARDWARE = ("device_type", "accelerator", "device_count", "memory_per_device_bytes",
              "cpu_count", "platform", "machine", "runtime_version")
@@ -204,7 +205,10 @@ def _capture(doc, missing):
     readers = {k: configured[k] for k in _FAMILIES
                if isinstance(configured.get(k), list) and all(isinstance(x, str) for x in configured[k])}
     capture["readers"] = _fact("manifest.readers", readers if readers else _ABSENT, missing=missing)
-    absent = [key for key in _FAMILIES if key not in readers]
+    # Preserve replay of records predating reader inventories. A partial plan
+    # still needs to distinguish an unknown tensor policy from an explicit opt-out.
+    expected = _FAMILIES if configured else _LEGACY_FAMILIES
+    absent = [key for key in expected if key not in readers]
     if absent:
         capture["readers"]["families_missing"] = absent
     counts = doc.get("omissions_and_redactions", {}).get("counts", {})

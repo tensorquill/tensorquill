@@ -12,6 +12,9 @@ from . import readers as _readers
 from .distributed import DTensor
 
 ACTIVATION_UNREAD = "its output tensor conversion is unavailable"
+PARTIAL_UNREAD = (
+    "its output is a DTensor with a Partial placement: each rank holds an addend of the output, not its values"
+)
 COMPILED_UNREAD_SUFFIX = ", a tensor subclass, which TensorQuill does not read under torch.compile"
 GRADIENT_UNREAD = "gradient tensor conversion unavailable"
 WEIGHT_UNREAD = "weight tensor conversion unavailable"
@@ -81,6 +84,17 @@ def known_tensor_readers(model: nn.Module, readers: tuple) -> tuple[str, ...]:
     return tuple(getattr_static(readers[i], "name") for i in sorted(matches))
 
 
+def matching_reader(cls: type, readers: tuple) -> TensorReader | None:
+    """Select by type alone so preflight never needs to convert a tensor."""
+    for reader in readers:
+        matched = reader.matches(cls)
+        if matched is True:
+            return reader
+        if matched is not False:
+            raise TypeError("a tensor reader must return a bool from matches")
+    return None
+
+
 def tensor_values(tensor: torch.Tensor, readers: tuple, *, strict: bool = False) -> torch.Tensor | None:
     """Unwrap one outer distribution and one local conversion. No recursive reader chains.
 
@@ -103,11 +117,9 @@ def tensor_values(tensor: torch.Tensor, readers: tuple, *, strict: bool = False)
             if DTensor is not None and isinstance(tensor, DTensor):
                 return None
             cls = type(tensor)
-            for reader in readers:
-                matched = reader.matches(cls)
-                if matched is False:
-                    continue
-                if matched is not True or tensor.is_nested or tensor.is_meta or tensor.layout != torch.strided:
+            reader = matching_reader(cls, readers)
+            if reader is not None:
+                if tensor.is_nested or tensor.is_meta or tensor.layout != torch.strided:
                     return None
                 value = reader.to_plain_float(tensor)
                 if (type(value) is not torch.Tensor or value.requires_grad or value.is_nested

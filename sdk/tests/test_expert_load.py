@@ -224,7 +224,7 @@ def test_the_block_changes_no_run_state_no_check_and_no_incident(monkeypatch):
     rows = [_row(0, [0, 0, 0, 0], unassigned=4), _row(1), _row(2, [0, 0, 0, 0], unassigned=4)]
     with_block = ev.build_evidence(rows)
     assert with_block["expert_load"]["routers"]["r"]["complete"] is False
-    monkeypatch.setattr(_ev_moe._ExpertLoad, "block", lambda self, repeated, attempts: None)
+    monkeypatch.setattr(_ev_moe._ExpertLoad, "block", lambda self, repeated, attempts, conflicts: None)
     without = ev.build_evidence(rows)
     assert "expert_load" not in without
     for key in ("run_state", "not_checked", "kind_checks", "incidents"):
@@ -338,6 +338,17 @@ def test_a_balanced_group_from_mirrored_ranks_is_pooled_before_the_ratios():
     assert group["counts"] == [4, 4, 4, 4] and group["max_vio"] == 0.0 and group["min_over_median"] == 1.0
     assert group["ranks"] == [0, 1] and group["assignments"] == 16 and group["complete"] is True
     assert [e["expert_load"]["routers"]["r"]["max_vio"] for e in view["expert_load_by_rank"]] == [1.0, 1.0]
+    vector = {"r": {"form": "counts", "point": "dispatched"}}
+    choices = {"r": {"form": "scores", "point": "requested"}}
+    first = dict(_row(0, [1, 3]), moe_source=vector)
+    for source in (vector, choices):
+        peer = dict(_row(0, [1, 3], rank=1), moe_source=source)
+        separate = ev.combine_rank_evidence({0: ev.build_evidence([first]), 1: ev.build_evidence([peer])})
+        assert "counts" not in separate["expert_load"]["routers"]["r"]
+        assert [e["expert_load"]["routers"]["r"]["counts"] for e in separate["expert_load_by_rank"]] == [[1, 3]] * 2
+    resumed = ev.build_evidence([first, dict(_row(1, [2, 2], attempt=2), moe_source=choices)])
+    assert not resumed["moe_source"]["r"] and "expert_load" not in resumed
+    assert any(e["check"] == "expert_load" and e["routers"] == ["r"] for e in resumed["not_checked"])
 
 
 def test_unequal_rank_traffic_is_pooled_not_averaged():

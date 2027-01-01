@@ -141,9 +141,9 @@ ALLOWED = [
     ('Distributed tensor representation. Local stats, exclusions and whole-norm coverage.', [
         ('capture_options.py', '_sharded_ranks', 'if _DTensor is None:', 1),
         ('capture_options.py', '_sharded_ranks', 'sizes = [int(p.device_mesh.size()) for p in model.parameters() if isinstance(p, _DTensor)]', 1),
-        ('capture_stats.py', '_stats_hook.read', 'distributed = type(x) is _DTensor', 1),
-        ('capture_stats.py', '_stats_hook.read', 'if any(placement.is_partial() for placement in x.placements):', 1),
-        ('capture_stats.py', '_stats_hook.read', 'x = x.to_local()', 1),
+        ('capture_stats.py', '_first_tensor', 'distributed = type(item) is _DTensor', 1),
+        ('capture_stats.py', '_first_tensor', 'if any(placement.is_partial() for placement in item.placements):', 1),
+        ('capture_stats.py', '_first_tensor', 'item = item.to_local()', 1),
         ('capture_stats.py', '<module>', 'from torch.distributed.tensor import DTensor as _DTensor', 1),
         ('distributed.py', '<module>', 'from torch.distributed.tensor import DTensor', 1),
         ('distributed.py', 'unwrap_local', 'if DTensor is not None and isinstance(tensor, DTensor):', 1),
@@ -722,7 +722,7 @@ ALLOWED = [
     ('Select the trace-safe layer measurement path.', [
         ('capture_stats.py', '_stats_hook.refuse', 'if torch.compiler.is_compiling():', 1),
         ('capture_stats.py', '_stats_hook.read', 'kept = _row_max_compiled(buf, index) if torch.compiler.is_compiling() else kept_eager()', 1),
-        ('capture_stats.py', '_stats_hook.read', 'if torch.compiler.is_compiling():', 1),
+        ('capture_stats.py', '_stats_hook.read', 'if torch.compiler.is_compiling():', 2),
         ('capture_stats.py', '_stats_hook.hook', 'if torch.compiler.is_compiling():', 1),
     ]),
     ('Make only those buffer operations opaque to Dynamo while preserving their native autograd handling.', [
@@ -952,12 +952,11 @@ CONVENTIONS = [
         ('capture_stats.py', '_first_tensor', 'elif isinstance(output, (tuple, list)):', 1),
         ('capture_stats.py', '_first_tensor', 'elif isinstance(output, dict):', 1),
         ('capture_stats.py', '_first_tensor', 'candidates = output.values()', 1),
-        ('capture_stats.py', '_first_tensor', 'if _compiled_subclass(item) and type(item) is not _DTensor:', 1),
+        ('capture_stats.py', '_first_tensor', 'elif _compiled_subclass(item) and type(item) is not _DTensor:', 1),
         ('capture_stats.py', '_first_tensor', 'if item.is_floating_point() != integer and item.dtype != torch.bool:', 1),
         ('probe.py', '_first_float', 'if isinstance(output, (tuple, list)):', 1),
         ('probe.py', '_first_float', 'elif isinstance(output, dict):', 1),
         ('probe.py', '_first_float', 'items = output.values()', 1),
-        ('probe.py', '_first_float', 'if isinstance(item, torch.Tensor) and item.is_floating_point():', 1),
     ]),
     ('Repeated blocks on a model', [
         ('capture_stats.py', '_block_layers', 'if not isinstance(module, (nn.ModuleList, nn.ModuleDict)) or len(module) < 2 or id(module) in inside:', 1),
@@ -1083,7 +1082,6 @@ CONVENTIONS = [
         ('probe.py', 'find_head', 'inner = _inner_models(model, lambda m: callable(getattr(m, "get_output_embeddings", None)))', 1),
         ('probe.py', 'find_head', 'found = wrapped.get_output_embeddings()', 1),
         ('probe.py', 'install_head_hook.pre', 'hidden = args[0] if args else None', 1),
-        ('probe.py', 'install_head_hook.pre', 'if not isinstance(hidden, torch.Tensor) or not hidden.is_floating_point():', 1),
     ]),
     ('Probe input', [
         ('probe.py', 'input_signature', 'if isinstance(probe, torch.Tensor):', 1),

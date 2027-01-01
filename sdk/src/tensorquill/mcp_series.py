@@ -34,7 +34,7 @@ from .sink import is_records_path
 from .evidence_common import ALL_RANKS_VIEW, _router_total
 from .evidence_trends import HEAD_NUMBERS
 from .evidence_activations import _attention_values
-from .evidence_moe import routers_refused
+from .evidence_moe import moe_source, routers_refused
 from .evidence_records import merged_scalar_points
 from .mcp_source import (
     DATA_SCALARS, SERIES_KEPT, SERIES_KINDS, RUN_LEVEL, SeriesIndex, ToolError, Source, _judged_rank, _integer,
@@ -1027,8 +1027,7 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
             tail["refused"] = refused
         facts = index.routers.get(name) if index is not None and chosen is None else None
         if facts is None:
-            facts = (next((r["moe_source"] for r in (records if held is not None else ())
-                           if isinstance(r.get("moe_source"), Mapping) and name in r["moe_source"]), None),
+            facts = (moe_source(records) if held is not None else None,
                      _entropy_scoring(records if held is not None else (), name))
             if index is not None and chosen is None:
                 index.routers[name] = facts

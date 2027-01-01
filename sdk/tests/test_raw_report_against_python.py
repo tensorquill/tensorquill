@@ -37,8 +37,8 @@ CASES: dict[str, tuple[list[dict[str, Any]], Any]] = {
         {"r0": {"form": "scores"}, "r2": {}},
     ),
     "first_object_wins": (
-        sources({"r1": "bad"}, {"r1": {"form": "f", "point": "dispatched", "x": 1}}, {"r1": {"form": "g"}}),
-        {"r1": {"form": "f", "point": "dispatched"}},
+        sources({"r1": "bad"}, {"r1": {"form": "f", "point": "dispatched", "x": 1}}, {"r1": {"form": "counts", "point": "dispatched"}}),
+        {"r1": {}},
     ),
     "empty_object_first_wins": (
         sources({"r1": {}}, {"r1": {"form": "f", "point": "dispatched"}}),
@@ -50,10 +50,10 @@ CASES: dict[str, tuple[list[dict[str, Any]], Any]] = {
             row(0, moe_source={"r1": "bad"}),
             row(2, moe_source={"r1": {"form": "a", "point": "requested"}}),
             row(3),
-            row(1, attempt=2, moe_source={"r1": {"form": "b", "point": "dispatched", "y": 2}}),
+            row(1, attempt=2, moe_source={"r1": {"form": "indices", "point": "dispatched", "y": 2}}),
             row(2, attempt=2),
         ],
-        {"r1": {"form": "b", "point": "dispatched"}},
+        {"r1": {"form": "indices", "point": "dispatched"}},
     ),
     "well_formed": (
         sources(

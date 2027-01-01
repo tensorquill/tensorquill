@@ -53,10 +53,19 @@ class FlexAttentionReader:
             if isinstance(cached, type) and isinstance(child, cached):
                 yield path, child, cached, "compiled_flex_attn"
                 continue
-            fn = vars(type(child)).get("forward")
-            if type(fn) is not FunctionType or kernel is None:
+            if kernel is None or "forward" not in vars(type(child)):
+                continue
+            fn = original(type(child), "forward")
+            if type(fn) is not FunctionType:
                 continue
             owner = sys.modules.get(fn.__module__)
+            if "flex_attention" in fn.__code__.co_names:
+                for cell in fn.__closure__ or ():
+                    try:
+                        if cell.cell_contents is module:
+                            yield path, child, module, "flex_attention"
+                    except ValueError:  # an unbound closure
+                        continue
             for name in fn.__code__.co_names:
                 obj = fn.__globals__.get(name)
                 if obj is module and "flex_attention" in fn.__code__.co_names:
@@ -71,18 +80,24 @@ class FlexAttentionReader:
 
     @classmethod
     def _bindings(cls, original, model, explicit):
-        sites = dict.fromkeys((owner, field) for _, _, owner, field in cls._sites(model, original))
+        sites, scopes = {}, {}
+        for path, child, owner, field in cls._sites(model, original):
+            path = path or "model"
+            sites.setdefault((owner, field), set()).add(path)
+            if "forward" in vars(type(child)):
+                scopes.setdefault(type(child), {})[id(child)] = path
         module = sys.modules.get("torch.nn.attention.flex_attention")
         if explicit and not sites and module is not None and callable(vars(module).get("flex_attention")):
-            sites[module, "flex_attention"] = None
-        for owner, field in sites:
+            yield module, "flex_attention", "flex_attention"
+        for owner, targets in scopes.items():
+            yield owner, "forward", None, targets
+        for (owner, field), paths in sites.items():
             if isinstance(owner, type):
-                if isinstance(vars(owner).get(field), staticmethod):
-                    yield owner, field, "compiled_flex_attn", "compiled_flex_attn"
-                else:
-                    yield None, field, "compiled_flex_attn", "compiled_flex_attn"
+                if not isinstance(vars(owner).get(field), staticmethod):
+                    owner = None
+                yield owner, field, "compiled_flex_attn", tuple(paths)
             else:
-                yield owner, field, "flex_attention"
+                yield owner, field, "flex_attention", tuple(paths)
 
     @staticmethod
     def _arguments(name, function, args, kwargs, *, readers=None):

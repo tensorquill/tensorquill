@@ -104,6 +104,21 @@ def test_a_parameter_with_no_gradient_on_any_rank_is_left_out_as_a_run_on_one_ra
     assert entry["not_checked"] == [] and "frozen" not in group["params"]
     assert group["grad_norm"]["whole"] == pytest.approx(math.sqrt(29))
 
+    # All ranks can fail to convert the same tensor while another parameter remains measurable.
+    for rows in records.values():
+        rows[1]["grads_not_read"] = {"frozen": "unread gradient"}
+        rows[2]["grads_not_read"] = {"b": "unread gradient"}
+        del rows[2]["grad_norms"]["b"]
+        rows[1]["grad_norm"] = rows[2]["grad_norm"] = None
+    result = ev.whole_series(records)
+    for step in (1, 2):
+        entry, group = whole(result, step)
+        assert group["params"]["w"]["grad_norm"]["whole"] == 5.
+        assert "grad_norm" not in group
+        assert any(e["why"] == "total_not_combined" for e in entry["not_checked"])
+    _, first = whole(result, 0)
+    assert first["grad_norm"]["whole"] == pytest.approx(math.sqrt(29))
+
 
 def hybrid():
     """Four ranks in two replica groups ({0, 1} and {2, 3}), `w` sharded within each: rank r holds 6 of 12 elements.

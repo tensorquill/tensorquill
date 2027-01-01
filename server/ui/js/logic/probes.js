@@ -713,7 +713,8 @@ function recordedDetails(row) {
     }
     facts.push(["Input precision", text(s.input_dtype)], ["Weight precision", text(s.weight_dtype)]);
   } else if (row.stage === "attention") {
-    context = "Recorded attention · Entropy over rows with multiple visible keys · Map spans the first sample or packed sequence";
+    const scope = s.map_scope === "packed" ? "Packed sequence" : "First sample";
+    context = "Recorded attention · Entropy over rows with multiple visible keys · " + scope;
     for (const field of ["rows", "masked_rows", "invalid_rows", "valid_rows", "query_len", "key_len"]) {
       facts.push([attention[field], text(/** @type {ProbeCell} */ (s[field]))]);
     }

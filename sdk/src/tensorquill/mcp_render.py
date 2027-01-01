@@ -460,6 +460,10 @@ def _carry_blocks(evidence: Mapping[str, Any], answer: dict[str, Any], keys: Ite
     wanted = set(ranks) if ranks is not None else None
     for key in keys:
         value = evidence.get(key)
+        if key == "moe_source_by_rank":
+            value = [{"rank": row["rank"], "moe_source": _routing(row["moe_source"]).get("moe_source", {})}
+                     for row in value if isinstance(row, Mapping) and type(row.get("rank")) is int
+                     and isinstance(row.get("moe_source"), Mapping)] if isinstance(value, list) else []
         if isinstance(value, Mapping) and value:
             answer[key] = copy.deepcopy(dict(value))
         elif isinstance(value, list) and value:

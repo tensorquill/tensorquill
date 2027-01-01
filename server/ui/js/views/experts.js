@@ -398,7 +398,7 @@ export function modelExperts(run, ctx, request) {
       const gaps = routingGaps(result.items, group?.items, range);
       const complete = !!win?.complete && result.complete && !gaps.length;
       const sources = result.complete && !gaps.length ? result.items : [];
-      const model = expertValues(win?.pages ?? [], complete, [], group?.split ? [] : ranks, routingSupport(verified), win?.calculations);
+      const model = expertValues(win?.pages ?? [], complete, [], group?.split ? [] : ranks, routingSupport(verified), win?.calculations, result.items);
       membership = currentMembership();
       view?.close();
       holder.replaceChildren(events);

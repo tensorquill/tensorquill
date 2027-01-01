@@ -68,7 +68,7 @@ def test_direct_probe_owns_its_calls_and_rejects_unsafe_modifiers():
 
     result = _record(forward)
     assert observed == [False, False, False, False, True, False] and not side_effect
-    assert set(result["attention_not_read"]) == {"bad", "ambiguous", "custom#1"}
+    assert set(result["attention_not_read"]) == {"bad", "ambiguous", "custom.1"}
     assert list(result["attention"]) == ["custom"]
     expected = torch.arange(3.).expand(2, 3, 3) + torch.arange(2.)[:, None, None]
     _check(result["attention"]["custom"], expected.masked_fill(torch.ones(3, 3).triu(1).bool(), -torch.inf))
@@ -100,11 +100,12 @@ def test_packed_probe_snapshots_inputs_and_reads_offsets_only_on_writer(monkeypa
         monkeypatch.setattr(torch.Tensor, method, watched(getattr(torch.Tensor, method)))
     result = _record(observe)
     assert accepted == [True, True] and reads and owner not in reads
-    assert list(result["attention_not_read"]) == ["invalid"]
+    assert list(result["attention_not_read"]) == ["invalid.packed"]
+    assert result["attention"]["packed.packed"].get("map_scope") == "packed"
     expected = torch.full((1, 5, 5), -torch.inf)
     expected[0, 0, 0] = 32.
     expected[0, 2:, 2:] = torch.tensor([[3., 6., 9.], [4., 8., 12.], [1., 2., 3.]])
-    _check(result["attention"]["packed"], expected)
+    _check(result["attention"]["packed.packed"], expected)
 
 
 def test_flash_windows_softcap_and_rectangular_alignment(monkeypatch):
@@ -154,16 +155,16 @@ def test_flex_sparse_noop_full_and_partial_blocks(monkeypatch):
 
     result = _probe(forward, [FlexAttentionReader()])
     assert len(outputs) == 2 and all(a is q and b is k for a, b in outputs)
-    assert list(result["attention"]) == ["attention", "attention#1"]
+    assert list(result["attention"]) == ["attention.flex_attention", "attention.flex_attention.1"]
     expected = k.flatten().expand(2, 3, 4).clone()
     expected[:, 0, 1] = -torch.inf
-    _check(result["attention"]["attention#1"], expected)
+    _check(result["attention"]["attention.flex_attention.1"], expected)
     expected[:, 0, 1] = 2.
     expected[:, :, 2:] = -torch.inf
-    _check(result["attention"]["attention"], expected)
+    _check(result["attention"]["attention.flex_attention"], expected)
     monkeypatch.setattr(kernel, "__module__", flex.__name__)
     unfused = _probe(forward, [FlexAttentionReader()])
-    assert not unfused["attention"] and set(unfused["attention_not_read"]) == {"attention", "attention#1"}
+    assert not unfused["attention"] and set(unfused["attention_not_read"]) == {"attention.flex_attention", "attention.flex_attention.1"}
 
 
 def test_mixed_readers_own_the_outer_kernel_and_restore_descriptors(monkeypatch):
@@ -224,18 +225,32 @@ def test_mixed_readers_own_the_outer_kernel_and_restore_descriptors(monkeypatch)
 
     readers = [FlashAttentionReader(), TransformerEngineAttentionReader(), FlexAttentionReader()]
     for order in (readers, readers[::-1]):
-        result = _record(forward, model, order)
+        other = lambda s, m: m.other(q, k, k)
+        calls = iter((lambda s, m: (m.te(q, k, k), other(s, m)), other, forward))
+        sink = tq.MemorySink()
+        with tq.init(model, probe=lambda m: next(calls)(session, m), probe_every=1, auto_step=False,
+                     attention_readers=order, sink=sink, heartbeat_seconds=None) as session:
+            for _ in range(3):
+                session.step()
+        both, second, result = [row["probe"] for row in sink.records]
+        peer = "other.transformer_engine_attention"
+        assert peer in both["attention"] and second["attention"] == {peer: both["attention"][peer]}
+        assert "te.transformer_engine_attention" in second["attention_not_read"]
         assert vars(FlexInnerAttention)["compiled_flex_attn"] is descriptor and flash.flash_attn_func is _dense
-        assert set(result["attention_not_read"]) == {"attention#3", "other", "attention#8", "attention#9",
-                                                     "attention#10", "attention#11"}
-        assert list(result["attention"]) == ["attention", "attention#1", "attention#2", "attention#4",
-                                             "attention#5", "attention#6", "attention#7"]
-        _check(result["attention"]["attention#6"], k.flatten().expand(1, 2, 5))
-        torch.testing.assert_close(torch.tensor(result["attention"]["attention#7"]["map"]), torch.eye(2))
+        target = "te.transformer_engine_attention"
+        assert set(result["attention_not_read"]) == {
+            target + ".3", "other.transformer_engine_attention", target + ".packed.1",
+            target + ".5", target + ".6", target + ".7",
+        }
+        got = result["attention"]
+        assert list(got) == [target, target + ".1", target + ".2", "attention.flash_attn",
+                             "titan.flex_attention", target + ".4", target + ".packed"]
         scores = k.flatten().expand(1, 2, 5)
-        _check(result["attention"]["attention"], scores.masked_fill(torch.ones(2, 5).triu(1).bool(), -torch.inf))
-        _check(result["attention"]["attention#1"], scores.masked_fill(torch.ones(2, 5).triu(4).bool(), -torch.inf))
-        _check(result["attention"]["attention#2"], scores.masked_fill(kmask[0] | qmask[0].transpose(1, 2), -torch.inf))
+        _check(got[target + ".4"], scores)
+        torch.testing.assert_close(torch.tensor(got[target + ".packed"]["map"]), torch.eye(2))
+        _check(got[target], scores.masked_fill(torch.ones(2, 5).triu(1).bool(), -torch.inf))
+        _check(got[target + ".1"], scores.masked_fill(torch.ones(2, 5).triu(4).bool(), -torch.inf))
+        _check(got[target + ".2"], scores.masked_fill(kmask[0] | qmask[0].transpose(1, 2), -torch.inf))
 
 
 def test_flash_packed_shared_and_separate_offsets(monkeypatch):
@@ -270,11 +285,11 @@ def test_flash_packed_shared_and_separate_offsets(monkeypatch):
         flash.flash_attn_varlen_kvpacked_func(q, torch.stack((q, q), 1), lengths, lengths, 2, 2)
 
     result = _probe(forward, [FlashAttentionReader()])
-    assert list(result["attention_not_read"]) == ["attention#2"]
-    assert result["attention"]["attention#3"] == result["attention"]["attention"]
+    assert list(result["attention_not_read"]) == ["attention.packed.2"]
+    assert result["attention"]["attention.packed.3"] == result["attention"]["attention.packed"]
     scores = q.flatten().outer(q.flatten())
-    for label, visible in (("attention", [[1, 1, 0], [1, 1, 0], [0, 0, 1]]),
-                           ("attention#1", [[0, 0, 0], [1, 0, 0], [0, 1, 1]])):
+    for label, visible in (("attention.packed", [[1, 1, 0], [1, 1, 0], [0, 0, 1]]),
+                           ("attention.packed.1", [[0, 0, 0], [1, 0, 0], [0, 1, 1]])):
         _check(result["attention"][label], scores.masked_fill(~torch.tensor(visible).bool(), -torch.inf)[None])
 
 
@@ -346,5 +361,113 @@ def test_implicit_flex_reads_a_direct_import_and_preserves_the_alias(monkeypatch
     out = []
     result = _record(lambda s, m: out.append(m(q)), Model(), None)
     assert out == [marker] and _flex_alias is kernel
-    assert list(result["attention"]) == ["attention"]
+    assert list(result["attention"]) == ["model.flex_attention"]
     assert "attention_not_read" not in result
+
+
+def test_native_refusal_and_recovery_are_local_to_the_attention_call():
+    from test_tensor_readers import Codes, Reader
+
+    class Unknown(torch.Tensor):
+        pass
+
+    sink = tq.MemorySink()
+    q = torch.tensor([[[[6.], [8.]]]])
+    inputs = iter([Codes, Unknown, Codes])
+
+    def forward(m):
+        x = q.as_subclass(next(inputs))
+        F.scaled_dot_product_attention(x, x, x)
+        F.scaled_dot_product_attention(q, q, q)
+
+    with tq.init(Toy(), sink=sink, probe=forward, probe_every=1, auto_step=False,
+                 tensor_readers=[Reader()], heartbeat_seconds=None) as session:
+        for _ in range(3):
+            session.step()
+    first, gap, last = [item["probe"] for item in sink.records]
+    assert first["attention"]["attention"]["max_logit"] == [16.]
+    assert list(gap.get("attention_not_read", {})) == ["attention"]
+    assert list(gap["attention"]) == ["attention#1"]
+    assert gap["attention"]["attention#1"]["max_logit"] == [64.]
+    assert last["attention"] == first["attention"] and "attention_not_read" not in last
+
+
+def test_probe_histogram_replica_and_head_read_the_represented_tensor():
+    from tensorquill import probe
+    from test_tensor_readers import Codes, Reader
+
+    model = nn.Sequential(nn.Identity(), nn.Linear(2, 3, bias=False))
+    with torch.no_grad():
+        model[1].weight.copy_(torch.tensor([[1., 0.], [0., 1.], [1., -1.]]))
+    state = probe.ProbeState()
+    state.compare = True
+    state.head_name = "1"
+    state.tensor_readers = (Reader(),)
+    handles = probe.install_probe_hooks([("hidden", model[0])], state)
+    handles.extend(probe.install_head_hook(model[1], state))
+
+    def read(x):
+        return probe.run_probe(model, lambda m: m(x), state, [torch.device("cpu")])
+
+    try:
+        raw = torch.tensor([[6., 8.]])
+        expected = read(raw / 2)
+        assert expected["histograms"]["hidden"]["hi"] == 4.
+        assert expected["head"]["mean"] == 2.
+        observed = read(raw.as_subclass(Codes))
+        for key in ("histograms", "replica_probe", "head"):
+            assert observed[key] == expected[key]
+        integer = probe.run_probe(model, lambda m: m[0]((raw.int().as_subclass(Codes), raw)),
+                                  state, [torch.device("cpu")])
+        assert integer["histograms"] == expected["histograms"]
+        assert integer["replica_probe"]["blocks"] == expected["replica_probe"]["blocks"]
+        state.tensor_readers = ()
+        unread = read(raw.as_subclass(Codes))
+        assert not unread["histograms"] and "hidden" in unread["replica_probe"]["unread"]
+        assert not unread["replica_probe"]["blocks"] and "not_read" in unread["head"]
+    finally:
+        for handle in handles:
+            handle.remove()
+
+
+def test_shared_flex_entry_keeps_each_modules_identity_when_order_changes(monkeypatch):
+    import torch.nn.attention.flex_attention as flex
+
+    def kernel(query, key, value):
+        return query
+
+    monkeypatch.setattr(flex, "flex_attention", kernel)
+    monkeypatch.setitem(globals(), "_flex_alias", kernel)
+
+    class Site(nn.Module):
+        def forward(self, x):
+            return _flex_alias(x, x, x)
+
+    model = Toy()
+    class Nested(nn.Module):
+        def forward(self, x):
+            return flex.flex_attention(x, x, x)
+
+    model.first, model.second, model.third = Site(), Site(), Nested()
+    sink = tq.MemorySink()
+    q = torch.ones(1, 1, 2, 1)
+    calls = iter([("first", "second", "third"), ("second",), ("third", "second", "first")])
+
+    def forward(m):
+        for name in next(calls):
+            getattr(m, name)(q * (2. if name == "first" else 3.))
+
+    with tq.init(model, sink=sink, auto_step=False, probe=forward, probe_every=1, heartbeat_seconds=None) as s:
+        for _ in range(3):
+            s.step()
+    assert len(sink.records) == 3
+    for index, row in enumerate(sink.records):
+        result = row["probe"]
+        assert "second.flex_attention" in result["attention"]
+        assert result["attention"]["second.flex_attention"]["max_logit"] == [9.]
+        if index == 1:
+            assert set(result["attention_not_read"]) == {"first.flex_attention", "third.flex_attention"}
+        else:
+            assert result["attention"]["first.flex_attention"]["max_logit"] == [4.]
+            assert result["attention"]["third.flex_attention"]["max_logit"] == [9.]
+            assert "attention_not_read" not in result

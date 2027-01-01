@@ -49,6 +49,8 @@ def _numeric(value):
 
 
 def _summary(item, name, capture):
+    if name == "map_scope" and item == "packed":
+        return item
     if type(item) is bool or name == "scoring" and item in ("sigmoid", "softmax"):
         return item
     if isinstance(item, str):

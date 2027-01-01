@@ -139,7 +139,7 @@ from . import environment as _environment
 from ._batch_plan import BatchNote, SessionPlan, add_note, checked_plan, noted, rows_of, whole
 from .disabled import DisabledSession
 from .capture_tensors import (
-    ACTIVATION_UNREAD, COMPILED_UNREAD_SUFFIX, GRADIENT_UNREAD, WEIGHT_UNREAD, known_tensor_readers, tensor_values,
+    ACTIVATION_UNREAD, PARTIAL_UNREAD, COMPILED_UNREAD_SUFFIX, GRADIENT_UNREAD, WEIGHT_UNREAD, known_tensor_readers, tensor_values,
 )
 from .capture_stats import (
     STATS, _SEEN, _LOW_PRECISION, LayerFilter, _first_tensor, _PLAIN_TYPES, _compiled_subclass, _output_unread,
@@ -1622,7 +1622,7 @@ class Session:
         self._entropy_refused: dict[str, str] = dict(plan.entropy_refused or {})
         self._entropy_refused_written: set[str] = set()
         for name, why in self._entropy_refused.items():
-            _warn(f"TensorQuill is not reading the token entropy of the router {name!r}: {why}.")
+            _warn(f"TensorQuill is not reading the token entropy of the router {self._names.recorded(name)!r}: {why}.")
         self._grad_idx_cache: dict[tuple[int, ...], torch.Tensor] = {}
         self._grad_why: dict[str, str] = {}
         self._grad_why_written: set[str] = set()
@@ -2378,6 +2378,7 @@ class Session:
         for index in range(n_params) if indices is None else indices:
             param = self._params[index]
             grad = param.grad
+            converted = False
             if grad is None:
                 for reader in self._gradient_readers:
                     grad = reader.read(param, self._reader_params, self._dist_opt_seen, prepared,
@@ -2393,6 +2394,7 @@ class Session:
                         grad = None
                     else:
                         sources[index] = reader
+                        converted = prepared.pop("converted", False)
                     break
                 if grad is None:
                     continue
@@ -2400,7 +2402,9 @@ class Session:
                 self._zero_buffers.pop(self.param_names[index], None)
             try:
                 if type(grad) is not torch.Tensor:
+                    original = grad
                     grad = tensor_values(grad, self._tensor_readers)
+                    converted = grad is not original
                     if grad is None:
                         sources.pop(index, None)
                         into[index, 1].fill_(2.0)
@@ -2410,11 +2414,25 @@ class Session:
                 if grad is None or isinstance(grad, str):
                     sources.pop(index, None)
                     if grad is not None:
-                        self._grad_not_read(index, grad)
+                        if converted:
+                            into[index, 1].fill_(2.0)
+                        else:
+                            self._grad_not_read(index, grad)
+                    continue
+                if converted:
+                    out = torch.float32 if grad.dtype in _LOW_PRECISION else None
+                    norm = torch.linalg.vector_norm(grad, 2, dtype=out).reshape(())
+                    if norm.device != into.device:
+                        norm = _move_statistics(norm, into)
+                    into[index, 0].copy_(norm)
+                    into[index, 1].fill_(1.0)
                     continue
             except Exception as error:  # noqa: BLE001
                 sources.pop(index, None)
-                self._grad_not_read(index, f"reading it raised {type(error).__name__}")
+                if converted:
+                    into[index, 1].fill_(2.0)
+                else:
+                    self._grad_not_read(index, f"reading it raised {type(error).__name__}")
                 continue
             groups.setdefault((grad.device, grad.dtype), []).append((index, grad))
 
@@ -3033,6 +3051,23 @@ class Session:
                 continue
             if data.is_complex():
                 data = torch.view_as_real(data.resolve_conj())
+            if converted is not param:
+                # A conversion can materialize a full floating copy. Reduce it before converting the next weight.
+                exact = self._exact_weights and data.device.type != "mps"
+                if not exact:
+                    inexact.append(index)
+                out = dtype if exact else (torch.float32 if data.dtype in _LOW_PRECISION else None)
+                try:
+                    norm, = _foreach_norm([data], out)
+                    if norm.device != current.device:
+                        norm = _move_statistics(norm, current)
+                    current[index].copy_(norm)
+                except Exception as error:  # noqa: BLE001
+                    if _from_signal_handler(error):
+                        raise
+                    current[index].fill_(math.nan)
+                    not_read[self.param_names[index]] = WEIGHT_UNREAD
+                continue
             groups.setdefault((data.device, data.dtype), []).append((index, data))
         self._weight_dtypes = dtypes
         self._weight_16bit = frozenset(sixteen)
@@ -5153,7 +5188,7 @@ class Session:
         self._auto_chosen = {name: label for name in self._routers}
         self._auto_refused = {name: _auto_refusal(name, why, auto, self._names.recorded(name))
                               for name, why in auto.refused.items()}
-        if auto.layout is not None:
+        if auto.layout is not None or auto._matches:
             try:
                 _log.info("%s", _router_registry.chosen_line(auto))
             except Exception:  # noqa: BLE001  # the line is lost, never the session
@@ -5166,7 +5201,7 @@ class Session:
                     f"{reason}. A hand-written routers= map is required; no expert load is recorded."
                 )
             else:
-                _warn(f"TensorQuill is not counting the router {name!r}: {reason}. Its expert loads are not recorded.")
+                _warn(f"TensorQuill is not counting the router {self._names.recorded(name)!r}: {reason}. Its expert loads are not recorded.")
         if not self._routers and self._auto_refused and auto.model_class not in self._auto_refused:
             _warn(
                 f"TensorQuill is counting no router for {auto.model_class} (keeping router-only capture); "
@@ -5247,7 +5282,7 @@ class Session:
                 name: first
                 for row, (name, first) in enumerate(zip(self.layer_names, firsts))
                 if first and name not in self._layers_not_read_written
-                and (row not in self._layers_ever_read or first == ACTIVATION_UNREAD
+                and (row not in self._layers_ever_read or first in (ACTIVATION_UNREAD, PARTIAL_UNREAD)
                      or first.endswith(COMPILED_UNREAD_SUFFIX))
             }
             late: dict[str, str] = {}
@@ -5304,7 +5339,7 @@ class Session:
                 if name in self._router_problems_said:
                     continue
                 self._router_problems_said.add(name)
-            message = f"TensorQuill is not counting the router {name!r}: {reason}. Its expert loads are not recorded."
+            message = f"TensorQuill is not counting the router {self._names.recorded(name)!r}: {reason}. Its expert loads are not recorded."
             if say is None:
                 _warn(message, stacklevel=stacklevel)
             else:
@@ -7297,7 +7332,7 @@ class Session:
             if self._router_family:
                 why = f"router reader {self._router_family}: {why}"
             self._entropy_refused[name] = why
-            self._said_later.append(f"TensorQuill is not reading the token entropy of the router {name!r}: {why}.")
+            self._said_later.append(f"TensorQuill is not reading the token entropy of the router {self._names.recorded(name)!r}: {why}.")
 
         for j, name in enumerate(self._entropy_names):
             if name in self._entropy_refused:
@@ -7600,9 +7635,12 @@ class Session:
             if probes is not None and probes[i] is not None and isinstance(probes[i].get("replica_probe"), dict):
                 record["replica_probe"] = {"v": 1, "launch": launch, **probes[i]["replica_probe"]}
             step_moe = {name: rows[i] for name, rows in moe.items() if counted[name][i]}
+            declared = {name: spec.top_k for name, spec in self._routers.items()
+                        if name in step_moe or spec.counts is not None and name in counted}
+            if declared:
+                record["moe_top_k"] = declared
             if step_moe:
                 record["moe"] = step_moe
-                record["moe_top_k"] = {name: spec.top_k for name, spec in self._routers.items() if name in step_moe}
                 record["moe_stats"] = {
                     name: _router_stats(row_counts) for name, row_counts in step_moe.items()
                 }

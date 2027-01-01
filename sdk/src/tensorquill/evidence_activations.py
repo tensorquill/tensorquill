@@ -358,7 +358,12 @@ class _AttentionAnomalies:
             if isinstance(unread, Mapping):
                 for name, why in unread.items():
                     self.not_read.setdefault(str(name), (int(record["step"]), str(why)))
-            if not isinstance(attention, dict) or not attention:
+            if not isinstance(attention, dict) or not attention or all(
+                    isinstance(stats, dict) and "error" in stats for stats in attention.values()):
+                if unread or attention or isinstance(probe, dict) and ("error" in probe or probe.get("attention_reader_failed")):
+                    for series in (shares, logits):
+                        for history in series.values():
+                            history.runs.clear()
                 continue
             index = len(probe_steps)
             step = int(record["step"])

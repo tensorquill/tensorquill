@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 import tensorquill
+from test_capture_tensors import one_gloo_rank  # noqa: F401
 
 
 class Codes(torch.Tensor):
@@ -35,7 +36,7 @@ def test_one_tensor_reader_supplies_activations_gradients_weights_and_frozen_val
     try:
         for step in range(2):
             model(torch.tensor([20.]).as_subclass(Codes))
-            x = torch.tensor([6., 0.]).as_subclass(Codes)
+            x = (torch.tensor([99]), torch.tensor([6, 0]).as_subclass(Codes), torch.zeros(1))
             assert model(x) is x
             model.weight.grad = torch.tensor([10., 24.]).as_subclass(Codes)
             model.other.grad = torch.full((1,), 2.)
@@ -161,3 +162,63 @@ def test_replaying_a_compiled_block_does_not_replace_the_last_activation():
         torch._dynamo.reset()
     record, = sink.records
     assert record["layers"]["0"] == {"mean": 1., "std": 0., "abs_max": 5., "zero_frac": 0.}
+
+
+def test_partial_values_invalidate_the_observation_but_not_the_next_one(one_gloo_rank):  # noqa: F811
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor, Partial
+
+    model = nn.Sequential(nn.Identity())
+    model.weight = nn.Parameter(torch.ones(2))
+    model.peer = nn.Parameter(torch.ones(1))
+    data = torch.tensor([6., 8.])
+    partial = DTensor.from_local(data, init_device_mesh("cpu", (1,)), [Partial()], run_check=False)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, layers=["0"], every=1, auto_step=False, sink=sink, tensor_readers=[Reader()]) as s:
+        for value in (partial, data.int().as_subclass(Codes)):
+            model(data)
+            model(value)
+            model(data)
+            model.weight.main_grad = value
+            model.peer.grad = torch.tensor([12.])
+            s.step()
+    bad, good = sink.records
+    assert bad["layers"] == {} and set(bad["layers_not_read"]) == {"0"}
+    assert bad["grad_norm"] is None and bad["grad_norms"] == {"peer": 12.}
+    assert set(bad["grads_not_read"]) == {"weight"}
+    assert good["grad_norms"] == {"peer": 12., "weight": 5.} and good["grad_norm"] == 13.
+    assert good["layers"]["0"]["mean"] == 7.
+
+
+def test_frozen_preflight_checks_reader_eligibility_without_converting():
+    from test_capture_compiled_subclasses import Strict
+
+    class Wrapped(Reader):
+        calls = 0
+
+        def matches(self, tensor_type):
+            return tensor_type is Strict
+
+        def to_plain_float(self, tensor):
+            self.calls += 1
+            return tensor.elem.detach()
+
+    reader = Wrapped()
+    model = nn.Linear(2, 1)
+    model.extra = nn.Parameter(Strict(torch.ones(2)), requires_grad=False)
+
+    def scope(readers):
+        findings = tensorquill.scan(model, frozen_check=True, tensor_readers=readers)
+        return next(f for f in findings if f["check"] == "frozen_check_scope")
+
+    assert scope([])["status"] == "found"
+    eligible = scope([reader])
+    assert eligible["status"] == "not_checked" and eligible["names"] == ["extra"]
+    assert reader.calls == 0
+
+    class Broken(Wrapped):
+        def matches(self, tensor_type):
+            raise RuntimeError("private payload")
+
+    refused = scope([Broken()])
+    assert refused["names"] == ["extra"] and "private payload" not in repr(refused)

@@ -127,19 +127,17 @@ class MegatronGradientReader:
                 self._distributed = True
             return ("its gradient is in main_grad, which Megatron-LM's distributed optimizer reduces only in "
                     "this rank's shard")
-        if type(main) is not torch.Tensor:
-            main = unwrap_local(main)
-            if type(main) is not torch.Tensor:
-                return f"its main_grad is a {type(main).__name__}, not a plain tensor"
-        local = unwrap_local(parameter)
-        if main.layout != torch.strided:
-            return f"its main_grad is a {str(main.layout).removeprefix('torch.')} tensor, not a dense one"
-        if not main.is_floating_point():
-            return f"its main_grad is {str(main.dtype).removeprefix('torch.')}, not floating point"
-        if main.device != local.device:
-            return f"its main_grad is on {main.device}, the weight on {local.device}"
-        if main.shape != local.shape:
-            return f"its main_grad has shape {list(main.shape)}, the weight {list(local.shape)}"
+        # The shared reader needs the original placement and subclass to validate represented values.
+        if type(main) is torch.Tensor:
+            local = unwrap_local(parameter)
+            if main.layout != torch.strided:
+                return f"its main_grad is a {str(main.layout).removeprefix('torch.')} tensor, not a dense one"
+            if not main.is_floating_point():
+                return f"its main_grad is {str(main.dtype).removeprefix('torch.')}, not floating point"
+            if main.device != local.device:
+                return f"its main_grad is on {main.device}, the weight on {local.device}"
+            if main.shape != local.shape:
+                return f"its main_grad has shape {list(main.shape)}, the weight {list(local.shape)}"
         if self._distributed is None:
             self._marked = any(getattr(p, "main_param_sharded", False) is True for p in self._params)
             self._distributed = self._marked

@@ -90,6 +90,7 @@ class _Reader:
                 return value if self.shipped else self.refuse(value, prepared)
             if not isinstance(value, torch.Tensor):
                 return self.refuse("expected a tensor, None or a reason")
+            converted = type(value) not in (torch.Tensor, torch.nn.Parameter)
             value = tensor_values(value, tensor_readers, strict=True)
             if value is None:
                 self.refuse(GRADIENT_UNREAD, prepared)
@@ -100,7 +101,12 @@ class _Reader:
                 return self.refuse("expected a dense floating-point gradient")
             local = unwrap_local(param)
             if value.device != local.device or value.shape != local.shape:
+                if converted:
+                    self.refuse(GRADIENT_UNREAD, prepared)
+                    return GRADIENT_UNREAD
                 return self.refuse("gradient device or shape differs from the weight")
+            if converted:
+                prepared["converted"] = True
             return value
         except Exception as error:
             return self.refuse(type(error).__name__, prepared)

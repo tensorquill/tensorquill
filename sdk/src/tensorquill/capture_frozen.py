@@ -64,7 +64,7 @@ import torch
 from torch import nn
 
 from .capture_stats import _message
-from .capture_tensors import tensor_values
+from .capture_tensors import matching_reader, tensor_values
 from .distributed import DTensor
 from .manifest import sanitize_text
 
@@ -269,8 +269,10 @@ class FrozenWatch:
     `Session._commit` at every step end, before the step's scaler entries go to the ring."""
 
     def __init__(self, model: nn.Module, scope: Any, samples: int, every: int,
-                 warn: Callable[[str], None], sharded: str | None, tensor_readers: tuple = ()) -> None:
+                 warn: Callable[[str], None], sharded: str | None, tensor_readers: tuple = (),
+                 *, preflight: bool = False) -> None:
         self._tensor_readers = tensor_readers
+        self.provisional: list[str] = []
         self.samples = int(samples)
         self.every = int(every)
         self._warn = warn
@@ -288,7 +290,7 @@ class FrozenWatch:
         self.refused_written = False
         self.checks = 0
         try:
-            self._plan(model, scope, sharded)
+            self._plan(model, scope, sharded, preflight)
         except Exception as error:  # noqa: BLE001
             self.entries, self._by_name = [], {}
             self.off = f"planning it raised {_said(error)}"
@@ -302,7 +304,7 @@ class FrozenWatch:
             return _refusal(param) or "frozen tensor conversion unavailable"
         return data
 
-    def _plan(self, model: nn.Module, scope: Any, sharded: str | None) -> None:
+    def _plan(self, model: nn.Module, scope: Any, sharded: str | None, preflight: bool) -> None:
         named = list(model.named_parameters(remove_duplicate=False))
         patterns = None if scope is True else ([scope] if isinstance(scope, str) else list(scope))
         trainable_keys: dict[Any, str] = {}
@@ -330,9 +332,21 @@ class FrozenWatch:
             if sharded is not None:
                 self.refused[name] = f"the model is sharded across ranks ({sharded}); the check does not gather shards"
                 continue
-            data = self._values(p)
-            if isinstance(data, str):
-                self.refused[name] = data
+            if preflight:
+                eligible = False
+                why = _refusal(p, converted=True)
+                if why is None and type(p) is not nn.Parameter:
+                    try:
+                        eligible = matching_reader(type(p), self._tensor_readers) is not None
+                        if not eligible:
+                            why = _refusal(p)
+                    except Exception:  # noqa: BLE001
+                        why = "frozen tensor conversion unavailable"
+            else:
+                data = self._values(p)
+                why = data if isinstance(data, str) else None
+            if why is not None:
+                self.refused[name] = why
                 continue
             key = _storage_key(p.detach()) if not _own_dispatch(type(p)) else None
             if key is not None and key in trainable_keys:
@@ -342,6 +356,8 @@ class FrozenWatch:
                 by_storage[key].aliases.append(name)
                 by_object[id(p)] = by_storage[key]
                 continue
+            if preflight and eligible:
+                self.provisional.append(name)
             entry = _Entry(name, [], p)
             self.entries.append(entry)
             self._by_name[name] = entry

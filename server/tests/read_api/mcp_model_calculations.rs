@@ -151,6 +151,19 @@ fn expert_pool_requires_exact_membership_and_interior_support() {
     let local = read(&rows[..3], "experts", json!({}));
     assert!(local.iter().all(|x| x["type"] != "pooled_window"));
     assert_eq!(one(&local, "expert_window")["status"], "partial");
+    for other in [
+        json!({"form":"counts","point":"dispatched"}),
+        json!({"form":"scores","point":"requested"}),
+    ] {
+        let mut vectors = rows.clone();
+        vectors[0]["moe_source"] = json!({"gate":{"form":"counts","point":"dispatched"}});
+        vectors[3]["moe_source"] = json!({"gate":other});
+        let separate = read(&vectors, "experts", json!({"from_step":3}));
+        assert!(separate
+            .iter()
+            .all(|v| v["type"] != "pooled_window" && v["type"] != "pooled_column"));
+        assert_eq!(separate.iter().filter(|v| v["type"] == "expert_window").count(), 2);
+    }
     rows[4]["step"] = json!(4);
     let mismatched = read(&rows, "experts", json!({}));
     assert!(mismatched.iter().all(|x| x["type"] != "pooled_window"));

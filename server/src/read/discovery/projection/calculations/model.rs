@@ -1987,8 +1987,42 @@ fn experts(rows: &[&Observation], coverage: &Members<'_>, run: &Run, q: &Request
         out.push(aggregate(&[&col], "expert_column", None));
         groups.entry(key).or_default().entry(stream).or_default().push(col);
     }
+    // A count vector can already represent every rank. Read the declaration
+    // from the entire generation, even if this window excludes its first row.
+    let mut declarations = BTreeMap::new();
+    for k in run
+        .sorted
+        .keys()
+        .filter(|k| k.family == "router" && k.name == "moe_source")
+    {
+        let (Some(scope), Some(entity)) = (k.scope, k.entity.as_deref()) else {
+            continue;
+        };
+        let claim = serde_json::from_str::<Value>(&k.semantics)
+            .ok()
+            .filter(|v| v["routing_form"] != "counts" && v["routing_point"] != "dispatched");
+        declarations
+            .entry((scope, entity))
+            .and_modify(|v| *v = None)
+            .or_insert(claim);
+    }
     for streams in groups.values() {
         let mut agrees = complete && aligned(streams, coverage);
+        let mut claims = streams.values().filter_map(|stream| {
+            let row = stream[0].row;
+            (row.descriptor["family"] == "router").then(|| {
+                let entity = row.descriptor["entity"].as_str()?;
+                declarations
+                    .get(&(row.scope, entity))
+                    .cloned()
+                    .unwrap_or(Some(Value::Null))
+            })
+        });
+        if streams.len() > 1 {
+            if let Some(first) = claims.next() {
+                agrees &= first.is_some() && claims.all(|other| other == first);
+            }
+        }
         let mut visits = vec![];
         for (&(scope, _, _), stream) in streams {
             let modes = stream.iter().filter_map(Column::scoring).collect::<BTreeSet<_>>();

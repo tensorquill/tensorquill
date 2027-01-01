@@ -450,8 +450,8 @@ function covered(stream, support) {
 }
 
 /** @param {ExpertSegment[][]} streams @param {number[]} ranks @param {ExpertSupport[]} support
- * @param {Map<ExpertColumn, string>} claims @param {Calculated} [calculated] @returns {ExpertSegment[] | null} */
-function pool(streams, ranks, support, claims, calculated) {
+ * @param {Map<ExpertColumn, string>} claims @param {RecordDescriptor[]} sources @param {Calculated} [calculated] @returns {ExpertSegment[] | null} */
+function pool(streams, ranks, support, claims, sources, calculated) {
   ranks = ranks.toSorted((a, b) => a - b);
   streams = streams.toSorted(([a], [b]) => Number(a.rank) - Number(b.rank) ||
     Number(BigInt(a.shard ?? -1) - BigInt(b.shard ?? -1)) ||
@@ -466,7 +466,17 @@ function pool(streams, ranks, support, claims, calculated) {
     if (attempts.size !== 1) return null;
     scope.push({ rank, attempt: [...attempts][0] });
   }
-  if (members[0].stage === null && !streams.every(s => covered(s, support))) return null;
+  if (members[0].stage === null) {
+    if (!streams.every(s => covered(s, support))) return null;
+    const declarations = members.map(({ rank, attempt, router }) => sources.filter(d =>
+      d.family === "router" && d.name === "moe_source" && d.entity === router && d.rank === rank && d.attempt === attempt));
+    if (members.length > 1 && declarations.some(ds => ds.length)) {
+      const first = declarations[0][0];
+      if (declarations.some(ds => ds.length !== 1 || ds[0].status !== "available" || ds[0].label_omitted ||
+          !ds[0].routing_form || ds[0].routing_form === "counts" || ds[0].routing_point === "dispatched" ||
+          ds[0].routing_form !== first?.routing_form || ds[0].routing_point !== first?.routing_point)) return null;
+    }
+  }
   const first = streams[0];
   if (streams.some(s => s.length !== first.length || s.some((segment, i) => !aligned(first[i], segment)))) return null;
   if (first.some((_, i) => new Set(streams.map(s => s[i].scoring).filter(mode => mode !== null)).size > 1)) return null;
@@ -507,8 +517,8 @@ function pool(streams, ranks, support, claims, calculated) {
 /** @param {(SamplePage | TilePage)[]} pages @param {boolean} complete
  * @param {Incident[]} [incidents] @param {number[]} [ranks] @param {ExpertSupport[]} [support]
  * @param {import("../../../types/calculations").CalculationPage|null} [results]
- * @returns {ExpertModel} */
-export function expertValues(pages, complete, incidents = [], ranks = [], support = [], results) {
+ * @returns {ExpertModel} @param {RecordDescriptor[]} [sources] */
+export function expertValues(pages, complete, incidents = [], ranks = [], support = [], results, sources = []) {
   const calculated = results === undefined ? undefined : expertCalculations(pages, results);
   /** @type {Map<string, Map<string, Reading | null>>} */
   const streams = new Map();
@@ -622,7 +632,7 @@ export function expertValues(pages, complete, incidents = [], ranks = [], suppor
   }
   for (const group of peers.values()) {
     if (group.length === 1 && ranks.length <= 1) continue;
-    const pooled = pool(group, ranks, support, claims, calculated);
+    const pooled = pool(group, ranks, support, claims, sources, calculated);
     if (pooled) segments.push(...pooled);
     else issues.add("Pooling unavailable · check ranks, step coverage and routing ownership");
   }

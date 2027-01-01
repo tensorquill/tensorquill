@@ -829,6 +829,10 @@ class RankJudge:
         unread_routers = _ev_moe.routers_not_read_entry(self.routers_read.read)
         if unread_routers is not None:
             not_checked.append(unread_routers)
+        conflicts = self.moe_source.conflicts()
+        if conflicts:
+            not_checked.append({"check": "expert_load", "routers": sorted(conflicts),
+                                "reason": "assignment sources differ across attempts, so counts are not combined"})
         low_traffic = self.starved.entry()
         if low_traffic is not None:
             not_checked.append(low_traffic)
@@ -958,7 +962,7 @@ class RankJudge:
             "superseded": self.superseded.late,
             "resume_config": self.resume_config.block(),
             "measurements": {**self.measurements.blocks(), **({"expert_load": load} if (
-                load := self.expert_load.block(self.repeated.steps(), attempts)) else {})},
+                load := self.expert_load.block(self.repeated.steps(), attempts, self.moe_source.conflicts())) else {})},
             "steps_judged": bool(self.count),
             "attempt": next(reversed(self.step_attempts), None),
         }

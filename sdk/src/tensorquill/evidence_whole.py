@@ -250,7 +250,6 @@ def combine_step(
                                   " parameters are not combined", step=step, parameters=bad_count, group=list(group)))
         any_grads = any(isinstance(rows[rank].get("grad_norms"), Mapping) for rank in group)
         unread: dict[int, set[str]] = {}
-        no_gradient: set[str] = set()
         combined: dict[str, float | str] = {}
         weighed = [rank for rank in group
                    if isinstance(rows[rank].get("weight_norms"), Mapping) or rows[rank].get("weights_not_read")]
@@ -259,11 +258,11 @@ def combine_step(
             if any_grads:
                 values = {rank: (rows[rank].get("grad_norms") or {}).get(name) for rank in group}
                 value, by_rank, missed, read = _combine(values, counts)
-                if missed and not read and all(_recorded(v) is None for v in values.values()):
-                    no_gradient.add(name)
-                elif missed:
-                    for rank in missed:
-                        unread.setdefault(rank, set()).add(name)
+                if missed:
+                    if (read or any(_recorded(v) is not None for v in values.values())
+                            or any(name in rows[r].get("grads_not_read", ()) for r in missed)):
+                        for rank in missed:
+                            unread.setdefault(rank, set()).add(name)
                 else:
                     item["grad_norm"] = {"whole": value, "by_rank": by_rank, "slice": True}
                     combined[name] = value
@@ -320,6 +319,9 @@ def _group_total(group: tuple[int, ...], rows: Mapping[int, Mapping[str, Any]], 
         return "the whole total needs every parameter's whole value, and some are not combined at this step"
     lowest = min(group)
     sharded = set(names)
+    if any(set(rows[r].get("grads_not_read", ())) - sharded - (rows[r].get("grad_norms") or {}).keys()
+           for r in group):
+        return "a gradient on an unsharded parameter was unread, so the whole total is unavailable"
     own = {name: _recorded(value) for name, value in (rows[lowest].get("grad_norms") or {}).items() if name not in sharded}
     if any(value is None for value in own.values()):
         return f"rank {lowest} recorded a gradient norm that is not a number for a parameter that is not sharded"

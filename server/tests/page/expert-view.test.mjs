@@ -29,6 +29,7 @@ export const tests = {
     const data = await expertReader("run", async () => ({ ...catalog, items: [counts, source] })).catalog();
     const segment = { router: "gate", rank: 0, attempt: "5", stage: null };
     assert.equal(assignmentLabel(segment, data.items), "Dispatched · Counts");
+    assert.equal(assignmentLabel(segment, [{ ...source, routing_point: "unknown" }]), "Assignment point unknown · Counts");
     const requested = { ...source, routing_point: "requested", routing_form: "scores" };
     assert.equal(assignmentLabel(segment, [requested]), "Requested · Scores");
     for (const values of [[], [{ ...source, attempt: "4" }], [{ ...source, rank: 1 }], [source, requested],
