@@ -97,7 +97,7 @@ fn start(block: &Fields) -> Fields {
         .collect()
 }
 
-fn order(value: &mut Json) {
+pub(crate) fn order(value: &mut Json) {
     match value {
         Json::Obj(fields) => {
             fields.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -166,7 +166,7 @@ fn identified(document: &Fields) -> Option<((String, u64), String, String)> {
     let raw = document.get("numerical_settings")?;
     let block: Fields = serde_json::from_str(raw.get()).ok()?;
     let known = identity(&block).filter(|(_, number)| !start(&block).is_empty() && *number >= accounted(&block))?;
-    Some((known, history(raw.get())?, raw.get().to_owned()))
+    Some((known, fingerprint(raw.get())?, raw.get().to_owned()))
 }
 
 /// A manifest whose numerical settings carry a well-formed pair with a number below the block's own
@@ -182,12 +182,12 @@ fn short(document: &Fields) -> Option<Counted> {
     Some(Counted {
         origin,
         start,
-        history: history(raw.get())?,
+        history: fingerprint(raw.get())?,
     })
 }
 
-/// A short hash of a numerical settings block as JSON facts, whatever its spelling.
-fn history(block: &str) -> Option<String> {
+/// A short hash of a manifest block as JSON facts, whatever its spelling.
+pub(crate) fn fingerprint(block: &str) -> Option<String> {
     let mut value = Json::parse_manifest(block.as_bytes()).ok()?;
     order(&mut value);
     Some(hex::encode(&crate::proof::sha256(value.text().as_bytes())[..8]))
@@ -229,7 +229,7 @@ fn counted(old: &Fields) -> (Vec<Counted>, bool) {
         Some(Counted {
             origin,
             start,
-            history: history(raw.get())?,
+            history: fingerprint(raw.get())?,
         })
     });
     (own.into_iter().collect(), false)

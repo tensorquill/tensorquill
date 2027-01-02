@@ -789,12 +789,13 @@ class RankJudge:
         the judge's own (`_MoeSamples`): a reader must not change them in place."""
         return self._evidence(None)
 
-    def _evidence(self, end: Mapping[str, Any] | None) -> dict[str, Any]:
+    def _evidence(self, end: Mapping[str, Any] | None, *,
+                  run_manifest: str | Path | Mapping[str, Any] | None = None) -> dict[str, Any]:
         """`evidence()` of a rank the run's status says ended (`_ev_batch.ended_entry`): only the comparisons that the
         end settles differ (`BatchPlan.result`)."""
         if self._error is not None:
             raise self._error
-        return _build_evidence([], None, judge=self, rank=self.rank, end=end, **self.options)
+        return _build_evidence([], None, judge=self, rank=self.rank, end=end, run_manifest=run_manifest, **self.options)
 
     def moe_flagged(self) -> dict[str, Any]:
         """How many MoE samples had an overloaded or dead expert, and the last step one did, as a server's
@@ -1306,13 +1307,20 @@ def _build_evidence(
     trends = parts["trends"]
     head_trends = parts["head_trends"]
     memory = parts["memory"]
+    manifest = _ev_records._records_manifest(run_manifest if run_manifest is not None else source, owner)
+    boundary = {}
+    if judge.non_finite.boundary is not None and manifest:
+        from . import evidence_gradient_boundary as _boundary
+
+        boundary = _boundary.project(judge.non_finite.boundary, manifest, judge.repeated.seen,
+                                     judge.non_finite.sliced_attempt)
     evidence = {
         "schema_version": 1,
         "run_id": run_id,
         "rank": ranks[0] if ranks else rank,
         **({"ranks_in_source": held_ranks} if held_ranks is not None and held_ranks != [rank] else {}),
-        "run": _manifest.run_block(run_id, _ev_records._records_manifest(
-            run_manifest if run_manifest is not None else source, owner)),
+        "run": _manifest.run_block(run_id, manifest),
+        **boundary,
         "layer_count": len(routers),
         "expert_count": expert_count,
         "router_names": routers,

@@ -566,7 +566,24 @@ def _guidance(source: Source, opened: Mapping[str, Any], entry: Mapping[str, Any
     except Exception:  # noqa: BLE001  an answer without guidance rather than no answer
         return None, None
     found = [e["guidance"] for e in report.get("incidents") or () if (e.get("kind"), e.get("step")) == key]
-    return (copy.deepcopy(found[times]) if times < len(found) else None), None
+    guidance = found[times] if times < len(found) else None
+    if key[0] == "non_finite" and guidance:
+        # The sealed report is a second reading. A rollback can reuse this id between reads.
+        measurement = guidance["supporting_measurements"][0]
+        if measurement["name"] == "evidence.gradient_boundary":
+            owner = narrowed if narrowed is not None else (group or {}).get("incident_rank", entry.get("rank"))
+            batch = _ev_common._member_batches(entry["incident"], group, entry.get("rank")).get(owner)
+            where = guidance["location"]
+            attempt = batch["attempt"] if batch else entry["incident"].get("attempt")
+            if attempt is None and type(key[1]) is int:
+                attempts = opened.get("found_by", {}).get(owner, {}).get(key[0], {}).get(key[1], [])
+                if len(attempts) == 1:
+                    attempt = attempts[0]
+            if ((not batch and measurement["status"] == "present")
+                    or where["rank"] != owner or where["attempt"] != attempt or where["step"] != key[1]
+                    or report["scope"]["run_id"] != opened["evidence"].get("run_id")):
+                return None, "The report could not verify the same incident. Read the incident again."
+    return copy.deepcopy(guidance), None
 
 
 #: What an incident's guidance loses first, in this order, when the answer does not fit.

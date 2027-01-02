@@ -568,6 +568,11 @@ def report_from_evidence(
         "head_trends": dict(evidence["head_trends"]) if evidence.get("head_trends") else None,
         "incidents": incidents,
     }
+    if "gradient_boundary" in evidence:
+        from . import evidence_gradient_boundary as _boundary
+
+        if block := _boundary.rank_block(evidence):
+            report["gradient_boundary"] = copy.deepcopy(block)
     for key in ("passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health", "moe_source", "slices", *_ev_trends.MEASUREMENT_BLOCKS, "skipped_updates", "checkpoint_tensors",
                 "resume_config", "microbatches", "resume_position", "training_loss", "loss_weighting", "batch_plan"):
         if isinstance(evidence.get(key), Mapping) and evidence[key]:
@@ -635,6 +640,25 @@ def _drop_batches(incidents: list[Any]) -> bool:
     return changed
 
 
+def _report_reductions(made: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """Discard optional detail in the same order for a local cap and a receiver's 413."""
+    incidents = [dict(item) if isinstance(item, dict) else item for item in made["incidents"]]
+    smaller = {**made, "incidents": incidents}
+    if _drop_guidance(incidents):
+        yield smaller
+    if "gradient_boundary" in smaller:
+        del smaller["gradient_boundary"]
+        smaller.pop("gradient_evidence_digest", None)
+        yield smaller
+    if "gradient_layout_digest" in smaller:
+        del smaller["gradient_layout_digest"]
+        yield smaller
+    if _drop_batch_references(incidents):
+        yield smaller
+    if _drop_batches(incidents):
+        yield smaller
+
+
 def _bounded_report(made: Mapping[str, Any], cap: int) -> tuple[dict[str, Any], bytes, int]:
     """`made`, trimmed so its JSON body fits inside `cap` bytes: keeps at least one incident per `(kind, class)`
     (preserving every fired failure kind and severity class), then as many earliest incidents as fit, recording
@@ -646,25 +670,13 @@ def _bounded_report(made: Mapping[str, Any], cap: int) -> tuple[dict[str, Any], 
     incidents = made.get("incidents")
     if not isinstance(incidents, list) or not incidents:
         return dict(made), report_body(made), 0
-    # Guidance goes before any batch or incident.
-    if any(isinstance(i, dict) and "guidance" in i for i in incidents):
-        if len(body := report_body(made)) <= cap:
-            return dict(made), body, 0
-        incidents = [dict(i) if isinstance(i, dict) else i for i in incidents]
-        made = {**made, "incidents": incidents}
-        _drop_guidance(incidents)
+    if len(body := report_body(made)) <= cap:
+        return dict(made), body, 0
+    for reduced in _report_reductions(made):
+        made = reduced
         if len(body := report_body(made)) <= cap:
             return made, body, 0
-    # A batch must never crowd out an incident that would otherwise fit.
-    if any(isinstance(i, dict) and "batch" in i and i.get("kind") in _ev_common._BATCH_KINDS for i in incidents):
-        if len(body := report_body(made)) <= cap:
-            return dict(made), body, 0
-        incidents = [dict(i) if isinstance(i, dict) else i for i in incidents]
-        made = {**made, "incidents": incidents}
-        _drop_batch_references(incidents)
-        if len(body := report_body(made)) <= cap:
-            return made, body, 0
-        _drop_batches(incidents)
+    incidents = made["incidents"]
     total = len(incidents)
     seen: set[tuple[Any, Any]] = set()
     essential_idx: list[int] = []
@@ -1418,7 +1430,7 @@ class _Rank:
     evidence from `Judge.report` to the sender. Between looks it holds only accepted evidence with its report marks."""
 
     __slots__ = ("judge", "cross", "read", "scalar_parts", "scalar_count", "score_parts", "scores_read", "score_gap", "rebuilds", "pending", "skipped", "skipped_at", "bad", "waits_at",
-                 "waits_end", "matched_total_only", "end", "end_seen", "held")
+                 "waits_end", "matched_total_only", "end", "end_seen", "held", "layout_stamp")
 
     def __init__(self) -> None:
         self.judge: _ev_rank.RankJudge | None = None
@@ -1440,6 +1452,7 @@ class _Rank:
         self.end: dict[str, Any] | None = None
         self.end_seen: dict[str, Any] | None = None
         self.held: dict[str, Any] | None = None
+        self.layout_stamp = False
 
     def drop(self) -> None:
         """Forget what was judged: the rank is judged again from its first part at the next look."""
@@ -1896,7 +1909,12 @@ class Judge:
             state = self.ranks[(run, rank)] = _Rank()
             asked = {name: value for name, value in self.options.items() if value is not None}
             if self.looks == 0:
-                look = _ev_status.read_server_report(folder, **asked)
+                look = _ev_status._report_with_setup_order(folder, **asked)
+                state.layout_stamp = look.get("layout_stamp", False)
+        layout_changed = (state.layout_stamp is not False
+                          and state.layout_stamp != _ev_status._layout_stamp(folder.parent / "run.json"))
+        if layout_changed and state.judge is not None:
+            state.pending = True
         scalars: set[str] = set()
         names = _part_listing(folder, rank, scalars)
         if not names and state.judge is None:
@@ -1931,7 +1949,8 @@ class Judge:
                 and look["report"].get("training_parts") == len(names)
                 and scalars <= state.scalar_parts and state.score_parts <= scalars
                 and look["report"].get("evaluation_parts", 0) == len(state.score_parts)
-                and not look["report"].get("evaluation_gap")):
+                and not look["report"].get("evaluation_gap")
+                and not layout_changed and not look.get("layout_changed")):
             state.scalar_count = len(scalars)
             state.skipped, state.skipped_at = set(names), tuple(look["stored"])
             state.waits_end = _ev_batch.waits_for_end(look["report"], verify_total=True)
@@ -1944,7 +1963,7 @@ class Judge:
         if state.waits_at is not None and state.waits_at not in names:
             state.waits_at = None
         if state.skipped is not None:
-            if names <= state.skipped and not new_scores:
+            if names <= state.skipped and not new_scores and not layout_changed:
                 return False
             state.skipped = state.skipped_at = None
             state.cross, state.read = None, set()
@@ -2116,7 +2135,14 @@ class Judge:
         newest = _newest_of(folder, state.read)
         if judge is None or newest is None or not getattr(judge, "count", 0):
             return None
-        state.held = judge.evidence() if state.end is None else judge._evidence(state.end)
+        digest = None
+        if judge.non_finite.found is not None:
+            state.layout_stamp = _ev_status._layout_stamp(folder.parent / "run.json")
+            manifest, digest = _ev_status._gradient_manifest(folder)
+            state.held = judge._evidence(state.end, run_manifest=manifest)
+        else:
+            state.layout_stamp = False
+            state.held = judge.evidence() if state.end is None else judge._evidence(state.end)
         if state.score_gap:
             state.held["retention"] = (judge._evaluations.result(incomplete=True) if judge._has_scores else
                                        {"observations": [], "omissions": ["incomplete_history"]})
@@ -2125,6 +2151,12 @@ class Judge:
                                getattr(judge, "_attempt_steps", ()))
         made = report_from_evidence(dated, attempt=newest[0], last_step=newest[1], steps=judge.count,
                                     rebuilds=state.rebuilds, training_parts=len(state.read), moe_flagged=judge.moe_flagged())
+        if digest is not None:
+            made["gradient_layout_digest"] = digest
+            block = made.get("gradient_boundary")
+            if block and block["value"]["status"] == "observed":
+                incident = next(i for i in made["incidents"] if i["kind"] == "non_finite")
+                made["gradient_evidence_digest"] = _ev_status._gradient_evidence_digest(digest, block, incident)
         if state.scores_read or state.score_gap:
             made["evaluation_parts"] = len(state.scores_read)
             made["scalar_parts"] = state.scalar_count
@@ -2166,16 +2198,14 @@ class Judge:
         status, code, message = self.put(path, body)
         if status == 413 and isinstance(made.get("incidents"), list):
             # A receiver can impose a lower cap. Try the same reductions in order.
-            copies = [dict(item) if isinstance(item, dict) else item for item in made["incidents"]]
-            made = {**made, "incidents": copies}
-            for reduce_size in (_drop_guidance, _drop_batch_references, _drop_batches):
-                if reduce_size(copies):
-                    smaller = report_body(made)
-                    if len(smaller) < len(body):
-                        body = smaller
-                        status, code, message = self.put(path, body)
-                        if status != 413:
-                            break
+            for reduced in _report_reductions(made):
+                made = reduced
+                smaller = report_body(made)
+                if len(smaller) < len(body):
+                    body = smaller
+                    status, code, message = self.put(path, body)
+                    if status != 413:
+                        break
         if status == 413:
             if omitted == 0 and isinstance(made.get("incidents"), list) and made["incidents"]:
                 target_cap = max(len(body) // 2, 4096)

@@ -18,7 +18,7 @@ use crate::storage::{attempt_of, name_seqs, name_steps, SCALARS_PREFIX};
 use crate::watchdog::MAX_RANKS;
 
 use super::bodies::run_json;
-use super::digest::{training_parts, DIGESTS_AT_ONCE};
+use super::digest::{needs_layout, stale_layout, training_parts, DIGESTS_AT_ONCE};
 use super::error::ReadError;
 use super::json::Json;
 use super::query::possible_run_id;
@@ -244,6 +244,13 @@ pub(super) fn listing_key(written: Option<i64>, run_id: &str) -> (bool, Reverse<
     (written.is_none(), Reverse(written.unwrap_or(0)), run_id.to_string())
 }
 
+#[derive(Clone, Copy)]
+enum ReportFields {
+    Summary,
+    Detail,
+    Incidents,
+}
+
 impl StoreReader {
     /// The run IDs under `runs/`: one delimited listing.
     pub async fn run_ids(&self) -> Result<Vec<String>, ReadError> {
@@ -323,15 +330,15 @@ impl StoreReader {
         &self,
         run_id: &str,
         ranks: impl IntoIterator<Item = i32>,
-        detail: bool,
+        fields: ReportFields,
     ) -> Result<Vec<(i32, Json)>, ReadError> {
         let found: Vec<(i32, Option<Json>)> = futures::stream::iter(ranks)
             .enumerate()
             .map(|(index, rank)| async move {
-                let report = if detail && index < LISTED_RANKS {
-                    self.detail_report(run_id, rank).await
-                } else {
-                    self.rank_report(run_id, rank).await
+                let report = match fields {
+                    ReportFields::Detail if index < LISTED_RANKS => self.detail_report(run_id, rank).await,
+                    ReportFields::Incidents => self.incident_report(run_id, rank).await,
+                    _ => self.rank_report(run_id, rank).await,
                 };
                 report.map(|report| (rank, report))
             })
@@ -407,7 +414,9 @@ impl StoreReader {
                         None => self.manifest_digest(&run_id).await?,
                     };
                     let ranks = self.ranks_of(&run_id, &status).await?.unwrap_or_default();
-                    let reports = self.reports(&run_id, ranks.iter().copied(), false).await?;
+                    let reports = self
+                        .reports(&run_id, ranks.iter().copied(), ReportFields::Summary)
+                        .await?;
                     Ok::<_, ReadError>(run_json(&run_summary(
                         &run_id,
                         manifest.as_ref(),
@@ -480,7 +489,9 @@ impl StoreReader {
             return Ok(None);
         };
         let manifest = self.manifest(run_id).await?;
-        let reports = self.reports(run_id, ranks.iter().copied(), true).await?;
+        let reports = self
+            .reports(run_id, ranks.iter().copied(), ReportFields::Detail)
+            .await?;
         let entries = status_ranks(status.as_ref());
         let by_rank: BTreeMap<i32, &Json> = reports.iter().map(|(rank, report)| (*rank, report)).collect();
         let mut listed: Vec<RankSummary> = ranks
@@ -528,7 +539,9 @@ impl StoreReader {
             .collect();
         let more = left.len() > limit;
         left.truncate(limit);
-        let reports = self.reports(run_id, left.iter().copied(), false).await?;
+        let reports = self
+            .reports(run_id, left.iter().copied(), ReportFields::Summary)
+            .await?;
         let by_rank: BTreeMap<i32, &Json> = reports.iter().map(|(rank, report)| (*rank, report)).collect();
         let mut summaries: Vec<RankSummary> = left
             .iter()
@@ -545,21 +558,39 @@ impl StoreReader {
         let Some(ranks) = self.ranks_of(run_id, &status).await? else {
             return Ok(None);
         };
-        let reports = self.reports(run_id, ranks, false).await?;
+        let reports = self.reports(run_id, ranks, ReportFields::Incidents).await?;
+        let layout = if reports.iter().any(|(_, report)| needs_layout(report)) {
+            self.gradient_layout(run_id).await?
+        } else {
+            None
+        };
         let mut entries: Vec<_> = reports
             .iter()
-            .flat_map(|(rank, report)| incident_rows(report).iter().map(move |entry| (*rank, entry)))
+            .flat_map(|(rank, report)| {
+                let stale = stale_layout(report, layout.as_deref(), run_id, *rank);
+                incident_rows(report).iter().map(move |entry| (*rank, entry, stale))
+            })
             .collect();
-        entries.sort_by_key(|&(rank, entry)| (rank, incident_order(rank, entry)));
+        entries.sort_by_key(|&(rank, entry, _)| (rank, incident_order(rank, entry)));
         Ok(Some(
             entries
                 .into_iter()
-                .map(|(rank, entry)| RankIncident {
+                .map(|(rank, entry, stale)| RankIncident {
                     rank,
                     kind: string_of(Some(entry), "kind").unwrap_or_default(),
                     class: string_of(Some(entry), "class"),
                     step: integer_of(Some(entry), "step"),
-                    entry_json: entry.text(),
+                    entry_json: if stale && entry.get("kind").and_then(Json::as_str) == Some("non_finite") {
+                        let mut filtered = entry.clone();
+                        if let Json::Obj(fields) = &mut filtered {
+                            if let Some((_, value)) = fields.iter_mut().find(|(key, _)| key == "guidance") {
+                                *value = Json::Null;
+                            }
+                        }
+                        filtered.text()
+                    } else {
+                        entry.text()
+                    },
                 })
                 .collect(),
         ))

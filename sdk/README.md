@@ -350,6 +350,7 @@ for the separate hardware checks.
 | Compare replica probes | `replica_probe=True` with a common probe and group on participating ranks. | — | Explicit core configuration on each rank. | `tests/test_replica_probe_capture.py::test_the_record_holds_each_block_signed_and_its_numbers` |
 | Record an explicit replica spread | `s.record_replica_spread(group)`, `tq.replica_spread(params, group)`, or `tq.parameter_fingerprints(params)` and `tq.spread_from_fingerprints(allfp)` after gathering. Coordinate collective calls. | — | Loop coordinates ranks or supplies the result. | `tests/test_replica_observation_writer.py::test_an_explicit_gather_says_what_it_covers` `tests/test_distributed.py::test_weight_drift_and_sign_flip_are_caught` `tests/test_capture_raises.py::test_the_gathered_table_reads_every_dense_parameter_as_before_and_flags_the_rest` `tests/test_replica_spread_gather.py::test_sdk22_public_replica_spread_on_a_parameter_it_cannot_read_gives_nan_and_says_why` |
 | Report a capture problem safely | `tq.warn_safely(message)` and `tq.brief_error(error)` report a warning and shorten an error. | — | L H A O use safe diagnostics. A loop can use the same helpers. T uses safe diagnostics. | `tests/test_warn_safely_and_brief_error.py::test_brief_error_gives_the_type_and_message_cut_to_200_characters` `tests/test_warn_safely_and_brief_error.py::test_under_an_error_filter_warn_safely_logs_and_a_failing_handler_does_not_raise` |
+| Inspect a [non-finite gradient boundary](#locate-a-non-finite-gradient-boundary) | Declare the sequential layout in `config` and open the incident with `--guidance`. | — | Reads existing observations. | `tests/test_example_scripts.py::test_saved_sequential_example_locates_the_norm_transition_without_a_replay` |
 | Read records and summarize incidents | `tq.load_records(source)`, `tq.build_evidence(source)`, `tq.first_incident(evidence)`, `tq.incident_summary(evidence)`. Look up logged context with `tq.scalar_context(records, step)`. | — | After capture | `tests/test_evidence.py::test_build_evidence_detects_moe_collapse_and_formats_table` `tests/test_evidence.py::test_non_finite_and_replica_drift_detectors_from_capture_session` `tests/test_evidence.py::test_incidents_carry_logged_scalars` |
 | Find activation anomalies | `tq.detect_activation_anomalies(records)` for captured layers. | — | After capture | `tests/test_evidence.py::test_activation_detectors_on_planted_failures` |
 | Find gradient and update spikes | `tq.detect_grad_spikes(records)`, `tq.detect_update_spikes(records)` for the respective histories. | — | After capture | `tests/test_evidence.py::test_grad_spike_names_the_parameter_where_it_started` `tests/test_validation_findings.py::test_an_applied_update_spike_on_a_falling_gradient_is_dated_at_its_step` |
@@ -685,6 +686,27 @@ For `non_finite`, `grad_spike`, `activation_spike` and `update_spike`, the incid
 - Compare the update's `microbatches` with `train_batches`, the training notes counted by the session and saved as `data.train_batches` on nonempty snapshots. Null means unknown. The original `batch_hash` spans the recorded sample identities in order. With fewer training notes it describes only that subset. Mixed training and evaluation notes or older records without phase evidence withhold identity.
 - `references` contains only recorded sample locators. Opt in with `batch_ref=True`, an explicit reference mapping or the loader's `batch_refs=True`. Use privacy-safe identifiers. Each `mb` is the original zero-based note index, including gaps. Its `ref` contains indices or IDs and any retained coordinates. Local evidence can include these identifiers. Commands and webhooks omit the incident's batch.
 - Check `incomplete` before relying on the association. `unreadable_evidence` and `invalid_evidence` identify unusable fields. `microbatches_unknown`, `no_batch_notes`, `phase_unknown`, `non_training_notes` and `count_mismatch` describe gaps in the update or its notes. `hash_unavailable` and `references_unavailable` are independent. `references_partial` means only some notes have references. `references_limited` warns that limits may have removed or shortened values. Older or size-limited reports can lack the whole block. Check rank coverage separately. After `capture_stopped`, later steps are unknown.
+
+### Locate a non-finite gradient boundary
+
+Open a `non_finite` incident in the dashboard or use `tensorquill RECORDS --guidance`. If blocks 0 through 17 each have a non-finite gradient norm and every expected norm in blocks 18 through 35 is finite, inspect the transition from 17 to 18 first. This guidance requires finite recorded forward statistics across the span. Check the loss and replay the affected update before drawing conclusions. Norms can overflow during reduction, and scaling or clipping can change what you see. A pre-clip total says nothing about the timing of an individual parameter reading.
+
+Use this only when you can verify a sequential span and each block's complete parameter ownership. The [CPU example](examples/gradient_boundary.py) records a finite forward with a singular derivative, then reads the saved run. Run `python examples/gradient_boundary.py` from the SDK directory. The example passes this layout through the existing `config` option.
+
+```python
+layout = {
+    "v": 1, "kind": "sequential", "scope": "full", "attempt": "all",
+    "blocks": [
+        {"index": 0, "layer": "blocks.0", "trainable": ["blocks.0.weight"], "frozen": ["blocks.0.bias"]},
+        {"index": 1, "layer": "blocks.1", "trainable": ["blocks.1.weight"], "frozen": []},
+    ],
+}
+config = {"tensorquill_gradient_layout": layout}
+```
+
+List the observed layers in execution order, starting at zero. Use exact recorded names. Declare `full` only for complete, uniquely owned parameters on each rank. Exclude sharded, branched or tied layouts where attribution is ambiguous. For a reused physical block, set `shared=True` on that block only if the physical span is still ordered. Accumulated gradients cannot identify a particular invocation, microbatch or causal operation.
+
+Use `"all"` only if the mapping holds across all attempts and replicas. For offline analysis of an existing run, pass a matching manifest with the exact integer attempt in its layout to `tq.build_evidence(records, run_manifest=manifest)`. The result, when present, is `gradient_boundary` on that rank. Inspect `value.status` and `value.reason` before relying on the ranges. The guidance uses the incident's effective step and attempt. Missing or partial evidence, skipped updates and non-finite loss or forward readings can prevent a boundary. The incident verdict and replay advice remain available.
 
 ### Gradients kept outside the parameter
 

@@ -17,6 +17,7 @@ import math
 from typing import Any, Callable, Mapping
 
 from . import evidence_common as _ev_common
+from . import evidence_gradient_boundary as _ev_boundary
 from . import evidence_gradients as _ev_gradients
 from . import evidence_guidance_common as _guide
 from . import evidence_steps as _ev_steps
@@ -31,7 +32,25 @@ def _non_finite(look: _guide._Look, microbatch: Mapping[str, Any]) -> dict[str, 
     if loss is not None:
         parts.append(look.say("the identified training loss {name} ({value})", name=loss.get("name"), value=loss.get("value")))
     attempt = look.attempt()
-    measured = look.scalars()
+    boundary = _ev_boundary.read(look.evidence, incident, look.rank, attempt)
+    observed = boundary["status"] == "observed"
+    inspect_boundary = ""
+    if observed:
+        left, right = boundary["boundary"]
+        last = boundary["finite"][1]
+        summary = (f"Recorded forward statistics were finite. Blocks 0–{left} each had a non-finite gradient norm."
+                   f" Recorded gradient norms in blocks {right}–{last} were finite.")
+        inspect_boundary = f"Inspect the boundary between blocks {left} and {right} first. "
+        note = "Norms can reflect overflow, scaling or clipping. The operation and microbatch are unknown."
+        if boundary["shared"]:
+            note += " Shared blocks cannot identify a single invocation."
+    else:
+        summary = (look.say("A value that is not finite was recorded at step {step}", step=step)
+                   + (look.say(" of attempt {n}", n=attempt) if attempt is not None else "")
+                   + " in " + (" and ".join(parts) or "no named field") + ".")
+        note = "The recorded evidence cannot establish a gradient boundary."
+    measured = [look.measured("evidence.gradient_boundary", boundary, status="present" if observed else "unavailable",
+                              step=step, note=note), *look.scalars()]
     block = look.block("training_loss")
     if block is None:
         absent = ("The document carries no count of records with an identified training loss for this rank."
@@ -68,9 +87,7 @@ def _non_finite(look: _guide._Look, microbatch: Mapping[str, Any]) -> dict[str, 
                                    " of step {step} can be identified, then replay that step's inputs from the data"
                                    " order on the weights of the checkpoint before it", step=step), ["batch.incomplete"]
     return {
-        "summary": look.say("A value that is not finite was recorded at step {step}", step=step)
-                   + (look.say(" of attempt {n}", n=attempt) if attempt is not None else "")
-                   + " in " + (" and ".join(parts) or "no named field") + ".",
+        "summary": summary,
         "facts": look.facts(("layer outputs with a value that is not finite", "layers"),
                             ("gradient norms that are not finite", "gradients"),
                             ("identified training loss", "training_loss.name"),
@@ -91,7 +108,7 @@ def _non_finite(look: _guide._Look, microbatch: Mapping[str, Any]) -> dict[str, 
                    " judged on its layers.",
         "checks": (_ev_steps.LAYER_OVERFLOW_CHECK,),
         "next_check": {
-            "action": replay + ", and read each microbatch's raw loss, its count of supervised targets and the first"
+            "action": inspect_boundary + replay + ", and read each microbatch's raw loss, its count of supervised targets and the first"
                                " tensor that is not finite, before changing the learning rate or the precision.",
             "inspect": [*inspect, "training_loss", "layers", "gradients", "scalars"],
             "what_it_separates": "A raw loss that is not finite in one microbatch with a normal target count is consistent"

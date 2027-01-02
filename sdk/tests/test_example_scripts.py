@@ -302,3 +302,16 @@ def test_granite_keeps_grouped_mm_where_it_can_and_another_error_is_raised(monke
     with pytest.raises(ValueError, match="no such model"):
         moe_dogfood.build_model()
     assert len(calls) == 1
+
+
+def test_saved_sequential_example_locates_the_norm_transition_without_a_replay(tmp_path):
+    from gradient_boundary import record
+
+    path = record(tmp_path)
+    evidence = tensorquill.build_evidence(path)
+    hit, = [i for i in evidence["incidents"] if i["kind"] == "non_finite"]
+    assert hit["gradients"] == ["0.weight", "1.weight"]
+    assert not hit["layers"] and "training_loss" not in hit
+    result = evidence["gradient_boundary"]["value"]
+    assert result["boundary"] == [1, 2]
+    assert result["coverage"]["observed"] == 4

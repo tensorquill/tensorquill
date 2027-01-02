@@ -13,7 +13,7 @@ use futures::StreamExt;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
 
-use super::digest::{training_parts, Digest, StreamRead, DOCUMENT_BUFFER};
+use super::digest::{needs_layout, stale_layout, training_parts, Digest, StreamRead, DOCUMENT_BUFFER};
 use super::hold::RESERVE_FLOOR_BYTES;
 use super::json::Json;
 use super::runs::integer_of;
@@ -36,6 +36,11 @@ enum Field {
     Behind,
     Retention,
     Gap,
+    Boundary,
+    Incidents,
+    Kind,
+    NonFinite,
+    Guidance,
 }
 
 fn field(key: &[u8]) -> Field {
@@ -50,10 +55,86 @@ fn field(key: &[u8]) -> Field {
         &key[1..key.len() - 1]
     };
     match bytes {
+        b"gradient_boundary" => Field::Boundary,
+        b"incidents" => Field::Incidents,
+        b"kind" => Field::Kind,
+        b"non_finite" => Field::NonFinite,
+        b"guidance" => Field::Guidance,
         b"behind" => Field::Behind,
         b"retention" => Field::Retention,
         b"evaluation_gap" => Field::Gap,
         _ => Field::Other,
+    }
+}
+
+/// While counting, locate the two optional values that depend on the
+/// declaration. Keep offsets, not a copy of the report. The kind may follow
+/// the guidance. An ordinary judge emits at most one non_finite incident.
+#[derive(Default)]
+struct LayoutSpans {
+    offset: usize,
+    compact: usize,
+    start: Option<(usize, usize)>,
+    member: Field,
+    non_finite: bool,
+    guidance: Option<Edit>,
+    edits: Vec<Edit>,
+    overflow: bool,
+}
+
+struct Edit {
+    bytes: std::ops::Range<usize>,
+    delta: i64,
+}
+
+impl LayoutSpans {
+    fn finish(&mut self) -> Option<Edit> {
+        let (start, compact) = self.start.take()?;
+        Some(Edit {
+            bytes: start..self.offset,
+            delta: 4 - (self.compact - compact) as i64,
+        })
+    }
+
+    fn keep(&mut self, edit: Edit) {
+        if self.edits.len() < 64 {
+            self.edits.push(edit);
+        } else {
+            self.overflow = true;
+        }
+    }
+
+    fn token(&mut self, top: &Field, depth: usize, byte: u8) {
+        if depth == 1 && *top == Field::Boundary {
+            match byte {
+                b':' => self.start = Some((self.offset + 1, self.compact + 1)),
+                b',' | b'}' => {
+                    if let Some(edit) = self.finish() {
+                        self.keep(edit);
+                    }
+                }
+                _ => {}
+            }
+        } else if *top == Field::Incidents && depth == 3 {
+            match byte {
+                b':' if self.member == Field::Guidance => self.start = Some((self.offset + 1, self.compact + 1)),
+                b',' | b'}' => {
+                    if self.member == Field::Guidance {
+                        self.guidance = self.finish();
+                    }
+                    self.member = Field::Other;
+                    if byte == b'}' {
+                        if let Some(edit) = self.guidance.take() {
+                            if self.non_finite {
+                                self.keep(edit);
+                            }
+                        }
+                        self.non_finite = false;
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -67,7 +148,10 @@ pub(super) struct Compactor {
     escape: bool,
     depth: usize,
     expect_key: bool,
-    // At most 14 ASCII characters, each possibly a six-byte escape, plus quotes.
+    layout: Option<Box<LayoutSpans>>,
+    edits: Vec<Edit>,
+    offset: usize,
+    // At most 17 ASCII characters, each possibly a six-byte escape, plus quotes.
     key: Vec<u8>,
     matched: Field,
     withhold: bool,
@@ -93,7 +177,29 @@ impl Compactor {
         self
     }
 
-    pub(super) fn feed(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+    pub(super) fn feed(&mut self, mut bytes: &[u8], out: &mut Vec<u8>) {
+        while let Some(edit) = self.edits.last() {
+            let start = edit.bytes.start;
+            let end = edit.bytes.end;
+            if self.offset + bytes.len() <= start {
+                break;
+            }
+            if self.offset <= start {
+                let n = start - self.offset;
+                self.scan(&bytes[..n], |byte| out.push(byte));
+                self.scan(b"null", |byte| out.push(byte));
+                self.offset += n;
+                bytes = &bytes[n..];
+            }
+            let skipped = bytes.len().min(end - self.offset);
+            self.offset += skipped;
+            bytes = &bytes[skipped..];
+            if self.offset < end {
+                return;
+            }
+            self.edits.pop();
+        }
+        self.offset += bytes.len();
         self.scan(bytes, |byte| out.push(byte));
     }
 
@@ -101,8 +207,17 @@ impl Compactor {
     fn scan(&mut self, bytes: &[u8], mut emit: impl FnMut(u8)) -> usize {
         let mut plain = bytes.len();
         for &byte in bytes {
+            if let Some(layout) = &mut self.layout {
+                if self.in_string {
+                    layout.compact += 1;
+                } else if !matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
+                    layout.token(&self.matched, self.depth, byte);
+                    layout.compact += 1;
+                }
+                layout.offset += 1;
+            }
             if self.in_string {
-                if self.expect_key && self.key.len() <= 86 {
+                if self.expect_key && self.key.len() <= 104 {
                     self.key.push(byte);
                 }
                 if !self.skipping {
@@ -118,8 +233,17 @@ impl Compactor {
                     self.in_string = false;
                     if self.expect_key {
                         self.expect_key = false;
-                        if (2..=86).contains(&self.key.len()) {
-                            self.matched = field(&self.key);
+                        if (2..=104).contains(&self.key.len()) {
+                            if self.depth == 1 {
+                                self.matched = field(&self.key);
+                            } else if let Some(layout) = &mut self.layout {
+                                if layout.member == Field::Kind {
+                                    layout.non_finite = field(&self.key) == Field::NonFinite;
+                                    layout.member = Field::Other;
+                                } else {
+                                    layout.member = field(&self.key);
+                                }
+                            }
                         }
                     }
                 }
@@ -157,6 +281,10 @@ impl Compactor {
                         self.key.push(byte);
                         self.matched = Field::Other;
                         self.members = true;
+                    } else if self.depth == 3 && self.matched == Field::Incidents && self.layout.is_some() {
+                        self.key.clear();
+                        self.key.push(byte);
+                        self.expect_key = true;
                     }
                 }
                 b'{' | b'[' => {
@@ -220,6 +348,7 @@ struct CheckedDocument {
     plain_length: u64,
     behind_length: u64,
     score_delta: Option<i64>,
+    layout: Option<Box<LayoutSpans>>,
     from: Checked,
 }
 
@@ -270,12 +399,14 @@ fn stream_document(
     location: Path,
     behind: bool,
     withhold: bool,
+    edits: Vec<Edit>,
     from: Checked,
 ) -> DocumentStream {
     let (sender, receiver) = tokio::sync::mpsc::channel(2);
     tokio::spawn(async move {
         let failed = |error: &dyn fmt::Display| std::io::Error::other(format!("{location}: {error}"));
         let mut compactor = Compactor::new(behind).withholding(withhold);
+        compactor.edits = edits;
         let (payload, range) = match from {
             #[cfg(not(target_arch = "wasm32"))]
             Checked::File(file, range) => (
@@ -392,7 +523,14 @@ impl StoreReader {
             .ok_or_else(|| ReadError::not_found(format!("run {run_id:?} has no watchdog.json yet")))?;
         let length = checked.plain_length;
         Ok((
-            stream_document(Arc::clone(&self.store), location, false, false, checked.from),
+            stream_document(
+                Arc::clone(&self.store),
+                location,
+                false,
+                false,
+                Vec::new(),
+                checked.from,
+            ),
             length,
         ))
     }
@@ -416,17 +554,20 @@ impl StoreReader {
         let e_tag = got.meta.e_tag.clone();
         let range = got.range.clone();
         blocking(move || {
-            let parse = |reader: &mut dyn std::io::Read| -> Result<(Json, u64, u64, Option<i64>), serde_json::Error> {
+            let parse = |reader: &mut dyn std::io::Read| -> Result<_, serde_json::Error> {
                 let mut counting = Counting {
                     inner: reader,
                     behind: Compactor::new(true).withholding(true),
                     plain_length: 0,
                     behind_length: 0,
                 };
+                if keys.contains(&"gradient_boundary") {
+                    counting.behind.layout = Some(Box::default());
+                }
                 let top = {
                     let mut buffered = std::io::BufReader::with_capacity(DOCUMENT_BUFFER, &mut counting);
                     let mut deserializer = serde_json::Deserializer::from_reader(&mut buffered);
-                    let top = serde::de::DeserializeSeed::deserialize(Digest(keys), &mut deserializer)?;
+                    let top = serde::de::DeserializeSeed::deserialize(Digest::compact(keys), &mut deserializer)?;
                     deserializer.end()?;
                     top
                 };
@@ -438,6 +579,7 @@ impl StoreReader {
                     counting.plain_length,
                     counting.behind_length.saturating_add_signed(-delta),
                     counting.behind.retention.then_some(delta),
+                    counting.behind.layout,
                 ))
             };
             let (parsed, from) = match got.payload {
@@ -472,11 +614,12 @@ impl StoreReader {
                 }
             };
             match parsed {
-                Ok((top, plain_length, behind_length, score_delta)) => Ok(Some(CheckedDocument {
+                Ok((top, plain_length, behind_length, score_delta, layout)) => Ok(Some(CheckedDocument {
                     top,
                     plain_length,
                     behind_length,
                     score_delta,
+                    layout,
                     from,
                 })),
                 Err(error) if error.is_io() => Err(ReadError::store(format!("{location}: {error}"))),
@@ -489,7 +632,8 @@ impl StoreReader {
     /// `GET .../report`: `incidents.json` as stored, written compact as it is read, with `behind` when
     /// its `last_step` is below its attempt's stored parts or its training part count differs: a first
     /// read checks it is a JSON object and takes its `attempt` and `last_step` (the last of a key named
-    /// twice, as Python reads it). None when the rank has no `incidents.json`.
+    /// twice, as Python reads it). Null out stale layout-dependent values on the second pass.
+    /// None when the rank has no `incidents.json`.
     pub async fn report_stream(&self, run_id: &str, rank: i32) -> Result<Option<(DocumentStream, u64)>, ReadError> {
         let location = self.rank_dir(run_id, rank).join("incidents.json");
         let Some(checked) = self
@@ -501,6 +645,12 @@ impl StoreReader {
                     "judge_revision",
                     "training_parts",
                     "scalar_parts",
+                    "gradient_boundary",
+                    "gradient_layout_digest",
+                    "gradient_evidence_digest",
+                    "run_id",
+                    "rank",
+                    "incidents",
                 ],
             )
             .await?
@@ -524,13 +674,26 @@ impl StoreReader {
         };
         let withhold =
             checked.score_delta.is_some() && integer_of(Some(top), "scalar_parts") != Some(view.scalars.len() as i64);
-        let length = if withhold {
+        let mut length = if withhold {
             length.saturating_add_signed(checked.score_delta.unwrap_or_default())
         } else {
             length
         };
+        let mut edits = Vec::new();
+        if needs_layout(top) && stale_layout(top, self.gradient_layout(run_id).await?.as_deref(), run_id, rank) {
+            if let Some(layout) = checked.layout {
+                if layout.overflow {
+                    return Err(ReadError::unreadable(&location, "duplicate gradient projections"));
+                }
+                edits = layout.edits;
+                edits.reverse();
+                for edit in &edits {
+                    length = length.saturating_add_signed(edit.delta);
+                }
+            }
+        }
         Ok(Some((
-            stream_document(Arc::clone(&self.store), location, behind, withhold, checked.from),
+            stream_document(Arc::clone(&self.store), location, behind, withhold, edits, checked.from),
             length,
         )))
     }

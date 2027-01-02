@@ -1,6 +1,6 @@
 /** @import { RunStatus } from "../../../types/api.js" */
 /** @import { Stale } from "../../../types/app.js" */
-/** @import { GuidanceFields, Incident, JoinedRank } from "../../../types/evidence.js" */
+/** @import { GuidanceFields, Incident, JoinedRank, Report } from "../../../types/evidence.js" */
 
 // The guidance a judge's report stores with an incident, laid out for the incident page: its nine parts in the order
 // the guidance gives them, each a heading and lines of text, or one sentence that says why none is shown. Every line is
@@ -14,11 +14,11 @@
 // A character that is not printable (a control character, a mark that turns the reading direction) is given as its
 // escape. Batch reference contents and private labels remain outside the displayed record.
 
-import { capital, privateField, reportName, hasPrivateName, privateReportLabel, protectedNames, formatStep, moreText, plural, rankList } from "./words.js";
+import { capital, privateField, recordedIdentifier, reportName, hasPrivateName, privateReportLabel, protectedNames, formatStep, moreText, plural, rankList } from "./words.js";
 import { fieldRole, numericEvidence } from "./kinds.js";
 import { rankLocator, withheld } from "./routes.js";
 import { lastKnown } from "./freshness.js";
-import { isIncidentStep, LIVENESS_KINDS } from "./incidents.js";
+import { isIncidentStep, LIVENESS_KINDS, sameEvidence } from "./incidents.js";
 import { atLastStatus, attemptWords, heardAt, neverConnected, rankStateText, unknownFreshness, unwatched, validTime } from "./ranks.js";
 import { PARTS_CHANGED, partsChanged, READS_PENDING, reportMatchesAttempt } from "./reports.js";
 
@@ -29,6 +29,7 @@ export const GUIDANCE_NONE = "No guidance is stored with this incident. The judg
   "for the others it was cut to fit the server's size limit, or none could be made.";
 export const GUIDANCE_UNREAD = "The guidance stored with this incident is not in the form this page reads (guidance version 1), so it is not shown.";
 
+const GRADIENT_UNAVAILABLE = "Gradient guidance unavailable. The current rank report did not confirm the boundary.";
 export const GUIDANCE_SHOWN = 40;
 const WHOLE = ["Coverage limits", "Cannot conclude", "Incomplete evidence"];
 
@@ -360,6 +361,78 @@ function overloadRule(data) {
   return undefined;
 }
 
+// The listing can collapse duplicates. Only the current rank report can corroborate a positive boundary.
+/** @param {Incident} incident @param {Report | "pending"} [report] */
+export function gradientOwnerNotice(incident, report) {
+  if (report === "pending") return "Checking gradient guidance against the rank report.";
+  const g = incident.guidance;
+  if (report && !report.behind && !report.history_changed && readable(g) &&
+      typeof report.gradient_layout_digest === "string" && /^[0-9a-f]{16}$/.test(report.gradient_layout_digest) &&
+      report.incidents.filter(item => item?.kind === "non_finite").length === 1 &&
+      sameEvidence(report.gradient_boundary, {
+        run_id: report.run_id, rank: g.location.rank, attempt: g.location.attempt, step: g.location.step,
+        value: g.supporting_measurements.find(entry => entry.name === "evidence.gradient_boundary")?.value,
+      })) return null;
+  return GRADIENT_UNAVAILABLE;
+}
+
+/** @param {Measurement} entry @param {Incident} incident @param {Guidance["location"]} place */
+function gradientBoundary(entry, incident, place) {
+  const value = entry.value;
+  if (incident.kind !== "non_finite" || !isObject(value)) return null;
+  if (entry.status === "unavailable") {
+    const { reason } = value;
+    if (value.status !== "unavailable" || Object.keys(value).length !== 2 || typeof reason !== "string" ||
+        !["evidence_missing", "ambiguous_step", "layout_unavailable", "incomplete_coverage", "forward_unavailable",
+          "non_finite_forward", "non_finite_loss", "skipped_update", "no_boundary", "identity_mismatch"].includes(reason)) return null;
+    return { lead: null, lines: ["Gradient boundary unavailable · " + reason.replace("non_finite", "non-finite").replaceAll("_", " ") + "."] };
+  }
+  const { batch, gradients } = incident;
+  if (entry.status !== "present" || value.status !== "observed" || Object.keys(value).length !== 8 ||
+      !batch || !isIncidentStep(place.rank) || !isIncidentStep(place.attempt) || !isIncidentStep(place.step) ||
+      place.scope !== "rank" || place.ranks.length !== 1 || place.ranks[0] !== place.rank ||
+      batch.rank !== place.rank || batch.attempt !== place.attempt || batch.step !== place.step ||
+      incident.rank !== undefined && incident.rank !== place.rank || incident.attempt !== undefined && incident.attempt !== place.attempt ||
+      incident.step !== place.step || entry.step !== place.step || place.microbatch.step_skipped ||
+      incident.step_skipped !== undefined && incident.step_skipped !== false || batch.step_skipped !== null && batch.step_skipped !== false ||
+      incident.training_loss !== undefined || !Array.isArray(incident.layers) || incident.layers.length || !Array.isArray(gradients)) return null;
+  const { affected, finite, boundary, coverage, examples, timing, shared } = value;
+  if (!Array.isArray(affected) || !Array.isArray(finite) || !Array.isArray(boundary) ||
+      ![affected, finite, boundary].every(pair => pair.length === 2 && pair.every(isIncidentStep)) ||
+      !isObject(coverage) || Object.keys(coverage).length !== 5 || typeof shared !== "boolean" ||
+      timing !== "optimizer_pre" && timing !== "unknown") return null;
+  const { blocks, observed, expected, frozen, non_finite } = coverage;
+  const start = finite[0];
+  if (gradients.length > 1025) return null;
+  const names = new Set(gradients);
+  if (names.size !== gradients.length) return null;
+  names.delete("<total before clipping>");
+  for (const name of names) {
+    if (typeof name !== "string" || !/^[\p{L}\p{N}_.-]{1,128}$/u.test(name) || !recordedIdentifier(name)) return null;
+  }
+  if (!isIncidentStep(blocks) || !isIncidentStep(observed) || !isIncidentStep(expected) ||
+      !isIncidentStep(frozen) || !isIncidentStep(non_finite) ||
+      start < 1 || start >= blocks || blocks > 256 || affected[0] !== 0 || affected[1] !== start - 1 ||
+      finite[1] !== blocks - 1 || boundary[0] !== affected[1] || boundary[1] !== start ||
+      non_finite < start || non_finite > names.size || non_finite + blocks - start > observed ||
+      observed > expected || expected + frozen > 1024 || names.size + observed - non_finite > 1024 ||
+      !Array.isArray(examples) || examples.length !== Math.min(non_finite, 3) || new Set(examples).size !== examples.length ||
+      !examples.every(name => names.has(name))) return null;
+  const labels = examples.filter(reportName);
+  const affectedNames = labels.length ? "Affected parameters include " + labels.join(", ") + "." +
+    (labels.length < examples.length ? " Other names withheld." : "") : "Affected parameter names withheld.";
+  const when = timing === "optimizer_pre" ? "before the optimizer step" : "timing unknown";
+  return {
+    lead: "Inspect the boundary between blocks " + boundary[0] + " and " + boundary[1] + " first.",
+    lines: [
+      blocks + " blocks · " + observed + "/" + expected + " trainable parameter norms · " + non_finite + " non-finite · " +
+        plural(frozen, "frozen parameter", "frozen parameters") + " · " + when + ".",
+      (shared ? "Shared block evidence · " : "") + affectedNames,
+      ...(entry.note ? [shown(entry.note)] : []),
+    ],
+  };
+}
+
 /** @param {Measurement} entry @param {Incident} incident */
 function measurement(entry, incident) {
   if (!isObject(entry)) return shown(entry);
@@ -469,12 +542,20 @@ function observedFact(fact, incident) {
 
 // What the incident page shows of an incident's stored guidance: `{ sentence }` where none is shown, else `{ parts }`,
 // each `{ heading, lines, more }` in the order of GUIDANCE_HEADINGS, `more` being `{ summary, lines }` or null.
-/** @param {Incident} incident */
-export function guidanceView(incident) {
+/** @param {Incident} incident @param {Incident[]} [incidents] */
+export function guidanceView(incident, incidents) {
   const g = incident?.guidance;
   if (g != null && sensitive(incident)) return { sentence: PRIVATE, parts: [] };
+  if (g === null && incident.kind === "non_finite") return { sentence: GRADIENT_UNAVAILABLE, parts: [] };
   if (g === undefined || g === null) return { sentence: GUIDANCE_NONE, parts: [] };
   if (!readable(g)) return { sentence: GUIDANCE_UNREAD, parts: [] };
+  const boundaries = g.supporting_measurements.filter(entry => entry.name === "evidence.gradient_boundary");
+  const boundary = boundaries.length ? gradientBoundary(boundaries[0], incident, g.location) : null;
+  if (boundaries.length && (!boundary || boundaries.length > 1)) return { sentence: GUIDANCE_UNREAD, parts: [] };
+  if (boundary?.lead && incidents && incidents.filter(item =>
+    item.kind === "non_finite" && (item.rank ?? item.batch?.rank) === g.location.rank).length !== 1) {
+    return { sentence: GUIDANCE_UNREAD, parts: [] };
+  }
   const check = g.next_check;
   const hidden = [
     ...protectedNames(incident), ...protectedNames(g.location.entities),
@@ -484,7 +565,7 @@ export function guidanceView(incident) {
   ];
   const bodies = [
     [evidencePreview(g.observed.summary, 2048, hidden), ...g.observed.facts.map(fact => observedFact(fact, incident))],
-    g.supporting_measurements.length ? g.supporting_measurements.map(entry => measurement(entry, incident)) : ["none"],
+    g.supporting_measurements.length ? g.supporting_measurements.flatMap(entry => boundary && entry === boundaries[0] ? boundary.lines : measurement(entry, incident)) : ["none"],
     location(g),
     timing(g.timing),
     limits(g.coverage_limits),
@@ -494,7 +575,7 @@ export function guidanceView(incident) {
     g.cannot_conclude.map(shown),
     g.incomplete_evidence_notes.length ? g.incomplete_evidence_notes.map(shown) : ["nothing noted"],
   ];
-  return { sentence: null, parts: GUIDANCE_HEADINGS.map((heading, i) => {
+  return { sentence: null, lead: boundary?.lead, parts: GUIDANCE_HEADINGS.map((heading, i) => {
     const lines = bodies[i].map(line => evidencePreview(line, 2048, hidden));
     return WHOLE.includes(heading) ? { heading, lines, more: null } : folded(heading, lines);
   }) };

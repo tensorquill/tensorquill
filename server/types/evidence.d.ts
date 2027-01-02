@@ -258,6 +258,8 @@ export interface LossWeighting {
 }
 
 export interface Report extends ReportFacts, Capture {
+  gradient_boundary?: unknown;
+  gradient_layout_digest?: string;
   run_id?: string;
   incidents: Incident[];
   checked?: string[];

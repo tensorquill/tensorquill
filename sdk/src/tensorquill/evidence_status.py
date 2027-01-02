@@ -539,6 +539,8 @@ def read_server_report(
     ):
         return result("unusable", "incidents.json is not a report this version can read")
     not_read = [shape for i in report["incidents"] if (shape := _not_read_shape(i)) is not None]
+    guided = any(isinstance(i, dict) and i.get("kind") == "non_finite" and "guidance" in i
+                 for i in report["incidents"])
     report["incidents"] = [
         _ev_common._checked_batch_incident({k: v for k, v in i.items() if k not in ("proven", "guidance")
                                             and (k != "sentence" or _later_kind(i))}, report.get("rank"))
@@ -554,6 +556,7 @@ def read_server_report(
             report["not_checked"] = [*(existing if isinstance(existing, list) else ()),
                                      {"check": name, "reason": "unreadable"}]
     report = _checked_retention(report, scalar_counts[0] if scalar_counts else None)
+    _check_gradient_boundary(report, folder, _setup_parts, guided)
     if not_read:
         listed = report.get("not_checked")
         rank, attempt = _ev_records.rank_number(folder.name), _ev_records._whole_attempt(report["attempt"])
@@ -602,6 +605,71 @@ def read_server_report(
                       f" attempt {stored[0]}", report)
     return result("unusable", f"the server's report reaches {where}, past the stored step {stored[1]} of"
                   f" attempt {stored[0]}", report)
+
+
+def _layout_stamp(path):
+    from .sink import _file_version
+
+    try:
+        return _file_version(path.stat())
+    except OSError:
+        return None
+
+
+def _layout_digest(manifest):
+    """Track only the sanitized declaration that can affect the guidance."""
+    from . import evidence_gradient_boundary as _boundary
+
+    config = (manifest or {}).get("config")
+    if isinstance(config, dict) and _boundary._LAYOUT in config:
+        return _manifest._fingerprint(config[_boundary._LAYOUT])
+    return None
+
+
+def _gradient_manifest(folder):
+    manifest = _manifest.find_manifest(folder, folder.parent.name)
+    if manifest and manifest.get("run_id") == folder.parent.name:
+        return manifest, _layout_digest(manifest)
+    return None, None
+
+
+def _gradient_evidence_digest(mark, block, incident):
+    """Bind the observation to the saved layout, ordered names and batch. This checks consistency only."""
+    return _manifest._fingerprint([mark, block, incident["gradients"], incident["batch"]])
+
+
+def _check_gradient_boundary(report, folder, parts, guided):
+    """A changed declaration can invalidate guidance without changing a training verdict."""
+    from . import evidence_gradient_boundary as _boundary
+
+    mark = report.pop("gradient_layout_digest", None)
+    receipt = report.pop("gradient_evidence_digest", None)
+    hits = [i for i in report["incidents"] if i.get("kind") == "non_finite"]
+    if len(hits) != 1:
+        report.pop("gradient_boundary", None)
+        return
+    stamp = _layout_stamp(folder.parent / _manifest.STORE_MANIFEST)
+    manifest, current = _gradient_manifest(folder)
+    supplied = "gradient_boundary" in report
+    block = _boundary.rank_block(report)
+    if (not current or current != mark or block is None or not _boundary.authorized(block, manifest, hits[0])
+            or (block["value"]["status"] == "observed"
+                and receipt != _gradient_evidence_digest(mark, block, hits[0]))):
+        report.pop("gradient_boundary", None)
+    if parts is not None:
+        parts["layout_stamp"] = stamp
+        # A size-limited report can omit the proof and even the receipt. Keep such a
+        # report until the input changes instead of rebuilding it on every restart.
+        parts["layout_changed"] = ((current != mark and (guided or mark is not None))
+                                   or (supplied and "gradient_boundary" not in report))
+
+
+def _cached_report(folder, previous, look):
+    report = _checked_retention(previous["report"], look.get("scalar_count"))
+    if ("gradient_boundary" in report
+            and _layout_stamp(folder.parent / _manifest.STORE_MANIFEST) != previous.get("layout_stamp")):
+        return {k: v for k, v in report.items() if k != "gradient_boundary"}
+    return report
 
 
 def _checked_retention(report, scalar_count):
@@ -795,7 +863,7 @@ def _report_evidence(
         **({"resume_config": dict(config)} if isinstance(config := report.get("resume_config"), Mapping) else {}),
         **({"head_trends": dict(heads)} if isinstance(heads := report.get("head_trends"), Mapping) and heads else {}),
         **({"moe_source": dict(source)} if isinstance(source := report.get("moe_source"), Mapping) and source else {}),
-        **{name: dict(block) for name in ("passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health")
+        **{name: dict(block) for name in ("gradient_boundary", "passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health")
            if isinstance(block := report.get(name), Mapping) and block},
         **({"slices": dict(sliced)} if isinstance(sliced := report.get("slices"), Mapping) and sliced else {}),
         **{name: dict(block) for name in _ev_trends.MEASUREMENT_BLOCKS if isinstance(block := report.get(name), Mapping) and block},

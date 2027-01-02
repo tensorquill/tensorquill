@@ -402,8 +402,13 @@ function sameStep(left, right) {
 /** @param {Incident} listed @param {Incident} reported */
 export function sameFinding(listed, reported) {
   if (!sameStep(listed, reported) || (reported.rank != null && reported.rank !== listed.rank)) return false;
+  return sameEvidence({ ...listed, rank: undefined, step: null }, { ...reported, rank: undefined, step: null });
+}
+
+/** @param {unknown} left @param {unknown} right */
+export function sameEvidence(left, right) {
   /** @type {[unknown, unknown][]} */
-  const pairs = [[{ ...listed, rank: undefined, step: null }, { ...reported, rank: undefined, step: null }]];
+  const pairs = [[left, right]];
   while (pairs.length) {
     const [a, b] = pairs.pop() ?? [];
     if (a === b) continue;

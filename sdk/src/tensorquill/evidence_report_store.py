@@ -374,7 +374,7 @@ def _recompute_rank(rank: int, folder: Path, look) -> dict[str, Any]:
     gaps = []
     every = _ev_records._ordered_records(folder, rank, look["selection"], scalars=True, score_gaps=gaps)
     training, _ = _ev_records.set_apart_scalars(every)
-    evidence, judge = _ev_report._judged(every, rank=rank, path=None, end=None, run_manifest=None, score_gap=bool(gaps))
+    evidence, judge = _ev_report._judged(every, rank=rank, path=None, end=None, run_manifest=folder, score_gap=bool(gaps))
     return {"evidence": evidence, "parts": _ev_report_runs._rank_parts(rank, every, training, judge, 0),
             "records": training}
 

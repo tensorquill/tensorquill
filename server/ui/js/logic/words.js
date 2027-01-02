@@ -124,7 +124,13 @@ export function reportName(value) {
 
 /** @param {string} value */
 function safeIdentifier(value) {
-  if (withheld(value) || /password|private_key|api_key|apikey|secret|prompt|sample_id|hostname|bearer|access_token/.test(value.toLowerCase())) return false;
+  return recordedIdentifier(value) &&
+    !/password|private_key|api_key|apikey|secret|prompt|sample_id|hostname|bearer|access_token/.test(value.toLowerCase());
+}
+
+/** Check the recorded identifier's segments. Display still requires reportName. @param {string} value */
+export function recordedIdentifier(value) {
+  if (withheld(value)) return false;
   const words = value.replace(/([A-Z])([A-Z][a-z])/g, "$1_$2").replace(/([a-z0-9])([A-Z])/g, "$1_$2");
   for (const spelling of [value, words]) {
     const normalized = spelling.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");

@@ -927,6 +927,12 @@ def _combine_rank_evidence(per_rank, *, status, status_expected, unknown_ranks=N
             "silent_floor_seconds", "critical_seconds",
         ) if k in status}, **said}} if (said := _ev_status._dropped_rows_said(status)) else {}),
     }
+    if "gradient_boundary_by_rank" in combined:
+        owner = per_rank[judged[0]].get("run_id")
+        if owner and all(per_rank[n].get("run_id") == owner for n in judged):
+            combined["run_id"] = owner
+        else:
+            del combined["gradient_boundary_by_rank"]
     stated = {n: found for n in basis if (found := stated_kind_checks(per_rank[n])) is not None}
     silent = [n for n in basis if n not in stated]
     if not basis:
@@ -1238,7 +1244,7 @@ def _skipped_updates_by_rank(found: Mapping[int, Any]) -> list[dict[str, Any]]:
 #: they measured, carried into the all-ranks view as `<block>_by_rank` (WAVE_AF_CONTRACT.md,
 #: section 2, EV-04): each rank's are its own, so they are not added up or merged. `expert_load` has a group entry
 #: of its own beside, the ranks' counts pooled where they are comparable (`_ev_moe._group_load`).
-RANK_BLOCKS = ("passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health", "moe_source", *_ev_trends.MEASUREMENT_BLOCKS, "microbatches", "training_loss", "loss_weighting",
+RANK_BLOCKS = ("gradient_boundary", "passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health", "moe_source", *_ev_trends.MEASUREMENT_BLOCKS, "microbatches", "training_loss", "loss_weighting",
                "batch_plan")
 
 
@@ -1249,8 +1255,14 @@ def _rank_blocks(found: Mapping[int, Mapping[str, Any]]) -> dict[str, list[dict[
     whose ranks have none is what it was."""
     blocks: dict[str, list[dict[str, Any]]] = {}
     for key in RANK_BLOCKS:
-        entries = [{"rank": number, key: copy.deepcopy(dict(block))} for number, own in sorted(found.items())
-                   if isinstance(own, Mapping) and isinstance(block := own.get(key), Mapping) and block]
+        if key == "gradient_boundary":
+            from . import evidence_gradient_boundary as _boundary
+
+            entries = [{"rank": number, key: copy.deepcopy(proof)} for number, own in sorted(found.items())
+                       if "gradient_boundary" in own and own.get("rank") == number and (proof := _boundary.rank_block(own))]
+        else:
+            entries = [{"rank": number, key: copy.deepcopy(dict(block))} for number, own in sorted(found.items())
+                       if isinstance(own, Mapping) and isinstance(block := own.get(key), Mapping) and block]
         if entries:
             blocks[f"{key}_by_rank"] = entries
     return blocks
@@ -1630,7 +1642,7 @@ def _look_at_ranks(
                     "thresholds_changed")}
             else:
                 block = _ev_status._report_freshness({**last, "state": look["state"], "stored": look.get("stored")}, True)
-                cached = _ev_status._checked_retention(last["report"], look.get("scalar_count"))
+                cached = _ev_status._cached_report(folders[number], last, look)
                 look = {**last, "report": cached, "stored": look["stored"], "stored_order": look["stored_order"],
                         "attempt_order": look["attempt_order"], "order_unreadable": look.get("order_unreadable"),
                         **({"freshness": block} if block else {})}

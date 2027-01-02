@@ -141,10 +141,18 @@ impl Index for CatalogIndex {
     fn incidents<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, Result<Option<String>, ReadError>> {
         async move {
             self.of_run(run_id, |reader, run_id| {
-                Ok(reader
-                    .incidents(run_id)?
-                    .as_deref()
-                    .map(|incidents| incidents_json(run_id, incidents).text()))
+                let Some(incidents) = reader.incidents(run_id)? else {
+                    return Ok(None);
+                };
+                // The index has incident bodies but no current manifest receipt. Let
+                // the store path check layout-dependent guidance at read time.
+                if incidents
+                    .iter()
+                    .any(|i| i.kind == "non_finite" && i.entry_json.contains("evidence.gradient_boundary"))
+                {
+                    return Ok(None);
+                }
+                Ok(Some(incidents_json(run_id, &incidents).text()))
             })
             .await
         }

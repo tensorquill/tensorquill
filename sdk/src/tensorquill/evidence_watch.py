@@ -123,6 +123,13 @@ def _stat_key(path: Path) -> tuple[int, int] | None:
     return (st.st_mtime_ns, st.st_size)
 
 
+def _layout_version(source, owner):
+    if isinstance(source, Mapping):
+        manifest = _ev_records._records_manifest(source, owner)
+        return _ev_status._layout_digest(manifest), (manifest or {}).get("run_id")
+    return tuple(_ev_status._layout_stamp(path) for path in _manifest.manifest_candidates(source, owner))
+
+
 def _other_sources_stamp(
     *,
     traincheck: str | Path | None,
@@ -368,7 +375,7 @@ def _selected_look(folder, folders, status, memory, look, waiting, grace, server
     waiting = waiting and previous is not None and not _ev_thresholds._thresholds_moved(look, previous["report"])
     selected = look
     if waiting:
-        cached = _ev_status._checked_retention(previous["report"], look.get("scalar_count"))
+        cached = _ev_status._cached_report(folder, previous, look)
         selected = {**look, "state": "current", "report": cached, "revision": previous["revision"],
                     "found_by": previous["found_by"]}
     elif look.get("matches_training"):
@@ -540,6 +547,10 @@ def watch(
         nonlocal done, picked_rank, others_seen, emitted, emitted_grace, tail, memo, folder
         nonlocal adopted, told_absent, written
         chosen_default = None
+        layout_owner = layout_version = None
+        layout_source = build_options.get("run_manifest")
+        if layout_source is None:
+            layout_source = source
         while polls is None or done < polls:
             if done:
                 time.sleep(interval)
@@ -630,7 +641,7 @@ def watch(
                          (report_look or {}).get("state") in (_ev_status.EARLIER_ATTEMPT, "other_thresholds"))
             if report_look is not None:
                 report = report_look["report"]
-                grace_key += (report.get("evaluation_gap"), report.get("scalar_parts"))
+                grace_key += (report.get("evaluation_gap"), report.get("scalar_parts"), "gradient_boundary" in report)
                 seen = (
                     "server",
                     report_look["state"],
@@ -640,6 +651,7 @@ def watch(
                     report.get("steps"),
                     report.get("rebuilds"),
                     report_look.get("revision"),
+                    "gradient_boundary" in report,
                     report.get("evaluation_gap"),
                     report.get("scalar_parts"),
                     stamp,
@@ -699,7 +711,8 @@ def watch(
                             RuntimeWarning, stacklevel=2,
                         )
                     continue
-                if not grown and seen == emitted:
+                if (not grown and seen == emitted and
+                        (layout_owner is None or _layout_version(layout_source, layout_owner) == layout_version)):
                     continue
                 here = {**adopted, **thresholds}
                 judge = (memo.judge_tail(tail, {**_ev_thresholds.THRESHOLD_DEFAULTS, **here})
@@ -708,6 +721,11 @@ def watch(
                 if observed is None and getattr(trigger, "_watch_attempts", False) is True:
                     observed = _Incremental()
                 manifest = (selection.manifest or {}) if isinstance(selection, _FolderRank) else source
+                layout_owner = None
+                if (tail.records and (not isinstance(selection, _FolderRank) or "run_manifest" in build_options)
+                        and (judge is None or judge.non_finite.found is not None)):
+                    layout_owner = judge.run_id if judge is not None else _ev_records.run_of(tail.records[0])
+                    layout_version = _layout_version(layout_source, layout_owner)
                 evidence = _ev_rank._build_evidence(
                     [*tail.records, *(r for r in tail.scalars if _ev_records._score_input(r))] if judge is None else [],
                     observed if judge is None else None, identity_checked=True,

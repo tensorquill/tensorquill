@@ -5,6 +5,10 @@ the enclosing condition. Keep framework vocabulary independent of these selectio
 """
 
 ALLOWED = [
+    ('Recheck the saved gradient layout with the SDK manifest digest when reading an incident report.', [
+        ('evidence_status.py', '_gradient_evidence_digest', 'return _manifest._fingerprint([mark, block, incident["gradients"], incident["batch"]])', 1),
+        ('evidence_status.py', '_layout_digest', 'return _manifest._fingerprint(config[_boundary._LAYOUT])', 1),
+    ]),
     ('Delegate factor identity and scaling to the named reader before training.', [
         ('capture_context.py', 'prepare', 'from .readers import peft', 1),
         ('capture_context.py', 'prepare', 'factors, bind = (options["factors"], None) if explicit else peft._factor_groups(model, parameters)', 1),

@@ -763,7 +763,7 @@ def _rank_key(look: Mapping[str, Any]) -> tuple[Any, ...]:
     thresholds or incidents changed with none of those is news too (Dec 11, 2026)."""
     report = look.get("report") or {}
     return (look["state"], report.get("attempt"), report.get("last_step"), report.get("steps"), report.get("rebuilds"),
-            look.get("revision"), report.get("evaluation_gap"), report.get("scalar_parts"))
+            look.get("revision"), report.get("evaluation_gap"), report.get("scalar_parts"), "gradient_boundary" in report)
 
 
 def _rank_ranges(ranks: Iterable[int], limit: int | None = None) -> str:

@@ -27,6 +27,7 @@ A stall or an incident of the run as a whole has no target; on a run folder or o
 - **`since_start`, `reportable_step` and `when`** (`list_incidents`, `get_incident`): an MoE imbalance incident, an anomaly, of a router flagged on every sample since its first. It began at `step` and became reportable only at `reportable_step`; `when` reads "collapsed since step S, reportable at step R". It was not found at `step`. Report both steps. `kind_checks.moe_imbalance.starting_state` lists routers still flagged on every sample since step 0 and not yet reportable (`router`, `samples`); the kind has not enough history for them yet.
 - **A router's incident** carries its `moe_source` and `moe_source_words` where the capture said how it read the routing (topic `benign_causes`).
 - **`batch`**, for non_finite, grad_spike, activation_spike and update_spike, describes the affected rank, attempt and step. Check `incomplete` before using its hash or sample references. Association does not establish cause. Select a rank for its own batch in a group. Older reports may lack attribution.
+- For `non_finite`, find `evidence.gradient_boundary` in guidance supporting measurements. An observed value identifies two block ranges to inspect on that rank and attempt. Check coverage and timing. Unavailable means the evidence cannot establish a boundary. Replay the update to investigate cause.
 - **`trained_before`**, in a stalled-weights incident, counts parameters that were changed or not compared at an earlier check. It is not proof that a weight ever moved.
 
 ## Checkpoint tensors

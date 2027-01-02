@@ -63,7 +63,7 @@ export type PartRequest = { controller: AbortController; timer?: number };
 export type Zoom = Exclude<Place["zoom"], undefined>;
 
 export interface IncidentMount {
-  lastDrawn?: { data: RunData, incident: Incident };
+  lastDrawn?: { data: RunData, incident: Incident, withdrawGuidance?: () => void };
   key: string;
   ctx: Context;
   zoom: Zoom;

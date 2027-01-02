@@ -1,6 +1,6 @@
 //! Stored documents read as streams: a run's `watchdog.json` and `run.json` and a rank's `incidents.json` read on the
 //! blocking pool through [`StreamRead`], kept to the top-level keys a summary reads
-//! ([`Digest`], [`Skip`], [`FirstOfEachCategory`]); the methods of `StoreReader` that read them so.
+//! ([`Digest`], [`Skip`], [`Rows`]); the methods of `StoreReader` that read them so.
 //!
 //! It uses serde's streaming deserializer, `Json` of its sibling `json`, the parent's `StoreReader` and `ReadError`,
 //! and `object_store`'s gets.
@@ -88,9 +88,21 @@ impl std::io::Read for StreamRead {
 /// A document's digest: an object kept to the top-level keys given (a key named twice: its last value at
 /// its first place, as `Json` reads it), the rest passed over unparsed; a document that is not an object
 /// digests to null.
-pub(super) struct Digest(pub(super) &'static [&'static str]);
+pub(super) struct Digest {
+    keys: &'static [&'static str],
+    compact: bool,
+}
 
 impl Digest {
+    fn new(keys: &'static [&'static str]) -> Self {
+        Self { keys, compact: false }
+    }
+
+    /// On the streaming path keep only the bounded fields used for freshness.
+    pub(super) fn compact(keys: &'static [&'static str]) -> Self {
+        Self { keys, compact: true }
+    }
+
     fn read(self, reader: &mut dyn std::io::Read) -> Result<Json, serde_json::Error> {
         let mut deserializer = serde_json::Deserializer::from_reader(reader);
         let value = self.deserialize(&mut deserializer)?;
@@ -116,13 +128,47 @@ impl<'de> Visitor<'de> for Digest {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
         let mut members: Vec<(String, Json)> = Vec::new();
+        let mut owners = 0;
         while let Some(key) = map.next_key::<String>()? {
-            if !self.0.contains(&key.as_str()) {
+            if !self.keys.contains(&key.as_str()) {
                 map.next_value_seed(Skip)?;
                 continue;
             }
             let value = if key == "incidents" {
-                map.next_value_seed(FirstOfEachCategory)?
+                owners = 0;
+                map.next_value_seed(Rows::Incidents {
+                    owners: &mut owners,
+                    compact: self.compact,
+                })?
+            } else if key == "guidance" {
+                map.next_value_seed(Digest::compact(&["supporting_measurements", "location"]))?
+            } else if key == "supporting_measurements" {
+                map.next_value_seed(Rows::Measurements)?
+            } else if key == "location" {
+                map.next_value_seed(Digest::compact(&["attempt", "step", "rank"]))?
+            } else if key == "gradient_boundary"
+                || key == "gradient_layout_digest"
+                || key == "gradient_evidence_digest"
+                || self.compact
+                    && !matches!(
+                        key.as_str(),
+                        "judge_revision" | "training_parts" | "scalar_parts" | "last_step"
+                    )
+            {
+                // Keep signed-off subdocuments whole. A filtered value can
+                // lose contradictory fields or turn a wrong type into null.
+                let mut budget = match key.as_str() {
+                    "gradients" => 640 * 1024, // 1024 labels of up to 128 Unicode characters
+                    "batch" => 1280 * 1024,    // 16 references of up to 128 sample IDs
+                    "gradient_boundary" | "value" => 8192,
+                    _ => 1024,
+                };
+                let value = map.next_value_seed(Rows::Exact(&mut budget))?;
+                if budget == 0 {
+                    Json::Null
+                } else {
+                    value
+                }
             } else if key == "judge_revision" {
                 map.next_value_seed(UnsignedMark::Revision)?.into()
             } else if key == "training_parts" || key == "scalar_parts" {
@@ -137,7 +183,14 @@ impl<'de> Visitor<'de> for Digest {
                 None => members.push((key, value)),
             }
         }
-        Ok(Json::Obj(members))
+        let mut body = Json::Obj(members);
+        if self.keys.contains(&"gradient_boundary") && needs_layout(&body) && (owners != 1 || !consistent(&body)) {
+            // Mark only this response-local digest unusable. Leave the stored report untouched.
+            if let Json::Obj(fields) = &mut body {
+                fields.retain(|(name, _)| name != "gradient_layout_digest");
+            }
+        }
+        Ok(body)
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
@@ -163,6 +216,117 @@ impl<'de> Visitor<'de> for Digest {
     fn visit_unit<E>(self) -> Result<Json, E> {
         Ok(Json::Null)
     }
+}
+
+fn positive(incident: &Json) -> bool {
+    incident.get("kind").and_then(Json::as_str) == Some("non_finite")
+        && incident
+            .get("guidance")
+            .and_then(|g| g.get("supporting_measurements"))
+            .and_then(Json::as_array)
+            .is_some_and(|entries| entries.iter().any(is_positive))
+}
+
+fn is_positive(entry: &Json) -> bool {
+    entry.get("name").and_then(Json::as_str) == Some("evidence.gradient_boundary")
+        && (entry.get("status").and_then(Json::as_str) == Some("present") || observed(entry))
+}
+
+fn observed(block: &Json) -> bool {
+    block.get("value").and_then(|v| v.get("status")).and_then(Json::as_str) == Some("observed")
+}
+
+fn positive_incident(report: &Json) -> Option<&Json> {
+    report.get("incidents")?.as_array()?.iter().find(|i| positive(i))
+}
+
+pub(super) fn needs_layout(report: &Json) -> bool {
+    report.get("gradient_boundary").is_some() || positive_incident(report).is_some()
+}
+
+/// Verify the judge's receipt on the blocking pool. The reader checks the
+/// recorded result and its owner without repeating the calculation.
+fn consistent(report: &Json) -> bool {
+    let Some(block) = report.get("gradient_boundary") else {
+        return false;
+    };
+    let Some(incident) = report.get("incidents").and_then(Json::as_array).and_then(|rows| {
+        rows.iter()
+            .find(|row| row.get("kind").and_then(Json::as_str) == Some("non_finite"))
+    }) else {
+        return false;
+    };
+    if !observed(block) {
+        return !positive(incident)
+            && block.get("value").and_then(|v| v.get("status")).and_then(Json::as_str) == Some("unavailable");
+    }
+    let (Some(batch), Some(names), Some(layout), Some(mark)) = (
+        incident.get("batch"),
+        incident.get("gradients"),
+        report.get("gradient_layout_digest").and_then(Json::as_str),
+        report.get("gradient_evidence_digest").and_then(Json::as_str),
+    ) else {
+        return false;
+    };
+    let number = |item: &Json, key: &str| item.get(key).and_then(Json::as_exact_i64);
+    let owns = |item: &Json| {
+        ["step", "attempt", "rank"]
+            .iter()
+            .all(|key| number(block, key).is_some_and(|id| Some(id) == number(item, key)))
+    };
+    if !owns(batch)
+        || number(incident, "step") != number(block, "step")
+        || ["rank", "attempt"]
+            .iter()
+            .any(|key| incident.get(key).is_some() && number(incident, key) != number(block, key))
+        || incident.get("run_id").is_some_and(|id| Some(id) != block.get("run_id"))
+        || incident.get("training_loss").is_some()
+        || !incident
+            .get("layers")
+            .and_then(Json::as_array)
+            .is_some_and(<[_]>::is_empty)
+        || incident.get("step_skipped").is_some_and(|v| v.as_bool() != Some(false))
+        || !matches!(batch.get("step_skipped"), Some(Json::Null | Json::Bool(false)))
+        || !names.as_array().is_some_and(|items| {
+            items.len() <= 1025 && items.iter().all(|v| v.as_str().is_some_and(|s| s.len() <= 512))
+        })
+    {
+        return false;
+    }
+    let mut sorted = block.clone();
+    crate::manifest::restart::order(&mut sorted);
+    let mut saved_batch = batch.clone();
+    crate::manifest::restart::order(&mut saved_batch);
+    let bytes = serde_json::to_vec(&(layout, sorted, names, saved_batch)).expect("validated gradient evidence");
+    if hex::encode(&crate::proof::sha256(&bytes)[..8]) != mark {
+        return false;
+    }
+    // A size-limited report can legitimately carry only the projection.
+    let Some(guidance) = incident.get("guidance") else {
+        return true;
+    };
+    let Some(entries) = guidance.get("supporting_measurements").and_then(Json::as_array) else {
+        return false;
+    };
+    let mut claims = entries.iter().filter(|m| is_positive(m));
+    let Some(entry) = claims.next() else { return false };
+    claims.next().is_none()
+        && guidance.get("location").is_some_and(owns)
+        && number(entry, "step") == number(block, "step")
+        && entry.get("status").and_then(Json::as_str) == Some("present")
+        && serde_json::to_value(entry.get("value")).ok() == serde_json::to_value(block.get("value")).ok()
+}
+
+pub(super) fn stale_layout(report: &Json, current: Option<&str>, run_id: &str, rank: i32) -> bool {
+    needs_layout(report)
+        && (current.is_none()
+            || report.get("gradient_layout_digest").and_then(Json::as_str) != current
+            || [Some(report), report.get("gradient_boundary")].into_iter().any(|part| {
+                part.is_none_or(|item| {
+                    item.get("rank").and_then(Json::as_exact_i64) != Some(rank.into())
+                        || item.get("run_id").and_then(Json::as_str) != Some(run_id)
+                })
+            }))
 }
 
 /// A response-local key, never sent or stored. The judge lists numbers, short strings and
@@ -284,7 +448,7 @@ pub(crate) fn catalog_marks(bytes: &[u8], detail: bool) -> Option<(TrainingParts
     } else {
         &["judge_revision", "training_parts"]
     };
-    let report = Digest(keys).deserialize(&mut input).ok()?;
+    let report = Digest::new(keys).deserialize(&mut input).ok()?;
     input.end().ok()?;
     Some((
         training_parts(&report),
@@ -346,19 +510,31 @@ impl<'de> Visitor<'de> for Skip {
     }
 }
 
-/// A report's `incidents` kept to the first entry of each kind and category (an entry whose `kind` is a string), in
-/// order; anything that is not an array is kept as it is.
-struct FirstOfEachCategory;
+/// Listings retain the first incident of each kind and category. The streaming
+/// check retains only a potential owner and the bounded evidence needed to
+/// verify it. A depleted budget invalidates the entire selected value.
+enum Rows<'a> {
+    Incidents { owners: &'a mut u64, compact: bool },
+    Measurements,
+    Exact(&'a mut usize),
+}
 
-impl<'de> DeserializeSeed<'de> for FirstOfEachCategory {
+impl<'de> DeserializeSeed<'de> for Rows<'_> {
     type Value = Json;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Json, D::Error> {
+        if let Self::Exact(left) = self {
+            *left = left.saturating_sub(64);
+            if *left == 0 {
+                return Skip.deserialize(deserializer).map(|_| Json::Null);
+            }
+            return deserializer.deserialize_any(Self::Exact(left));
+        }
         deserializer.deserialize_any(self)
     }
 }
 
-impl<'de> Visitor<'de> for FirstOfEachCategory {
+impl<'de> Visitor<'de> for Rows<'_> {
     type Value = Json;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -366,20 +542,80 @@ impl<'de> Visitor<'de> for FirstOfEachCategory {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
-        let mut seen = BTreeSet::new();
         let mut kept = Vec::new();
-        while let Some(entry) = seq.next_element::<Json>()? {
-            if let Some(kind) = entry.get("kind").and_then(Json::as_str) {
-                if seen.insert((kind.to_string(), category_of(&entry).to_string())) {
-                    kept.push(entry);
+        match self {
+            Self::Exact(left) => {
+                while let Some(item) = seq.next_element_seed(Rows::Exact(left))? {
+                    if *left == 0 {
+                        while seq.next_element_seed(Skip)?.is_some() {}
+                        return Ok(Json::Null);
+                    }
+                    kept.push(item);
+                }
+            }
+            Self::Measurements => {
+                while let Some(entry) = seq.next_element_seed(Digest::compact(&["name", "status", "step", "value"]))? {
+                    if kept.len() < 2 && is_positive(&entry) {
+                        kept.push(entry);
+                    }
+                }
+            }
+            Self::Incidents { owners, compact } => {
+                let mut seen = BTreeSet::new();
+                while let Some(entry) = if compact {
+                    seq.next_element_seed(Digest::compact(&[
+                        "kind",
+                        "step",
+                        "rank",
+                        "attempt",
+                        "run_id",
+                        "guidance",
+                        "batch",
+                        "gradients",
+                        "layers",
+                        "step_skipped",
+                        "training_loss",
+                    ]))?
+                } else {
+                    seq.next_element::<Json>()?
+                } {
+                    let Some(kind) = entry.get("kind").and_then(Json::as_str) else {
+                        continue;
+                    };
+                    if kind == "non_finite" {
+                        *owners += 1;
+                    }
+                    if compact {
+                        if kind == "non_finite" && (kept.is_empty() || positive(&entry)) {
+                            kept.clear();
+                            kept.push(entry);
+                        }
+                    } else if seen.insert((kind.to_string(), category_of(&entry).to_string())) {
+                        kept.push(entry);
+                    }
                 }
             }
         }
         Ok(Json::Arr(kept))
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Json, A::Error> {
-        Json::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+        if let Self::Exact(left) = self {
+            let mut fields = Vec::new();
+            while let Some(key) = map.next_key::<String>()? {
+                *left = left.saturating_sub(key.len());
+                let value = map.next_value_seed(Rows::Exact(left))?;
+                if *left > 0 {
+                    fields.push((key, value));
+                }
+            }
+            return Ok(Json::Obj(fields));
+        }
+        let data = serde::de::value::MapAccessDeserializer::new(map);
+        match self {
+            Self::Incidents { compact: false, .. } => Json::deserialize(data),
+            _ => Skip.deserialize(data).map(|_| Json::Null),
+        }
     }
     fn visit_bool<E>(self, value: bool) -> Result<Json, E> {
         Ok(Json::Bool(value))
@@ -394,6 +630,12 @@ impl<'de> Visitor<'de> for FirstOfEachCategory {
         Ok(Json::Float(value))
     }
     fn visit_str<E>(self, value: &str) -> Result<Json, E> {
+        if let Self::Exact(left) = self {
+            *left = left.saturating_sub(value.len());
+            if *left == 0 {
+                return Ok(Json::Null);
+            }
+        }
         Ok(Json::Str(value.to_string()))
     }
     fn visit_unit<E>(self) -> Result<Json, E> {
@@ -465,7 +707,7 @@ impl StoreReader {
     /// of each kind): none when there is none or it is not JSON, which a summary reads as absent, as the
     /// catalog does.
     async fn digest(&self, location: &Path, keys: &'static [&'static str]) -> Result<Option<Json>, ReadError> {
-        self.read_document(location, move |reader| Digest(keys).read(reader))
+        self.read_document(location, move |reader| Digest::new(keys).read(reader))
             .await
             .map(|read| self.absent_if_unreadable(read))
     }
@@ -476,14 +718,14 @@ impl StoreReader {
         got: object_store::GetResult,
     ) -> Result<Option<Json>, ReadError> {
         Ok(
-            Self::parse_document(location, got, |reader| Digest(STATUS_KEYS).read(reader))
+            Self::parse_document(location, got, |reader| Digest::new(STATUS_KEYS).read(reader))
                 .await?
                 .ok(),
         )
     }
 
     /// A summary's document: one that is not JSON is taken as absent, and the log names it.
-    fn absent_if_unreadable(&self, read: Option<Result<Json, ReadError>>) -> Option<Json> {
+    fn absent_if_unreadable<T>(&self, read: Option<Result<T, ReadError>>) -> Option<T> {
         match read? {
             Ok(document) => Some(document),
             Err(error) => {
@@ -498,6 +740,47 @@ impl StoreReader {
     pub async fn status(&self, run_id: &str) -> Result<Option<Json>, ReadError> {
         self.digest(&self.run_dir(run_id).join("watchdog.json"), STATUS_KEYS)
             .await
+    }
+
+    /// The report's declaration may have changed even if no training part arrived.
+    /// Check just its identity, never interpret the gradient evidence here.
+    pub(super) async fn gradient_layout(&self, run_id: &str) -> Result<Option<String>, ReadError> {
+        use std::io::Read;
+        #[derive(serde::Deserialize)]
+        struct Manifest<'a> {
+            run_id: String,
+            #[serde(borrow)]
+            config: Option<Config<'a>>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Config<'a> {
+            #[serde(borrow)]
+            tensorquill_gradient_layout: Option<&'a serde_json::value::RawValue>,
+        }
+
+        let owner = run_id.to_owned();
+        let read = self
+            .read_document(&self.run_dir(run_id).join("run.json"), move |reader| {
+                let limit = 4 * crate::ingest::MANIFEST_MAX_BYTES;
+                let mut bytes = Vec::new();
+                reader
+                    .take(limit as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(serde_json::Error::io)?;
+                if bytes.len() > limit {
+                    return Ok(None);
+                }
+                let manifest: Manifest<'_> = serde_json::from_slice(&bytes)?;
+                if manifest.run_id != owner {
+                    return Ok(None);
+                }
+                Ok(manifest
+                    .config
+                    .and_then(|c| c.tensorquill_gradient_layout)
+                    .and_then(|layout| crate::manifest::restart::fingerprint(layout.get())))
+            })
+            .await?;
+        Ok(self.absent_if_unreadable(read).flatten())
     }
 
     /// A run's `run.json`, whole (a run's detail gives it).
@@ -540,6 +823,21 @@ impl StoreReader {
         ];
         self.digest(&self.rank_dir(run_id, rank).join("incidents.json"), keys)
             .await
+    }
+
+    pub(super) async fn incident_report(&self, run_id: &str, rank: i32) -> Result<Option<Json>, ReadError> {
+        self.digest(
+            &self.rank_dir(run_id, rank).join("incidents.json"),
+            &[
+                "run_id",
+                "rank",
+                "incidents",
+                "gradient_boundary",
+                "gradient_layout_digest",
+                "gradient_evidence_digest",
+            ],
+        )
+        .await
     }
 
     /// A rank's `incidents.json`, to the keys a summary reads and the first incident of each kind and category.

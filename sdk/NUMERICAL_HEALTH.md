@@ -8,6 +8,8 @@ python examples/numerical_health.py
 
 Read `numerical_health` in the result from `tensorquill.build_evidence`. Each step and attempt is a decimal string. The summaries follow the effective training history after rollback. They leave incident kinds, thresholds, health and progress unchanged. Older recordings without the declaration have no block.
 
+For a `non_finite` incident, [inspect the gradient boundary](README.md#locate-a-non-finite-gradient-boundary) using a verified block layout and the existing parameter measurements. This guidance works independently of the five summaries.
+
 ## Interpret the measurements
 
 - **Zero gradients.** Enable `grads=True`. For a rank total, call `torch.nn.utils.clip_grad_norm_` once in eager mode over all tracked trainable parameters. For a verified job total use `session.record_grad_norm(total, whole=True)` while the gradients are present. The `streaks` series separate the reported `pre_clip` total from `post_clip`, the rank’s observed L2 norm at optimizer entry after any ordinary clipping. Job scope requires an explicitly whole total. A zero needs evidence of gradient participation at the call. Partial groups, unknown parameter layouts, unreadable gradients and older recordings without scope evidence can leave a streak unavailable. Enable `clip_details=True` to record the available clipping scope. Skips, gaps, unknown outcomes, missing or nonfinite readings and changes of scope interrupt continuity. Momentum may move weights throughout a zero streak.

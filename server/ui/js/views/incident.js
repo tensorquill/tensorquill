@@ -28,7 +28,7 @@ import { breakable, capital, drawFreshness, failed, freshness, loading, markLast
 import { rankLocator } from "../logic/routes.js";
 import { fieldRole } from "../logic/kinds.js";
 import { reportName, hasPrivateName } from "../logic/words.js";
-import { evidencePreview } from "../logic/guidance.js";
+import { evidencePreview, gradientOwnerNotice } from "../logic/guidance.js";
 import { preClipMagnitude } from "../logic/overview-report.js";
 import { incidentStepLabel } from "../logic/incidents.js";
 import { detectorLabel, displayIncident, findingProof, findingSource, participants } from "../logic/register.js";
@@ -333,9 +333,18 @@ export async function render(target, route, ctx, again) {
     ctx.read(data.readsOn, undefined, data.readAt);
     return;
   }
-  const guidance = guidanceView(original);
+  const guidance = guidanceView(original, data.incidents);
   const proof = findingProof(original, !!guidance.parts.length);
   const incident = proof.item;
+  const advice = guidancePart(incident, guidance);
+  const claim = guidance.lead ? Array.from(advice.childNodes) : null;
+  /** @param {Report | "pending"} [report] */
+  const updateGuidance = report => {
+    if (!claim) return;
+    const notice = gradientOwnerNotice(original, report);
+    if (notice) advice.replaceChildren(claim[0], h("p", { class: "soft prose" }, notice));
+    else advice.replaceChildren(...claim);
+  };
   const cls = classOf(incident);
   const span = incidentSpan(incident);
   const where = locate(incident);
@@ -359,6 +368,7 @@ export async function render(target, route, ctx, again) {
   const lead = h("span", null, stepLabel);
   /** @param {Report} [report] */
   const confirm = report => {
+    updateGuidance(report);
     const norm = span && span.first === span.last && preClipMagnitude(incident, report);
     lead.textContent = norm ? "Pre-clip norm " + norm : stepLabel;
     lead.classList.toggle("incident-magnitude", !!norm);
@@ -447,9 +457,9 @@ export async function render(target, route, ctx, again) {
   if (heatPart) view.push(heatPart);
   if (!proof.registered) plot.append(h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show safe fields as JSON"),
     h("pre", { class: "raw-json" }, JSON.stringify(incident, null, 2))));
-  else view.push(h("div", { class: "inspection" }, guidancePart(incident, guidance),
+  else view.push(h("div", { class: "inspection" }, advice,
     h("div", { class: "observation-facts" }, span && !group && atStep(incident), fieldsPart(original, data.ranks))));
-  kept.lastDrawn = { data: plotted ?? data, incident: data.incidents[index] };
+  kept.lastDrawn = { data: plotted ?? data, incident: data.incidents[index], withdrawGuidance: claim ? updateGuidance : undefined };
   /** @param {Zoom} zoom */
   const ribbon = (zoom) => { if (plotted) incidentRibbon(target, plotted, index, zoom); };
   ctx.redraw(() => {
@@ -458,6 +468,7 @@ export async function render(target, route, ctx, again) {
       if (kept.open.has(fold.getAttribute("data-fold"))) fold.open = true;
       on(fold, "toggle", () => (fold.open ? kept.open.add(fold.getAttribute("data-fold")) : kept.open.delete(fold.getAttribute("data-fold"))));
     }
+    if (needsReport && eligible) updateGuidance("pending");
     ribbon(kept.zoom);
     if (inSpikes) {
       const group = /** @type {HTMLElement | null} */ (target.querySelector(".spike-steps"));
@@ -477,6 +488,7 @@ export async function render(target, route, ctx, again) {
       if (current()) {
         if (error && typeof error === "object" && partRetryDelay(error, 1, POLL_MS, 0) !== null) {
           kept.stopPanel?.(true);
+          updateGuidance();
           source.textContent = findingSource(original, data, "unavailable");
         } else ownerResult("unavailable");
       }
@@ -751,9 +763,10 @@ function guidanceLine(line, section, at) {
 }
 
 /** @param {Incident} incident */
-export function guidancePart(incident, { sentence, parts } = guidanceView(incident)) {
+export function guidancePart(incident, { sentence, lead, parts } = guidanceView(incident)) {
   return h("section", { class: "part guidance", "aria-labelledby": "guidance-head" }, h("h2", { id: "guidance-head" }, "Guidance from the report"),
     sentence ? h("p", { class: "soft prose" }, sentence) : null,
+    lead ? h("p", { class: "prose" }, h("strong", null, lead)) : null,
     parts.map(({ heading, lines, more }, section) => [h("h3", null, heading), h("ul", { class: "guidance-lines" }, lines.map((line, at) => guidanceLine(line, section, at))),
       more ? h("details", { class: "guidance-more", "data-fold": "guidance " + heading }, h("summary", null, more.summary),
         h("ul", { class: "guidance-lines" }, more.lines.map((line, at) => guidanceLine(line, section, lines.length + at)))) : null]));
@@ -875,6 +888,7 @@ export function stale(target, info) {
     target.querySelector(".related-coverage")?.replaceChildren();
     mount.stopPanel?.(!disputed && !info.reportChanged);
     if (disputed || info.reportChanged) {
+      lastDrawn.withdrawGuidance?.();
       mount.stopPanel = undefined;
       mount.panel = undefined;
     }

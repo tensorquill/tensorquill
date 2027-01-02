@@ -591,3 +591,107 @@ def test_a_records_folder_read_after_a_store_on_the_same_thread_names_no_attempt
                                      "-o", str(tmp_path / "b.json")])
     ev.main()
     assert "rank 0, no attempt named, step 21" in capsys.readouterr().out
+
+
+@needs_server
+def test_gradient_boundary_stays_on_its_rank_through_flight_guidance_and_mcp(tmp_path):
+    from _gradient_boundary import case
+    from _judge_harness import Served, judged
+    from test_judge_worker import _write
+    from tensorquill import mcp_server as mcp
+
+    records = tmp_path / "records"
+    records.mkdir()
+    row, declaration = case()
+    (records / "boundary.run.json").write_text(json.dumps(dict(declaration, schema_version=1, world_size=2)))
+    other = copy.deepcopy(row)
+    other["rank"] = 1
+    del other["grad_norms"]["blocks.35.weight"]
+    paths = [_write(records, "boundary", r["rank"], [r]) for r in (row, other)]
+    served = Served(tmp_path, records, tmp_path / "store")
+    try:
+        run = served.store / "runs" / "boundary"
+        served.wait_for(lambda: judged(served.store, "boundary", {0: 42, 1: 42}), "both updates to be judged")
+        source = mcp.Source(run)
+        for rank, path in enumerate(paths):
+            value = tensorquill.build_evidence(path)["gradient_boundary"]["value"]
+            if rank == 0:
+                assert value["boundary"] == [17, 18]
+            else:
+                assert value == {"status": "unavailable", "reason": "incomplete_coverage"}
+            assert tensorquill.build_evidence(run, rank=rank)["gradient_boundary"]["value"] == value
+            code, report = served.get(f"/v1/runs/boundary/ranks/{rank}/report")
+            assert code == 200
+            hit, = [i for i in report["incidents"] if i["kind"] == "non_finite"]
+            answer = mcp.get_incident(source, {"rank": rank, "id": "non_finite@42"})
+            for guidance in (hit["guidance"], answer["guidance"]):
+                measured, = [m for m in guidance["supporting_measurements"] if m["name"] == "evidence.gradient_boundary"]
+                assert measured["value"] == value and measured["step"] == 42
+                assert (guidance["location"]["rank"], guidance["location"]["attempt"]) == (rank, 2)
+    finally:
+        assert served.stop() == 0, served.said()
+
+    # A read-only viewer can outlive the declaration, with no judge to refresh its report.
+    from _store_server import Server, get
+
+    saved = run / "rank=0" / "incidents.json"
+    snapshot = json.loads(saved.read_bytes())
+    incident, = [item for item in snapshot["incidents"] if item["kind"] == "non_finite"]
+    incident["guidance"]["padding"] = "x" * (256 * 1024)
+    incident["kind"] = incident.pop("kind")  # guidance spans stream pieces and precedes its kind
+    unrelated = {"kind": "grad_spike", "step": 41, "guidance": {"kind": "grad_spike"}}
+    snapshot["incidents"].insert(0, unrelated)
+    saved.write_text(json.dumps(snapshot, indent=2))
+    layout = run / "run.json"
+    original = layout.read_bytes()
+    changed = json.loads(original)
+    changed["config"]["tensorquill_gradient_layout"]["attempt"] = 3
+    with Server(served.store, tmp_path / "viewer", viewer=True) as viewer:
+        for raw in (original, json.dumps(changed).encode(), None, original):
+            if raw is None:
+                layout.unlink()
+            else:
+                layout.write_bytes(raw)
+            code, report = get(viewer, "/v1/runs/boundary/ranks/0/report")
+            assert code == 200
+            code, listing = get(viewer, "/v1/runs/boundary/incidents")
+            assert code == 200
+            for document in (report, listing):
+                item, = [i for i in document["incidents"] if i["kind"] == "non_finite" and i.get("rank", 0) == 0]
+                assert item["step"] == 42 and item["gradients"]
+                other, = [i for i in document["incidents"] if i["kind"] == "grad_spike"]
+                assert other["guidance"] == unrelated["guidance"]
+                if raw == original:
+                    measurement = item["guidance"]["supporting_measurements"][0]
+                    assert measurement["value"]["boundary"] == [17, 18]
+                else:
+                    assert item["guidance"] is None and document.get("gradient_boundary") is None
+
+        # The listing keeps only the first incident per kind. Check ownership before that reduction.
+        proof = snapshot["gradient_boundary"]
+        partial = dict(proof, value={"status": "observed"})
+        other_attempt = dict(incident, batch=dict(incident["batch"], attempt=3))
+        another_name = dict(incident, gradients=[*incident["gradients"][:-1], "blocks.22.weight"])
+        changed_lead = copy.deepcopy(incident)
+        changed_lead["guidance"]["supporting_measurements"][0]["value"]["boundary"] = [16, 17]
+        extra = copy.deepcopy(incident)
+        extra["guidance"]["supporting_measurements"][0]["value"]["coverage"]["incomplete"] = True
+        no_skip = {k: v for k, v in incident["batch"].items() if k != "step_skipped"}
+        bad_skip = dict(incident["batch"], step_skipped=[True])
+        for broken in (dict(snapshot, incidents=[dict(incident, batch=bad_skip)]),
+                       dict(snapshot, incidents=[dict(incident, batch=no_skip)]),
+                       dict(snapshot, incidents=[extra]),
+                       dict(snapshot, gradient_boundary=partial),
+                       dict(snapshot, incidents=[other_attempt]),
+                       dict(snapshot, incidents=[another_name]),
+                       dict(snapshot, incidents=[changed_lead]),
+                       dict(snapshot, incidents=[*snapshot["incidents"], incident]),
+                       {k: v for k, v in snapshot.items() if k not in ("gradient_boundary", "gradient_layout_digest")},
+                       dict(snapshot, gradient_boundary=None), dict(snapshot, gradient_layout_digest=None)):
+            saved.write_text(json.dumps(broken))
+            for suffix in ("incidents", "ranks/0/report"):
+                code, document = get(viewer, "/v1/runs/boundary/" + suffix)
+                assert code == 200
+                items = [i for i in document["incidents"] if i["kind"] == "non_finite" and i.get("rank", 0) == 0]
+                assert items and all(i["step"] == 42 and i["guidance"] is None for i in items)
+                assert document.get("gradient_boundary") is None

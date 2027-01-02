@@ -703,6 +703,8 @@ class _NonFinite:
 
     def __init__(self) -> None:
         self.found: dict[str, Any] | None = None
+        self.boundary = None
+        self.sliced_attempt = None
         self.first_loss: dict[str, Any] | None = None
         self.last_loss: dict[str, Any] | None = None
         self.known = 0
@@ -710,6 +712,8 @@ class _NonFinite:
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> None:
         for record in records:
+            if "slices" in record and (self.boundary is None or record.get("attempt", 0) == self.boundary.attempt):
+                self.sliced_attempt = record.get("attempt", 0)
             loss = _ev_records.training_loss(record)
             if "value" in loss:
                 self.known += 1
@@ -731,6 +735,9 @@ class _NonFinite:
             bad_layers = _non_finite_layers(record)
             bad_grads = [] if record.get("step_skipped") else _non_finite_gradients(record)
             if bad_layers or bad_grads or bad_loss:
+                from . import evidence_gradient_boundary as _boundary
+
+                self.boundary = _boundary.observe(record, bad_loss, bad_layers)
                 self.found = {
                     "kind": "non_finite",
                     "step": record["step"],

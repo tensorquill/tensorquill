@@ -3450,6 +3450,7 @@
     "an unchanged step refreshes when the rank supplies missing integrity or numerical observations",
     "the spike panel waits for a verified rank report before annotating the module",
     "invalid measurement scopes and untrusted fields cannot supply run or file detail",
-    "an absent expert projection supplies no aggregate history count"
+    "an absent expert projection supplies no aggregate history count",
+    "gradient guidance presents a verified block boundary and withholds incomplete or displaced evidence"
   ]
 }

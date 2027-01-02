@@ -574,6 +574,12 @@ read API's listener:
   the run passed through the shared sanitizer; readers of the evidence leave it out, and a report or object over the
   intake's limit sheds it before anything else; `duplicate_batches`, `replica.replica_drift` and `replica.probe`
   carry none, and a reader makes theirs when it reads.
+
+  For a `non_finite` incident, the Python judge can use a [declared block layout](../sdk/README.md#locate-a-non-finite-gradient-boundary)
+  to locate a transition in measured gradient norms. If the layout changes or disappears before the judge
+  refreshes the report, both HTTP reads return `null` for that incident's guidance. The same applies when
+  a boundary lacks its supporting proof or more than one incident could own it. The rank report also
+  returns `null` for a withheld `gradient_boundary`. The incident, severity and unrelated guidance stay available.
 - `PUT /v1/judge/runs/{run_id}/cross-rank`: `{"duplicate_batches", "ranks_compared", "replica"}`,
   written into every status of the run, the first of them before the answer. The intake keeps
   unknown keys as given, with one exception. If a comparison uses `$serde_json::private::RawValue`

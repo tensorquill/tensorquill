@@ -9016,7 +9016,25 @@
     "tests/test_unsloth_recipe.py::test_the_driver_requires_assertions_in_parent_and_child",
     "tests/test_unsloth_monitor.py::test_graph_bucket_tail_is_not_a_verified_document",
     "tests/test_unsloth_recipe.py::test_qualification_controls_bucketing_and_packing_before_child_import",
-    "tests/test_unsloth_recipe.py::test_checkpointing_requires_completed_fused_forward_and_recomputation_for_each_microbatch"
+    "tests/test_unsloth_recipe.py::test_checkpointing_requires_completed_fused_forward_and_recomputation_for_each_microbatch",
+    "tests/test_docs_guide_blocks.py::test_every_python_block_runs_or_says_why[sdk/README.md:Locate a non-finite gradient boundary:1]",
+    "tests/test_example_scripts.py::test_saved_sequential_example_locates_the_norm_transition_without_a_replay",
+    "tests/test_gradient_boundary.py::test_an_ordered_prefix_localizes_the_boundary_without_changing_a_verdict",
+    "tests/test_gradient_boundary.py::test_block_order_and_ownership_need_a_matching_complete_declaration",
+    "tests/test_gradient_boundary.py::test_each_finite_suffix_reading_and_comparable_forward_stat_is_required",
+    "tests/test_gradient_boundary.py::test_effective_step_is_unique_per_attempt_and_shard_labels_follow_that_attempt",
+    "tests/test_gradient_boundary.py::test_only_a_single_prefix_of_observed_norms_can_give_a_boundary",
+    "tests/test_gradient_boundary.py::test_rank_projection_refuses_untrusted_or_ambiguous_support",
+    "tests/test_gradient_boundary.py::test_saved_boundary_requires_exact_incident_and_unique_rank_and_checked_fields",
+    "tests/test_gradient_boundary.py::test_shared_physical_visit_and_duplicate_measurement_witnesses_survive_flight",
+    "tests/test_gradient_boundary_readers.py::test_explicit_manifest_changes_refresh_an_unchanged_training_file",
+    "tests/test_gradient_boundary_readers.py::test_gradient_detail_yields_to_the_original_incident_and_batch_at_both_limits",
+    "tests/test_gradient_boundary_readers.py::test_group_guidance_stays_on_the_representative_and_rejects_ambiguous_saved_evidence",
+    "tests/test_gradient_boundary_readers.py::test_judge_refreshes_only_the_affected_rank_and_rejects_a_stale_or_forged_proof",
+    "tests/test_gradient_boundary_readers.py::test_late_layout_updates_watch_and_mcp_without_changing_the_incident",
+    "tests/test_gradient_boundary_readers.py::test_legacy_gradient_names_do_not_establish_a_finite_suffix",
+    "tests/test_gradient_boundary_readers.py::test_mcp_does_not_attach_a_later_attempt_at_the_same_step",
+    "tests/test_gradient_boundary_readers.py::test_observed_boundary_precedes_replay_and_keeps_the_recorded_scope"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -9775,7 +9793,8 @@
     "tests/test_ui_browser.py::test_a_late_training_part_at_the_same_tip_withholds_the_clear_comparison_until_repair[chromium]",
     "tests/test_ui_browser.py::test_only_the_theme_survives_a_local_summary_and_its_oversized_replacement[chromium]",
     "tests/test_mcp_measurements_store.py::test_exact_diagnostics_are_readable_from_capture_and_store_without_disclosing_unknown_fields",
-    "tests/test_mcp_measurements_store.py::test_diagnostic_inputs_preserve_optimizer_coordinates_and_only_public_aggregates"
+    "tests/test_mcp_measurements_store.py::test_diagnostic_inputs_preserve_optimizer_coordinates_and_only_public_aggregates",
+    "tests/test_guidance_protocol8_roundtrip.py::test_gradient_boundary_stays_on_its_rank_through_flight_guidance_and_mcp"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

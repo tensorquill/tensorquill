@@ -396,18 +396,21 @@ class Source:
 
         def build() -> dict[str, Any]:
             try:
-                return _ev_rank._build_evidence([r for r in records if _rank_of(r) == rank], None, run_manifest=path, end=end)
+                return _ev_rank._build_evidence([r for r in records if _rank_of(r) == rank], None, run_manifest=manifest or {}, end=end)
             except (KeyError, TypeError, ValueError, OverflowError) as error:
                 raise ToolError(f"the detectors could not read the records in {path} ({error!r}).") from None
 
         owner = _capture_owner(records, rank)
         end = _rank_marker(end, owner, rank)
+        manifest = _ev_records._records_manifest(path, owner)
         stamp = self._capture_stamp(path)
+        if stamp is not None and (digest := _ev_status._layout_digest(manifest)):
+            stamp = (stamp, digest, manifest.get("run_id"))
         if stamp is not None and end is not None:
             stamp = (stamp, hashlib.sha256(json.dumps(_ev_batch.end_stamp(end)).encode("ascii")).digest())
         evidence = self._keep(("evidence", path, rank), stamp, build)
         run_id = evidence.get("run_id")
-        evidence = {**evidence, "run": _manifest.run_block(run_id, _ev_records._records_manifest(path, owner))}
+        evidence = {**evidence, "run": _manifest.run_block(run_id, manifest)}
         if not is_records_path(path):
             return evidence
         return _ev_rank.with_writers(_ev_rank.with_run_end(evidence, end), writers_block(path))

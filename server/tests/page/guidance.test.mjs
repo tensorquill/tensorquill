@@ -44,6 +44,115 @@ function walk(node, seen) {
 }
 
 export const tests = {
+  "gradient guidance presents a verified block boundary and withholds incomplete or displaced evidence": onOpenPage(async page => {
+    const g = copy(STORED.identical[0]);
+    g.location.microbatch = copy(CATALOG.find(item => item.kind === "non_finite" && item.location.step === 7).location.microbatch);
+    g.location.step = g.timing.first_affected_step = g.timing.detected_at_step = 42;
+    const examples = ["blocks.0.weight", "blocks.1.weight", "blocks.2.weight"];
+    g.observed = { summary: "Recorded forward statistics were finite. Blocks 0–17 each had a non-finite gradient norm. " +
+      "Recorded gradient norms in blocks 18–35 were finite.", facts: [] };
+    const value = { status: "observed", affected: [0, 17], finite: [18, 35], boundary: [17, 18],
+      coverage: { blocks: 36, expected: 36, observed: 36, frozen: 0, non_finite: 18 },
+      timing: "optimizer_pre", examples, shared: false };
+    const entry = { name: "evidence.gradient_boundary", status: "present", step: 42, value, note: null };
+    g.supporting_measurements = [entry];
+    g.next_check.action = "Replay step 42.";
+    const batch = { rank: 0, attempt: 2, step: 42, step_skipped: false, microbatches: null, train_batches: null,
+      batch_hash: null, references: [], incomplete: ["microbatches_unknown", "no_batch_notes", "hash_unavailable", "references_unavailable"] };
+    const gradients = Array.from({ length: 18 }, (_, i) => "blocks." + i + ".weight");
+    const incident = { kind: "non_finite", rank: 0, attempt: 2, step: 42, batch, layers: [], gradients, guidance: g };
+    const display = () => guidancePart(incident).textContent;
+    const text = display();
+    for (const reading of ["0–17", "18–35", "17 and 18", "36/36", "18 non-finite", "before the optimizer step", ...examples]) {
+      check(text.includes(reading), reading);
+    }
+    check(guidancePart(incident).querySelector("strong")?.textContent.includes("17 and 18"), "first inspection");
+    equal(text.split("0–17").length, 2, "single range summary");
+    check(!text.includes("gradient_boundary"), "raw record");
+    const masked = copy(incident);
+    const label = "stack.0.weight";
+    masked.gradients[0] = masked.guidance.supporting_measurements[0].value.examples[0] = label;
+    const other = "prompting.2.weight";
+    masked.gradients[2] = masked.guidance.supporting_measurements[0].value.examples[2] = other;
+    masked.guidance.location.entities.parameters = [label, other];
+    masked.guidance.observed.facts = [{ label: "Affected", source_field: "gradients", value: [label] }];
+    const redacted = guidancePart(masked).textContent;
+    check(redacted.includes("17 and 18") && redacted.includes("36/36") && redacted.includes(examples[1]) &&
+      redacted.includes(g.next_check.action) && !redacted.includes(label) && !redacted.includes(other), "only the protected label is withheld");
+
+    const run = "gradient-owners";
+    const peer = copy(masked);
+    peer.rank = peer.batch.rank = peer.guidance.location.rank = peer.guidance.location.ranks[0] = 1;
+    const incidents = [masked, peer];
+    const observed = masked.guidance.supporting_measurements[0].value;
+    const proof = { run_id: run, rank: 0, attempt: 2, step: 42, value: Object.fromEntries(Object.entries(observed).reverse()) };
+    const report = { run_id: run, incidents: [masked], gradient_boundary: proof, gradient_layout_digest: "0123456789abcdef" };
+    let last = 42;
+    const paths = page.serve(path => runAnswers(run, { attempt: 2, last, ranks: [0, 1], incidents, report })(path));
+    const { main, shell } = await page.open({ view: "incident", run, key: L.incidentKey(masked), local: true }, { polls: false });
+    const lead = () => main.querySelector("section.guidance")?.querySelector("strong")?.textContent;
+    check(lead()?.includes("17 and 18") && !main.textContent.includes(label), "independent peer and protected incident fields");
+    const reads = () => paths.filter(path => path.endsWith("/report")).length;
+    async function update(owners, visible) {
+      const before = reads();
+      report.incidents = owners;
+      last++;
+      await shell.refresh();
+      equal(reads(), before + 1, "one owner request");
+      equal(!!lead(), visible, "recommendation follows the unique current owner");
+    }
+    await update([masked, copy(masked)], false);
+    await update([masked], true);
+    await update([masked, { ...masked, step: 41 }], false);
+    for (const replacement of [null, { ...proof, rank: 1 }, { ...proof, attempt: 1 }, { ...proof, step: 41 },
+      { ...proof, run_id: "other" }, { ...proof, value: { ...observed, shared: true } }]) {
+      report.gradient_boundary = replacement;
+      await update([masked], false);
+    }
+    report.gradient_boundary = proof;
+    delete report.gradient_layout_digest;
+    await update([masked], false);
+    report.gradient_layout_digest = "0123456789abcdef";
+    await update([masked], true);
+    shell.shown().ctx.reportChanged();
+    check(!lead() && !main.textContent.includes("0–17"), "changed owner withdraws all boundary claims");
+    await update([masked], true);
+    incidents.push(copy(masked));
+    await shell.refresh();
+    check(!lead(), "duplicate rank evidence cannot recommend a boundary");
+
+    const limit = [...gradients, ...Array.from({ length: 988 }, (_, i) => "other." + i), "<total before clipping>"];
+    equal(L.guidanceView({ ...incident, gradients: limit }).lead, L.guidanceView(incident).lead, "pre-clip total at the limit");
+    for (const change of [
+      (i, v) => v.coverage.observed--, (i, v) => v.finite[0]++, (i, v) => v.boundary.reverse(),
+      (i, v) => v.examples[1] = i.gradients[1] = "secret", (i, v) => v.examples[2] = "blocks.20.weight",
+      i => i.guidance.location.rank++, i => i.batch.attempt++, i => i.guidance.supporting_measurements[0].step++,
+      i => i.gradients[17] = i.gradients[16], i => i.gradients.push(i.gradients[0]), i => i.gradients.push(null),
+      i => i.gradients[17] = "<missing>", i => i.gradients[17] = "", i => i.gradients[17] = "secret",
+      i => i.gradients[17] = "w".repeat(129), i => i.gradients.push("<total>"), i => i.gradients[17] = "<total before clipping>",
+      i => i.gradients = [...limit, "extra"], i => i.step_skipped = 0,
+      i => i.step_skipped = true, i => i.layers.push("blocks.4"), i => i.training_loss = { value: "nan" },
+      i => i.guidance.supporting_measurements.push(copy(entry)),
+    ]) {
+      const changed = copy(incident);
+      change(changed, changed.guidance.supporting_measurements[0].value);
+      equal(L.guidanceView(changed).parts, [], String(change));
+    }
+    Object.assign(value, { shared: true, timing: "unknown" });
+    Object.assign(value.coverage, { frozen: 1, expected: 37 });
+    entry.note = "A shared block's norms cannot identify a particular invocation.";
+    const shared = display();
+    check(shared.includes("36/37") && shared.includes("1 frozen") && shared.includes("timing unknown") &&
+      shared.includes(entry.note) && !shared.includes("before the optimizer step"), "limited timing and shared scope");
+    g.observed.summary = "Gradient norms were non-finite.";
+    entry.status = "unavailable";
+    entry.value = { status: "unavailable", reason: "incomplete_coverage" };
+    entry.note = null;
+    const missing = display();
+    check(missing.includes("incomplete coverage") && !missing.includes("17 and 18") &&
+      missing.includes(g.next_check.action), "preserve replay without a boundary");
+  }),
+
   "a long qualification keeps its own keyboard disclosure through a new snapshot and Back": onOpenPage(async page => {
     const run = "qualification";
     const guidance = copy(STORED.limits);
@@ -137,7 +246,7 @@ export const tests = {
   "no guidance, and guidance not of the form the page reads, each say so in the page's own sentence and show no part"() {
     const cases = [
       [{ kind: "non_finite", class: "invariant", rank: 0, step: 27 }, L.GUIDANCE_NONE],
-      [{ kind: "non_finite", class: "invariant", rank: 0, step: 27, guidance: null }, L.GUIDANCE_NONE],
+      [{ kind: "grad_spike", class: "anomaly", rank: 0, step: 27, guidance: null }, L.GUIDANCE_NONE],
       [{ kind: "job_stalled", class: "observation", step: 27 }, L.GUIDANCE_NONE],
       [{ kind: "replica_drift", class: "anomaly", step: 27 }, L.GUIDANCE_NONE],
       [{ kind: "a_later_kind", class: "anomaly", step: 27 }, L.GUIDANCE_NONE],
@@ -148,6 +257,9 @@ export const tests = {
       [{ ...loss(STORED.identical[0]), guidance: [] }, L.GUIDANCE_UNREAD],
     ];
     for (const [incident, sentence] of cases) equal(L.guidanceView(incident), { sentence, parts: [] }, JSON.stringify(incident).slice(0, 80));
+    const withheld = L.guidanceView(loss(null));
+    check(withheld.sentence && ![L.GUIDANCE_NONE, L.GUIDANCE_UNREAD].includes(withheld.sentence), "withheld boundary");
+    equal(withheld.parts, [], "no unverified recommendation");
     equal([L.GUIDANCE_NONE, L.GUIDANCE_UNREAD], [
       "No guidance is stored with this incident. The judge stores none for some kinds of incident; for the others it was cut to fit the server's size limit, or none could be made.",
       "The guidance stored with this incident is not in the form this page reads (guidance version 1), so it is not shown.",
