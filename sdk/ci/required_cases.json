@@ -9372,6 +9372,7 @@
     "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[padding_free]",
     "tests/test_unsloth_monitor.py::test_monitor_owns_only_one_registration_even_when_interrupted",
     "tests/test_unsloth_monitor.py::test_offline_example_records_real_attempts_without_loading_unsloth",
+    "tests/test_unsloth_monitor.py::test_only_compatible_host_lengths_can_count_documents_and_padding",
     "tests/test_unsloth_monitor.py::test_only_completed_sft_saves_restore_progress_and_rollback",
     "tests/test_unsloth_monitor.py::test_partial_attachment_and_external_replacement_preserve_training",
     "tests/test_unsloth_monitor.py::test_same_named_alternate_writer_cannot_publish_progress",
