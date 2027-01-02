@@ -558,9 +558,10 @@ _NOTES_SAID = ("_update_why_written", "_grad_why_written", "_router_refusals_wri
                "_layers_not_read_written")
 
 
-def _noop_hook(*args: Any, **kwargs: Any) -> None:
-    """What a stopped session's optimizer hooks become until `close()` removes them (`_stop`)."""
-    return None
+# Keep inactive optimizer hook slots stable while PyTorch iterates them. This
+# stdlib no-op accepts the three positional arguments and returns None. Dynamo
+# skips its frame without a graph break in the optimizer's hook loop.
+_noop_hook = contextlib.nullcontext().__exit__
 
 
 _last_attempt = 0
