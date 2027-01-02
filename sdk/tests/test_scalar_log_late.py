@@ -457,45 +457,32 @@ def test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_
 
 
 def test_the_package_passes_step_to_session_log_only_where_wave_al_put_it():
-    """Searched when `step=` was refused (wave AK): no example, test or page passed it to `session.log`.
-    The left-out warning shows the call. Trainer uses explicit coordinates for opt-in logs,
-    evaluations and a first evaluation colliding with a baseline. Lightning uses the completed
-    step for logger values. Accelerate uses the loop's step and can retry individual keys. OLMo-core
-    hands its callbacks' `log_metrics(step, metrics)` the step each metric belongs to, often an
-    update behind (collected every `metrics_collect_interval` updates, on its bookkeeping thread), so the callback
-    logs them on that step, in one call and, when `log` refuses one value, a call a value, and its docstring shows the
-    call. No example passes it. The pages (`README.md` and the guides) are not searched now: since wave AL they are
-    meant to show the call."""
-    import re
+    """Only integrations can assign explicit scalar coordinates on behalf of the loop."""
+    import ast
 
-    # A call with a value for `step` (the refusal's own words, `step=...)`, are not a call).
-    call = re.compile(r"session\.log\([^)]*\bstep\s*=\s*(?!\.\.\.)")
     found = []
-    for path in list((SDK / "examples").rglob("*.py")) + list((SDK / "src").rglob("*.py")):
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if call.search(line):
-                found.append((path.relative_to(SDK).as_posix(), line.strip()))
-    package = "src/tensorquill/"
-    assert sorted(name for name, _ in found) == [
-        f"{package}capture.py",
-        *[f"{package}integrations/accelerator.py"] * 2,
-        *[f"{package}integrations/huggingface.py"] * 4,
-        f"{package}integrations/lightning.py",
-        *[f"{package}integrations/olmo_core.py"] * 3,
-        f"{package}integrations/torchtitan.py"]
-    assert [line for name, line in found if name == f"{package}integrations/torchtitan.py"] == [
-        "session.log(values, step=step, whole=True)"]
-    assert sorted(line for name, line in found if name == f"{package}integrations/accelerator.py") == [
-        "watch.session.log(metrics, step=step)", "watch.session.log({name: value}, step=step)"]
-    assert sorted(line for name, line in found if name == f"{package}integrations/huggingface.py") == [
-        *["self.session.log(values, step=first)"] * 2, *["self.session.log(values, step=step)"] * 2]
-    assert [line for name, line in found if name == f"{package}integrations/lightning.py"] == [
-        "self.session.log(values, step=self.completed)"]
-    assert all("value}}, step={self._suggested_step()}" in line for name, line in found
-               if name == f"{package}capture.py")
-    assert sorted(line for name, line in found if name == f"{package}integrations/olmo_core.py") == [
-        "self.session.log(values, step=step, whole=whole)", "self.session.log({name: value}, step=step, whole=whole)",
-        "when it runs one) are logged with `session.log(values, step=step)`: scalar rows on the step OLMo-core names,"]
+    for root in (SDK / "examples", SDK / "src"):
+        for path in root.rglob("*.py"):
+            for call in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                    continue
+                if call.func.attr != "log" or not any(k.arg == "step" for k in call.keywords):
+                    continue
+                if ast.unparse(call.func.value).split(".")[-1] == "session":
+                    found.append((path.relative_to(SDK).as_posix(), ast.unparse(call)))
+
+    package = "src/tensorquill/integrations/"
+    assert sorted(found) == sorted([
+        (package + "accelerator.py", "watch.session.log(metrics, step=step)"),
+        (package + "accelerator.py", "watch.session.log({name: value}, step=step)"),
+        *[(package + "huggingface.py", "self.session.log(values, step=first)")] * 2,
+        *[(package + "huggingface.py", "self.session.log(values, step=step)")] * 2,
+        (package + "lightning.py", "self.session.log(values, step=self.completed)"),
+        (package + "olmo_core.py", "self.session.log(values, step=step, whole=whole)"),
+        (package + "olmo_core.py", "self.session.log({name: value}, step=step, whole=whole)"),
+        (package + "torchtitan.py", "session.log(values, step=step, whole=True)"),
+        (package + "unsloth.py", "self.session.log({'unsloth/save_synchronous': 1}, step=self.session.next_step - 1)"),
+    ])
 
 
 # ---- what else the rule covers ----------------------------------------------------------------
