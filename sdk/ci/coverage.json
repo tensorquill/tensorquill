@@ -22692,7 +22692,8 @@
       "tests/test_unsloth_recipe.py::test_native_wait_counts_separate_background_work_and_require_a_live_training_thread",
       "tests/test_unsloth_recipe.py::test_the_driver_requires_assertions_in_parent_and_child",
       "tests/test_unsloth_monitor.py::test_graph_bucket_tail_is_not_a_verified_document",
-      "tests/test_unsloth_recipe.py::test_qualification_controls_bucketing_and_packing_before_child_import"
+      "tests/test_unsloth_recipe.py::test_qualification_controls_bucketing_and_packing_before_child_import",
+      "tests/test_unsloth_recipe.py::test_checkpointing_requires_completed_fused_forward_and_recomputation_for_each_microbatch"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

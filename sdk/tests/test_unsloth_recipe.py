@@ -496,8 +496,10 @@ def test_qualification_controls_bucketing_and_packing_before_child_import(tmp_pa
     buckets, workers = "UNSLOTH_BLOCK_CUDAGRAPHS_BUCKETS", "UNSLOTH_DATASET_NUM_PROC"
     monkeypatch.setenv(buckets, "4")
     monkeypatch.setenv(workers, "8")
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS", "auto")
 
     def fit(command, *, env, **kwargs):
+        assert env["UNSLOTH_GC_KEEP_LAYERS"] == ("0" if "--checkpointing" in command else "auto")
         mode = command[command.index("--child") + 1]
         folder = tmp_path / ("resume" if "--restore" in command else "initial") / mode
         folder.mkdir(parents=True, exist_ok=True)
@@ -507,10 +509,12 @@ def test_qualification_controls_bucketing_and_packing_before_child_import(tmp_pa
     monkeypatch.setattr(subprocess, "run", fit)
     for batching, settings in (("packed", ("0", "1")), ("padding_free", ("0", "8")), ("unpacked", ("4", "8"))):
         for timing in (False, True):
-            args = SimpleNamespace(batching=batching, timing=timing, updates=20, checkpointing=False, broken=False)
+            args = SimpleNamespace(batching=batching, timing=timing, updates=20, checkpointing=batching == "unpacked",
+                                   broken=False)
             runs = _fits(tmp_path, args, restore=timing)
             assert runs == dict.fromkeys(("off", "again", "callback", "on"), settings)
     assert (os.environ[buckets], os.environ[workers]) == ("4", "8")
+    assert os.environ["UNSLOTH_GC_KEEP_LAYERS"] == "auto"
 
 
 def test_qualification_requires_dispatch_and_exact_group_and_rng_identity():
@@ -525,9 +529,8 @@ def test_qualification_requires_dispatch_and_exact_group_and_rng_identity():
             check_trace(off, again, dict(on, **change), EXPECTED)
 
 
-def test_compiled_dispatch_requires_complete_live_blocks_and_adjacent_fused_loss():
+def _lora_sites():
     from types import SimpleNamespace
-    from _unsloth_run import observe_lowerings
 
     def op(caller, role, line):
         frames = [(caller, role), (46, "_apply"), (line, "forward")]
@@ -537,6 +540,14 @@ def test_compiled_dispatch_requires_complete_live_blocks_and_adjacent_fused_loss
     nodes = [op(2188, "apply_lora_qkv", at) for at in (1904, 1907, 1910)]
     nodes += [op(2362, "apply_lora_o", 2260)]
     nodes += [op(1626, "apply_lora_mlp_swiglu", at) for at in (1120, 1131, 1164)]
+    return nodes, op
+
+
+def test_compiled_dispatch_requires_complete_live_blocks_and_adjacent_fused_loss():
+    from types import SimpleNamespace
+    from _unsloth_run import observe_lowerings
+
+    nodes, op = _lora_sites()
     ce = "GeneratedBackwardFor_unsloth_zoo_fused_linear_ce_v2_default"
     want = dict(EXPECTED, LoRA_MLP=2)
     bound = [{"apply_qkv": "apply_lora_qkv", "apply_o": "apply_lora_o"}] * 2
@@ -567,6 +578,54 @@ def test_compiled_dispatch_requires_complete_live_blocks_and_adjacent_fused_loss
                   trace([op(2180, "apply_lora_qkv", 1904), *nodes[1:]])):
         with pytest.raises(AssertionError, match="^active:"):
             check_active([good, wrong], bound, want)
+
+
+def test_checkpointing_requires_completed_fused_forward_and_recomputation_for_each_microbatch():
+    from types import SimpleNamespace
+    from _unsloth_run import CHECKPOINT_EXPECTED, observe_checkpoint_dispatch
+
+    class Compiled:
+        __hash__ = None
+
+        def __call__(self, fail=False):
+            if fail:
+                raise RuntimeError
+            return 42
+
+    nodes, _ = _lora_sites()
+    compiler = SimpleNamespace(_compile_fx_inner=lambda gm, **kwargs: Compiled())
+    original, call = compiler._compile_fx_inner, Compiled.__call__
+
+    def lower(inference, ops=nodes, backward=False):
+        module = SimpleNamespace(graph=SimpleNamespace(nodes=ops))
+        return compiler._compile_fx_inner(module, is_inference=inference, is_backward=backward)
+
+    bound = [{"apply_qkv": "apply_lora_qkv", "apply_o": "apply_lora_o"}] * 2
+    with observe_checkpoint_dispatch(compiler, Compiled) as (forward, replay):
+        first, again = lower(True), lower(False)
+        missing, backward = lower(True, nodes[:-1]), lower(False, backward=True)
+        assert not forward and not replay
+        Compiled()()
+        missing()
+        backward()
+        with pytest.raises(RuntimeError):
+            first(fail=True)
+        assert not forward and not replay
+        for _ in range(2):
+            again()  # Training graphs can run during the first compilation.
+            assert first() == 42
+        graph = dict(forward, UnslothRoutingCheckpointFunction=2, ce_calls=1,
+                     GeneratedBackwardFor_unsloth_zoo_fused_linear_ce_v2_default=1)
+        replay.clear()
+        again()
+        again()
+        graph.update(replay)
+        check_active([graph], bound, CHECKPOINT_EXPECTED)
+        for key in ("checkpoint_forwards", "checkpoint_recomputations", "UnslothRoutingCheckpointFunction"):
+            for count in (0, 1, 3):
+                with pytest.raises(AssertionError, match="^active:"):
+                    check_active([graph, dict(graph, **{key: count})], bound, CHECKPOINT_EXPECTED)
+    assert compiler._compile_fx_inner is original and Compiled.__call__ is call
 
 
 def test_native_wait_counts_separate_background_work_and_require_a_live_training_thread():

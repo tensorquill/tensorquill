@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from importlib import metadata
@@ -30,6 +31,9 @@ PINS = {"unsloth": "ab0478ad7adb15b78b8b434d3c6936550a1106b7", "unsloth_zoo": "d
 FIRST = ("peft", "transformers", "trl")  # what Unsloth must be imported before
 FAST = {"apply_qkv": "apply_lora_qkv", "apply_o": "apply_lora_o"}
 EXPECTED = {"LoRA_QKV": 2, "LoRA_W": 2, "LoRA_MLP": 2, "UnslothFusedLoss": 1}  # in one training forward of two blocks
+CHECKPOINT_EXPECTED = dict(EXPECTED, UnslothRoutingCheckpointFunction=2, checkpoint_forwards=2,
+                           checkpoint_recomputations=2)
+CHECKPOINT_ENV = {"UNSLOTH_GC_KEEP_LAYERS": "0"}
 CLASSES = {"LlamaAttention": "LlamaAttention_fast_forward", "LlamaDecoderLayer": "LlamaDecoderLayer_fast_forward",
            "LlamaModel": "LlamaModel_fast_forward"}
 TRAINER = {"_inner_training_loop": "_fast_inner_training_loop", "training_step": "_unsloth_training_step"}
@@ -97,6 +101,39 @@ def observe_lowerings(compiler):
         yield lowered
     finally:
         compiler._log_fw_bw_graphs = original
+
+
+@contextmanager
+def observe_checkpoint_dispatch(compiler, compiled):
+    """Checkpoint nodes hide their bodies. Count completed calls to the exact qualified Inductor graphs."""
+    lower, call = compiler._compile_fx_inner, compiled.__call__
+    qualified = {}
+    forward, replay = Counter(), Counter()
+
+    def observe(gm, *args, **kwargs):
+        inference = kwargs.get("is_inference")
+        valid = kwargs.get("is_backward") is False and type(inference) is bool and _compiled_block(gm)
+        graph = lower(gm, *args, **kwargs)
+        qualified.pop(id(graph), None)
+        if valid and isinstance(graph, compiled):
+            qualified[id(graph)] = weakref.ref(graph), inference
+        return graph
+
+    def dispatch(graph, *args, **kwargs):
+        result = call(graph, *args, **kwargs)
+        entry = qualified.get(id(graph))
+        if entry and entry[0]() is graph:
+            if entry[1]:
+                forward.update((*_SITES, "checkpoint_forwards"))
+            else:
+                replay["checkpoint_recomputations"] += 1
+        return result
+
+    compiler._compile_fx_inner, compiled.__call__ = observe, dispatch
+    try:
+        yield forward, replay
+    finally:
+        compiler._compile_fx_inner, compiled.__call__ = lower, call
 
 
 def executed(loss, lowered=None, ce_delta=None) -> Counter:
@@ -172,7 +209,7 @@ def check_trace(off, again, on, expected, rtol=0.0, atol=0.0):
         assert len(other["gradients"]) == len(off["gradients"]), (
             f"updates: {fit} made {len(other['gradients'])} update(s), off made {len(off['gradients'])}")
         assert off["steps"] == other["steps"], f"groups: {fit} grouped its microbatches differently"
-        for key in ("compiled_lora_blocks", _CE):
+        for key in ("compiled_lora_blocks", _CE, "checkpoint_forwards", "checkpoint_recomputations"):
             assert [g.get(key) for g in off["graphs"]] == [g.get(key) for g in other["graphs"]], (
                 f"active: {fit} changed optimized dispatch")
         for field in ("rng", "inputs", "initial", "versions", "outcomes"):
@@ -325,6 +362,8 @@ def _child(mode, out, args):
             return compute_loss(model, inputs, *a, **kw)
         inputs_seen.append((inputs["input_ids"].clone(), inputs["labels"].clone()))
         calls.append(Counter())
+        if args.checkpointing:
+            forward.clear()
         active = True
         before = fused_linear.CALLS["ce"]
         try:
@@ -332,19 +371,35 @@ def _child(mode, out, args):
         finally:
             active = False
         delta = fused_linear.CALLS["ce"] - before
-        graphs.append(executed(loss[0] if isinstance(loss, tuple) else loss, lowered, delta))
+        graph = executed(loss[0] if isinstance(loss, tuple) else loss, lowered, delta)
+        if args.checkpointing:
+            graph.update(forward)
+            replay.clear()  # Discard training-graph calls made during compilation of the first forward.
+        graphs.append(graph)
         return loss
 
     def observe_step(*a, **kw):
         steps.append(trainer.state.global_step)
         loss = step(*a, **kw)
+        if args.checkpointing:
+            assert len(graphs) == len(steps), "active: expected one checkpointed loss per training step"
+            graphs[-1].update(replay)
         losses.append(loss.detach().clone())
         return loss
 
     layers = trainer.model.base_model.model.model.layers
+    witness = nullcontext()
     if not timing:
-        from torch._functorch._aot_autograd import graph_compile
         from unsloth_zoo.fused_losses import fused_linear
+        if args.checkpointing:
+            from torch._inductor import compile_fx
+            from torch._inductor.output_code import CompiledFxGraph
+
+            witness = observe_checkpoint_dispatch(compile_fx, CompiledFxGraph)
+        else:
+            from torch._functorch._aot_autograd import graph_compile
+
+            witness = observe_lowerings(graph_compile)
 
         trainer.compute_loss, trainer.training_step = observe, observe_step
         for name, module in [("lm_head", trainer.model.base_model.model.lm_head),
@@ -364,8 +419,11 @@ def _child(mode, out, args):
     begin = time.perf_counter()
     try:
         with (attachment as status,
-              (nullcontext() if timing else observe_lowerings(graph_compile)) as lowered,
+              witness as lowered,
               (nullcontext() if timing else torch.profiler.profile(activities=activities)) as profile):
+            if args.checkpointing and not timing:
+                forward, replay = lowered
+                lowered = None
             if status is not None:
                 assert status["attached"] and status["batching"] == args.batching, status
             trainer.add_callback(Observer())
@@ -445,6 +503,8 @@ def _fits(out, args, restore):
             if chosen:
                 command.append(flag)
         env = {**os.environ, **_batching_env(args.batching)}
+        if args.checkpointing:
+            env.update(CHECKPOINT_ENV)
         if not args.timing:
             # A cache hit skips AOT lowering, so no forward witness would be available for this child.
             env["TORCHINDUCTOR_CACHE_DIR"] = str(out / phase / mode / "inductor")
@@ -460,6 +520,7 @@ def _verify(runs, args, start, report):
     import torch
 
     last = runs["broken" if args.broken else "on"]
+    expected = CHECKPOINT_EXPECTED if args.checkpointing else EXPECTED
     n = args.updates - start
     counts = [2] * (n - 1) + [1]
     expected_steps = [step for step in range(start, args.updates) for _ in range(2)][:-1]
@@ -479,7 +540,7 @@ def _verify(runs, args, start, report):
             assert run["kernels"], f"active: no GPU kernels for {mode}"
             for name, want in {**CLASSES, **TRAINER}.items():
                 assert run["names"][name] == want, f"active: {name} is {run['names'][name]}, not {want}"
-            check_active(run["graphs"], run["bound"], EXPECTED)
+            check_active(run["graphs"], run["bound"], expected)
             assert run["calls"] == [{"layer 0": 1, "layer 1": 1}] * sum(counts), f"hooks: {run['calls']}"
     check_history(last["records"], start, args.updates, args.batching)
     control_peak = max(runs[k]["peak_memory"] for k in ("off", "again"))
@@ -491,7 +552,7 @@ def _verify(runs, args, start, report):
             report["fits"][mode]["valid_tokens_per_second"] = tokens / run["elapsed"]
         return
     try:
-        check_trace(runs["off"], runs["again"], runs["off"], EXPECTED)
+        check_trace(runs["off"], runs["again"], runs["off"], expected)
         exact = True
     except AssertionError as refusal:
         if not str(refusal).startswith("parity:"):
@@ -499,7 +560,7 @@ def _verify(runs, args, start, report):
         exact = False
     report["bit_exact"] = exact
     for run in (runs["callback"], last):
-        check_trace(runs["off"], runs["again"], run, EXPECTED, *((0.0, 0.0) if exact else FALLBACK))
+        check_trace(runs["off"], runs["again"], run, expected, *((0.0, 0.0) if exact else FALLBACK))
         records = run["records"]
         check_losses(records, counts, start=start)
         blocks = sorted(records[0].get("layers", {}))
@@ -508,7 +569,7 @@ def _verify(runs, args, start, report):
         for row, losses in zip(records, torch.stack(run["losses"]).split(counts), strict=True):
             assert row["training_loss"]["value"] == losses.sum().item(), f"losses: step {row['step']}"
     report["losses"] = {mode: [t.item() for t in run["losses"]] for mode, run in runs.items()}
-    report["operations"] = [{k: graph[k] for k in (*EXPECTED, _CE, "ce_calls", "compiled_lora_blocks") if k in graph}
+    report["operations"] = [{k: graph[k] for k in (*expected, _CE, "ce_calls", "compiled_lora_blocks") if k in graph}
                             for graph in last["graphs"]]
 
 
@@ -558,6 +619,8 @@ def main(argv=None):
                       revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SDK, text=True).strip())
         if args.batching != "unpacked":
             report["batching_env"] = _batching_env(args.batching)
+        if args.checkpointing:
+            report["checkpointing_env"] = CHECKPOINT_ENV
         for model in MODELS:
             _base(model, out / model / "base")
             try:

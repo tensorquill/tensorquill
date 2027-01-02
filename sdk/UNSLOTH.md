@@ -69,6 +69,8 @@ Repeat separately with `--batching packed`, `--batching padding_free` and `--che
 
 For the fixed-length packed and padding-free trials, the driver disables length buckets in child processes and uses an alignment of one token. Packed trials also use one preprocessing worker to keep the 7-token examples in the same packing shard. The report records these child settings in `batching_env`. These trials do not qualify automatic bucket padding.
 
+Run `--checkpointing` separately on the unpacked recipe. The driver sets `UNSLOTH_GC_KEEP_LAYERS=0` in those children and records it in `checkpointing_env`. This forces recomputation even when the tiny model fits in memory. Each instrumented training microbatch must show both routed checkpoint nodes and completed fused block calls during the original forward and the backward recomputation. A saved training checkpoint alone cannot establish activation checkpointing.
+
 For compiled blocks, the driver starts each instrumented process with a fresh Inductor cache. It matches each live autograd block to the seven fused projection sites in the pinned source and checks the fused loss call for each microbatch. Missing compiler evidence leaves dispatch unverified. The report separates training-thread CUDA waits (`waits`) from other threads (`background_waits`) by native thread ID. Timing runs leave both unset.
 
 Each result applies only to the exact configuration that ran. Optimized Inkling-2-Mini, the `UnslothTrainer` subclass, activation checkpointing and asynchronous recovery need separate evidence. Distributed Unsloth, comprehensive QLoRA and RL are outside this recipe.
