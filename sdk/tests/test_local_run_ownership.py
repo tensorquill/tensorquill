@@ -300,6 +300,26 @@ def test_a_direct_comparison_keeps_the_training_owner_and_refuses_mixed_series(t
     assert found["runs"][0]["run_id"] == "trial"
     assert found["divergence"]["state"] == "no_answer"
     assert found["divergence"]["several_run_ids"] == {"a": ["other", "trial"]}
+
+    from tensorquill.evaluation import envelope, score
+    from tensorquill.evidence import build_evidence
+
+    def scored(run, value):
+        result = score(source="plain", observation="quiz", domain="math", task="quiz", key="accuracy",
+                       value=value, count=1, planned=1, status="complete", unit="percent", direction="higher")
+        return dict(_point(run), seq=1, evaluation=envelope(result, step=20))
+
+    own = [_row("trial", 0, 4), scored("trial", 80)]
+    mixed = [*own, scored("other", 77)]
+    _write(path, mixed[::-1] if scalar_first else mixed)
+    expected = build_evidence(own)["retention"]
+    for selected in (0, None):
+        result = compare_runs(path, second, rank=selected)
+        run = result["runs"][0]
+        assert run["last_step"] == 4
+        observed = run["retention"] if selected == 0 else run["retention_by_rank"][0]["retention"]
+        assert observed == expected and len(observed["observations"]) == 1
+        assert result["divergence"]["several_run_ids"] == {"a": ["other", "trial"]}
     with pytest.raises(ValueError):
         compare.open_run("other" if scalar_first else "trial", tmp_path)
 

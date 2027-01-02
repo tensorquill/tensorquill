@@ -364,6 +364,15 @@ def _local_sources(run, files, held_out, *, receipt=None, setup=None):
     return sources
 
 
+def _comparison_rows(rows, training):
+    """The training owner supplies the scores. Divergence checks the whole scalar series separately."""
+    if not training:
+        return []
+    owner = _ev_records.run_of(training[0])
+    return [r for r in rows if not is_scalar_record(r) or
+            (_ev_records._score_input(r) and _ev_records.run_of(r) == owner)]
+
+
 def _open_local(run: dict[str, Any], rank: int | None, *, rows_read=None, setup=None) -> dict[str, Any]:
     from . import evidence_rank as _ev_rank
     from .evidence_status import capture_stopped_in
@@ -436,7 +445,7 @@ def _open_local(run: dict[str, Any], rank: int | None, *, rows_read=None, setup=
         order_said = read["order"]
     ended = _rank_marker(ended, run.get("record_id", run["run_id"]), picked)
     records = [r for r in own if not is_scalar_record(r)]
-    scoped = [r for r in own if not is_scalar_record(r) or "evaluation" in r]
+    scoped = _comparison_rows(own, records)
     evidence = _ev_rank._build_evidence(scoped, None, score_cut=bool(torn), run_manifest=run.get("manifest") or {},
                                         records_file=_ev_rank._folder_file(run, key), end=ended)
     stop = capture_stopped_in(None, [picked], {picked: ended}).get(picked)
@@ -548,7 +557,8 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fil
             if read["new_in"]:
                 orders_said[number] = read["order"]
         own = by_rank[number] = [r for r in every if not is_scalar_record(r)]
-        judged = (_ev_rank._build_evidence(every, None, score_cut=bool(cut), run_manifest=run.get("manifest") or {}, end=end)
+        judged = (_ev_rank._build_evidence(_comparison_rows(every, own), None, score_cut=bool(cut),
+                                          run_manifest=run.get("manifest") or {}, end=end)
                   if judge_rank is None else judge_rank(own, rank=number, path=Path(path), end=end,
                                                         run_manifest=run.get("manifest") or {}, recorded=every, cut=cut))
         per_rank[number] = {**judged, "last_step": _last_step(own), "run_end": end}
