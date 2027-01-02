@@ -9010,7 +9010,10 @@
     "tests/test_capture_numerical_health.py::test_current_refusals_at_settlement_withhold_a_zero_until_recovery",
     "tests/test_capture_numerical_health.py::test_detailed_clipping_propagates_alarms_during_reservation_and_snapshot",
     "tests/test_capture_numerical_health.py::test_first_warmup_refusal_stays_visible_without_overriding_the_current_gradient_read",
-    "tests/test_numerical_health.py::test_flight_duplicate_layers_keep_peer_peaks_and_do_not_reassign_a_spike"
+    "tests/test_numerical_health.py::test_flight_duplicate_layers_keep_peer_peaks_and_do_not_reassign_a_spike",
+    "tests/test_unsloth_recipe.py::test_compiled_dispatch_requires_complete_live_blocks_and_adjacent_fused_loss",
+    "tests/test_unsloth_recipe.py::test_native_wait_counts_separate_background_work_and_require_a_live_training_thread",
+    "tests/test_unsloth_recipe.py::test_the_driver_requires_assertions_in_parent_and_child"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

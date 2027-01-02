@@ -13,11 +13,13 @@ import argparse
 import importlib
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from importlib import metadata
 from pathlib import Path
 
@@ -36,13 +38,68 @@ FALLBACK = (1.6e-2, 1e-5)  # rtol, atol: torch.testing.assert_close's default fo
 WAITS = ("cudaDeviceSynchronize", "cudaStreamSynchronize", "cudaEventSynchronize", "cudaMemcpy")
 
 
+def native_waits(events, training_tid):
+    """Kineto can associate worker calls with the same logical thread as the optimizer.
+    Count CUDA runtime events by native resource ID and keep the other threads visible."""
+    training, background = Counter(), Counter()
+    launched = False
+    for event in events:
+        if event.name == "cudaLaunchKernel" and event.device_resource_id == training_tid:
+            launched = True
+        if event.name in WAITS:
+            assert event.device_resource_id is not None, "waits: missing native thread identity"
+            counts = training if event.device_resource_id == training_tid else background
+            counts[event.name] += 1
+    assert launched, "waits: missing training thread CUDA trace"
+    return dict(training), dict(background)
+
+
 def _imported(names):
     """Which of `names` this process has imported: an entry of None in `sys.modules` is an import refused."""
     return sorted({name.split(".")[0] for name, module in list(sys.modules.items()) if module is not None}
                   & set(names))
 
 
-def executed(loss) -> Counter:
+_CE = "GeneratedBackwardFor_unsloth_zoo_fused_linear_ce_v2_default"
+# Pinned fast_lora.py call, _apply and each projection's forward site. Ordinary module fallbacks
+# enter the same outer functions but never these seven lora_first_addmm operations.
+_SITES = {
+    "LoRA_QKV": ("2188, in apply_lora_qkv", (1904, 1907, 1910)),
+    "LoRA_W": ("2362, in apply_lora_o", (2260,)),
+    "LoRA_MLP": ("1626, in apply_lora_mlp_swiglu", (1120, 1131, 1164)),
+}
+
+
+def _compiled_block(module):
+    expected = Counter((caller, "46, in _apply", f"{line}, in forward")
+                       for caller, lines in _SITES.values() for line in lines)
+    frames = re.compile(r'^\s*File "[^"\n]*/unsloth/kernels/fast_lora\.py", line (\d+, in \w+)$', re.MULTILINE)
+    found = Counter(tuple(frames.findall(node.meta.get("stack_trace") or ""))
+                    for node in module.graph.nodes
+                    if node.op == "call_function" and str(node.target) == "unsloth.lora_first_addmm.default")
+    return found == expected
+
+
+@contextmanager
+def observe_lowerings(compiler):
+    """Identify complete AOT forward bodies. Compiling a graph alone proves no execution."""
+    lowered = {}
+    original = compiler._log_fw_bw_graphs
+
+    def observe(fw_module, bw_module, maybe_subclass_meta, fw_metadata, aot_config):
+        result = original(fw_module, bw_module, maybe_subclass_meta, fw_metadata, aot_config)
+        key = aot_config.aot_id
+        lowered[key] = fw_metadata if key not in lowered and _compiled_block(fw_module) else None
+        return result
+
+    compiler._log_fw_bw_graphs = observe
+    try:
+        yield lowered
+    finally:
+        compiler._log_fw_bw_graphs = original
+
+
+def executed(loss, lowered=None, ce_delta=None) -> Counter:
     """How often each autograd Function ran in the forward that made `loss`, read from its graph: names only, on the
     host, before `backward`, so nothing waits for the device."""
     seen, stack, names = set(), [loss.grad_fn], Counter()
@@ -54,7 +111,15 @@ def executed(loss) -> Counter:
         name = node.name()
         if name.endswith("Backward"):
             names[name[: -len("Backward")]] += 1
+        if name == "CompiledFunctionBackward" and lowered is not None:
+            cls = getattr(type(node), "_forward_cls", None)
+            metadata = lowered.get(getattr(cls, "_aot_id", None))
+            if metadata is not None and metadata is getattr(cls, "metadata", None):
+                names.update(_SITES.keys())
+                names["compiled_lora_blocks"] += 1
         stack.extend(next_node for next_node, _ in node.next_functions)
+    if ce_delta is not None:
+        names["ce_calls"] = ce_delta
     return names
 
 
@@ -62,7 +127,14 @@ def check_active(graphs, bound, expected):
     """Each microbatch ran each optimized Function as often as `expected` says, and each layer binds the fast paths."""
     assert graphs and bound, "active: empty dispatch trace or layer bindings"
     for at, graph in enumerate(graphs):
+        if graph.get("CompiledFunction"):
+            assert graph.get("compiled_lora_blocks") == graph["CompiledFunction"] == len(bound), (
+                f"active: microbatch {at} lacks proof for each compiled LoRA block")
         for name, want in expected.items():
+            if name == "UnslothFusedLoss" and graph.get(_CE):
+                assert not graph.get(name) and graph.get("ce_calls") == want, (
+                    f"active: microbatch {at} lacks a matching fused linear CE call")
+                name = _CE
             assert graph.get(name, 0) == want, f"active: microbatch {at} ran {name} {graph.get(name, 0)} times, not {want}"
     for at, layer in enumerate(bound):
         for slot, fast in FAST.items():
@@ -100,6 +172,9 @@ def check_trace(off, again, on, expected, rtol=0.0, atol=0.0):
         assert len(other["gradients"]) == len(off["gradients"]), (
             f"updates: {fit} made {len(other['gradients'])} update(s), off made {len(off['gradients'])}")
         assert off["steps"] == other["steps"], f"groups: {fit} grouped its microbatches differently"
+        for key in ("compiled_lora_blocks", _CE):
+            assert [g.get(key) for g in off["graphs"]] == [g.get(key) for g in other["graphs"]], (
+                f"active: {fit} changed optimized dispatch")
         for field in ("rng", "inputs", "initial", "versions", "outcomes"):
             if field in off:
                 assert off[field] == other[field], f"{field}: {fit} differs"
@@ -251,11 +326,13 @@ def _child(mode, out, args):
         inputs_seen.append((inputs["input_ids"].clone(), inputs["labels"].clone()))
         calls.append(Counter())
         active = True
+        before = fused_linear.CALLS["ce"]
         try:
             loss = compute_loss(model, inputs, *a, **kw)
         finally:
             active = False
-        graphs.append(executed(loss[0] if isinstance(loss, tuple) else loss))
+        delta = fused_linear.CALLS["ce"] - before
+        graphs.append(executed(loss[0] if isinstance(loss, tuple) else loss, lowered, delta))
         return loss
 
     def observe_step(*a, **kw):
@@ -266,6 +343,9 @@ def _child(mode, out, args):
 
     layers = trainer.model.base_model.model.model.layers
     if not timing:
+        from torch._functorch._aot_autograd import graph_compile
+        from unsloth_zoo.fused_losses import fused_linear
+
         trainer.compute_loss, trainer.training_step = observe, observe_step
         for name, module in [("lm_head", trainer.model.base_model.model.lm_head),
                              *((f"layer {at}", layer) for at, layer in enumerate(layers))]:
@@ -283,7 +363,9 @@ def _child(mode, out, args):
     torch.cuda.synchronize()
     begin = time.perf_counter()
     try:
-        with attachment as status, (nullcontext() if timing else torch.profiler.profile(activities=activities)) as profile:
+        with (attachment as status,
+              (nullcontext() if timing else observe_lowerings(graph_compile)) as lowered,
+              (nullcontext() if timing else torch.profiler.profile(activities=activities)) as profile):
             if status is not None:
                 assert status["attached"] and status["batching"] == args.batching, status
             trainer.add_callback(Observer())
@@ -296,7 +378,7 @@ def _child(mode, out, args):
     peak = torch.cuda.max_memory_allocated()
     events = profile.events() if profile else []
     kernels = sorted({e.name for e in events if e.device_type == torch.autograd.DeviceType.CUDA})
-    waits = Counter(e.name for e in events if e.name in WAITS)
+    waits, background = native_waits(events, threading.get_native_id()) if profile else (None, None)
     frames = Counter((m.co_filename, m.co_name, m.co_firstlineno) for m in get_compilation_metrics()
                      if m.co_filename and getattr(m, "is_forward", True))
     end = {k: p.detach().clone() for k, p in params.items()}
@@ -310,7 +392,7 @@ def _child(mode, out, args):
         trained={k: end[k].float().cpu() for k in trainable},
         moved={k: (end[k].float() - start[k].float()).abs().max().item() for k in trainable},
         frozen_changed=[k for k in params if k not in trainable and not torch.equal(start[k], end[k])],
-        kernels=kernels, waits=dict(waits), frames=dict(counters["frames"]), calls=[dict(entry) for entry in calls],
+        kernels=kernels, waits=waits, background_waits=background, frames=dict(counters["frames"]), calls=[dict(entry) for entry in calls],
         breaks=sum(counters["graph_break"].values()), recompiles=sum(frames.values()) - len(frames),
         peak_memory=peak, saves=saves, elapsed=elapsed, outcomes=outcomes, records=records,
     ), folder / "trace.pt")
@@ -352,7 +434,11 @@ def _fits(out, args, restore):
         for flag, chosen in (("--restore", restore), ("--timing", args.timing), ("--checkpointing", args.checkpointing)):
             if chosen:
                 command.append(flag)
-        done = subprocess.run(command, cwd=SDK, capture_output=True, text=True)
+        env = os.environ.copy()
+        if not args.timing:
+            # A cache hit skips AOT lowering, so no forward witness would be available for this child.
+            env["TORCHINDUCTOR_CACHE_DIR"] = str(out / phase / mode / "inductor")
+        done = subprocess.run(command, cwd=SDK, capture_output=True, text=True, env=env)
         log = out / f"{phase}-{mode}.log"
         log.write_text(done.stdout + done.stderr, encoding="utf-8")
         assert done.returncode == 0, fit_failed(mode, done.returncode, done.stdout + done.stderr, log)
@@ -367,7 +453,7 @@ def _verify(runs, args, start, report):
     n = args.updates - start
     counts = [2] * (n - 1) + [1]
     expected_steps = [step for step in range(start, args.updates) for _ in range(2)][:-1]
-    report["fits"] = {mode: {k: run[k] for k in ("names", "bound", "steps", "calls", "kernels", "waits", "frames",
+    report["fits"] = {mode: {k: run[k] for k in ("names", "bound", "steps", "calls", "kernels", "waits", "background_waits", "frames",
                         "peak_memory", "versions", "status", "outcomes", "breaks", "recompiles", "saves", "elapsed")}
                       for mode, run in runs.items()}
     for mode, run in runs.items():
@@ -412,12 +498,15 @@ def _verify(runs, args, start, report):
         for row, losses in zip(records, torch.stack(run["losses"]).split(counts), strict=True):
             assert row["training_loss"]["value"] == losses.sum().item(), f"losses: step {row['step']}"
     report["losses"] = {mode: [t.item() for t in run["losses"]] for mode, run in runs.items()}
-    report["operations"] = [{k: graph[k] for k in EXPECTED} for graph in last["graphs"]]
+    report["operations"] = [{k: graph[k] for k in (*EXPECTED, _CE, "ce_calls", "compiled_lora_blocks") if k in graph}
+                            for graph in last["graphs"]]
 
 
 def main(argv=None):
-    """Exit 0 when every check passed, 1 when one refused, 2 when a package is missing; report.json says which."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    """Invalid arguments or disabled assertions exit 2 before any report is written.
+    The parent records its verdict in report.json and exits 0 on success, 1 on refusal or 2 for a missing package.
+    """
+    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
     parser.add_argument("--out", required=True)
     parser.add_argument("--break", dest="broken", action="store_true")
     parser.add_argument("--batching", choices=("unpacked", "packed", "padding_free"), default="unpacked")
@@ -427,6 +516,8 @@ def main(argv=None):
     parser.add_argument("--restore", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--child", choices=("off", "again", "callback", "on", "broken"), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if not __debug__:
+        parser.error("qualification requires assertions enabled. Remove -O or -OO and unset PYTHONOPTIMIZE")
     out = Path(args.out).resolve()
     if args.child:
         return _child(args.child, out, args)

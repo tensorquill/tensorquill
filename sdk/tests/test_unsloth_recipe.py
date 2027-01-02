@@ -430,6 +430,18 @@ def _driver(tmp_path, name, *prelude, args=(), **environment):
     return done, json.loads((tmp_path / name / "report.json").read_text())
 
 
+def test_the_driver_requires_assertions_in_parent_and_child(tmp_path):
+    driver = Path(__file__).with_name("_unsloth_run.py")
+    out = tmp_path / "result"
+    for level in ("1", "2"):
+        for args in (("--break",), ("--child", "broken")):
+            done = subprocess.run([sys.executable, "-S", "-B", driver, "--out", out, *args],
+                                  env=dict(os.environ, PYTHONPATH="", PYTHONOPTIMIZE=level),
+                                  capture_output=True, text=True, timeout=30)
+            assert done.returncode == 2 and "assert" in done.stderr, done.stderr
+            assert not out.exists()
+
+
 def test_the_driver_stops_naming_unsloth_when_it_is_missing(tmp_path):
     """Nothing is skipped: without Unsloth the driver exits 2 and names it."""
     if importlib.util.find_spec("unsloth") is not None:
@@ -487,3 +499,64 @@ def test_qualification_requires_dispatch_and_exact_group_and_rng_identity():
                            (dict(breaks=1), "breaks"), (dict(recompiles=1), "recompiles")):
         with pytest.raises(AssertionError, match="^" + reason):
             check_trace(off, again, dict(on, **change), EXPECTED)
+
+
+def test_compiled_dispatch_requires_complete_live_blocks_and_adjacent_fused_loss():
+    from types import SimpleNamespace
+    from _unsloth_run import observe_lowerings
+
+    def op(caller, role, line):
+        frames = [(caller, role), (46, "_apply"), (line, "forward")]
+        stack = "\n".join(f'  File "/env/unsloth/kernels/fast_lora.py", line {at}, in {fn}' for at, fn in frames)
+        return SimpleNamespace(op="call_function", target="unsloth.lora_first_addmm.default", meta={"stack_trace": stack})
+
+    nodes = [op(2188, "apply_lora_qkv", at) for at in (1904, 1907, 1910)]
+    nodes += [op(2362, "apply_lora_o", 2260)]
+    nodes += [op(1626, "apply_lora_mlp_swiglu", at) for at in (1120, 1131, 1164)]
+    ce = "GeneratedBackwardFor_unsloth_zoo_fused_linear_ce_v2_default"
+    want = dict(EXPECTED, LoRA_MLP=2)
+    bound = [{"apply_qkv": "apply_lora_qkv", "apply_o": "apply_lora_o"}] * 2
+    metadata = object()
+
+    def apply(x, name, key=7, evidence=metadata):
+        class Layer(torch.autograd.Function):
+            @staticmethod
+            def forward(ctx, value):
+                return value.cos()
+
+        return type(name, (Layer,), {"_aot_id": key, "metadata": evidence}).apply(x)
+
+    def trace(ops=nodes, key=7, evidence=metadata, delta=1, loss=ce):
+        logger = SimpleNamespace(_log_fw_bw_graphs=lambda *args: 42)
+        module = SimpleNamespace(graph=SimpleNamespace(nodes=ops))
+        with observe_lowerings(logger) as lowered:
+            assert logger._log_fw_bw_graphs(module, None, None, metadata, SimpleNamespace(aot_id=7)) == 42
+            first = apply(torch.ones(1, requires_grad=True), "CompiledFunction")
+            second = apply(first, "CompiledFunction", key, evidence)
+            return executed(apply(second, loss), lowered, delta)
+
+    good = trace()
+    check_active([good], bound, want)
+    assert good[ce] == 1 and not good["UnslothFusedLoss"]
+    for wrong in (trace(key=8), trace(evidence=object()), trace(delta=0), trace(delta=2),
+                  trace(loss=ce + "_other"), trace(nodes[:-1]), trace([*nodes[:-1], nodes[0]]),
+                  trace([op(2180, "apply_lora_qkv", 1904), *nodes[1:]])):
+        with pytest.raises(AssertionError, match="^active:"):
+            check_active([good, wrong], bound, want)
+
+
+def test_native_wait_counts_separate_background_work_and_require_a_live_training_thread():
+    from types import SimpleNamespace
+    from _unsloth_run import native_waits
+
+    def event(name, native):
+        return SimpleNamespace(name=name, thread=1, device_resource_id=native)
+
+    launch = event("cudaLaunchKernel", 101)
+    step = event("cudaStreamSynchronize", 101)
+    writer = event("cudaEventSynchronize", 202)
+    assert native_waits([launch, step, step, writer, event("cudaMemcpyAsync", 101)], 101) == (
+        {"cudaStreamSynchronize": 2}, {"cudaEventSynchronize": 1})
+    for incomplete in ([writer], [step], [launch, event("cudaMemcpy", None)]):
+        with pytest.raises(AssertionError, match="waits:"):
+            native_waits(incomplete, 101)
