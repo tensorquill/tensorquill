@@ -489,6 +489,30 @@ def test_the_driver_saves_the_recipe_model_and_its_widened_twin(tmp_path):
     assert (tmp_path / "wide" / "tokenizer.json").exists()
 
 
+def test_qualification_controls_bucketing_and_packing_before_child_import(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from _unsloth_run import _fits
+
+    buckets, workers = "UNSLOTH_BLOCK_CUDAGRAPHS_BUCKETS", "UNSLOTH_DATASET_NUM_PROC"
+    monkeypatch.setenv(buckets, "4")
+    monkeypatch.setenv(workers, "8")
+
+    def fit(command, *, env, **kwargs):
+        mode = command[command.index("--child") + 1]
+        folder = tmp_path / ("resume" if "--restore" in command else "initial") / mode
+        folder.mkdir(parents=True, exist_ok=True)
+        torch.save((env[buckets], env[workers]), folder / "trace.pt")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fit)
+    for batching, settings in (("packed", ("0", "1")), ("padding_free", ("0", "8")), ("unpacked", ("4", "8"))):
+        for timing in (False, True):
+            args = SimpleNamespace(batching=batching, timing=timing, updates=20, checkpointing=False, broken=False)
+            runs = _fits(tmp_path, args, restore=timing)
+            assert runs == dict.fromkeys(("off", "again", "callback", "on"), settings)
+    assert (os.environ[buckets], os.environ[workers]) == ("4", "8")
+
+
 def test_qualification_requires_dispatch_and_exact_group_and_rng_identity():
     off, again, on = _three()
     for run in (off, again, on):

@@ -434,3 +434,55 @@ def test_job_timeout_escapes_the_monitor_and_allows_reattachment(make_trainer, m
         signal.signal(signal.SIGUSR1, original)
     with monitor(trainer) as retry:
         assert retry["attached"]
+
+
+def test_graph_bucket_tail_is_not_a_verified_document(monkeypatch):
+    from types import SimpleNamespace
+    import torch
+    from tensorquill.readers.unsloth import training_batch
+
+    collator = SimpleNamespace(_unsloth_packing_wrapped=True)
+    loader = SimpleNamespace(collate_fn=SimpleNamespace(_unsloth_bucket_collator=True, inner=collator))
+    trainer = SimpleNamespace(data_collator=collator, args=SimpleNamespace(packing_strategy="bfd"),
+                              callback_handler=SimpleNamespace(train_dataloader=loader))
+    backend = SimpleNamespace(graph_bucket_length=lambda n: {28: 64, 100: 112}.get(n, n))
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", backend)
+    for lengths in ((7, 7, 7, 7, 36), (60, 40, 12)):
+        width = sum(lengths)
+        ids = torch.empty(1, width, dtype=torch.long, device="meta")
+        segments = torch.empty(len(lengths), dtype=torch.int32, device="meta")
+        segments._unsloth_lengths_tuple = lengths
+        inputs = {"input_ids": ids, "position_ids": ids, "packed_seq_lengths": segments}
+        stats = {"input_tokens": width, "loss_tokens": 12}
+        measured, count, layout = training_batch(trainer, inputs, stats)
+        assert count is None and "lengths" not in layout
+        assert measured == {"input_tokens": width, "loss_tokens": 12}
+
+    loader.collate_fn = collator
+    measured, count, layout = training_batch(trainer, inputs, stats)
+    assert count == 3 and measured["pad_tokens"] == 0 and layout["lengths"] == [lengths]
+
+
+def test_flattened_recipe_has_only_complete_seven_token_documents(tmp_path, monkeypatch):
+    for name in ("trl", "datasets", "peft", "tokenizers", "transformers", "accelerate"):
+        pytest.importorskip(name)
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "examples"))
+    from unsloth_sft_lora import build_trainer
+    import trl
+
+    config = trl.SFTConfig
+
+    def with_flex_default(**kwargs):
+        if kwargs.get("pad_to_multiple_of") in (None, "auto"):
+            kwargs["pad_to_multiple_of"] = 64
+        return config(**kwargs)
+
+    monkeypatch.setattr(trl, "SFTConfig", with_flex_default)
+    for batching, docs in (("packed", 4), ("padding_free", 2)):
+        trainer = build_trainer(tmp_path / batching, batching=batching)
+        batches = list(trainer.get_train_dataloader())
+        assert len(batches) == 39
+        for batch in batches:
+            assert batch["input_ids"].shape == (1, 7 * docs)
+            assert batch["position_ids"].tolist() == [list(range(7)) * docs]
+            assert batch["labels"].tolist() == [[-100, -100, -100, -100, 6, 7, 2] * docs]

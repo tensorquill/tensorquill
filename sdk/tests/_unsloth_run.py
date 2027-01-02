@@ -423,6 +423,16 @@ def fit_failed(mode, returncode, output, log):
     return f"{mode}: the fit {ended}; {said}; its whole output is in {log}"
 
 
+def _batching_env(batching):
+    """Keep flattened rows free of bucket padding and pack all documents in one shard."""
+    if batching == "unpacked":
+        return {}
+    env = {"UNSLOTH_BLOCK_CUDAGRAPHS_BUCKETS": "0"}
+    if batching == "packed":
+        env["UNSLOTH_DATASET_NUM_PROC"] = "1"
+    return env
+
+
 def _fits(out, args, restore):
     import torch
 
@@ -434,7 +444,7 @@ def _fits(out, args, restore):
         for flag, chosen in (("--restore", restore), ("--timing", args.timing), ("--checkpointing", args.checkpointing)):
             if chosen:
                 command.append(flag)
-        env = os.environ.copy()
+        env = {**os.environ, **_batching_env(args.batching)}
         if not args.timing:
             # A cache hit skips AOT lowering, so no forward witness would be available for this child.
             env["TORCHINDUCTOR_CACHE_DIR"] = str(out / phase / mode / "inductor")
@@ -546,6 +556,8 @@ def main(argv=None):
                       timing=args.timing, seed=17, optimizer="adamw_torch", precision="bf16", max_length=32,
                       accumulation=2, device=torch.cuda.get_device_name(), cuda=torch.version.cuda,
                       revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SDK, text=True).strip())
+        if args.batching != "unpacked":
+            report["batching_env"] = _batching_env(args.batching)
         for model in MODELS:
             _base(model, out / model / "base")
             try:

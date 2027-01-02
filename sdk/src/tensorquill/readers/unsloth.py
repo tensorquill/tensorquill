@@ -89,6 +89,14 @@ def training_batch(trainer, inputs, stats):
     valid = sum(lengths)
     if type(multiple) is not int or multiple <= 0 or ((valid + multiple - 1) // multiple) * multiple != width:
         return stats, None, layout
+    # The train loader can append a pad document while leaving trainer.data_collator unchanged.
+    loader = getattr(getattr(trainer, "callback_handler", None), "train_dataloader", None)
+    collate = getattr(loader, "collate_fn", None)
+    if valid == width and len(lengths) > 1 and getattr(collate, "_unsloth_bucket_collator", False):
+        backend = sys.modules.get("unsloth.models._block_compile")
+        bucket = getattr(backend, "graph_bucket_length", None)
+        if bucket is None or bucket(width - lengths[-1]) == width:
+            return stats, None, layout
     layout["lengths"] = [lengths]
     stats = explicit_token_stats(input_tokens=width, pad_tokens=width - valid,
                                  loss_tokens=stats.get("loss_tokens"), convention=stats.get("convention"),

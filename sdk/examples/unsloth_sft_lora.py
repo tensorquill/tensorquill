@@ -33,6 +33,7 @@ def build_trainer(output_dir, base=None, *, updates=20, batching="unpacked", che
         output_dir=str(output_dir), use_cpu=base is None, bf16=base is not None,
         assistant_only_loss=True, loss_type="nll", max_length=32, activation_checkpointing=checkpointing,
         packing=batching == "packed", padding_free=batching != "unpacked", eval_packing=False,
+        pad_to_multiple_of=1 if batching != "unpacked" else "auto",
         num_train_epochs=1, per_device_train_batch_size=2 if batching == "padding_free" else 1,
         gradient_accumulation_steps=2, train_sampling_strategy="sequential", seed=17, data_seed=17,
         dataloader_pin_memory=False, optim="adamw_torch", learning_rate=0.001, lr_scheduler_type="constant",

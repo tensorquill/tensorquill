@@ -9013,7 +9013,9 @@
     "tests/test_numerical_health.py::test_flight_duplicate_layers_keep_peer_peaks_and_do_not_reassign_a_spike",
     "tests/test_unsloth_recipe.py::test_compiled_dispatch_requires_complete_live_blocks_and_adjacent_fused_loss",
     "tests/test_unsloth_recipe.py::test_native_wait_counts_separate_background_work_and_require_a_live_training_thread",
-    "tests/test_unsloth_recipe.py::test_the_driver_requires_assertions_in_parent_and_child"
+    "tests/test_unsloth_recipe.py::test_the_driver_requires_assertions_in_parent_and_child",
+    "tests/test_unsloth_monitor.py::test_graph_bucket_tail_is_not_a_verified_document",
+    "tests/test_unsloth_recipe.py::test_qualification_controls_bucketing_and_packing_before_child_import"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -9384,7 +9386,9 @@
     "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[attach]",
     "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[begin]",
     "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[close]",
-    "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]"
+    "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]",
+    "tests/test_unsloth_monitor.py::test_flattened_recipe_has_only_complete_seven_token_documents",
+    "tests/test_unsloth_monitor.py::test_graph_bucket_tail_is_not_a_verified_document"
   ],
   "olmo-core": [
     "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop",
