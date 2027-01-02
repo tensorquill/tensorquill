@@ -1083,8 +1083,8 @@ def test_interrupted_append_keeps_every_published_charge_until_the_writer_finish
                     raise error
 
                 def interrupt(frame, event, arg):
-                    if (not fired and event == moment and frame.f_code.co_name == "add"
-                            and arg.__name__ == "append"):
+                    if (not fired and event == moment and arg.__name__ == "append"
+                            and run._measurements is not None and arg.__self__ is run._measurements.pending):
                         fired.append(True)
                         signal.raise_signal(signum)
 
