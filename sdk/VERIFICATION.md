@@ -122,3 +122,13 @@ Hardware checks still pending
 - For expert parallelism, compare requested IDs and independently counted executed assignments with live bias, capacity drops, padding, known ownership and a refusal control. Exercise a balanced run and a seeded collapse.
 
 For each run retain package versions, model and layout, measured values, missing coverage and uninstrumented controls. Check waits, transfer volume and peak memory separately from timing. No GPU support claim follows from the CPU fixtures.
+
+## Repeated blocks, expert parameters and saved scores
+
+| Example | Local checks | Limits |
+| --- | --- | --- |
+| [Shared passes](examples/shared_passes.py) | On CPU, a plain loop and Accelerate 1.16.0 agreed on three passes in each of 32 forwards. Eager and compiled checks covered 64 forwards and checkpoint replay. A 32-forward workload also ran on Apple MPS. | Missing calls can leave pass identity ambiguous. A confirmed bypass needs a separate witness. |
+| [Expert parameters](examples/expert_parameters.py) | CPU checks compared Transformers 5.27.1 Inkling-2 Loop selections with biased top-eight requests across 128 experts. Independent slices checked stacked weights and PEFT 0.22.0 factors. | An observed request cannot confirm dispatch. Partial shards cannot establish global coverage. |
+| [Saved scores](examples/evaluations.py) | Local lm-eval and Inspect AI summary fixtures covered late scores after rollback, retries, conflicting mappings and incomplete samples. The comparable examples changed by −0.3 nats and −3 percentage points. | Saved summaries cannot verify that the evaluator used the model the caller named. No benchmark execution is involved. |
+
+CUDA qualification for pass and expert capture remains pending. Matched trials must check throughput variation, peak memory, training results, graph breaks, synchronization and collectives. Optimized Inkling and Unsloth require separate runs on the exact stacks.

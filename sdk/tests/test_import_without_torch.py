@@ -573,7 +573,10 @@ def names():
 before = names()
 import tensorquill
 from tensorquill.integrations.huggingface import TensorQuillCallback
+from tensorquill.integrations.unsloth import monitor
 {planted}TensorQuillCallback(run_id="unsloth-guard").close()
+with monitor(object(), enabled=False) as status:
+    assert status == {{"attached": False, "reason": "disabled"}}
 loaded = sorted(m for m in sys.modules if m.split(".")[0] in ("unsloth", "unsloth_zoo"))
 print(json.dumps(dict(attempted=attempted, loaded=loaded, before=before, after=names())))
 """)

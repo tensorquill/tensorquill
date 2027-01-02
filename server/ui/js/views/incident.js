@@ -369,7 +369,7 @@ export async function render(target, route, ctx, again) {
       panel.revision = revision;
       panel.confirm(report);
     }
-    if (incident.kind === "hardware_errors" && family) {
+    if (family && (incident.kind === "hardware_errors" || incident.kind === "activation_spike")) {
       const current = familyDetail(incident, data, null, report);
       if (current) family.querySelector(".family-values")?.replaceChildren(factTable(current.heading, current.facts));
     }

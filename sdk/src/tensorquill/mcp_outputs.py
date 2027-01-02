@@ -19,7 +19,7 @@ from . import compare, manifest, mcp_summary, runs_find, sink
 from .identity import is_scalar_record
 from .mcp_access import Coverage, Item, Snapshot
 from .mcp_paging import Page, for_source
-from .mcp_observations import observations
+from .mcp_observations import observations, private_name
 from . import mcp_outputs_evidence as _investigation
 from .mcp_source import ToolError, _judged_rank
 
@@ -118,7 +118,8 @@ def _evaluations(source, report, query, clean):
     held = source._kept.get(("summary", "capture", str(path), args.get("rank")))
     if held is None or held[1] is not report or getattr(source._capture_stamp(path), "digest", None) != held[0][path]:
         raise ToolError(_STALE)
-    scalars = [r for r in rows if is_scalar_record(r) and (rank is None or r.get("rank", 0) == rank)]
+    scalars = [r for r in rows if is_scalar_record(r) and (rank is None or r.get("rank", 0) == rank)
+               and ("evaluation" not in r or r.get("scalars"))]
     if len(scalars) != len(timeline):
         raise ToolError(_STALE)
     items = []
@@ -234,6 +235,75 @@ def _comparison(source, query, ids, name, clean, protect):
     return [Item(query.selectors["id"], "derived", None, clean(payload))], reasons, scope
 
 
+_DETAILS = {"passes": "learning_and_numerics", "expert_parameters": "learning_and_numerics",
+            "integrity": "learning_and_numerics", "numerical_health": "learning_and_numerics",
+            "retention": "checkpoints_and_evaluations", "training_diagnostics": "learning_and_numerics"}
+
+
+def _blocks(report, name):
+    fields = report[_DETAILS[name]]["carried"]
+    if name in fields:
+        yield report["scope"].get("rank"), fields[name]
+    for item in fields.get(name + "_by_rank", ()):
+        if isinstance(item, dict):
+            yield item.get("rank"), item.get(name)
+
+
+def _detail_items(report, name, args, reasons, clean):
+    from . import evaluation
+    from . import evidence_diagnostics as _ev_diagnostics
+    from . import evidence_training as _ev_training
+
+    items = []
+    for rank, block in _blocks(report, name):
+        if type(rank) is not int or not 0 <= rank < 2**31 or rank != args.get("rank", rank):
+            reasons.append("unreadable")
+            continue
+        if name in ("training_diagnostics", "numerical_health"):
+            from . import evidence_health as _ev_health
+
+            verified = (_ev_training.checked_training(block, rank) if name == "training_diagnostics"
+                        else _ev_health.checked_health(block, rank))
+            if verified is None:
+                reasons.append("unreadable")
+                continue
+            reasons.extend(verified["not_checked"])
+            if verified.get("omitted"):
+                reasons.append("detail_limit")
+            items.append(Item(args["id"], "derived", None, clean(verified)))
+            continue
+        if name == "retention":
+            verified = evaluation._checked_evaluations(block)
+            if verified is None or any(row["rank"] != rank for row in verified["observations"]):
+                reasons.append("unreadable")
+                continue
+            reasons.extend(verified["omissions"])
+            for row in verified["observations"]:
+                if private_name(row["score"]["domain"]):
+                    reasons.append("private_label")
+                    continue
+                if row["reason"]:
+                    reasons.append(row["reason"])
+                items.append(Item(args["id"], "derived", None, clean(row)))
+            continue
+        if not _ev_diagnostics.checked_history(name, block, rank):
+            reasons.append("unreadable")
+            continue
+        if block["omitted"]:
+            reasons.append("detail_limit")
+        if block["not_checked"]:
+            reasons.append("not_checked")
+        for row in block["rows"]:
+            attempt, step = int(row["attempt"]), int(row["step"])
+            if (attempt != args.get("attempt", attempt) or step < args.get("from_step", 0)
+                    or step >= args.get("to_step", 2**63)):
+                continue
+            value = row["value"]
+            place = {"rank": row["rank"], "attempt": attempt, "step": step}
+            items.append(Item(args["id"], "derived", None, clean(value), occurrence=place))
+    return items
+
+
 def _catalog(source, report, pair, query, clean):
     """Resolve only descriptors discoverable in this scope."""
     snapshot, tool, args = query.snapshot, query.tool, query.selectors
@@ -260,8 +330,13 @@ def _catalog(source, report, pair, query, clean):
     if ranks and all(row.get("order_unreadable") for row in ranks):
         for label in ("attempts", "history", "checkpoints", "clipping_summary"):
             missing[label] = "attempt_order_unreadable"
-    descriptors = {f"{key}_{snapshot.source[:24]}": key for key in _KINDS}
+    kinds = dict(_KINDS)
+    for name in _DETAILS:
+        if any(True for _ in _blocks(report, name)):
+            kinds[name] = "derived"
+    descriptors = {f"{key}_{snapshot.source[:24]}": key for key in kinds}
     filters = {"history": _WINDOW, "evaluations": _WINDOW, "clipping_summary": _WINDOW, "attempts": ("attempt",)}
+    filters.update({key: _WINDOW for key in ("passes", "expert_parameters", "integrity") if key in kinds})
     if "attempt" in args:
         attempt = args["attempt"]
         if not any(r["attempt"] == attempt for r in report.get("attempts", ())):
@@ -284,7 +359,7 @@ def _catalog(source, report, pair, query, clean):
             elif label.startswith("comparison"):
                 payload["runs"] = list(ids)
             window = filters.get(label, ()) if label not in missing else ()
-            items.append(Item(key, _KINDS[label], None, clean(payload), selectors=rank + window + ("limit",)))
+            items.append(Item(key, kinds[label], None, clean(payload), selectors=rank + window + ("limit",)))
         return None, None, items
     name = descriptors.get(args["id"])
     if not name or not set(args).intersection(_WINDOW).issubset(filters.get(name, ()) if name not in missing else ()):
@@ -397,6 +472,12 @@ def _report_page(source, report, pair, verify, query, token, clean):
             source, report, query, name, reasons, gaps, omissions, clean_evidence)
         if omissions:
             reasons.append("omissions")
+    elif name in _DETAILS:
+        items = _detail_items(report, name, args, reasons, clean)
+        reasons = list(dict.fromkeys(reasons))
+        if not items:
+            unavailable = True
+            reasons.append("no_observations")
     elif name == "evaluations":
         items = _evaluations(source, report, query, clean_evidence)
     elif comparing:

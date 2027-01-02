@@ -405,7 +405,7 @@ def _learning_rates(optimizer: Any) -> list[float] | None:
 NOT_A_STEP_PHASE = "not_a_step"
 _KEPT_BUFFERS = ("_grad", "_clip", "_update", "_spread")
 _KEPT_FLAGS = ("_grads_recorded", "_grads_partial", "_read_all", "_by_hand", "_clip_recorded", "_clip_unread",
-               "_clip_calls",
+               "_clip_calls", "_numerical_clip", "_numerical_refusal",
                "_clip_step_calls", "_clip_whole", "_clip_compiled", "_update_recorded", "_updates_handed", "_reader_skipped", "_optimizers_stepped", "_spread_recorded", "_spread_scope",
                "_pending_data_wait")
 
@@ -548,6 +548,8 @@ class _StepAccount:
         self.in_closure: dict[str, Any] | None = None
         self.parked_scratch: torch.Tensor | None = None
         self.stepped = False
+        self.observed_pre = False
+        self.factor_scales = None
         self.foreign_stepped = False
         self.weight_check_owed = False
         self.step_depth = 0
@@ -597,7 +599,10 @@ class _StepAccount:
             if _initialising_state(wrapper):
                 return
             if not s._owns(optimizer):
-                self.foreign_stepped = True
+                # A scaler can step copies of the model's parameters. Other
+                # optimizers in the same process do not witness this update.
+                if self.commit_on_update and id(optimizer) in getattr(self.scaler, "_per_optimizer_states", {}):
+                    self.foreign_stepped = True
                 s._note_shards(optimizer)
                 if not s._stopped and not s._closed:
                     s._note_foreign_step(optimizer)
@@ -669,6 +674,13 @@ class _StepAccount:
                     s._each_snapshot[id(optimizer)] = optimizer_entries(optimizer)
             closure = kwargs.get("closure", args[1] if len(args) > 1 else None)
             self.grads_after_step = callable(closure)
+            if self.leading and s._integrity is not None:
+                reliable = not (self.grads_after_step or s._not_a_step is not None or s._may_give_back(optimizer)
+                                or self.followers or self.others_at_lead)
+                s._integrity.before(optimizer, reliable)
+            if self.leading and s._experts is not None:
+                reliable = not (self.grads_after_step or s._not_a_step is not None or s._may_give_back(optimizer))
+                s._experts.before(optimizer, reliable, "grad_scaler" in kwargs)
             if s._updates_tracker.pre_readers and s.updates:
                 if self.grads_after_step:
                     s._updates_tracker.invalidate_before(optimizer)
@@ -676,6 +688,11 @@ class _StepAccount:
                     s._updates_tracker.before_step(optimizer, s._next_step)
             if self.leading and not self.grads_after_step and not s._grads_recorded and s._grads_wanted():
                 s._read_lead_grads(optimizer)
+                if s._diagnostic_context is not None:
+                    self.observed_pre = ("grad_scaler" not in kwargs and vars(optimizer).get("grad_scale") is None
+                                         and not self.followers and not s._may_give_back(optimizer))
+                    if self.observed_pre and s._read_factor_scales is not None:
+                        self.factor_scales = s._read_factor_scales()
             elif not self.leading and not self.grads_after_step:
                 s._read_own_grads(optimizer)
             elif self.grads_after_step:
@@ -688,6 +705,10 @@ class _StepAccount:
     def drop_stated(self) -> None:
         """Drop the count and the rows stated for a step that raised: it made no update."""
         self.microbatches = None
+        self.observed_pre = False
+        self.factor_scales = None
+        if self.session._integrity is not None:
+            self.session._integrity.clear()
         if self.session._batch_plan is not None:
             self.session._batch_plan.stated = []
 
@@ -818,6 +839,8 @@ class _StepAccount:
                 if self.leading and not self.commit_on_update:
                     self.end_unrecorded(ticks, None)
                 return
+            if self.leading and s._experts is not None:
+                s._experts.after(optimizer)
             follows = not self.leading and not self.commit_on_update and bool(s._steps) and self.ends_step is None
             if follows:
                 closure = callable(kwargs.get("closure", args[1] if len(args) > 1 else None))
@@ -857,6 +880,8 @@ class _StepAccount:
                     "step_after": optimizer_step_value(optimizer),
                 }
             self.pending_lr = _learning_rates(optimizer)
+            if s._integrity is not None:
+                s._integrity.after(optimizer, self.pending_lr)
             if not self.commit_on_update:
                 self.commit(None)
         except BaseException as error:
@@ -1487,6 +1512,15 @@ class _StepAccount:
                     s.record_replica_spread(s._replica_group)
             elif s._obs_group is not None:
                 observed = s._observe_replicas(row)
+        if s._diagnostic_context is not None:
+            if s._numerical_context is not None:
+                self.pending_amp["numerical_gradients"] = s._numerical_gradients(ticks)
+            if s._integrity is not None:
+                self.pending_amp["integrity"] = s._integrity.take()
+            self.pending_amp["diagnostic_boundary"] = (self.stepped, self.observed_pre and not self.followers,
+                                                       self.factor_scales)
+            self.observed_pre = False
+        self.factor_scales = None
         skipped = self.commit_on_update and not self.stepped and not self.foreign_stepped
         self.stepped = self.foreign_stepped = False
         check_due = s._should_check_weights() or self.weight_check_owed
@@ -1652,6 +1686,8 @@ class _StepAccount:
             self.pending_amp["loss_weighting"] = s._loss_weighting
         s._loss_weighting = None
         s._training_loss, s._loss_invalid = None, False
+        if s._experts is not None:
+            self.pending_amp["expert_parameters"] = s._experts.take()
         s._ring_amp.append(self.pending_amp)
         if s._data_timing:
             clock = time.perf_counter()
@@ -1701,7 +1737,13 @@ class _StepAccount:
         """Step-account fields reset inside `Session._take_back_locked` under the scalars lock."""
         self.in_closure = None
         self.skip_found = {}
+        self.observed_pre = False
+        self.factor_scales = None
         self.session._updates_tracker.on_take_back()
+        if self.session._integrity is not None:
+            self.session._integrity.clear()
+        if self.session._experts is not None:
+            self.session._experts.clear()
         given = self.consumed_now & self.consumed_verdicts
         self.consumed_verdicts -= given
         self.given_back |= given

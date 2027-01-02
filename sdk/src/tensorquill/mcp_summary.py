@@ -342,6 +342,15 @@ def _projected(source: Source, report: Mapping[str, Any], rank: int | None, incl
         {"path": "incidents[].record", "reason": "via get_incident", "count": len(incidents)}]
     for section in _SECTIONS:
         carried = (body.get(section) or {}).get("carried")
+        if isinstance(carried, dict):
+            for name in ("passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health"):
+                for key in (name, name + "_by_rank"):
+                    if key in carried:
+                        del carried[key]
+                        args = {"q": name, **({"rank": rank} if rank is not None else {})}
+                        left_out.append({"path": f"{section}.carried.{key}", "count": 1,
+                                         "reason": "Scoped detail is available through list_outputs and get_output.",
+                                         "call": {"tool": "list_outputs", "arguments": args}})
         for key in [key for key in _NOT_ANSWERED if isinstance(carried, dict) and key in carried]:
             del carried[key]
             left_out.append({"path": f"{section}.carried.{key}", "count": 1,

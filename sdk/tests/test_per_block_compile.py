@@ -709,11 +709,11 @@ EAGER = "a number of each hook's own, held only by functions never traced"
 
 INVENTORY = {
     "statistics": {
-        "buf": SHARED, "stat_idx": SHARED, "phase": SHARED, "tensor_readers": SHARED,
+        "buf": SHARED, "stat_idx": SHARED, "phase": SHARED, "tensor_readers": SHARED, "pass_target": SHARED,
         "index": OWN, "held": OWN, "problems": OWN, "traced": OWN, "row": EAGER,
     },
     "router": {
-        "phase": SHARED, "tensor_readers": SHARED,
+        "phase": SHARED, "tensor_readers": SHARED, "pass_target": SHARED,
         "counts": OWN, "entropy": OWN, "spec": OWN, "held": OWN, "traced": OWN, "experts": SAME, "sigmoid": SAME, "custom": SAME,
         "ids_start": OWN, "ids_start32": OWN, "scores_start": OWN, "scores_start32": OWN, "no_ids": OWN,
         "map_checked": OWN, "unchecked_map": OWN,

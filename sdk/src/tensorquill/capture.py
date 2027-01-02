@@ -127,6 +127,10 @@ from . import resume_config as _resume_config
 from . import router_registry as _router_registry
 from . import capture_names as _names
 from . import capture_updates as _updates
+from . import capture_experts as _experts
+from . import capture_context as _context
+from . import capture_integrity as _integrity
+from . import capture_health as _health
 from .capture_updates import (
     UPDATES_HOOKS_OFF, UPDATES_NO_OPTIMIZER, _BY_READER, _NO_OPTIMIZER_WHY, _PROFILE_WRAPPER_CODE, _READER_OPTIMIZERS,
     _READER_ROWS, _READER_SKIPPED, _UPDATE_ROWS, _UPDATE_SKIPPED, _ReaderFlag, _bare_step, _keeps_moments, _not_adam,
@@ -149,6 +153,8 @@ from .capture_stats import (
     _skip_forward, _add_square, _SQUARE_SPLIT, _SQUARE_SHIFT, _SQUARE_SHRINK, _SQUARE_TINY, _SQUARE_GROW_SHIFT,
     _SQUARE_GROW, _norm_of_squares, _from_signal_handler, _foreach_norm, _move_statistics,
 )
+from .capture_passes import PassCapture, declaration
+from .evidence_passes import Passes
 from .capture_routers import (
     Router, _detached, _routing_map, _tokens, _index_range_problem, _router_source, _refusal, _AutoIndices, _auto_refusal,
     _not_indices, _unusable, _ids_per_token, _ids_per_token_why, _PROBABILITIES_TOKENS, _ENTROPY_WIDTH,
@@ -651,7 +657,9 @@ def _begin_clip(watching, sessions, parameters, known, args, kwargs, *, value, p
             if (session._step_ends != step or session._clip_details is not details
                     or session._closed_call("clip_grad_norm_()") or not _clips_session(session, parameters)):
                 continue
-        except Exception:
+        except Exception as error:
+            if _from_signal_handler(error):
+                raise
             continue
         call = None
         if details is not None and session._not_a_step is None:
@@ -667,9 +675,13 @@ def _begin_clip(watching, sessions, parameters, known, args, kwargs, *, value, p
                 if partial:
                     call.facts.pop("parameters", None)
                     call.facts.pop("gradients", None)
-            except Exception:
+            except Exception as error:
+                if _from_signal_handler(error):
+                    raise
                 details.unobserved()
-        watching.append((session, step, details, call))
+        complete = (session._numerical_context is not None and known and not value and not partial
+                    and _health.full_clip(session, parameters))
+        watching.append((session, step, details, call, complete))
 
 
 class _ClipOrder:
@@ -757,7 +769,7 @@ def _eager_clip(original, known, parameters, args, kwargs, sessions, *, value=Fa
             finish_stream(True)
         if seen:
             _begin_clip(watching, sessions, seen, known, args, kwargs, value=value, partial=True)
-        for _, _, _, call in watching:
+        for _, _, _, call, _ in watching:
             if call is not None:
                 with contextlib.suppress(Exception):
                     call.failed()
@@ -771,15 +783,18 @@ def _eager_clip(original, known, parameters, args, kwargs, sessions, *, value=Fa
     else:
         order = _clip_order(order)
     l2 = _clip_is_l2((), {"norm_type": order})
-    for session, step, details, call in watching:
+    for session, step, details, call, complete in watching:
         try:
             if session._clip_details is not details or session._closed_call("clip_grad_norm_()"):
                 continue
             if call is not None:
-                with contextlib.suppress(Exception):
+                try:
                     if known and not value and type(order) is float and call.facts:
                         call.facts = {**call.facts, "norm_type": order}
                     call.finish(None if value else total_norm)
+                except Exception as error:
+                    if _from_signal_handler(error):
+                        raise
             if value:
                 continue
             if session._step_ends != step or session._clip_details is not details:
@@ -788,8 +803,10 @@ def _eager_clip(original, known, parameters, args, kwargs, sessions, *, value=Fa
             if l2 is None:
                 session._clip_unread = _UNKNOWN_CLIP_ORDER
             elif l2:
-                session._record_grad_norm(total_norm, whole=False, watched=True)
-        except Exception:
+                session._record_grad_norm(total_norm, whole=False, watched=True, complete=complete)
+        except Exception as error:
+            if _from_signal_handler(error):
+                raise
             continue
     return total_norm
 
@@ -845,7 +862,7 @@ class _ClipParameters:
                 self.matches = id(parameter) in session._param_ids or (
                     id(parameter) in session._frozen_ids and parameter.requires_grad
                     and _clips_unfrozen(session, (parameter,)))
-            if session._clip_details is None:
+            if session._clip_details is None and session._numerical_context is None:
                 return
             slot = session._param_index.get(id(parameter))
             # Count multiplicity as well as distinct slots. Ignore only known inactive weights.
@@ -872,14 +889,16 @@ class _ClipParameters:
                 self.gradients = None
             elif self.gradients is not None and parameter.grad is not None:
                 self.gradients = "present"
-        except Exception:
+        except Exception as error:
+            if _from_signal_handler(error):
+                raise
             self.incomplete = True
 
 
 class _ClipMarker:
     """One use of a clipping boundary, or the lifetime of a missing boundary."""
 
-    __slots__ = ("_session", "_calls", "_covers", "_unknown", "_observation", "_unavailable",
+    __slots__ = ("_session", "_calls", "_covers", "_complete", "_unknown", "_observation", "_unavailable",
                  "_delegated", "_members", "_thread", "_unindexed", "_slot", "__weakref__")
 
     def __init__(self, session: "Session | None", calls: "int | _ClipCall" = 0, *, unknown: str | None = None) -> None:
@@ -890,7 +909,7 @@ class _ClipMarker:
         self._slot = None
         self._session = session
         self._calls = calls
-        self._covers = False
+        self._covers = self._complete = False
 
     @property
     def covers_tracked_parameters(self) -> bool:
@@ -961,7 +980,7 @@ class _ClipMarker:
             return
         call.observed(norm, failed)
         if norm is not None and l2 is True and details is session._clip_details:
-            session._record_grad_norm(norm, whole=False)
+            session._record_grad_norm(norm, whole=False, complete=self._complete)
 
     def record(self, norm: Any, *, failed: bool = False) -> None:
         """Finish this marker once, using the pre-clip norm returned by the caller.
@@ -977,15 +996,21 @@ class _ClipMarker:
             self._unavailable = None
             return
         if self._observation is not None and session is not None:
-            with contextlib.suppress(Exception):
+            try:
                 self._settle(session, norm, failed)
+            except Exception as error:
+                if _from_signal_handler(error):
+                    raise
             return
         if (session is not None and self._unknown == _UNKNOWN_CLIP_ORDER and failed is True
                 and session._clip_calls == self._calls and session._clip_details is not None):
             session._clip_details.unobserved()
         if session is not None and failed is not True and norm is not None and session._clip_calls == self._calls:
             if not self._unknown:
-                session.record_grad_norm(norm)
+                if self._complete:
+                    session._record_grad_norm(norm, whole=False, complete=True)
+                else:
+                    session.record_grad_norm(norm)
             elif not session._closed_call("before_clip()"):
                 session._clip_calls = _ClipCall()
                 session._clip_unread = self._unknown
@@ -1014,10 +1039,10 @@ def _clip_is_l2(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool | None:
         return None
     try:
         return float(norm_type) == 2.0
-    except OverflowError:
-        return None
-    except (TypeError, ValueError):
-        return False
+    except (OverflowError, TypeError, ValueError) as error:
+        if _from_signal_handler(error):
+            raise
+        return None if isinstance(error, OverflowError) else False
 
 
 def _clips_session(session: "Session", parameters: Any) -> bool:
@@ -1147,7 +1172,7 @@ class _Hooks:
 
     __slots__ = ("model", "owner", "handles", "layers", "routers", "probe", "custom", "act", "stat_idx", "phase",
                  "layer_problems", "layer_traced", "held", "counts", "entropy", "router_traced", "probe_state",
-                 "compiled_before", "tensor_readers", "__weakref__")
+                 "compiled_before", "tensor_readers", "passes", "__weakref__")
 
     def __init__(self, session: "Session", model: nn.Module, plan: _Plan, modules: Mapping[str, nn.Module]) -> None:
         self.model = weakref.ref(model)
@@ -1161,6 +1186,7 @@ class _Hooks:
         self.probe = None if sites is None else [(name, None if module is None else weakref.ref(module))
                                                  for name, module in sites]
         self.custom = session._router_family is not None
+        self.passes = session._passes
         self.act, self.stat_idx = session._act, session._stat_idx
         self.layer_problems, self.layer_traced = session._layer_problems, session._layer_traced
         self.held = session._held_forwards
@@ -1181,12 +1207,16 @@ class _Hooks:
         return self.owner is None or self.owner() is None
 
     def fits(self, model: nn.Module, plan: _Plan, modules: Mapping[str, nn.Module], device: torch.device,
-             probe: bool, custom: bool) -> bool:
+             probe: bool, custom: bool, every: int) -> bool:
         """Whether a session with this plan would put on `model` the very hooks this set holds, all still there."""
         if self.model() is not model or self.act.device != device or self.custom != custom:
             return False
         if len(self.tensor_readers) != len(plan.tensor_readers) or any(
                 old is not new for old, new in zip(self.tensor_readers, plan.tensor_readers)):
+            return False
+        if (self.passes is None) != (plan.passes is None):
+            return False
+        if self.passes is not None and not self.passes.matches(plan, modules, every):
             return False
         if len(self.layers) != len(plan.selected) or len(self.routers) != len(plan.routers):
             return False
@@ -1207,6 +1237,8 @@ class _Hooks:
 
     def renew(self) -> None:
         """Make the set as a new one is, for the session that takes it over: nothing counted, nothing refused."""
+        if self.passes is not None:
+            self.passes.buffer.zero_()
         for buf in (self.act, *self.counts.values(), *self.entropy.values()):
             buf.zero_()
         for problems in self.layer_problems:
@@ -1288,7 +1320,7 @@ def _take_kept_hooks(session: "Session", model: nn.Module, plan: _Plan, modules:
         with _hooks_lock:
             for hooks in list(_hook_sets):
                 if hooks.free() and hooks.fits(model, plan, modules, session.device, session._probe_fn is not None,
-                                               session._router_family is not None):
+                                               session._router_family is not None, session.every):
                     hooks.owner = weakref.ref(session)
                     hooks.renew()
                     return hooks
@@ -1375,10 +1407,15 @@ class Session:
         pinned_flush: bool = _OMITTED,  # type: ignore[assignment]
         min_free_bytes: int | None = None,
         token_entropy: bool = False,
+        passes: Passes | None = None,
         replica_probe: bool = False,
         optimizers: Any = None,
         frozen_check: Any = False,
         frozen_samples: int = FROZEN_SAMPLES,
+        _expert_plan: Any = None,
+        _diagnostic_context: Any = None,
+        _integrity_enabled: bool = False,
+        _numerical_context: Any = None,
         update_readers: Any = None,
         attention_readers: Any = None,
         gradient_readers: Any = None,
@@ -1399,13 +1436,18 @@ class Session:
             model, every=every, layers=layers, routers=routers, grads=grads, weights=weights,
             replica_every=replica_every, probe=probe, probe_every=probe_every, probe_head=probe_head,
             replica_params=replica_params, scaler=scaler, ends_step=ends_step, auto_step=auto_step,
-            mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
+            mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy, passes=passes,
             replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
             dataset_readers=dataset_readers, checkpoint_readers=checkpoint_readers,
             tensor_readers=tensor_readers,
             attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
             shown=None if table is None else table.recorded,
         )
+        self._experts = _expert_plan
+        self._diagnostic_context, self._read_factor_scales = _diagnostic_context or (None, None)
+        self._integrity = _integrity.Integrity() if _integrity_enabled else None
+        self._numerical_context = _numerical_context
+        self._numerical_clip = self._numerical_refusal = -1
         self._update_table = plan.update_table if plan.update_table is not None else _updates.EMPTY
         self._names = _names_given if table is None else table.made()
         self._checkpoint_names = _names.RecordedNames()
@@ -1621,6 +1663,12 @@ class Session:
             self._counts = {name: kept.counts[name] for name in self._routers}
             self._entropy = {name: kept.entropy[name] for name in self._entropy_names}
             self._counts_list, self._entropy_list = list(self._counts.values()), list(self._entropy.values())
+        self._passes = None
+        if plan.passes is not None:
+            self._passes = kept.passes if kept is not None else PassCapture(plan, modules, self.device, every)
+            self._counts_list.append(self._passes.buffer)
+            self._ring_passes = torch.zeros(every, self._passes.buffer.numel(), dtype=torch.int64, device=self.device)
+            self._ring_counts_list.append(self._ring_passes)
         self._ring_entropy_list = list(self._ring_entropy.values())
         self._entropy_refused: dict[str, str] = dict(plan.entropy_refused or {})
         self._entropy_refused_written: set[str] = set()
@@ -1894,10 +1942,12 @@ class Session:
             # leaves none behind: those already on are taken off as `init` fails.
             undo.append(lambda: [handle.remove() for handle in self._handles])
             prepared = _readers._prepared_linear_type()
-            for row, (_, module) in enumerate(plan.selected):
+            self._evaluating.peak_dtype = self._numerical_context is not None
+            targets = self._passes.outputs if self._passes is not None else {}
+            for row, (name, module) in enumerate(plan.selected):
                 hook = _stats_hook(self._act, self._stat_idx, row, self._evaluating, self._layer_problems[row],
                                    self._held_forwards[row], self._layer_traced[row],
-                                   tensor_readers=self._tensor_readers)
+                                   tensor_readers=self._tensor_readers, pass_target=targets.get((name, False)))
                 if type(module) is prepared:
                     hook = _readers._prepared_linear_hook(hook)
                 self._handles.append(module.register_forward_hook(hook))
@@ -1907,9 +1957,11 @@ class Session:
                         self._counts[name], spec, self._router_problems[name], self._evaluating,
                         self._held_forwards[len(plan.selected) + i], self._entropy.get(name),
                         self._router_traced[name], custom=self._router_family is not None,
-                        tensor_readers=self._tensor_readers,
+                        tensor_readers=self._tensor_readers, pass_target=targets.get((name, True)),
                     )
                 ))
+            if self._passes is not None:
+                self._passes.install(self._model, self._handles, self._evaluating)
             if self._probe_fn is not None:
                 for block in plan.probe_blocks:
                     install_probe_hooks([block], self._probe_state, self._handles)
@@ -2054,7 +2106,9 @@ class Session:
                 )
         except Exception:  # noqa: BLE001
             read_at_step = frozenset()
-        return {"ownership": self._optimizer_ownership(), "held": self._optimizer_ownership(raw=True),
+        return {"trainability": (_health.trainability(self._params, self._frozen)
+                                 if self._numerical_context is not None else None),
+                "ownership": self._optimizer_ownership(), "held": self._optimizer_ownership(raw=True),
                 "dtypes": self._weight_dtypes, "sixteen": self._weight_16bit,
                 "holders": holders, "foreign": foreign, "read_at_step": read_at_step,
                 "zero_reasons": self._zero_buffers.copy(), "not_read": not_read}
@@ -2221,6 +2275,26 @@ class Session:
             if not self._loss_warned:
                 self._loss_warned = True
                 _warn("TensorQuill could not identify the training loss for this update.", stacklevel=2)
+
+    def training_forward(self, *, limit=None, lengths=None, padding=None, attention=None):
+        """Declare one original training call. Wrap only the model call, outside compiled code.
+
+        Supply (unit, stage, maximum) and (unit, stage, host lengths) independently.
+        Pair flattened padding booleans with (convention, effective host key mask).
+        """
+        if self._integrity is None:
+            return contextlib.nullcontext()
+        return self._integrity.forward(self, limit, lengths, padding, attention)
+
+    def record_schedule(self, advances, rates, *, atol):
+        """Declare group rates expected at the next optimizer step, after advances scheduler steps."""
+        if self._integrity is not None:
+            self._integrity.schedule(self, advances, rates, atol)
+
+    def record_adam(self, group, *, configured, arithmetic, effective, complement, complement_from):
+        """Report actual scalar coefficients from inside an owned second-moment update."""
+        if self._integrity is not None:
+            self._integrity.adam(group, configured, arithmetic, effective, complement, complement_from)
 
     def record_microbatches(self, count: int | Literal["unknown"] | None) -> None:
         """State the running number of microbatches for the next automatic step, without adding data notes.
@@ -2829,6 +2903,8 @@ class Session:
     def _grad_not_read(self, index: int, why: str) -> None:
         """Keep why parameter `index`'s gradient was not read, for `grads_not_read` (`_flush`)."""
         self._grad_why.setdefault(self.param_names[index], why)
+        if self._numerical_context is not None:
+            self._numerical_refusal = self._step_ends
 
     def _new_grad_why(self) -> dict[str, str]:
         """The parameters whose gradients were found unreadable since the last record that said so."""
@@ -2937,18 +3013,24 @@ class Session:
                             f"({ownership.get('reason', 'no optimizer ownership recorded')}), "
                             "so it may have been changed outside an optimizer"
                         )
+                    numerical = self._numerical_context is not None
                     moved = {
                         name: (unknown if name in unheld else why) for name, row in zip(names, rows)
-                        if row[3] == 0 and name not in state["had"] and name not in said
-                        and name not in self._grad_why_written and name not in exempt
+                        if row[3] == 0 and name not in state["had"] and name not in exempt
+                        and (numerical or name not in said and name not in self._grad_why_written)
                     }
                     buffers = seen.get("zero_reasons", {})
                     moved.update({
                         name: buffers[name].format(start=since + 1, step=step) for name, row in zip(names, rows)
                         if row[3] == 0 and name in buffers and name in state["had"]
-                        and name not in state["nonzero"] and name not in said and name not in self._grad_why_written
+                        and name not in state["nonzero"]
+                        and (numerical or name not in said and name not in self._grad_why_written)
                     })
                     if moved:
+                        if numerical:
+                            # A repeated omission still invalidates this read, even with no new warning.
+                            moved = {name: reason for name, reason in moved.items()
+                                     if name not in said and name not in self._grad_why_written}
                         said.update(moved)
                         found[i] = moved
                 seen_now = weight_seen[i] if isinstance(weight_seen[i], dict) else {}
@@ -3246,7 +3328,9 @@ class Session:
                 iterator = iter(parameters)
                 unread = ("an iterator, which would be used up before the clipping function reads it"
                           if iterator is parameters else None)
-            except Exception:  # noqa: BLE001  never raises into training
+            except Exception as error:
+                if _from_signal_handler(error):
+                    raise
                 unread = "which cannot be read as a list of parameters"
             if unread is not None:
                 if not self._clip_unreadable_said:
@@ -3262,6 +3346,8 @@ class Session:
                 return _ClipMarker(None)
         if self._clip_watched:
             l2 = _clip_is_l2((), {"norm_type": _clip_order(norm_type)})
+            observe = (not compiled and self._numerical_context is not None and l2 is True
+                       and type(algorithm) is str and algorithm == "norm")
             if algorithm is not None and details is not None and not compiled:
                 try:
                     group = parameters if streamed else self.clip_parameters()
@@ -3286,13 +3372,17 @@ class Session:
                     marker._members = group.members
                     marker._covers = (bool(group.members)
                                       and group.members.bit_count() == len(self._param_index) == group.count)
+                    if observe and marker._covers:
+                        marker._complete = _health.full_clip(self, self._params)
                     marker._unindexed = group.unindexed.copy()
                     marker._thread = threading.current_thread()
                     if details.register(marker, group, algorithm, limit, norm_type, source, source_version,
                                         unscale, l2=l2, value=value):
                         return marker
                     return self._unobserved_clip(norm_type, value)
-                except Exception:
+                except Exception as error:
+                    if _from_signal_handler(error):
+                        raise
                     if details is self._clip_details:
                         return self._unobserved_clip(norm_type, value)
                     return _ClipMarker(None)
@@ -3300,7 +3390,15 @@ class Session:
                 self._clip_compiled = True
             if not value and l2 is not False and _clips_session(self, parameters):
                 self._clip_expiry = _ClipCall()
-                return _ClipMarker(self, self._clip_calls, unknown=_UNKNOWN_CLIP_ORDER if l2 is None else None)
+                marker = _ClipMarker(self, self._clip_calls, unknown=_UNKNOWN_CLIP_ORDER if l2 is None else None)
+                if observe:
+                    if streamed:
+                        marker._complete = (not parameters.outside and parameters.members.bit_count()
+                                            == len(self._param_index) == parameters.count
+                                            and _health.full_clip(self, self._params))
+                    else:
+                        marker._complete = _health.full_clip(self, parameters)
+                return marker
         return _ClipMarker(None)
 
     def record_grad_norm(self, norm: torch.Tensor | float, *, whole: bool = False) -> None:
@@ -3333,7 +3431,9 @@ class Session:
             details = self._clip_details
             try:
                 details.manual(norm, whole)
-            except Exception:
+            except Exception as error:
+                if _from_signal_handler(error):
+                    raise
                 details.unobserved()
             if details is not self._clip_details:
                 return
@@ -3345,7 +3445,8 @@ class Session:
             self._clip_unread = reason
 
     @torch.no_grad()
-    def _record_grad_norm(self, norm: torch.Tensor | float, *, whole: bool, watched: bool = False) -> None:
+    def _record_grad_norm(self, norm: torch.Tensor | float, *, whole: bool, watched: bool = False,
+                          complete: bool = False) -> None:
         if self._closed_call("record_grad_norm()"):
             return
         compiled = torch.compiler.is_compiling()
@@ -3396,9 +3497,18 @@ class Session:
                 self._clip_calls_most += 1
                 self._clip_calls = self._clip_calls_most
                 self._clip_step_calls += 1
+                if self._numerical_context is not None and (
+                        complete or not watched and whole is True and _health.full_clip(self, self._params)):
+                    self._numerical_clip = step
             finally:
                 if target is self._clip:
                     self._clip_writers -= 1
+
+    def _numerical_gradients(self, ticks: int) -> tuple[bool, bool]:
+        """Bind coverage to this commit before the clipping counters are cleared."""
+        pre = (self._numerical_clip == ticks and self._clip_step_calls == 1 and self._clip_recorded
+               and not self._clip_compiled and self._clip_unread is None)
+        return pre, self._read_all and self._numerical_refusal != ticks
 
     def _cut_clip_sum(self) -> None:
         """Retire an incomplete sum if an eager write is still running at the step boundary."""
@@ -3435,6 +3545,34 @@ class Session:
             if _from_signal_handler(error):
                 raise
 
+    def record_evaluation(
+        self, score: dict[str, Any], *, step: int, checkpoint: dict[str, int] | None = None,
+        baseline: dict[str, int] | None = None,
+    ) -> str | None:
+        """Queue one saved score outside compiled code without advancing training.
+
+        Prepare the score with tensorquill.evaluation.score or a summary reader.
+        A pending offer is confirmed by its sequenced record. Supply checkpoint
+        and baseline references to completed saves in this run for comparison.
+        """
+        if _is_dynamo_compiling():
+            return None
+        if self._closed:
+            return "closed"
+        if self._stopped:
+            return "capture_failed"
+        try:
+            from .evaluation import envelope
+
+            value = envelope(score, step=step, checkpoint=checkpoint, baseline=baseline)
+            if self._measurements is None:
+                self.__dict__.setdefault("_measurements", _MeasurementBuffer())
+            return self._measurements.add_evaluation(value, step, self)
+        except Exception as error:  # noqa: BLE001
+            if _from_signal_handler(error):
+                raise
+            return "invalid" if isinstance(error, ValueError) else "capture_failed"
+
     def record_clip_call(
         self, norm: Any = None, *, algorithm: str = "custom", outcome: str = "completed",
         limit: float | None = None, norm_type: float | None = None, gradients: str | None = None,
@@ -3461,7 +3599,9 @@ class Session:
             try:
                 details.explicit(norm, algorithm, outcome, limit, norm_type, gradients, scope,
                                  unscale, optimizer, group, coefficient, changed, comparison)
-            except Exception:
+            except Exception as error:
+                if _from_signal_handler(error):
+                    raise
                 details.unobserved()
 
     def log(self, values: Mapping[str, Any] | None = None, *, step: Any = None, whole: bool = False,
@@ -5873,13 +6013,14 @@ class Session:
         has_act = self._act.numel() > 0
         has_grads = any(self._ring_grad_seen) and self._grad.numel() > 0 and self._ring_grad is not None
         floats: int | None = None
-        if has_act and has_grads:
-            floats = moves.add(torch.cat([self._ring_act[:n].reshape(-1), self._ring_grad[:n].reshape(-1)]))  # type: ignore[index]
-        elif has_act:
-            floats = moves.add(self._ring_act[:n].reshape(-1))
-        elif has_grads:
-            floats = moves.add(self._ring_grad[:n].reshape(-1))  # type: ignore[index]
-        counts = (moves.add(torch.cat([ring[:n].reshape(-1) for ring in self._ring_counts.values()]))
+        parts = [self._ring_act[:n].reshape(-1)] if has_act else []
+        if has_grads:
+            parts.append(self._ring_grad[:n].reshape(-1))  # type: ignore[index]
+        if self._passes is not None and not self._ring_counts:
+            parts.insert(0, self._ring_passes[:n].reshape(-1).view(torch.float32))
+        if parts:
+            floats = moves.add(torch.cat(parts) if len(parts) > 1 else parts[0])
+        counts = (moves.add(torch.cat([ring[:n].reshape(-1) for ring in self._ring_counts_list]))
                   if self._ring_counts else None)
         entropy = (moves.add(torch.cat([ring[:n].reshape(-1) for ring in self._ring_entropy_list]))
                    if self._ring_entropy_list else None)
@@ -6177,6 +6318,14 @@ class Session:
         floats, counts, spreads, clips, updates, obs, obs_sig, entropy = (
             get(key) for key in ("floats", "counts", "spreads", "clips", "updates", "obs", "obs_sig", "entropy")
         )
+        passes = None
+        if self._passes is not None:
+            words = n * self._passes.buffer.numel()
+            if counts is not None:
+                counts, passes = counts[:-words], counts[-words:].view(n, -1)
+            else:
+                passes = floats[:2 * words].view(torch.int64).view(n, -1)
+                floats = floats[2 * words:]
         amps = _scalars_settle(d["amps"], values)
         scalars = _scalars_settle(d["scalars"], values)
         reads = None if on_writer else []
@@ -6222,7 +6371,7 @@ class Session:
             refused=refused, announce=announce, updates=updates, update_seen=d["update_seen"],
             update_why=update_why, grad_why=d["grad_why"], obs=obs, obs_sig=obs_sig, obs_seen=d["obs_seen"],
             scopes=d["scopes"], param_names=d["param_names"], moe_source=sources, layers_not_read=layers_why,
-            entropy=entropy,
+            entropy=entropy, passes=passes,
         )
 
     def _patch_held_block(
@@ -6308,7 +6457,7 @@ class Session:
             first[key], held[key] = val[:-1], val[-1:]
         if block.checkpoint_reads:
             first["checkpoint_reads"], held["checkpoint_reads"] = block.checkpoint_reads[:-1], block.checkpoint_reads[-1:]
-        for key in ("spreads", "clips", "updates", "obs", "obs_sig"):
+        for key in ("spreads", "clips", "updates", "obs", "obs_sig", "passes"):
             rows = getattr(block, key)
             first[key], held[key] = (None, None) if rows is None else (rows[:-1], rows[-1:].clone())
         floats = block.floats
@@ -7583,6 +7732,19 @@ class Session:
                     record["step_skipped_from"] = "optimizer"
                 if _FROZEN_META in amp:
                     record["frozen_weights"] = _frozen_record(amp)
+            if self._diagnostic_context is not None and amps and amps[i] and "diagnostic_boundary" in amps[i]:
+                record["diagnostic_context"] = _context.settled(self._diagnostic_context, amps[i]["diagnostic_boundary"], record)
+                if self._numerical_context is not None:
+                    check = weight_seen[i].get("trainability") if isinstance(weight_seen[i], dict) else None
+                    record["numerical_context"] = _health.settled(
+                        self._numerical_context, self.layer_names, act_seen[i] if act_seen is not None else (),
+                        check, check_rows[i] if check else None, amps[i]["numerical_gradients"])
+                    if unread:
+                        record["numerical_context"]["post_complete"] = False
+            if amps is not None and amps[i] and "integrity" in amps[i]:
+                record["integrity"] = amps[i]["integrity"]
+            if amps is not None and amps[i] and "expert_parameters" in amps[i]:
+                record["expert_parameters"] = _experts.settle(amps[i]["expert_parameters"], record)
             if scalars is not None and scalars[i]:
                 record["scalars"] = scalars[i]
             if "training_loss" in record and amps[i]["loss_log"]:
@@ -7636,6 +7798,8 @@ class Session:
                                  if rows[i] is not None and name in step_moe}
                 if step_left_out:
                     record["moe_left_out"] = step_left_out
+            if block.passes is not None:
+                record["passes"] = self._passes.record(block.passes[i], self._names.recorded)
             if token_entropy[i]:
                 record["token_entropy"] = token_entropy[i]
             records.append(record)
@@ -7673,7 +7837,10 @@ class Session:
         if grad_why and records:
             records[0]["grads_not_read"] = {**grad_why, **records[0].get("grads_not_read", {})}
         for i, moved in self._moved_without_grad(names, steps, grad, grad_seen, weight_seen, seen_cols, check_rows).items():
-            records[i]["grads_not_read"] = {**records[i].get("grads_not_read", {}), **moved}
+            if "numerical_context" in records[i]:
+                records[i]["numerical_context"]["post_complete"] = False
+            if moved:
+                records[i]["grads_not_read"] = {**records[i].get("grads_not_read", {}), **moved}
         if system and records:
             records[-1]["system"] = system
         if scalar_records:
@@ -8107,11 +8274,14 @@ def init(
     compress: str | None = None,
     min_free_bytes: int | None = DEFAULT_MIN_FREE_BYTES,
     token_entropy: bool = False,
+    passes: Passes | None = None,
     frozen_check: bool | str | Sequence[str] = False,
     frozen_samples: int = FROZEN_SAMPLES,
     enabled: bool | None = None,
     quiet: bool | None = None,
     role: str | None = None,
+    expert_parameters: Any = None,
+    diagnostics: dict[str, Any] | None = None,
     update_readers: Any = None,
     attention_readers: Any = None,
     gradient_readers: Any = None,
@@ -8474,6 +8644,11 @@ def init(
             needs (per-parameter gradient norms, unless clipping was seen that step). Any
             other optimizer is not read, and the evidence says so (`not_checked`), unless it
             declares a reader (`tensorquill_updates()`) or one is given in `update_readers`.
+        diagnostics: optional training summary declarations. Pass {} for observed coverage,
+            or give budget, warmup, canary, factors and routers. See TRAINING_DIAGNOSTICS.md.
+            Add integrity=True for training declarations and numerical_health={} for numerical summaries. See NUMERICAL_HEALTH.md.
+        expert_parameters: opt in with "auto" for verified stacked experts and adapters, or a mapping
+            from parameter names to ExpertParameter declarations. See expert_parameters() for observations.
         update_readers: opt-in: readers of the update size for optimizers other than
             Adam and AdamW, as a mapping from an optimizer, or an optimizer class, to a reader
             (`tensorquill.capture_updates`: what a reader gives, and the order an explicit
@@ -8540,6 +8715,8 @@ def init(
             training goes on, the stop notice and the beat file say `disk_reserve`), and nothing is deleted.
             A look that fails is said once at INFO and stops nothing. None or 0: never looked at. It is not a
             promise that a checkpoint fits; for that, give the room the job's own files need.
+        passes: a Passes declaration to separate a shared block's calls and compare their activation
+            magnitudes and expert loads within each training forward. See pass_diagnostics.
         token_entropy: also record each router's mean token entropy over the step (`token_entropy`: the
             mean of `H = -sum_e p_e log p_e` in nats over the step's training tokens, and their number), which
             `routing_entropy_collapse` judges. Off by default: its cost under compile on a GPU (the 0.5%
@@ -8697,7 +8874,7 @@ def init(
         model, every=every, layers=layers, routers=routers, grads=grads, weights=weights,
         replica_every=replica_every, probe=probe, probe_every=probe_every, probe_head=probe_head,
         replica_params=replica_params, scaler=scaler, ends_step=ends_step, auto_step=auto_step,
-        mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
+        mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy, passes=passes,
         replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
         dataset_readers=dataset_readers, checkpoint_readers=checkpoint_readers,
         tensor_readers=tensor_readers,
@@ -8705,6 +8882,17 @@ def init(
         shown=table.recorded,
     )
     names = table.made()
+    numerical_context = None
+    integrity_enabled = False
+    if type(diagnostics) is dict:
+        diagnostics = diagnostics.copy()
+        if "numerical_health" in diagnostics:
+            numerical_context = _health.prepare(model, diagnostics.pop("numerical_health"))
+        integrity_enabled = diagnostics.pop("integrity", False)
+        if type(integrity_enabled) is not bool:
+            raise ValueError("diagnostics.integrity must be a bool")
+    diagnostic_context = _context.prepare(model, diagnostics) if diagnostics is not None else None
+    expert_plan = _experts.ExpertCapture(model, expert_parameters, every) if expert_parameters is not None else None
     shared = _capture_run(run_id, position) if _group_across_ranks() else None
     if shared is not None and "_shared_step" in position:
         expected = position.pop("_shared_step")
@@ -8785,6 +8973,16 @@ def init(
                 "pinned_flush_requested": "default" if pinned_flush is _OMITTED else pinned_flush,
                 "pinned_flush_resolved": run_manifest["pinned_flush"],
             }
+            if diagnostic_context is not None:
+                run_manifest["capture"]["diagnostics"] = True
+            if integrity_enabled:
+                run_manifest["capture"]["integrity"] = True
+            if numerical_context is not None:
+                run_manifest["capture"]["numerical_health"] = True
+            if expert_plan is not None:
+                run_manifest["capture"]["expert_parameters"] = expert_plan.manifest
+            if plan.passes is not None:
+                run_manifest["capture"]["passes"] = declaration(plan.passes, names.recorded)
             if clip_details:
                 run_manifest["capture"]["clip_details"] = True
             # The rank agreement is the last operation in Session construction, after setup is sent.
@@ -8849,6 +9047,10 @@ def init(
             sink=sink,
             layers=layers,
             routers=routers,
+            _expert_plan=expert_plan,
+            _diagnostic_context=diagnostic_context,
+            _integrity_enabled=integrity_enabled,
+            _numerical_context=numerical_context,
             grads=grads,
             weights=weights,
             auto_step=auto_step,
@@ -8873,6 +9075,7 @@ def init(
             pinned_flush=pinned_flush,
             min_free_bytes=min_free_bytes,
             token_entropy=token_entropy,
+            passes=passes,
             frozen_check=frozen_check,
             frozen_samples=frozen_samples,
             _plan=plan,

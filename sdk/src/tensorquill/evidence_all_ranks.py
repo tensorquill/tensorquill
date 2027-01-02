@@ -1238,7 +1238,7 @@ def _skipped_updates_by_rank(found: Mapping[int, Any]) -> list[dict[str, Any]]:
 #: they measured, carried into the all-ranks view as `<block>_by_rank` (WAVE_AF_CONTRACT.md,
 #: section 2, EV-04): each rank's are its own, so they are not added up or merged. `expert_load` has a group entry
 #: of its own beside, the ranks' counts pooled where they are comparable (`_ev_moe._group_load`).
-RANK_BLOCKS = ("moe_source", *_ev_trends.MEASUREMENT_BLOCKS, "microbatches", "training_loss", "loss_weighting",
+RANK_BLOCKS = ("passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health", "moe_source", *_ev_trends.MEASUREMENT_BLOCKS, "microbatches", "training_loss", "loss_weighting",
                "batch_plan")
 
 
@@ -1630,7 +1630,8 @@ def _look_at_ranks(
                     "thresholds_changed")}
             else:
                 block = _ev_status._report_freshness({**last, "state": look["state"], "stored": look.get("stored")}, True)
-                look = {**last, "stored": look["stored"], "stored_order": look["stored_order"],
+                cached = _ev_status._checked_retention(last["report"], look.get("scalar_count"))
+                look = {**last, "report": cached, "stored": look["stored"], "stored_order": look["stored_order"],
                         "attempt_order": look["attempt_order"], "order_unreadable": look.get("order_unreadable"),
                         **({"freshness": block} if block else {})}
         looks[number] = look

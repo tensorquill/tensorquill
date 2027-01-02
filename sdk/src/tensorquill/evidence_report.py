@@ -664,7 +664,8 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
         by_attempt.setdefault(record.get("attempt", 0), []).append(record)
     for n, span in enumerate(attempts):
         span.update(_resume_keys(by_attempt.get(span["attempt"], []), n == 0))
-    evidence, judge = _judged(training, rank=rank, path=path, end=ended, run_manifest=manifest or {}, **other)
+    evidence, judge = _judged(own, rank=rank, path=path, end=ended, run_manifest=manifest or {},
+                              score_cut=bool(left_out), **other)
     if left_out:
         evidence["lines_left_out"] = left_out
     parts = judge._parts()
@@ -884,6 +885,13 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
     for section, keys in _CARRIED.items():
         absent = [key for key in keys if key not in evidence]
         sections[section] = {"carried": {key: evidence[key] for key in keys if key in evidence}}
+        if section in ("learning_and_numerics", "checkpoints_and_evaluations"):
+            names = (("passes", "expert_parameters", "training_diagnostics", "integrity", "numerical_health")
+                     if section == "learning_and_numerics" else ("retention",))
+            from . import evidence_diagnostics as _ev_diagnostics
+
+            for name in names:
+                sections[section]["carried"].update(_ev_diagnostics.carried(evidence, name, rank))
         if "checkpoint_tensors" in absent and "checkpoint_tensors_by_rank" in evidence:
             sections[section]["carried"]["checkpoint_tensors_by_rank"] = evidence["checkpoint_tensors_by_rank"]
             absent.remove("checkpoint_tensors")

@@ -47,6 +47,13 @@ steps. Each rank's folder also holds `incidents.json` (the rank's report from th
 `attempts.json` (the order of attempts that decides which one owns the rank after a restart).
 The run's `watchdog.json` says whether each rank is making progress ("Rank states").
 
+Protocol 8 carries optional [pass detail](../sdk/SHARED_PASSES.md) and
+[expert slices](../sdk/EXPERT_PARAMETERS.md) in the training row's `extra_json`.
+Keep the rank and attempt with each step. A [saved evaluation](../sdk/EVALUATIONS.md)
+has its own sequenced scalar row, even when its scalar map is empty. Preserve these
+rows and earlier attempts on replay. A late score can change a checkpoint comparison
+without changing the training watermark. A repeated step alone cannot identify a save.
+
 The run's `run.json` is the manifest rank 0 sent, merged across restarts and run folders
 ([how](../sdk/README.md#projects-run-names-and-comparing-runs)). A run folder marks its numerical
 settings with a random token and the number of its start (`origin`, `origin_start`). The server

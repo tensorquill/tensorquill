@@ -144,6 +144,12 @@ class DisabledSession:
     def record_measurement(self, name: str, measurement: dict[str, Any], *, step: int | None = None) -> None:
         pass
 
+    def record_evaluation(
+        self, score: dict[str, Any], *, step: int, checkpoint: dict[str, int] | None = None,
+        baseline: dict[str, int] | None = None,
+    ) -> str | None:
+        return None
+
     def record_clip_call(
         self, norm: Any = None, *, algorithm: str = "custom", outcome: str = "completed",
         limit: float | None = None, norm_type: float | None = None, gradients: str | None = None,
@@ -235,6 +241,15 @@ class DisabledSession:
     def record_training_loss(self, loss: Any, *, loss_name: str | None = "train/loss", log: bool = False,
                              weighting: Mapping[str, Any] | None = None) -> None:
         return None
+
+    def training_forward(self, *, limit=None, lengths=None, padding=None, attention=None):
+        return contextlib.nullcontext()
+
+    def record_schedule(self, advances, rates, *, atol):
+        pass
+
+    def record_adam(self, group, *, configured, arithmetic, effective, complement, complement_from):
+        pass
 
     def record_microbatches(self, count: int | Literal["unknown"] | None) -> None:
         return None

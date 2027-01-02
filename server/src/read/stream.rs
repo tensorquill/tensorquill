@@ -26,6 +26,37 @@ pub type DocumentStream = tokio::sync::mpsc::Receiver<Result<Bytes, std::io::Err
 /// read and the one being written, and the floor.
 pub const STREAM_COST: usize = 4 * STREAM_PIECE + RESERVE_FLOOR_BYTES;
 
+const INCOMPLETE: &[u8] = br#"{"observations":[],"omissions":["incomplete_history"]}"#;
+const GAP: &[u8] = br#","evaluation_gap":true"#;
+
+#[derive(Default, PartialEq, Eq)]
+enum Field {
+    #[default]
+    Other,
+    Behind,
+    Retention,
+    Gap,
+}
+
+fn field(key: &[u8]) -> Field {
+    let decoded;
+    let bytes = if key.contains(&b'\\') {
+        let Ok(name) = serde_json::from_slice::<String>(key) else {
+            return Field::Other;
+        };
+        decoded = name;
+        decoded.as_bytes()
+    } else {
+        &key[1..key.len() - 1]
+    };
+    match bytes {
+        b"behind" => Field::Behind,
+        b"retention" => Field::Retention,
+        b"evaluation_gap" => Field::Gap,
+        _ => Field::Other,
+    }
+}
+
 /// A stored JSON document written compact as it is read: the white space between its tokens left out,
 /// every other byte as stored (a number, a string's escapes, a key named twice), so its text is the
 /// document's own. With `behind`, its top-level `behind` is written `true` at its place, or last.
@@ -36,9 +67,14 @@ pub(super) struct Compactor {
     escape: bool,
     depth: usize,
     expect_key: bool,
-    /// Remaining literal bytes while a top-level key could still be "behind".
-    key: Option<&'static [u8]>,
-    matched: bool,
+    // At most 14 ASCII characters, each possibly a six-byte escape, plus quotes.
+    key: Vec<u8>,
+    matched: Field,
+    withhold: bool,
+    retention: bool,
+    gap: bool,
+    replacing_score: bool,
+    score_delta: i64,
     members: bool,
     wrote_behind: bool,
     skipping: bool,
@@ -52,6 +88,11 @@ impl Compactor {
         }
     }
 
+    fn withholding(mut self, withhold: bool) -> Self {
+        self.withhold = withhold;
+        self
+    }
+
     pub(super) fn feed(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
         self.scan(bytes, |byte| out.push(byte));
     }
@@ -61,8 +102,13 @@ impl Compactor {
         let mut plain = bytes.len();
         for &byte in bytes {
             if self.in_string {
+                if self.expect_key && self.key.len() <= 86 {
+                    self.key.push(byte);
+                }
                 if !self.skipping {
                     emit(byte);
+                } else if self.replacing_score {
+                    self.score_delta -= 1;
                 }
                 if self.escape {
                     self.escape = false;
@@ -70,13 +116,12 @@ impl Compactor {
                     self.escape = true;
                 } else if byte == b'"' {
                     self.in_string = false;
-                    if self.key.take() == Some(b"") {
-                        self.matched = true;
+                    if self.expect_key {
+                        self.expect_key = false;
+                        if (2..=86).contains(&self.key.len()) {
+                            self.matched = field(&self.key);
+                        }
                     }
-                    continue;
-                }
-                if let Some(rest) = self.key {
-                    self.key = rest.strip_prefix(&[byte]);
                 }
                 continue;
             }
@@ -86,6 +131,11 @@ impl Compactor {
             }
             if self.depth == 1 && matches!(byte, b',' | b'}') {
                 self.skipping = false;
+                self.replacing_score = false;
+                if byte == b'}' && self.retention && !self.gap {
+                    GAP.iter().copied().for_each(&mut emit);
+                    self.score_delta += GAP.len() as i64;
+                }
                 if byte == b'}' && self.behind && !self.wrote_behind {
                     if self.members {
                         emit(b',');
@@ -96,15 +146,17 @@ impl Compactor {
             }
             if !self.skipping {
                 emit(byte);
+            } else if self.replacing_score {
+                self.score_delta -= 1;
             }
             match byte {
                 b'"' => {
                     self.in_string = true;
                     if self.depth == 1 && self.expect_key && !self.skipping {
-                        self.key = Some(b"behind");
-                        self.matched = false;
+                        self.key.clear();
+                        self.key.push(byte);
+                        self.matched = Field::Other;
                         self.members = true;
-                        self.expect_key = false;
                     }
                 }
                 b'{' | b'[' => {
@@ -117,12 +169,29 @@ impl Compactor {
                     self.depth = self.depth.saturating_sub(1);
                 }
                 b':' if !self.skipping => {
-                    if self.depth == 1 && self.behind && self.matched {
-                        b"true".iter().copied().for_each(&mut emit);
-                        self.wrote_behind = true;
+                    if self.depth == 1 {
+                        let replacement: &[u8] = match self.matched {
+                            Field::Behind if self.behind => {
+                                self.wrote_behind = true;
+                                b"true"
+                            }
+                            Field::Retention if self.withhold => {
+                                self.retention = true;
+                                INCOMPLETE
+                            }
+                            Field::Gap if self.withhold => {
+                                self.gap = true;
+                                b"true"
+                            }
+                            _ => continue,
+                        };
+                        self.replacing_score = self.matched != Field::Behind;
+                        if self.replacing_score {
+                            self.score_delta += replacement.len() as i64;
+                        }
+                        replacement.iter().copied().for_each(&mut emit);
                         self.skipping = true;
                     }
-                    self.matched = false;
                 }
                 b',' if self.depth == 1 => self.expect_key = true,
                 _ => {}
@@ -150,6 +219,7 @@ struct CheckedDocument {
     top: Json,
     plain_length: u64,
     behind_length: u64,
+    score_delta: Option<i64>,
     from: Checked,
 }
 
@@ -195,11 +265,17 @@ const STREAM_PIECE: usize = 256 * 1024;
 /// Writes the document at `location` as it is read, compact (`Compactor`), into a channel of a few
 /// pieces: a file is read a piece at a time on the blocking pool, another store's bytes as they come. A
 /// failure of the store midway is sent as an error, which ends the body short.
-fn stream_document(store: Arc<dyn ObjectStore>, location: Path, behind: bool, from: Checked) -> DocumentStream {
+fn stream_document(
+    store: Arc<dyn ObjectStore>,
+    location: Path,
+    behind: bool,
+    withhold: bool,
+    from: Checked,
+) -> DocumentStream {
     let (sender, receiver) = tokio::sync::mpsc::channel(2);
     tokio::spawn(async move {
         let failed = |error: &dyn fmt::Display| std::io::Error::other(format!("{location}: {error}"));
-        let mut compactor = Compactor::new(behind);
+        let mut compactor = Compactor::new(behind).withholding(withhold);
         let (payload, range) = match from {
             #[cfg(not(target_arch = "wasm32"))]
             Checked::File(file, range) => (
@@ -316,7 +392,7 @@ impl StoreReader {
             .ok_or_else(|| ReadError::not_found(format!("run {run_id:?} has no watchdog.json yet")))?;
         let length = checked.plain_length;
         Ok((
-            stream_document(Arc::clone(&self.store), location, false, checked.from),
+            stream_document(Arc::clone(&self.store), location, false, false, checked.from),
             length,
         ))
     }
@@ -340,10 +416,10 @@ impl StoreReader {
         let e_tag = got.meta.e_tag.clone();
         let range = got.range.clone();
         blocking(move || {
-            let parse = |reader: &mut dyn std::io::Read| -> Result<(Json, u64, u64), serde_json::Error> {
+            let parse = |reader: &mut dyn std::io::Read| -> Result<(Json, u64, u64, Option<i64>), serde_json::Error> {
                 let mut counting = Counting {
                     inner: reader,
-                    behind: Compactor::new(true),
+                    behind: Compactor::new(true).withholding(true),
                     plain_length: 0,
                     behind_length: 0,
                 };
@@ -354,7 +430,15 @@ impl StoreReader {
                     deserializer.end()?;
                     top
                 };
-                Ok((top, counting.plain_length, counting.behind_length))
+                // The counting pass writes both edits. The score edit never
+                // changes the size of the independent training marker.
+                let delta = counting.behind.score_delta;
+                Ok((
+                    top,
+                    counting.plain_length,
+                    counting.behind_length.saturating_add_signed(-delta),
+                    counting.behind.retention.then_some(delta),
+                ))
             };
             let (parsed, from) = match got.payload {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -388,10 +472,11 @@ impl StoreReader {
                 }
             };
             match parsed {
-                Ok((top, plain_length, behind_length)) => Ok(Some(CheckedDocument {
+                Ok((top, plain_length, behind_length, score_delta)) => Ok(Some(CheckedDocument {
                     top,
                     plain_length,
                     behind_length,
+                    score_delta,
                     from,
                 })),
                 Err(error) if error.is_io() => Err(ReadError::store(format!("{location}: {error}"))),
@@ -408,7 +493,16 @@ impl StoreReader {
     pub async fn report_stream(&self, run_id: &str, rank: i32) -> Result<Option<(DocumentStream, u64)>, ReadError> {
         let location = self.rank_dir(run_id, rank).join("incidents.json");
         let Some(checked) = self
-            .check_document(&location, &["attempt", "last_step", "judge_revision", "training_parts"])
+            .check_document(
+                &location,
+                &[
+                    "attempt",
+                    "last_step",
+                    "judge_revision",
+                    "training_parts",
+                    "scalar_parts",
+                ],
+            )
             .await?
         else {
             return Ok(None);
@@ -428,8 +522,15 @@ impl StoreReader {
         } else {
             checked.plain_length
         };
+        let withhold =
+            checked.score_delta.is_some() && integer_of(Some(top), "scalar_parts") != Some(view.scalars.len() as i64);
+        let length = if withhold {
+            length.saturating_add_signed(checked.score_delta.unwrap_or_default())
+        } else {
+            length
+        };
         Ok(Some((
-            stream_document(Arc::clone(&self.store), location, behind, checked.from),
+            stream_document(Arc::clone(&self.store), location, behind, withhold, checked.from),
             length,
         )))
     }

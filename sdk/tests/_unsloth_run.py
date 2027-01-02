@@ -1,58 +1,11 @@
-"""Does the pinned Unsloth run its optimized LoRA path under TRL's SFTTrainer with the TensorQuill callback, and does the
-capture leave that training as it was? Run by hand from sdk/, on one CUDA device with bfloat16, in an environment that
-holds the versions in `PINS`, each time into a new folder:
+"""Compare fresh optimized BF16 LoRA controls, the Trainer callback and dedicated monitor on one CUDA device.
 
-    HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false \\
-    CUBLAS_WORKSPACE_CONFIG=:4096:8 PYTHONPATH=src python -B tests/_unsloth_run.py --out unsloth-gpu
-    (the same with --break and another folder)
-
-Nothing in this file has run with Unsloth: it was written on Dec 25, 2026 from Unsloth's source at commit ab0478ad7a
-and unsloth_zoo's at d768b1ca, read without installing either, on a machine without CUDA. On such a machine Unsloth
-takes its CPU backend, which installs none of the patches looked at here (`unsloth/_gpu_init.py` 392-396,
-`unsloth/_cpu_init.py` 4-6), so there is no CPU mode. Every pin, name and count below is what the hand run must show,
-not something a run has shown. `test_unsloth_recipe.py` holds the checks on the CPU with stand-ins for Unsloth.
-
-The recipe is the TRL one of `examples/trl_sft_lora.py` (its tiny Llama, texts, order, schedule and seed), with what
-Unsloth needs for its fused path, each read in its source: Unsloth imported before TRL, Transformers and PEFT
-(`_gpu_init.py` 19-20, 141-151: otherwise "the unpatched versions run"); the model loaded through
-`FastLanguageModel.from_pretrained` in bfloat16 without 4-bit or 8-bit loading and without changes to the tokenizer
-(`models/loader.py` 1900-1913: 4-bit is its default); LoRA on all seven projections with no dropout and no bias,
-since a layer is fused only when q, k, v, o, gate, up and down all carry it (`models/llama.py` 6290-6380), a float32
-base taking PEFT's forward (6385-6389); no gradient checkpointing (its default is Unsloth's own, `models/llama.py`
-5437); packing and padding-free set off, since Unsloth packs SFT data by default (`trainer.py` 243-252).
-
-What is taken as proof is what ran, never a configuration or Unsloth's `_unsloth_fast_path` mark (`models/llama.py`
-3919-3922): the autograd nodes of each training forward (`LoRA_QKV`, `LoRA_W`, `LoRA_MLP` in `kernels/fast_lora.py`
-1824, 2213, 1034, and unsloth_zoo's `UnslothFusedLoss` in `fused_losses/cross_entropy_loss.py` 322), next to what each
-layer binds (`apply_lora_qkv`, `apply_lora_o`; a binding alone proves nothing, since `apply_lora_qkv` itself can call
-PEFT's projections, `kernels/fast_lora.py` 2180), the class forwards (`models/llama.py` 4157-4161) and the Trainer methods
-Unsloth rewrites (`_fast_inner_training_loop`, `models/llama.py` 5240-5330; `_unsloth_training_step`,
-`models/_utils.py` 7833-7883; its wrappers keep the name through `functools.wraps`, 7896, 7911). Unsloth's text
-rewrites of `training_step`, applied by hand to Transformers 5.23.0's source on Dec 25, 2026, change only its name
-and its `model.train()` call there: the step still calls `self.accelerator.backward(loss, **kwargs)`, where the
-callback reads the loss, with Transformers' own scaling. The ranges Unsloth declares (`pyproject.toml` 225-238 at
-ab0478ad7a, unsloth_zoo's 31-36 at d768b1ca) admit the recipe's Transformers 5.23.0, TRL 1.19.0, PEFT 0.22.0,
-Datasets 5.2.0 and torch below 2.17; torch is pinned at 2.15.0, since on 2.11 unsloth_zoo computes the fused loss in
-an opaque operator instead of `UnslothFusedLoss` (`fused_losses/cross_entropy_loss.py` 731). Each fit runs in a process of its own: without the capture, again without it, and with
-it. `--break` replaces the last with a fit whose fused LoRA kernels Unsloth's own `_decline_fused_lora_for_fsdp` took
-out (`models/llama.py` 4034), mark and configuration unchanged: the run must then exit 1 on the active-path check,
-whatever its losses. That function gives nothing back when `UNSLOTH_FORCE_FUSED_LORA` is 1 (4041), so `--break` is
-refused at the start while the variable is set, and a break that gave no layer back is refused as not taken; without
-`--break` the variable changes nothing on one device with no launcher (`models/loader_utils.py` 200). The recipe's evaluation and checkpoints are left out. When the fit of the tiny Llama (width 32,
-head dimension 8) fails, all fits are made again with the same Llama at width 256 (head dimension 64): report.json
-names the model that ran and why the tiny one did not. A forward hook of the driver's own, the
-same in every fit, counts the training calls of each block and of the head: the head is called in none, since the
-fused loss reads its weight (`models/llama.py` 2495-2560), and the callback's records hold the two blocks.
-
-Tolerances: the two fits without the capture decide. When they agree bit for bit, the fit with it must too. When they
-do not, all three are compared at `FALLBACK`, the default tolerance of `torch.testing.assert_close` for bfloat16
-(`torch/testing/_comparison.py` 98 in torch 2.15.0, read on Dec 25, 2026): a convention fixed before the run, not a
-measurement of this stack. The run also records, for the owner to read and not as a check: the device kernels each fit
-launched, Dynamo's frame counts, the calls that wait for the device, and the peak of allocated memory.
-
-It exits 0 when every check passed, 1 when one refused, 2 when a package is missing, and report.json in the folder
-says which. Several adapters, quantized bases, checkpointed activations, packing, distributed training and other
-models are not looked at."""
+From sdk/ use PYTHONPATH=src with HF_HUB_OFFLINE=1, HF_DATASETS_OFFLINE=1 and CUBLAS_WORKSPACE_CONFIG=:4096:8.
+Run python -B tests/_unsloth_run.py --out NEW_DIRECTORY. See UNSLOTH.md for the matrix.
+Each trial checks the exact pinned stack and restores its own intermediate checkpoint.
+Only the instrumented trial examines per-forward autograd nodes, gradients and GPU events.
+A timing result alone cannot establish dispatch or compatibility.
+"""
 
 from __future__ import annotations
 
@@ -62,13 +15,15 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections import Counter
+from contextlib import nullcontext
 from importlib import metadata
 from pathlib import Path
 
 SDK = Path(__file__).resolve().parents[1]
 PINS = {"unsloth": "ab0478ad7adb15b78b8b434d3c6936550a1106b7", "unsloth_zoo": "d768b1ca507e4202581342f0ae7de74b08fac1f5",
-        "trl": "1.19.0", "peft": "0.22.0", "transformers": "5.23.0", "datasets": "5.2.0", "accelerate": "1.16.0",
+        "trl": "1.19.0", "peft": "0.22.0", "transformers": "5.27.1", "datasets": "5.2.0", "accelerate": "1.16.0",
         "torch": "2.15.0"}  # what the owner's run must show: commits of the two installed from git, then versions
 FIRST = ("peft", "transformers", "trl")  # what Unsloth must be imported before
 FAST = {"apply_qkv": "apply_lora_qkv", "apply_o": "apply_lora_o"}
@@ -76,7 +31,6 @@ EXPECTED = {"LoRA_QKV": 2, "LoRA_W": 2, "LoRA_MLP": 2, "UnslothFusedLoss": 1}  #
 CLASSES = {"LlamaAttention": "LlamaAttention_fast_forward", "LlamaDecoderLayer": "LlamaDecoderLayer_fast_forward",
            "LlamaModel": "LlamaModel_fast_forward"}
 TRAINER = {"_inner_training_loop": "_fast_inner_training_loop", "training_step": "_unsloth_training_step"}
-TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 MODELS = {"tiny": (32, 64), "wide": (256, 512)}  # width and MLP width; "wide" only when the tiny one cannot be fitted
 FALLBACK = (1.6e-2, 1e-5)  # rtol, atol: torch.testing.assert_close's default for bfloat16, see the docstring
 WAITS = ("cudaDeviceSynchronize", "cudaStreamSynchronize", "cudaEventSynchronize", "cudaMemcpy")
@@ -106,6 +60,7 @@ def executed(loss) -> Counter:
 
 def check_active(graphs, bound, expected):
     """Each microbatch ran each optimized Function as often as `expected` says, and each layer binds the fast paths."""
+    assert graphs and bound, "active: empty dispatch trace or layer bindings"
     for at, graph in enumerate(graphs):
         for name, want in expected.items():
             assert graph.get(name, 0) == want, f"active: microbatch {at} ran {name} {graph.get(name, 0)} times, not {want}"
@@ -129,6 +84,7 @@ def check_trace(off, again, on, expected, rtol=0.0, atol=0.0):
     gradients and the trained adapters."""
     for fit, run in (("off", off), ("again", again), ("on", on)):
         check_active(run["graphs"], run["bound"], expected)
+        assert len(run["graphs"]) == len(run["steps"]) == len(run["losses"]), f"active: incomplete {fit} trace"
         assert not run["frozen_changed"], f"frozen: in {fit}, {', '.join(run['frozen_changed'])} changed"
         still = sorted(name for name, moved in run["moved"].items() if not moved > 0)
         assert not still, f"adapters: in {fit}, {', '.join(still)} did not move"
@@ -143,6 +99,14 @@ def check_trace(off, again, on, expected, rtol=0.0, atol=0.0):
             f"microbatches: {fit} ran {len(other['losses'])} microbatch(es), off ran {len(off['losses'])}")
         assert len(other["gradients"]) == len(off["gradients"]), (
             f"updates: {fit} made {len(other['gradients'])} update(s), off made {len(off['gradients'])}")
+        assert off["steps"] == other["steps"], f"groups: {fit} grouped its microbatches differently"
+        for field in ("rng", "inputs", "initial", "versions", "outcomes"):
+            if field in off:
+                assert off[field] == other[field], f"{field}: {fit} differs"
+        for field in ("waits", "breaks", "recompiles"):
+            if field in off:
+                assert off[field] == again[field], f"{field}: controls differ, comparison inconclusive"
+                assert off[field] == other[field], f"{field}: {fit} differs"
         for at, (one, two) in enumerate(zip(off["losses"], other["losses"], strict=True)):
             _close(one, two, f"loss of microbatch {at}", rtol, atol)
         for at, (one, two) in enumerate(zip(off["gradients"], other["gradients"], strict=True)):
@@ -152,11 +116,11 @@ def check_trace(off, again, on, expected, rtol=0.0, atol=0.0):
             _close(off["trained"][name], other["trained"][name], name, rtol, atol)
 
 
-def check_losses(records, counts):
+def check_losses(records, counts, *, start=0):
     """One record for each update, numbered from 0, each with the loss of every microbatch the fit ran for it."""
     import tensorquill as tq
 
-    numbers, want = [r["step"] for r in records], list(range(len(counts)))
+    numbers, want = [r["step"] for r in records], list(range(start, start + len(counts)))
     assert numbers == want, f"steps: the records are numbered {numbers}, not {want}"
     for at, (record, want) in enumerate(zip(records, counts, strict=True)):
         found = (tq.training_loss(record) or {}).get("contributions")
@@ -200,104 +164,156 @@ def _versions():
     return found
 
 
-def _child(mode, out, broken):
-    """One fit in this process, saved as `<mode>.pt`: what ran, what each layer binds, losses, gradients, weights."""
+def check_history(records, start, updates, batching):
+    """The fixed seven-token conversations have three supervised tokens each, even after flattening."""
+    docs = {"packed": 4, "padding_free": 2, "unpacked": 1}[batching]
+    assert [r["step"] for r in records] == list(range(start, updates)), "steps: missing or reordered attempts"
+    saved = [r["step"] for r in records if "save" in r.get("checkpoint", {})]
+    assert saved == [i for i in (updates // 2 - 1, updates - 1) if i >= start], "save: wrong completed checkpoints"
+    if start:
+        assert records[0]["resume_position"]["source"] == "tensorquill", "save: progress not restored"
+        assert records[0]["resume_position"]["trainer_next_step"] == start, "save: wrong restore point"
+    for row in records:
+        count = 1 if row["step"] == updates - 1 else 2
+        assert row["microbatches"] == row["training_loss"]["contributions"] == count
+        assert row["diagnostic_context"]["outcome"] == "applied"
+        group, = row["batch_units"]["groups"]
+        assert (group["rows"], group["examples"]) == (count, count * docs)
+        assert row["data"]["non_pad_tokens"] == 7 * count * docs
+        assert row["data"]["loss_tokens"] == 3 * count * docs
+        if docs > 1:
+            notes = row["data"]["packed"]
+            assert len(notes) == count
+            for note in notes:
+                for field, expected in (("first_token", docs - 1), ("position", 7 * docs)):
+                    assert note[field] == {"checked": expected, "violations": 0, "reasons": []}
+
+
+def _child(mode, out, args):
+    """Run one fresh process. Instrumented checks and wall-time trials are separate."""
     early = _imported(FIRST)
     assert not early, f"order: {', '.join(early)} imported before unsloth"
-    import unsloth  # noqa: F401  first, so that its patches are in place before TRL, Transformers and PEFT load
+    import unsloth  # noqa: F401
     import torch
     from transformers import Trainer, TrainerCallback
     from transformers.models.llama import modeling_llama
-    from trl import SFTConfig, SFTTrainer
-    from unsloth import FastLanguageModel
-
+    from torch._dynamo.utils import counters, get_compilation_metrics
     import tensorquill as tq
     from tensorquill.integrations.huggingface import TensorQuillCallback
+    from tensorquill.integrations.unsloth import monitor
 
     sys.path.insert(0, str(SDK / "examples"))
-    from framework_check import sft_inputs
+    from unsloth_sft_lora import build_trainer
 
     torch.use_deterministic_algorithms(True)
-    model, tokenizer = FastLanguageModel.from_pretrained(
-        str(out / "base"), max_seq_length=32, dtype=torch.bfloat16, load_in_4bit=False, load_in_8bit=False,
-        load_in_16bit=True, full_finetuning=False, fix_tokenizer=False)
-    model = FastLanguageModel.get_peft_model(
-        model, r=4, lora_alpha=8, lora_dropout=0.0, bias="none", target_modules=TARGETS,
-        use_gradient_checkpointing=False, random_state=17)
-    if broken:
+    folder = out / ("resume" if args.restore else "initial") / mode
+    selected = out / "initial" / mode / f"checkpoint-{args.updates // 2}" if args.restore else None
+    os.environ["TENSORQUILL_DIR"] = str(folder / "records")
+    trainer = build_trainer(folder, out / "base", updates=args.updates, batching=args.batching,
+                            checkpointing=args.checkpointing)
+    assert trainer.args.device.type == "cuda" and trainer.args.world_size == 1
+    if mode == "broken":
         from unsloth.models.llama import _decline_fused_lora_for_fsdp
-        take_out(_decline_fused_lora_for_fsdp, model)
-    inputs = sft_inputs([6, 2, 8, 1, 7, 0, 5, 3, 4, 9, 10, 11, 12])
-    del inputs["peft_config"]
-    conversations = inputs["train_dataset"]
-    inputs.update(processing_class=tokenizer, train_dataset=conversations.select(range(11)))
-    config = SFTConfig(
-        output_dir=str(out / mode), use_cpu=False, bf16=True, activation_checkpointing=False,
-        assistant_only_loss=True, loss_type="nll", max_length=32, packing=False, padding_free=False,
-        num_train_epochs=1, per_device_train_batch_size=1, gradient_accumulation_steps=2,
-        train_sampling_strategy="sequential", seed=17, data_seed=17, dataloader_pin_memory=False,
-        optim="adamw_torch", learning_rate=0.001, lr_scheduler_type="constant", weight_decay=0.0,
-        logging_steps=1, logging_nan_inf_filter=True, save_strategy="no", eval_strategy="no",
-        report_to=[], disable_tqdm=True)
-    capture = mode in ("on", "broken")
-    os.environ["TENSORQUILL_DIR"] = str(out / mode / "records")
-    callback = TensorQuillCallback(run_id="unsloth-sft-lora", batch_stats=True, shift_labels=True, metrics=True,
-                                   every=1) if capture else None
-    trainer = SFTTrainer(model=model, args=config, callbacks=[callback] if capture else [], **inputs)
+        take_out(_decline_fused_lora_for_fsdp, trainer.model)
     params = dict(trainer.model.named_parameters())
     trainable = [k for k, p in params.items() if p.requires_grad]
-    start = {k: p.detach().clone() for k, p in params.items()}
-    losses, graphs, steps, gradients = [], [], [], []
+    assert trainable and all("lora_" in k for k in trainable)
+    start, calls = {}, []
+    losses, graphs, steps, gradients, inputs_seen, outcomes, saves = [], [], [], [], [], [], []
 
     class Observer(TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            start.update({k: p.detach().clone() for k, p in params.items()})
+
         def on_pre_optimizer_step(self, args, state, control, **kwargs):
-            gradients.append({k: params[k].grad.detach().clone() for k in trainable})
+            if not timing:
+                gradients.append({k: params[k].grad.detach().clone() for k in trainable})
 
+        def on_optimizer_step(self, args, state, control, optimizer, **kwargs):
+            outcomes.append(optimizer.step_was_skipped)
+
+        def on_step_end(self, args, state, control, **kwargs):
+            if control.should_save:
+                self.saving = time.perf_counter()
+
+        def on_save(self, args, state, control, **kwargs):
+            saves.append((state.global_step, time.perf_counter() - self.saving))
+
+    timing = args.timing
+    active = False
     compute_loss = trainer.compute_loss
+    step = trainer.training_step
 
-    def observe(model, inputs, return_outputs=False, num_items_in_batch=None):
-        loss = compute_loss(model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch)
-        if model.training:
-            graphs.append(executed(loss[0] if return_outputs else loss))
-            losses.append((loss[0] if return_outputs else loss).detach().clone())
-            steps.append(trainer.state.global_step)
+    def observe(model, inputs, *a, **kw):
+        nonlocal active
+        if not model.training:
+            return compute_loss(model, inputs, *a, **kw)
+        inputs_seen.append((inputs["input_ids"].clone(), inputs["labels"].clone()))
+        calls.append(Counter())
+        active = True
+        try:
+            loss = compute_loss(model, inputs, *a, **kw)
+        finally:
+            active = False
+        graphs.append(executed(loss[0] if isinstance(loss, tuple) else loss))
         return loss
 
-    calls = Counter()
-    trainer.add_callback(Observer())
-    trainer.compute_loss = observe
+    def observe_step(*a, **kw):
+        steps.append(trainer.state.global_step)
+        loss = step(*a, **kw)
+        losses.append(loss.detach().clone())
+        return loss
+
     layers = trainer.model.base_model.model.model.layers
-    for name, module in [("lm_head", trainer.model.base_model.model.lm_head),
-                         *((f"layer {at}", layer) for at, layer in enumerate(layers))]:
-        module.register_forward_hook(lambda *_, name=name: calls.update([name] if torch.is_grad_enabled() else []))
+    if not timing:
+        trainer.compute_loss, trainer.training_step = observe, observe_step
+        for name, module in [("lm_head", trainer.model.base_model.model.lm_head),
+                             *((f"layer {at}", layer) for at, layer in enumerate(layers))]:
+            module.register_forward_hook(lambda *_, name=name: calls[-1].update([name]) if active else None)
     bound = [{slot: getattr(getattr(layer.self_attn, slot), "__name__", None) for slot in FAST} for layer in layers]
     names = {**{c: getattr(modeling_llama, c).forward.__name__ for c in CLASSES},
              **{m: getattr(Trainer, m).__name__ for m in TRAINER}}
+    options = dict(run_id="unsloth-sft-lora", batch_stats=True, shift_labels=True, metrics=True, every=1)
+    callback = TensorQuillCallback(**options) if mode == "callback" else None
+    if callback:
+        trainer.add_callback(callback)
+    attachment = monitor(trainer, **options) if mode in ("on", "broken") else nullcontext()
     activities = [torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]
     torch.cuda.reset_peak_memory_stats()
+    torch.cuda.synchronize()
+    begin = time.perf_counter()
     try:
-        with torch.profiler.profile(activities=activities) as profile:
-            trainer.train()
+        with attachment as status, (nullcontext() if timing else torch.profiler.profile(activities=activities)) as profile:
+            if status is not None:
+                assert status["attached"] and status["batching"] == args.batching, status
+            trainer.add_callback(Observer())
+            trainer.train(resume_from_checkpoint=str(selected) if selected else None)
     finally:
-        if callback is not None:
+        if callback:
             callback.close()
-    events = profile.events()
+    torch.cuda.synchronize()
+    elapsed = time.perf_counter() - begin
+    peak = torch.cuda.max_memory_allocated()
+    events = profile.events() if profile else []
     kernels = sorted({e.name for e in events if e.device_type == torch.autograd.DeviceType.CUDA})
-    waits = Counter(e.name for e in events if e.name.startswith(WAITS))
-    from torch._dynamo.utils import counters
-
+    waits = Counter(e.name for e in events if e.name in WAITS)
+    frames = Counter((m.co_filename, m.co_name, m.co_firstlineno) for m in get_compilation_metrics()
+                     if m.co_filename and getattr(m, "is_forward", True))
     end = {k: p.detach().clone() for k, p in params.items()}
+    records = tq.load_records(folder / "records" / "unsloth-sft-lora.rank0.jsonl") if callback or status else None
     torch.save(dict(
-        bound=bound, names=names, graphs=graphs, steps=steps, versions=_versions(),
-        losses=[t.float().cpu() for t in losses],
+        bound=bound, names=names, graphs=graphs, steps=steps, versions=_versions(), status=status,
+        losses=[t.float().cpu() for t in losses], rng=(torch.get_rng_state().tolist(), torch.cuda.get_rng_state().tolist()),
+        inputs=[(ids.tolist(), labels.tolist()) for ids, labels in inputs_seen],
+        initial={k: t.cpu().contiguous().view(torch.uint8).numpy().tobytes() for k, t in start.items()},
         gradients=[{k: g.float().cpu() for k, g in grads.items()} for grads in gradients],
         trained={k: end[k].float().cpu() for k in trainable},
         moved={k: (end[k].float() - start[k].float()).abs().max().item() for k in trainable},
         frozen_changed=[k for k in params if k not in trainable and not torch.equal(start[k], end[k])],
-        kernels=kernels, waits=dict(waits), frames=dict(counters["frames"]), calls=dict(calls),
-        peak_memory=torch.cuda.max_memory_allocated(),
-        records=tq.load_records(out / mode / "records" / "unsloth-sft-lora.rank0.jsonl") if capture else None,
-    ), out / f"{mode}.pt")
+        kernels=kernels, waits=dict(waits), frames=dict(counters["frames"]), calls=[dict(entry) for entry in calls],
+        breaks=sum(counters["graph_break"].values()), recompiles=sum(frames.values()) - len(frames),
+        peak_memory=peak, saves=saves, elapsed=elapsed, outcomes=outcomes, records=records,
+    ), folder / "trace.pt")
     return 0
 
 
@@ -325,19 +341,78 @@ def fit_failed(mode, returncode, output, log):
     return f"{mode}: the fit {ended}; {said}; its whole output is in {log}"
 
 
-def _fits(out, broken):
+def _fits(out, args, restore):
     import torch
 
     runs = {}
-    for mode in ("off", "again", "broken" if broken else "on"):
-        command = [sys.executable, "-B", __file__, "--child", mode, "--out", str(out)]
-        done = subprocess.run(command + (["--break"] if mode == "broken" else []), cwd=SDK, capture_output=True,
-                              text=True)
-        log = out / f"{mode}.log"
+    phase = "resume" if restore else "initial"
+    for mode in ("off", "again", "callback", "broken" if args.broken else "on"):
+        command = [sys.executable, "-B", __file__, "--child", mode, "--out", str(out),
+                   "--updates", str(args.updates), "--batching", args.batching]
+        for flag, chosen in (("--restore", restore), ("--timing", args.timing), ("--checkpointing", args.checkpointing)):
+            if chosen:
+                command.append(flag)
+        done = subprocess.run(command, cwd=SDK, capture_output=True, text=True)
+        log = out / f"{phase}-{mode}.log"
         log.write_text(done.stdout + done.stderr, encoding="utf-8")
         assert done.returncode == 0, fit_failed(mode, done.returncode, done.stdout + done.stderr, log)
-        runs[mode] = torch.load(out / f"{mode}.pt", weights_only=False)
+        runs[mode] = torch.load(out / phase / mode / "trace.pt", weights_only=False)
     return runs
+
+
+def _verify(runs, args, start, report):
+    import torch
+
+    last = runs["broken" if args.broken else "on"]
+    n = args.updates - start
+    counts = [2] * (n - 1) + [1]
+    expected_steps = [step for step in range(start, args.updates) for _ in range(2)][:-1]
+    report["fits"] = {mode: {k: run[k] for k in ("names", "bound", "steps", "calls", "kernels", "waits", "frames",
+                        "peak_memory", "versions", "status", "outcomes", "breaks", "recompiles", "saves", "elapsed")}
+                      for mode, run in runs.items()}
+    for mode, run in runs.items():
+        assert run["versions"] == runs["off"]["versions"]
+        assert run["outcomes"] == [False] * n, f"attempts: {mode} missed an update"
+        assert [step for step, _ in run["saves"]] == [i for i in (args.updates // 2, args.updates) if i > start]
+        assert not run["frozen_changed"] and run["moved"] and min(run["moved"].values()) > 0
+        assert run["rng"] == runs["off"]["rng"] and run["initial"] == runs["off"]["initial"]
+        if args.timing:
+            report["fits"][mode]["ms_per_step"] = 1000 * run["elapsed"] / n
+        else:
+            assert run["steps"] == expected_steps, f"groups: {mode} had {run['steps']}"
+            assert run["kernels"], f"active: no GPU kernels for {mode}"
+            for name, want in {**CLASSES, **TRAINER}.items():
+                assert run["names"][name] == want, f"active: {name} is {run['names'][name]}, not {want}"
+            check_active(run["graphs"], run["bound"], EXPECTED)
+            assert run["calls"] == [{"layer 0": 1, "layer 1": 1}] * sum(counts), f"hooks: {run['calls']}"
+    check_history(last["records"], start, args.updates, args.batching)
+    control_peak = max(runs[k]["peak_memory"] for k in ("off", "again"))
+    assert last["peak_memory"] <= control_peak + (64 << 20), "memory: monitor exceeded 64 MiB allowance"
+    if args.timing:
+        report["off_spread_ms_per_step"] = abs(runs["off"]["elapsed"] - runs["again"]["elapsed"]) * 1000 / n
+        tokens = sum(row["data"]["non_pad_tokens"] for row in last["records"])
+        for mode, run in runs.items():
+            report["fits"][mode]["valid_tokens_per_second"] = tokens / run["elapsed"]
+        return
+    try:
+        check_trace(runs["off"], runs["again"], runs["off"], EXPECTED)
+        exact = True
+    except AssertionError as refusal:
+        if not str(refusal).startswith("parity:"):
+            raise
+        exact = False
+    report["bit_exact"] = exact
+    for run in (runs["callback"], last):
+        check_trace(runs["off"], runs["again"], run, EXPECTED, *((0.0, 0.0) if exact else FALLBACK))
+        records = run["records"]
+        check_losses(records, counts, start=start)
+        blocks = sorted(records[0].get("layers", {}))
+        assert len(blocks) == 2, f"hooks: the first record holds {blocks}"
+        check_hooks(records, blocks, bypassed=[])
+        for row, losses in zip(records, torch.stack(run["losses"]).split(counts), strict=True):
+            assert row["training_loss"]["value"] == losses.sum().item(), f"losses: step {row['step']}"
+    report["losses"] = {mode: [t.item() for t in run["losses"]] for mode, run in runs.items()}
+    report["operations"] = [{k: graph[k] for k in EXPECTED} for graph in last["graphs"]]
 
 
 def main(argv=None):
@@ -345,17 +420,25 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", required=True)
     parser.add_argument("--break", dest="broken", action="store_true")
-    parser.add_argument("--child", choices=("off", "again", "on", "broken"), help=argparse.SUPPRESS)
+    parser.add_argument("--batching", choices=("unpacked", "packed", "padding_free"), default="unpacked")
+    parser.add_argument("--updates", type=int, choices=(20, 120), default=20)
+    parser.add_argument("--checkpointing", action="store_true")
+    parser.add_argument("--timing", action="store_true")
+    parser.add_argument("--restore", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--child", choices=("off", "again", "callback", "on", "broken"), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     out = Path(args.out).resolve()
     if args.child:
-        return _child(args.child, out, args.broken)
+        return _child(args.child, out, args)
     out.mkdir(parents=True)
     report = {"passed": False, "missing": [], "refused": None}
     try:
         assert not (args.broken and "UNSLOTH_FORCE_FUSED_LORA" in os.environ), (
             "environment: UNSLOTH_FORCE_FUSED_LORA is set, and --break is refused whenever it is, so that the run's "
             "result cannot depend on it (at 1, Unsloth gives no fused kernel back); unset it")
+        assert not (args.broken and args.timing), "timing: disable --timing for the dispatch break"
+        assert os.environ.get("UNSLOTH_ASYNC_CHECKPOINT", "0").strip().lower() in ("", "0", "off", "false", "no"), (
+            "save: the synchronous trial requires asynchronous saving to be off")
         early = _imported(FIRST)
         assert not early, f"order: {', '.join(early)} imported before unsloth"
         try:
@@ -368,38 +451,28 @@ def main(argv=None):
         report["versions"] = versions = _versions()
         assert torch.cuda.is_available() and torch.cuda.is_bf16_supported(), "device: no CUDA device with bfloat16"
         assert all((versions[k] or "").split("+")[0] == v for k, v in PINS.items()), f"pins: {versions}"
+        report.update(batching=args.batching, updates=args.updates, checkpointing=args.checkpointing,
+                      timing=args.timing, seed=17, optimizer="adamw_torch", precision="bf16", max_length=32,
+                      accumulation=2, device=torch.cuda.get_device_name(), cuda=torch.version.cuda,
+                      revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SDK, text=True).strip())
         for model in MODELS:
             _base(model, out / model / "base")
             try:
-                runs = _fits(out / model, args.broken)
+                runs = _fits(out / model, args, False)
                 break
             except AssertionError as refusal:
                 if model != "tiny" or not str(refusal).startswith("off:"):
                     raise
                 report["tiny"] = str(refusal)
         report["model"] = model
-        last = runs["broken" if args.broken else "on"]
-        report["fits"] = {mode: {k: run[k] for k in ("names", "bound", "steps", "calls", "kernels", "waits", "frames",
-                                                    "peak_memory", "versions")} for mode, run in runs.items()}
-        report["losses"] = {mode: [t.item() for t in run["losses"]] for mode, run in runs.items()}
-        for name, want in {**CLASSES, **TRAINER}.items():
-            assert last["names"][name] == want, f"active: {name} is {last['names'][name]}, not {want}"
-        try:
-            check_trace(runs["off"], runs["again"], runs["off"], EXPECTED)
-            exact = True
-        except AssertionError as refusal:
-            if not str(refusal).startswith("parity:"):
-                raise
-            exact = False
-        report["bit_exact"] = exact
-        check_trace(runs["off"], runs["again"], last, EXPECTED, *((0.0, 0.0) if exact else FALLBACK))
-        counts = [last["steps"].count(step) for step in sorted(set(last["steps"]))]
-        check_losses(last["records"], counts)
-        microbatches = len(last["steps"])
-        assert last["calls"] == {f"layer {at}": microbatches for at in range(2)}, f"hooks: training calls {last['calls']}"
-        blocks = sorted(last["records"][0].get("layers", {}))
-        assert len(blocks) == 2, f"hooks: the first record holds {blocks}"
-        check_hooks(last["records"], blocks, bypassed=[])
+        _verify(runs, args, 0, report)
+        resumed = _fits(out / model, args, True)
+        report["resume"] = {}
+        _verify(resumed, args, args.updates // 2, report["resume"])
+        for mode, run in resumed.items():
+            assert run["rng"] == runs[mode]["rng"], f"rng: {mode} after restore"
+            for key, value in run["trained"].items():
+                _close(value, runs[mode]["trained"][key], key, *((0., 0.) if report.get("bit_exact") else FALLBACK))
         report["passed"] = True
         return 0
     except AssertionError as refusal:

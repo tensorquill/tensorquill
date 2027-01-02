@@ -24,6 +24,8 @@ import sys as _sys
 from typing import TYPE_CHECKING as _TYPE_CHECKING
 
 from .disabled import DisabledSession
+from .evidence_experts import ExpertParameter, expert_parameters
+from .evidence_passes import Passes, pass_diagnostics
 from .data_checks import detect_duplicate_batches
 from .evidence import (
     DEAD_COLOR,
@@ -69,11 +71,15 @@ if _TYPE_CHECKING:
 __all__ = [
     "DEAD_COLOR",
     "DisabledSession",
+    "ExpertParameter",
+    "expert_parameters",
     "IDLE_COLOR",
     "STARVED_COLOR",
     "JsonlSink",
     "MISSING_COLOR",
     "MemorySink",
+    "Passes",
+    "pass_diagnostics",
     "RestoredProgress",
     "Router",
     "RunInfo",

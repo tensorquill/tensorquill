@@ -46,6 +46,10 @@ def _object(value, limit):
     return copied
 
 
+def _private_name(name):
+    return (_secret_key(name) or bool(_PRIVATE.search(name.replace(".", "_"))) or sanitize_text(name) != name)
+
+
 def _label(text, *, key=False):
     return (type(text) is str and 0 < len(text) <= 64 and sanitize_text(text) == text
             and re.fullmatch(r"\w[\w-]*(?:/\w[\w-]*)*" if key else r"\w[\w-]*", text)
@@ -321,7 +325,10 @@ class _Batch:
         for item, row, _ in self.items:
             if row is not None:
                 row = row.copy()
-                _attach(row, [item])
+                if "evaluation" in row:
+                    row["evaluation"] = json.loads(item)
+                else:
+                    _attach(row, [item])
                 records.append(row)
         if self.overflow:
             row = self.last.copy()
@@ -415,16 +422,29 @@ class _Buffer:
             entry = _refusal(entry, "byte_limit")
             item = _encode(entry)
         row = None if step is None else session._scalar_record(step, {})
+        self._publish(item, row, entry, session)
+
+    def add_evaluation(self, value, step, session):
+        item = _encode(value)
+        if len(item) > 65536:
+            return "buffer_limit"
+        row = session._scalar_record(step, {})
+        row["evaluation"] = None
+        return self._publish(item, row, None, session)
+
+    def _publish(self, item, row, entry, session):
         ticket = _Ticket()
         try:
             reserved = self._reserve(ticket, item, row is not None)
+            if entry is None and not reserved:
+                return "buffer_limit"
             if not reserved and "reason" not in entry:
                 entry = _refusal(entry, "buffer_limit")
                 item = _encode(entry)
                 reserved = self._reserve(ticket, item, row is not None)
             if session._closed or session._stopped:
                 self._refund(ticket)
-                return
+                return "closed" if session._closed else "capture_failed"
             if not reserved:
                 slot = 0 if row is None else 1
                 pending = self.pending
@@ -432,9 +452,10 @@ class _Buffer:
                 # Only built-in integer and list operations between reading and replacing the marker.
                 marker[0], pending[slot] = pending[slot][0] + 1, marker
                 return
-            if row is not None and "reason" not in entry:
-                row["scalars"] = {name: entry["value"]}
+            if row is not None and entry is not None and "reason" not in entry:
+                row["scalars"] = {entry["name"]: entry["value"]}
             self.pending.append((item, row, ticket))
+            return "pending"
         except BaseException:
             # An interrupted append may already have published. Check the prefix first:
             # a handoff sets the permanent flag before removing any of its tickets.

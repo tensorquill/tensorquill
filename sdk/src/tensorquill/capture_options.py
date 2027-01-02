@@ -44,6 +44,8 @@ from .identity import BOUNDS as _BOUNDS
 from .distributed import unwrap_local
 from .capture_stats import LayerFilter, _DTensor, _select_layers
 from .capture_routers import Router, _auto_routers, _check_router, _entropy_refusal, _prepare_routers
+from .capture_passes import plan_passes
+from .evidence_passes import Passes
 from .capture_updates import check_readers
 from .capture_gradients import plan_gradients
 from .data import _CheckpointReaders, _DatasetReaders
@@ -276,6 +278,7 @@ class _Plan:
     gradient_readers: tuple[Any, ...] = ()
     dataset_readers: Any = None
     checkpoint_readers: Any = None
+    passes: Passes | None = None
 
     def reader_names(self) -> dict[str, list[str]]:
         """The available readers, including those that can first match after init."""
@@ -349,6 +352,7 @@ def _plan_session(
     mirror_scalars: bool = False,
     start_step: Any = 0,
     token_entropy: bool = False,
+    passes: Passes | None = None,
     replica_probe: Any = False,
     optimizers: Any = None,
     updates: bool = False,
@@ -465,6 +469,7 @@ def _plan_session(
     return _Plan(
         grad_every=grad_every, weight_every=weight_every, probe_fn=probe_fn, probe_off=probe_off, params=params,
         replicas=replicas,
+        passes=plan_passes(passes, modules, selected, planned_routers),
         selected=selected, routers=planned_routers, router_refused=router_refused, probe_blocks=probe_blocks, head=head,
         scaler=scaler if scaler is not None and scaler.is_enabled() else None,
         mirror_scalars=mirror_scalars, auto=auto,

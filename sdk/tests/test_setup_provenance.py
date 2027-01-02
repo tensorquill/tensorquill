@@ -1186,7 +1186,7 @@ def test_a_recomputed_scalar_span_can_disprove_the_training_rows_setup_order(tmp
 
     def read(decoded):
         # Supply decoded rows at the Parquet boundary, keeping the real report and training judge.
-        def ordered(path, rank, orders, *, scalars):
+        def ordered(path, rank, orders, *, scalars, score_gaps=None):
             assert path == folder / "rank=0" and rank == 0 and scalars
             return decoded
 

@@ -33,6 +33,7 @@ import torch
 from torch import nn
 from torch.nn.utils import parametrize
 
+from . import capture_phases
 from .capture_tensors import ACTIVATION_UNREAD, COMPILED_UNREAD_SUFFIX, PARTIAL_UNREAD, tensor_values
 
 
@@ -45,7 +46,14 @@ _LOW_PRECISION = (torch.float16, torch.bfloat16)
 LayerFilter = Callable[[str, nn.Module], bool]
 
 
-def _first_tensor(output: Any, *, integer: bool, tensor_readers: tuple | None = None) -> torch.Tensor | str | None:
+def _scaled_l2(values: torch.Tensor, scale: torch.Tensor, dim: int | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute the L2 norm in units of the absolute maximum to avoid squaring extreme magnitudes."""
+    scaled = values / torch.where(scale == 0, 1., scale)
+    return scaled, torch.linalg.vector_norm(scaled, dim=dim)
+
+
+def _first_tensor(output: Any, *, integer: bool, tensor_readers: tuple | None = None,
+                  identify: bool = False) -> torch.Tensor | tuple[torch.Tensor, bool] | str | None:
     """When reading activations, select by represented dtype, including integer-backed floating values."""
     if isinstance(output, torch.Tensor):
         candidates = (output,)
@@ -58,6 +66,7 @@ def _first_tensor(output: Any, *, integer: bool, tensor_readers: tuple | None = 
     for item in candidates:
         if not isinstance(item, torch.Tensor):
             continue
+        converted = False
         if tensor_readers is not None and type(item) not in _PLAIN_TYPES:
             distributed = type(item) is _DTensor
             if distributed:
@@ -68,6 +77,7 @@ def _first_tensor(output: Any, *, integer: bool, tensor_readers: tuple | None = 
             if _compiled_subclass(item):
                 return item
             if type(item) not in _PLAIN_TYPES:
+                converted = True
                 item = tensor_values(item, tensor_readers, strict=distributed)
                 if item is None:
                     return ACTIVATION_UNREAD
@@ -78,7 +88,7 @@ def _first_tensor(output: Any, *, integer: bool, tensor_readers: tuple | None = 
         if item.is_complex():
             continue
         if item.is_floating_point() != integer and item.dtype != torch.bool:
-            return item
+            return (item, converted) if identify else item
     return None
 
 
@@ -158,6 +168,7 @@ def _stats_hook(
     held: _Held | None = None,
     traced: _Traced | None = None,
     tensor_readers: tuple = (),
+    pass_target=None,
 ) -> Callable[..., None]:
     """The forward hook that writes a watched block's output statistics into row `row` of `buf`.
     Nothing in it raises into training. An output it cannot read leaves no entry for the block
@@ -195,7 +206,7 @@ def _stats_hook(
     index = torch.full((1,), row, dtype=torch.int64, device=buf.device)
 
     def kept_eager() -> torch.Tensor:
-        return buf[row, 2]
+        return buf[row]
 
     def write_eager(stats: torch.Tensor) -> None:
         buf[row] = stats
@@ -213,7 +224,12 @@ def _stats_hook(
             problems.append(why())
 
     def read(output: Any) -> None:
-        x = _first_tensor(output, integer=False, tensor_readers=tensor_readers)
+        if pass_target is not None:
+            pass_target.observe()
+        x = _first_tensor(output, integer=False, tensor_readers=tensor_readers, identify=phase.peak_dtype)
+        converted = False
+        if isinstance(x, tuple):
+            x, converted = x
         if x is None:
             refuse(lambda: (
                 "its output holds no real floating-point tensor at its top level (a tensor, or a tuple, list or "
@@ -247,8 +263,13 @@ def _stats_hook(
             mean, std, peak, zfrac = _move_statistics(torch.stack((mean, std, peak, zfrac)), buf).unbind()
         kept = _row_max_compiled(buf, index) if torch.compiler.is_compiling() else kept_eager()
         # A failed conversion invalidates every observation in this window, including a later valid one.
-        missing = kept < 0
-        amax = torch.where(missing, kept, torch.maximum(peak, kept))
+        missing = kept[2] < 0
+        amax = torch.where(missing, kept[2], torch.maximum(peak, kept[2]))
+        seen = (~missing).float()
+        if phase.peak_dtype:
+            dtype = None if converted else x.dtype
+            code = 2. if dtype == torch.float16 else 3. if dtype == torch.bfloat16 else 4. if dtype == torch.float32 else 1.
+            seen = seen * torch.where(peak < kept[2], kept[_SEEN], code)
         stats = torch.where(
             stat_idx == 0,
             mean,
@@ -258,7 +279,7 @@ def _stats_hook(
                 torch.where(
                     stat_idx == 2,
                     amax,
-                    torch.where(stat_idx == 3, zfrac, (~missing).float()),
+                    torch.where(stat_idx == 3, zfrac, seen),
                 ),
             ),
         )
@@ -266,6 +287,10 @@ def _stats_hook(
             _set_row_compiled(buf, index, stats)
         else:
             write_eager(stats)
+        if pass_target is not None:
+            if x.dtype == torch.float64 and x.device == buf.device:
+                peak = torch.where((peak == 0) & (x != 0).any(), torch.nan, peak)
+            pass_target.activation(xf, mean, std, peak, zfrac)
 
     def hook(module: nn.Module, args: Any, output: Any) -> None:
         if torch.compiler.is_compiling():
@@ -280,6 +305,8 @@ def _stats_hook(
         try:
             read(output)
         except Exception as error:  # noqa: BLE001, F841 the lambda below reads it, and refuse calls that lambda at once
+            if capture_phases._from_signal_handler(error):
+                raise
             refuse(lambda: f"reading its output raised {type(error).__name__}")  # noqa: F821 refuse calls this lambda at once, inside the except
 
     hook.problems = problems  # type: ignore[attr-defined]
@@ -438,11 +465,11 @@ def _entropy_update_compiled(entropy: torch.Tensor, added: torch.Tensor, max_abs
 
 @torch.compiler.allow_in_graph
 def _row_max_compiled(buf: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
-    """The largest magnitude a layer's row holds so far: the hook's one read of its buffer."""
+    """Read the previous maximum and its dtype together, outside checkpoint recomputation."""
     if not _real(buf):
         with _NotRecomputed():
-            return buf.index_select(0, index)[0, 2]
-    return buf.index_select(0, index)[0, 2]
+            return buf.index_select(0, index)[0]
+    return buf.index_select(0, index)[0]
 
 
 @torch.library.custom_op("tensorquill::stats_write", mutates_args={"buf"})
@@ -621,6 +648,7 @@ class _Evaluating:
     def __init__(self) -> None:
         self.on = False
         self.live = True
+        self.peak_dtype = False
         self.kept: Any = None
 
 

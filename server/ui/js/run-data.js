@@ -2,9 +2,9 @@
 /** @import { FirstRow, RankAttempts, RunBase, RunData, Segment } from "../../types/app" */
 /** @import { FirstThresholds, Incident, JoinedRank, Reading, Report, ReportSummary } from "../../types/evidence" */
 /**
- * @typedef {{ signal?: AbortSignal, current?(): boolean, selectedRank?: number, reports?: boolean, attempts?: boolean, incident?: string, wait?: number }} LoadOptions
+ * @typedef {{ signal?: AbortSignal, current?(): boolean, selectedRank?: number, reports?: boolean, attempts?: boolean, retention?: boolean, incident?: string, wait?: number }} LoadOptions
  * @typedef {{ starts: number[], ends: number[] }} Hints
- * @typedef {{ starts?: (FirstRow | null)[], signal?: AbortSignal, disputed: number[], reports: boolean, attempts: boolean, wait: number | null, comparison?: string }} Wanted
+ * @typedef {{ starts?: (FirstRow | null)[], signal?: AbortSignal, disputed: number[], reports: boolean, attempts: boolean, retention?: boolean, wait: number | null, comparison?: string }} Wanted
  * @typedef {{ rank: number, key: string }} AttemptRequest
  * @typedef {AttemptRequest & { attempt: number | null, summary: ReportSummary, storedStep: number | null, pending: boolean }} ReportRequest
  * @typedef {{ proof: string, groups: string, reports: ReportRequest[], signal?: AbortSignal }} Validation
@@ -143,7 +143,7 @@ export async function loadRun(runId, options) {
     const disputed = thresholdsChanged(ranks, seen) ? seen.map((report) => report.rank)
       : withReports ? incidentEvidence(listed, summary, status, seen).disputed : [];
     await reader.want(ranks, { signal, reports: withReports, attempts: withAttempts, starts, disputed, comparison,
-      wait: direct ? null : options?.wait ?? WAIT_MS });
+      retention: options?.retention, wait: direct ? null : options?.wait ?? WAIT_MS });
     if (!current()) return null;
     const result = withReads(base, reader);
     if (direct && shown && result.pending && findIncident(result.incidents, options.incident) < 0) {
@@ -211,6 +211,7 @@ export function withReads(data, given) {
     first,
     judged: data.last === null ? null : judgedThrough(judgedRanks(data.ranks, reports.reports), data.last, first, reports.reading),
     reports: reports.reports,
+    earlierRetention: reports.earlierRetention,
     reading: Object.assign({ omitted }, reports.reading),
     attempts: attempts.attempts,
     attemptsReading: attempts.reading,
@@ -289,6 +290,11 @@ function retryAt(held, want, revalidate = false) {
   return held.failed && (revalidate || held.tries <= RETRIES) ? held.at + Math.max(RETRY_MS, retryAdvice(held)) : Infinity;
 }
 
+/** @param {unknown} failure @returns {failure is ReadFailure} */
+function temporary(failure) {
+  return failure instanceof ReadFailure && (failure.status === 0 || failure.status === 429 || failure.status >= 500);
+}
+
 class RunReader {
   /** @param {string} runId @param {typeof read} readFn */
   constructor(runId, readFn) {
@@ -300,6 +306,9 @@ class RunReader {
     this.retryAfter = new Map();
     /** @type {Validation} */
     this.validation = { groups: "", proof: "", reports: [] };
+    this.nextEvaluation = 0;
+    /** @type {Map<number, number>} */
+    this.retentionTimes = new Map();
     /** @type {ReturnType<typeof decodedCache<number, [Report, FirstThreshold | null | undefined]>>} */
     this.saved = decodedCache();
     /** @type {Map<number, FirstThreshold | null>} */
@@ -366,11 +375,28 @@ class RunReader {
       const now = Date.now();
       const verify = options.comparison !== undefined;
       if (groups !== owner.groups) this.reports.clear();
+      const keepRetention = options.retention && owner.proof === proof;
+      if (!keepRetention) this.retentionTimes.clear();
+      const discover = [];
       for (const request of requests) {
         const held = this.reports.get(request.rank);
+        // Verification retires the whole report. Curves may still date its cached scores for the same inputs.
+        if (keepRetention && held?.current && held.key === request.key && held.report.retention && held.successfulAt !== null) {
+          this.retentionTimes.set(request.rank, held.successfulAt);
+        }
         if (verify && held?.current) this.reports.delete(request.rank);
         request.pending = !held || held.key !== request.key || now >= retryAt(held, request, verify) ||
           held.current && (verify || options.disputed.includes(request.rank));
+        if (options.retention && held?.current && !request.pending) {
+          if (held.report.retention) request.pending = true;
+          else discover.push(request);
+        }
+      }
+      // A first score leaves the training summary unchanged. Rotate one page of unscored ranks per Curves poll.
+      const start = Math.max(0, discover.findIndex(request => request.rank >= this.nextEvaluation));
+      for (const request of discover.slice(start, start + PAGE_RANKS)) {
+        request.pending = true;
+        this.nextEvaluation = request.rank + 1;
       }
       this.validation = { groups, proof, signal: options.signal, reports: requests };
     }
@@ -516,12 +542,14 @@ class RunReader {
     const delay = /** @type {{ retryAfter?: number } | null} */ (entry.failed)?.retryAfter;
     if (delay) this.retryAfter.set(want.rank, at + delay);
     if (owner !== this.validation) return;
+    if (!temporary(entry.failed)) this.retentionTimes.delete(want.rank);
     want.pending = false;
     /** @type {ReportRecord} */
     const record = { key: want.key, attempt: want.attempt, tries, at, successfulAt, ...entry };
     this.reports.set(want.rank, record);
     if (record.report) {
       this.saved.set(want.rank, [record.report, this.firsts.get(want.rank)], () => {
+        this.retentionTimes.delete(want.rank);
         record.report = null;
         this.firsts.set(want.rank, null);
         if (record.current) {
@@ -560,9 +588,8 @@ class RunReader {
     let problem = null;
     for (const rank of reading.failed) {
       const entry = this.reports.get(rank);
-      if (!entry || entry.unmatched || !(entry.failed instanceof ReadFailure)) return null;
+      if (!entry || entry.unmatched || !temporary(entry.failed)) return null;
       const error = /** @type {import("../../types/app").ReadProblem} */ (entry.failed);
-      if (error.status !== 0 && error.status !== 429 && !(error.status && error.status >= 500)) return null;
       const retryAfter = Math.max(0, entry.at + retryAdvice(entry) - Date.now());
       if (!problem || retryAfter > (problem.retryAfter || 0)) problem = { ...error, retryAfter };
     }
@@ -573,11 +600,12 @@ class RunReader {
     return this.firsts;
   }
 
-  /** @param {JoinedRank[]} ranks @returns {{ reports: Report[], unmatched?: boolean, reading: Reading }} */
+  /** @param {JoinedRank[]} ranks @returns {{ reports: Report[], earlierRetention?: RunData["earlierRetention"], unmatched?: boolean, reading: Reading }} */
   reportsNow(ranks) {
     const reports = [];
     const failed = [];
     const earlier = [];
+    const earlierRetention = [];
     const limited = [];
     let unmatched = false;
     let read = 0;
@@ -591,7 +619,11 @@ class RunReader {
         failed.push(rank.rank);
         continue;
       }
-      if (held?.report) this.saved.get(rank.rank);
+      const at = this.retentionTimes.get(rank.rank);
+      const saved = held?.report || at !== undefined ? this.saved.get(rank.rank)?.[0] : undefined;
+      if (at !== undefined && saved?.retention && reportMatches(saved, rank.report, rank.rank, rank.last_step)) {
+        earlierRetention.push({ rank: rank.rank, at, retention: saved.retention });
+      }
       if (same && held.current) {
         reports.push(held.report);
         read += 1;
@@ -606,7 +638,7 @@ class RunReader {
         earlier.push({ rank: rank.rank, step: held.report.last_step, at: held.successfulAt });
       }
     }
-    return { reports, unmatched, reading: { total: current.length, read, failed, pending, earlier, ...(limited.length && { limited }) } };
+    return { reports, earlierRetention, unmatched, reading: { total: current.length, read, failed, pending, earlier, ...(limited.length && { limited }) } };
   }
 
   /** @param {JoinedRank[]} ranks @returns {{ attempts: RankAttempts[], reading: Reading }} */

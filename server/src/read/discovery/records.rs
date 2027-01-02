@@ -536,6 +536,31 @@ fn from_record(
     };
     // Carry the exact validated value for numeric fields. A dynamic name can also name a sibling field.
     let mut add = |k: Key, v: &Value| emit(k, pos, Facts::new(v));
+    for name in [
+        "passes",
+        "expert_parameters",
+        "evaluation",
+        "integrity",
+        "numerical_context",
+    ] {
+        if let Some(data) = row.get(name) {
+            let mut k = key("diagnostic", name);
+            k.kind = "summary";
+            if (name == "evaluation") == pos.seq.is_some()
+                && super::diagnostics::readable(name, data, row)
+                && (name != "evaluation"
+                    || data["checkpoint"].is_null()
+                    || data["checkpoint"]["after_step"]
+                        .as_str()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        == Some(pos.step))
+            {
+                add(k, data);
+            } else {
+                add(k.refused("invalid"), &Value::Null);
+            }
+        }
+    }
     for (entity, source) in row["moe_source"].as_object().unwrap_or(&empty) {
         let mut k = key("router", "moe_source");
         k.kind = "summary";
@@ -1229,6 +1254,7 @@ fn wanted(key: &Key, name: &str) -> bool {
         }
         "probe" => matches!(name, "probe_json" | "probe_maps" | "probe_histograms"),
         "router" => matches!(name, "moe_counts" | "moe_top_k" | "moe_stats"),
+        "diagnostic" if key.name == "expert_parameters" => name == "step_skipped",
         "clipping" => matches!(name, "clip_grad_norm" | "step_skipped"),
         "replica" => name == "replica_spread",
         "column" => name == key.name,

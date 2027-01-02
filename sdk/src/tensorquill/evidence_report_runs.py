@@ -396,7 +396,7 @@ def _one_reading(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]) 
     def judge_rank(own: list[dict[str, Any]], *, rank: int, path: Path, end: Any, run_manifest: Any,
                    recorded: list[dict[str, Any]], cut: int) -> dict[str, Any]:
         every[rank], left_out[rank] = recorded, cut
-        evidence, judges[rank] = _ev_report._judged(own, rank=rank, path=path, end=end, run_manifest=run_manifest)
+        evidence, judges[rank] = _ev_report._judged(recorded, rank=rank, path=path, end=end, run_manifest=run_manifest, score_cut=bool(cut))
         return evidence
 
     read = _ev_all_ranks._records_read(folder, (run, runs), judge_rank=judge_rank)

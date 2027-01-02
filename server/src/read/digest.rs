@@ -125,7 +125,7 @@ impl<'de> Visitor<'de> for Digest {
                 map.next_value_seed(FirstOfEachCategory)?
             } else if key == "judge_revision" {
                 map.next_value_seed(UnsignedMark::Revision)?.into()
-            } else if key == "training_parts" {
+            } else if key == "training_parts" || key == "scalar_parts" {
                 map.next_value_seed(UnsignedMark::Parts)?.into()
             } else if key == "thresholds" {
                 map.next_value_seed(Threshold(0))?

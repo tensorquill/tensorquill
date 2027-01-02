@@ -18,7 +18,7 @@ import math
 import struct
 from typing import Any, Callable, Iterable, Mapping
 
-from .jsontext import loads as _json_loads
+from .jsontext import DEPTH_LIMIT, loads as _json_loads
 from .identity import SCALAR_VERSION, SCHEMA_VERSIONS, MalformedRecordError, check, is_scalar_record
 from .sink import _finite
 
@@ -88,6 +88,43 @@ def _json(value: Any) -> str:
         return json.dumps(value, separators=(",", ":"), sort_keys=True, allow_nan=False)
     except ValueError:
         return json.dumps(_finite(value), separators=(",", ":"), sort_keys=True, allow_nan=False)
+
+
+def _stable_text(text: str) -> bool:
+    """Two surrogate code points can collapse into one character when JSON is decoded."""
+    text = str.__str__(text)
+    return text.isascii() or _encodable(text) or _json_loads(_json(text)) == text
+
+
+def _literal_context(value: Any, seen: set[int], depth: int = 1, field: str | None = None) -> Any:
+    """Normalize field labels and dtype values, leaving identity-bearing names strict."""
+    if value is None or type(value) is bool or type(value) is int:
+        return value
+    if type(value) is float and math.isfinite(value) or type(value) is str and _stable_text(value):
+        return value
+    if (type(value) is not dict and type(value) is not list) or depth >= DEPTH_LIMIT or id(value) in seen:
+        raise ValueError
+    seen.add(id(value))
+    if type(value) is list:
+        return [_literal_context(v, seen, depth + 1) for v in value]
+    result = {}
+    for key, item in value.items():
+        if (depth == 1 or depth == 2 and field == "weights") and issubclass(type(key), str):
+            key = str.__str__(key)
+        if type(key) is not str or not _stable_text(key) or key in result:
+            raise ValueError
+        if depth == 2 and field == "dtypes" and issubclass(type(item), str):
+            item = str.__str__(item)
+        result[key] = _literal_context(item, seen, depth + 1, key)
+    return result
+
+
+def _numerical_context(value: Any) -> Any:
+    """Share the same bounded JSON representation between direct reads and Flight replay."""
+    try:
+        return _literal_context(value, set())
+    except ValueError:
+        return None
 
 
 def _ordered_json(value: Any) -> str:
@@ -209,6 +246,11 @@ def record_to_row(
     A scalar-only record (`identity.is_scalar_record`) whose `seq` the column cannot hold raises the same error,
     naming `seq` (section 4.4).
 
+    The layers and grad_norms maps require string names. Non-string names raise ValueError because
+    conversion to JSON can collapse distinct keys. A decoded map with repeated names also raises
+    ValueError while those names remain, as only the last value is available.
+    In numerical_context, string-backed field names and dtype labels use their underlying text.
+    A context that cannot be represented faithfully travels as null, preserving its training record.
     The rest is `_row`'s."""
     check(record, where)
     if is_scalar_record(record):
@@ -274,6 +316,8 @@ def _row(
         if spec is None or (value is None and key not in always):
             extra[key] = value
             continue
+        if key in ("layers", "grad_norms") and isinstance(value, _RepeatedNames) and not value.repeated.isdisjoint(value):
+            raise ValueError(f"cannot re-encode a decoded {key} map with duplicate names")
         if key in _STRUCT_MAPS:
             held, refused, counted = _structs(value, *_STRUCT_MAPS[key])
             row[spec[0]] = held
@@ -328,6 +372,13 @@ def _row(
     row["attempt"] = _int(record.get("attempt", 0))
     row["step"] = _int(record["step"])
     if extra:
+        if "numerical_context" in extra:
+            extra["numerical_context"] = _numerical_context(extra["numerical_context"])
+        for key in ("layers", "grad_norms"):
+            entries = extra.get(key)
+            if isinstance(entries, dict) and any(not isinstance(name, str) or not _stable_text(name)
+                                                 for name, _ in entries.items()):
+                raise ValueError(f"{key} requires names preserved by JSON")
         row["extra_json"] = _json(extra)
     return row
 
@@ -676,7 +727,7 @@ def row_to_record(row: Mapping[str, Any]) -> dict[str, Any]:
             pairs = row.get(column)
             if pairs is not None:
                 refused = extra.pop(key) if isinstance(extra.get(key), dict) else None
-                record[key] = _structs_back(pairs, refused)
+                record[key] = _structs_back(pairs, refused, layers=key == "layers")
             continue
         if key == "probe":
             if row.get(column) is not None:
@@ -692,6 +743,8 @@ def row_to_record(row: Mapping[str, Any]) -> dict[str, Any]:
             value = _text_back(row, column, unread)
             if column not in unread:
                 record[key] = value
+        elif column == "grad_norms":
+            record[key] = _named_values((k, _plain(v)) for k, v in value)
         elif column in _MAP_COLUMNS:
             record[key] = {k: _plain(v) for k, v in value}
         else:
@@ -701,7 +754,7 @@ def row_to_record(row: Mapping[str, Any]) -> dict[str, Any]:
     if extra:
         for key in (*_SPLIT, "scalars"):
             if key in record and isinstance(extra.get(key), dict):
-                record[key] = {**record[key], **extra.pop(key)}
+                record[key].update(extra.pop(key))
         record.update(extra)
     if unread:
         record[COLUMNS_NOT_READ] = ColumnsNotRead(unread)
@@ -732,13 +785,35 @@ def _json_kind(value: Any) -> str:
     return {list: "a list", str: "a string", bool: "a boolean", type(None): "null"}.get(type(value), "a number")
 
 
-def _structs_back(pairs: Iterable[tuple[str, Any]], refused: Mapping[str, Any] | None) -> dict[str, Any]:
+class _RepeatedNames(dict):
+    """Keep last-value lookup for detectors, and ambiguous names for numerical observations."""
+
+    def __init__(self, values, repeated):
+        super().__init__(values)
+        self.repeated = frozenset(repeated)
+
+    def copy(self):
+        return _RepeatedNames(self, self.repeated)
+
+
+def _named_values(pairs):
+    values = {}
+    repeated = set()
+    for name, entry in pairs:
+        if name in values:
+            repeated.add(name)
+        values[name] = entry
+    return _RepeatedNames(values, repeated) if repeated else values
+
+
+def _structs_back(pairs: Iterable[tuple[str, Any]], refused: Mapping[str, Any] | None,
+                  *, layers: bool = False) -> dict[str, Any]:
     """A struct map read back in its stored order: each struct without its null fields, an entry's
     refused fields merged into it, a null struct replaced by the entry it held the place of, and a name
     the map does not hold appended (section 1.4)."""
-    value: dict[str, Any] = {}
-    for name, entry in pairs:
-        value[name] = None if entry is None else {k: _plain(v) for k, v in entry.items() if v is not None}
+    entries = ((name, None if entry is None else {k: _plain(v) for k, v in entry.items() if v is not None})
+               for name, entry in pairs)
+    value = _named_values(entries) if layers else dict(entries)
     for name, more in (refused or {}).items():
         if isinstance(value.get(name), dict) and isinstance(more, dict):
             value[name] = {**value[name], **more}

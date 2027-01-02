@@ -97,7 +97,7 @@ pub(super) fn item(key: &Key, pos: Position, facts: super::records::Facts, q: &S
             }
             entry["value"].clone()
         }
-        "scalar" | "layer" | "router" | "parameter" => row.clone(),
+        "scalar" | "layer" | "router" | "parameter" | "diagnostic" => row.clone(),
         "training" if name == "step_skipped" => {
             if matches!(q.mode, "point" | "rows") {
                 out["update"] = update(row).unwrap_or_else(|| json!({"unreadable": true}));

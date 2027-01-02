@@ -319,3 +319,57 @@ def _embedding_row(module, path, params, row):
     if not delta.requires_grad:
         return False, f"adapter {adapter} row parameter is frozen", [name]
     return True, f"trainable through adapter {adapter}", [name]
+
+
+def _factor_scale(module, adapter):
+    value = module.scaling[adapter]
+    return value if type(value) in (float, int) and 0 < value <= 1e15 else None
+
+
+def _factor_groups(model, parameters):
+    """Identify dense factors once. Read their host scaling at each gradient boundary."""
+    import weakref
+
+    from ..capture_phases import _from_signal_handler
+
+    found, owners = {}, {}
+    for path, module in model.named_modules():
+        if not _loaded_type(module, "peft.tuners.lora.layer", "Linear"):
+            continue
+        try:
+            for adapter in _active_names(module):
+                ok, _, names = _linear_target(module, path, parameters, adapter)
+                if ok is not True:
+                    continue
+                for name, side in zip(names, ("a", "b"), strict=True):
+                    found[name] = dict(adapter=adapter, role=path.rsplit(".", 1)[-1], factor=side, scale=None)
+                    owners[name] = (weakref.ref(module), weakref.ref(parameters[name]), adapter, side)
+        except Exception as error:
+            if _from_signal_handler(error):
+                raise
+            continue
+
+    def bind(names):
+        selected = {name: owners[name] for name in names}
+
+        def read():
+            scales = {}
+            for name, (ref, original, adapter, side) in selected.items():
+                try:
+                    layer = ref()
+                    param = original()
+                    if (layer is None or param is None or not param.requires_grad or layer.disable_adapters
+                            or layer.merged_adapters or adapter not in _active_names(layer)):
+                        continue
+                    factors = layer.lora_A if side == "a" else layer.lora_B
+                    if factors[adapter].weight is param:
+                        scales[name] = _factor_scale(layer, adapter)
+                except Exception as error:
+                    if _from_signal_handler(error):
+                        raise
+                    continue
+            return scales
+
+        return read
+
+    return found, bind

@@ -1,6 +1,7 @@
 /** @typedef {(rank: number) => boolean} Domain */
 /** @typedef {Map<number, Map<string, LocalSpan>>} Spans */
 /** @import { LocalReport, LocalRankState, LocalSpan, LocalWindow, LocalFinding, ReportCoverage, WatchdogRank } from "../../../types/local" */
+import { validateCapture } from "./capture-checks.js";
 import { KIND_CLASS } from "./kinds.js";
 import { count, envelope, equal, keys, list, long, numeric, one, ranks, sameNumber, windows, requireValid as check } from "./local-json.js";
 
@@ -131,6 +132,42 @@ function contains(span, step, kind) {
     (checksEveryAttempt(kind) || span.superseded_from_step == null || step < long(span.superseded_from_step));
 }
 
+/** @param {import("../../../types/capture").Capture} item @param {Map<string, LocalSpan>} spans */
+function captureCoordinates(item, spans) {
+  /** @param {string} attempt @param {string} step */
+  const at = (attempt, step) => check(contains(spans.get(attempt), long(step), "training"));
+  for (const history of [item.passes, item.expert_parameters, item.integrity]) {
+    for (const row of history?.rows ?? []) at(row.attempt, row.step);
+  }
+  const { gradients, starvation, early } = item.training_diagnostics ?? {};
+  if (gradients) at(gradients.attempt, gradients.step);
+  for (const s of starvation?.segments ?? []) {
+    at(s.attempt, s.first);
+    at(s.attempt, s.last);
+    if (s.recovery !== null) at(s.attempt, s.recovery);
+  }
+  if (early) {
+    for (const step of [early.first, early.last]) {
+      if (step !== null) check([...spans.values()].some(span => contains(span, long(step), "training")));
+    }
+    for (const t of [early.loss, early.gradient]) {
+      for (const p of [t.first, t.latest, t.peak, t.nonfinite]) if (p) at(p.attempt, p.step);
+    }
+  }
+  const health = item.numerical_health;
+  if (!health) return;
+  for (const rows of [health.weights, health.peaks, health.experts]) for (const row of rows) at(row.attempt, row.step);
+  for (const row of health.streaks) {
+    at(row.attempt, row.first);
+    at(row.attempt, row.last);
+  }
+  const loss = health.loss;
+  if (loss) for (const window of [loss.reference, loss.recent]) {
+    at(loss.attempt, window.first);
+    at(loss.attempt, window.last);
+  }
+}
+
 /** @overload @param {unknown} doc @returns {asserts doc is LocalReport} */
 /** @param {LocalReport} doc @returns {asserts doc is LocalReport} */
 function validateReport(doc) {
@@ -146,7 +183,15 @@ function validateReport(doc) {
   const o = doc.omissions;
   keys(o, "findings source_limitations not_read unsupported narrowed");
   check(count(o.not_read) <= count(o.source_limitations) && count(o.findings) === count(o.unsupported) + count(o.narrowed));
-  keys(doc.payload, "findings total");
+  keys(doc.payload, "findings total", "capture");
+  if (doc.payload.capture !== undefined) {
+    validateCapture(doc.payload.capture, scope);
+    for (const item of doc.payload.capture) {
+      const rank = spans.get(item.rank);
+      check(rank);
+      captureCoordinates(item, rank);
+    }
+  }
   const findings = list(doc.payload.findings);
   check((narrowed || !o.narrowed) && findings.length + o.findings === count(doc.payload.total));
   let previous = 0;

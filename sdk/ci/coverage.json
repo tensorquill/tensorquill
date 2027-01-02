@@ -22526,7 +22526,168 @@
       "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine.py-sdist]",
       "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine.py-wheel]",
       "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine_attention.py-sdist]",
-      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine_attention.py-wheel]"
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/transformer_engine_attention.py-wheel]",
+      "tests/test_evaluation_delivery.py::test_a_score_arriving_between_watch_polls_is_discoverable_in_the_report_and_mcp",
+      "tests/test_evaluation_delivery.py::test_concurrent_scores_reach_the_writer_once_per_offer_and_compare_once_per_observation",
+      "tests/test_evaluation_delivery.py::test_late_scalar_part_updates_only_retention_and_replay_finds_the_same_save",
+      "tests/test_evaluation_delivery.py::test_late_score_changes_reported_retention_without_rejudging_training",
+      "tests/test_evaluation_delivery.py::test_scoped_evidence_distinguishes_partial_from_absent_and_survives_report_replay",
+      "tests/test_evaluation_delivery.py::test_selected_rank_export_carries_scoped_values_and_rejects_untrusted_extensions",
+      "tests/test_evaluations.py::test_duplicate_corrections_never_choose_a_score_or_save_by_arrival",
+      "tests/test_evaluations.py::test_incomplete_evidence_cannot_verify_a_link_and_readers_have_a_bounded_history",
+      "tests/test_evaluations.py::test_inspect_header_keeps_duplicate_metric_suffix_and_cancelled_scores",
+      "tests/test_evaluations.py::test_inspect_success_with_unscored_or_abandoned_samples_is_partial",
+      "tests/test_evaluations.py::test_late_summary_resolves_only_its_own_verified_save_and_survives_flight_replay",
+      "tests/test_evaluations.py::test_lm_eval_leaf_does_not_inherit_population_from_the_best_covered_metric",
+      "tests/test_evaluations.py::test_measured_metric_subset_requires_its_own_population",
+      "tests/test_evaluations.py::test_plain_loop_and_imported_scores_have_the_same_meaning",
+      "tests/test_evaluations.py::test_published_projection_rejects_untrusted_metadata_or_changed_results",
+      "tests/test_evaluations.py::test_real_rollback_reuses_the_step_but_only_the_receipted_save_owns_a_late_result",
+      "tests/test_evaluations.py::test_source_specific_changes_require_a_new_comparison_basis",
+      "tests/test_evaluations.py::test_two_verified_pairs_use_only_the_selected_baseline_and_show_opposite_implications",
+      "tests/test_evaluations.py::test_unavailable_domain_changes_keep_both_observations[changes0-changed_split]",
+      "tests/test_evaluations.py::test_unavailable_domain_changes_keep_both_observations[changes1-changed_population]",
+      "tests/test_evaluations.py::test_unavailable_domain_changes_keep_both_observations[changes2-partial]",
+      "tests/test_evaluations.py::test_unavailable_domain_changes_keep_both_observations[changes3-changed_settings]",
+      "tests/test_evaluations.py::test_unavailable_domain_changes_keep_both_observations[changes4-changed_filter]",
+      "tests/test_evaluations.py::test_unavailable_domain_changes_keep_both_observations[changes5-changed_unit]",
+      "tests/test_evaluations.py::test_unavailable_domain_changes_keep_both_observations[changes6-unknown_settings]",
+      "tests/test_evaluations.py::test_unsupported_oversized_and_malformed_files_refuse_without_disclosing_input",
+      "tests/test_evaluations.py::test_validation_rejects_inconsistent_source_claims_and_unsafe_labels",
+      "tests/test_expert_parameters.py::test_a_long_ring_omits_details_before_the_buffer_budget_is_exceeded",
+      "tests/test_expert_parameters.py::test_declared_shard_and_unsupported_layouts_preserve_missing_and_zero",
+      "tests/test_expert_parameters.py::test_distinct_column_packings_match_optimizer_owned_factors",
+      "tests/test_expert_parameters.py::test_finite_extremes_do_not_hide_beside_nonfinite_slices",
+      "tests/test_expert_parameters.py::test_fused_optimizer_does_not_label_scaled_gradients_as_unscaled",
+      "tests/test_expert_parameters.py::test_invalid_ownership_budget_and_replaced_weight_do_not_fabricate_slices",
+      "tests/test_expert_parameters.py::test_local_hook_and_failed_step_never_relabel_stale_values",
+      "tests/test_expert_parameters.py::test_projection_rejects_bad_evidence_without_converting_whole_norms_to_experts",
+      "tests/test_expert_parameters.py::test_scaler_overflow_does_not_reuse_the_previous_update",
+      "tests/test_expert_parameters.py::test_settled_projection_preserves_skip_uncertainty_and_rejects_forged_claims",
+      "tests/test_expert_parameters.py::test_stacked_outlier_after_accumulation_and_clipping_matches_actual_changes",
+      "tests/test_passes.py::test_a_second_conditional_child_call_keeps_both_values_without_arbitrarily_pairing_one",
+      "tests/test_passes.py::test_backward_replaying_an_already_compiled_block_never_enters_the_pass_record[False]",
+      "tests/test_passes.py::test_backward_replaying_an_already_compiled_block_never_enters_the_pass_record[True]",
+      "tests/test_passes.py::test_concurrent_models_and_reinitialization_keep_attempts_and_held_steps_separate",
+      "tests/test_passes.py::test_conditional_calls_leave_holes_and_only_a_witness_identifies_a_bypass",
+      "tests/test_passes.py::test_known_absence_and_unknown_expectations_remain_distinct",
+      "tests/test_passes.py::test_no_total_or_malformed_measurement_can_supply_a_pass",
+      "tests/test_passes.py::test_only_complete_forwards_survive_overflow_out_of_scope_calls_and_probes",
+      "tests/test_passes.py::test_pass_write_failure_does_not_interrupt_training_or_remove_aggregates",
+      "tests/test_passes.py::test_passes_do_not_change_gradients_rng_or_replay_64_microbatches[False]",
+      "tests/test_passes.py::test_passes_do_not_change_gradients_rng_or_replay_64_microbatches[True]",
+      "tests/test_passes.py::test_reports_reject_altered_values_and_private_names",
+      "tests/test_passes.py::test_routing_compares_assignment_shares_only_on_matched_populations",
+      "tests/test_passes.py::test_the_first_pass_peak_and_router_survive_accumulation",
+      "tests/test_passes.py::test_unreadable_middle_output_survives_but_never_shifts_the_last_call",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/unsloth.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/unsloth.py-wheel]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/_evaluation.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/_evaluation.py-wheel]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/inkling.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/inkling.py-wheel]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/inspect_ai.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/inspect_ai.py-wheel]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/lm_eval.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/lm_eval.py-wheel]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/unsloth.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/unsloth.py-wheel]",
+      "tests/test_training_context.py::test_completed_optimizer_signal_agrees_with_batch_and_clip_counts_but_cannot_clear_a_refusal",
+      "tests/test_training_context.py::test_context_replay_rejects_forged_timing_shapes_and_unbounded_names",
+      "tests/test_training_context.py::test_descriptive_context_survives_replay_and_output_pages_without_changing_judgments",
+      "tests/test_training_context.py::test_observed_gradient_boundary_is_distinct_from_a_manual_read_and_skip",
+      "tests/test_training_context.py::test_optimizer_factor_labels_reject_private_input_and_require_unambiguous_mapping",
+      "tests/test_training_diagnostics.py::test_a_measured_zero_is_a_subject_and_cannot_be_a_divisor",
+      "tests/test_training_diagnostics.py::test_a_repeated_step_interrupts_persistence_even_if_it_first_looked_clear",
+      "tests/test_training_diagnostics.py::test_explicit_canary_unknown_budget_and_sparse_or_resumed_range",
+      "tests/test_training_diagnostics.py::test_factor_comparison_excludes_the_subject_and_incompatible_or_unreadable_peers",
+      "tests/test_training_diagnostics.py::test_flags_use_eligible_live_windows_and_join_last_flag_by_expert_id",
+      "tests/test_training_diagnostics.py::test_initial_trajectory_uses_backward_sums_and_known_attempt_denominators",
+      "tests/test_training_diagnostics.py::test_invalid_context_and_untrusted_saved_summaries_cannot_publish_private_or_unbounded_fields",
+      "tests/test_training_diagnostics.py::test_late_and_nonfinite_readings_cannot_replace_the_baseline",
+      "tests/test_training_diagnostics.py::test_missing_dead_low_traffic_and_restarts_never_prove_recovery",
+      "tests/test_training_diagnostics.py::test_more_than_32_simultaneous_flags_keep_bounded_contiguous_histories",
+      "tests/test_unsloth_monitor.py::test_only_compatible_host_lengths_can_count_documents_and_padding",
+      "tests/test_capture_hook_lifecycle.py::test_a_failed_writer_leaves_other_optimizer_subscribers_active",
+      "tests/test_capture_hook_lifecycle.py::test_overlapping_sessions_do_not_interrupt_an_optimizer_hook_iteration[close-peer-post]",
+      "tests/test_capture_hook_lifecycle.py::test_overlapping_sessions_do_not_interrupt_an_optimizer_hook_iteration[close-peer-pre]",
+      "tests/test_capture_hook_lifecycle.py::test_overlapping_sessions_do_not_interrupt_an_optimizer_hook_iteration[start-peer-post]",
+      "tests/test_capture_hook_lifecycle.py::test_overlapping_sessions_do_not_interrupt_an_optimizer_hook_iteration[start-peer-pre]",
+      "tests/test_capture_numerical_health.py::test_a_zero_clip_result_without_gradients_is_not_a_zero_gradient_update",
+      "tests/test_capture_numerical_health.py::test_legacy_diagnostics_remain_inert_and_malformed_declarations_fail_before_training",
+      "tests/test_capture_numerical_health.py::test_momentum_moves_a_weight_during_zero_gradients_and_expert_weights_use_full_output",
+      "tests/test_capture_numerical_health.py::test_peak_dtype_follows_the_largest_of_repeated_calls_and_latest_equal_peak[False]",
+      "tests/test_capture_numerical_health.py::test_peak_dtype_follows_the_largest_of_repeated_calls_and_latest_equal_peak[True]",
+      "tests/test_capture_numerical_health.py::test_weight_check_counts_only_exactly_comparable_trainable_tensors_once",
+      "tests/test_diagnostic_readers.py::test_a_later_match_does_not_hide_the_affected_group_or_allow_out_of_window_claims",
+      "tests/test_diagnostic_readers.py::test_one_step_can_explain_multiple_deviations_without_altering_training_judgments",
+      "tests/test_evaluation_delivery.py::test_full_accumulation_router_history_survives_both_composite_exports",
+      "tests/test_evaluation_delivery.py::test_other_rank_scores_never_enter_an_implicitly_selected_training_prefix",
+      "tests/test_evaluation_delivery.py::test_report_refuses_extra_capture_fields_and_summary_identifies_recent_saves_and_gaps",
+      "tests/test_evaluation_delivery.py::test_unreadable_first_scalar_part_degrades_only_score_coverage_then_recovers",
+      "tests/test_evaluations.py::test_disputed_baselines_survive_report_validation_without_claiming_a_comparison",
+      "tests/test_evaluations.py::test_inspect_reduced_population_is_separate_from_completed_executions",
+      "tests/test_evaluations.py::test_inspect_requires_actual_reduction_and_both_complete_populations",
+      "tests/test_integrity.py::test_a_changed_or_unobserved_rate_does_not_establish_schedule_agreement",
+      "tests/test_integrity.py::test_captured_mode_is_the_mode_on_entry_and_failed_optimizer_attempts_do_not_leak",
+      "tests/test_integrity.py::test_compiled_training_outputs_gradients_and_rng_match_with_capture_disabled",
+      "tests/test_integrity.py::test_group_rates_compare_before_schedule_advance_across_skip_restore_and_short_tail",
+      "tests/test_integrity.py::test_independent_concurrent_runs_and_bounded_partial_evidence",
+      "tests/test_integrity.py::test_length_checks_compare_matching_units_and_stages_per_original_microbatch",
+      "tests/test_integrity.py::test_only_an_optimizer_that_consumes_group_rates_can_establish_their_use",
+      "tests/test_integrity.py::test_only_independent_padding_and_verified_key_visibility_prove_exposure",
+      "tests/test_integrity.py::test_real_second_moment_coefficients_and_independently_formed_complement",
+      "tests/test_integrity.py::test_reject_untrusted_claims_without_losing_independent_observations",
+      "tests/test_integrity.py::test_training_intent_excludes_validation_failed_forwards_replay_and_frozen_child",
+      "tests/test_numerical_health.py::test_active_zero_streak_survives_history_limits_and_unrelated_scope_changes",
+      "tests/test_numerical_health.py::test_checked_projection_rejects_inconsistent_statistics_and_untrusted_names",
+      "tests/test_numerical_health.py::test_checkpoint_load_breaks_gradient_and_loss_history_and_restarts_the_next_weight_check",
+      "tests/test_numerical_health.py::test_dtype_annotation_preserves_spike_and_does_not_replace_nonfinite_handling",
+      "tests/test_numerical_health.py::test_expert_population_uses_current_ownership_and_no_factor_or_missing_slice",
+      "tests/test_numerical_health.py::test_loss_comparison_excludes_a_changed_declared_reduction_and_repeated_update",
+      "tests/test_numerical_health.py::test_loss_windows_are_disjoint_at_the_comparison_and_recover",
+      "tests/test_numerical_health.py::test_missing_backward_loss_different_objective_sparse_and_rollback_reset_both_windows",
+      "tests/test_numerical_health.py::test_zero_norms_require_consecutive_applied_updates_of_one_scope_and_timing",
+      "tests/test_passes.py::test_ambiguous_reentry_preserves_the_outer_forward_position_and_expected_calls",
+      "tests/test_passes.py::test_nonzero_activation_outside_float32_range_cannot_supply_a_zero_baseline",
+      "tests/test_passes.py::test_representable_pass_norms_survive_extreme_intermediate_squares",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/adam.py-sdist]",
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/adam.py-wheel]",
+      "tests/test_capture_numerical_health.py::test_empty_or_partial_clips_cannot_establish_a_zero_total[False]",
+      "tests/test_capture_numerical_health.py::test_empty_or_partial_clips_cannot_establish_a_zero_total[True]",
+      "tests/test_capture_numerical_health.py::test_reader_conversion_supplies_a_peak_but_cannot_certify_the_source_dtype",
+      "tests/test_capture_numerical_health.py::test_repeated_refusal_never_turns_readable_subtotal_into_a_zero_post_clip_total",
+      "tests/test_capture_numerical_health.py::test_weight_metadata_failure_cannot_consume_a_training_interrupt",
+      "tests/test_expert_parameters.py::test_expert_reads_propagate_job_alarms_and_recover_from_local_failures[gradient]",
+      "tests/test_expert_parameters.py::test_expert_reads_propagate_job_alarms_and_recover_from_local_failures[ownership]",
+      "tests/test_expert_parameters.py::test_expert_reads_propagate_job_alarms_and_recover_from_local_failures[parameter]",
+      "tests/test_expert_parameters.py::test_expert_reads_propagate_job_alarms_and_recover_from_local_failures[update]",
+      "tests/test_expert_parameters.py::test_expert_reads_propagate_job_alarms_and_recover_from_local_failures[weight]",
+      "tests/test_integrity.py::test_job_timeout_interrupts_integrity_capture_and_the_retry_is_recorded[after]",
+      "tests/test_integrity.py::test_job_timeout_interrupts_integrity_capture_and_the_retry_is_recorded[before]",
+      "tests/test_integrity.py::test_job_timeout_interrupts_integrity_capture_and_the_retry_is_recorded[entry]",
+      "tests/test_integrity.py::test_job_timeout_interrupts_integrity_capture_and_the_retry_is_recorded[mask]",
+      "tests/test_integrity.py::test_job_timeout_interrupts_integrity_capture_and_the_retry_is_recorded[owned]",
+      "tests/test_integrity.py::test_job_timeout_interrupts_integrity_capture_and_the_retry_is_recorded[schedule]",
+      "tests/test_mcp_measurements_rows.py::test_a_damaged_diagnostic_in_a_saved_page_does_not_hide_verified_neighbors",
+      "tests/test_numerical_health.py::test_duplicate_step_cannot_attach_a_spike_to_a_different_activation",
+      "tests/test_numerical_health.py::test_unchanged_counts_allow_frozen_exclusions_but_not_a_contradictory_share",
+      "tests/test_passes.py::test_pass_capture_propagates_job_alarms_and_contains_local_timeouts[activation]",
+      "tests/test_passes.py::test_pass_capture_propagates_job_alarms_and_contains_local_timeouts[append]",
+      "tests/test_passes.py::test_pass_capture_propagates_job_alarms_and_contains_local_timeouts[marker]",
+      "tests/test_passes.py::test_pass_capture_propagates_job_alarms_and_contains_local_timeouts[routing]",
+      "tests/test_step_accounting.py::test_another_sessions_optimizer_cannot_cancel_the_weight_check_owed_after_overflow",
+      "tests/test_training_context.py::test_a_retry_with_a_manual_gradient_read_cannot_inherit_the_failed_pre_hook",
+      "tests/test_capture_numerical_health.py::test_excluded_gradient_observations_cannot_replace_the_active_steps_coverage",
+      "tests/test_evaluation_delivery.py::test_released_run_retries_a_damaged_scalar_without_republishing_until_repaired",
+      "tests/test_evaluation_delivery.py::test_training_grace_cannot_restore_a_score_after_another_scalar_arrives[0]",
+      "tests/test_evaluation_delivery.py::test_training_grace_cannot_restore_a_score_after_another_scalar_arrives[all]",
+      "tests/test_evaluations.py::test_numeric_retries_collapse_but_adjacent_scores_still_conflict",
+      "tests/test_numerical_health.py::test_legacy_or_rejected_row_still_counts_when_attributing_a_spike",
+      "tests/test_capture_numerical_health.py::test_current_refusals_at_settlement_withhold_a_zero_until_recovery",
+      "tests/test_capture_numerical_health.py::test_detailed_clipping_propagates_alarms_during_reservation_and_snapshot",
+      "tests/test_capture_numerical_health.py::test_first_warmup_refusal_stays_visible_without_overriding_the_current_gradient_read",
+      "tests/test_numerical_health.py::test_flight_duplicate_layers_keep_peer_peaks_and_do_not_reassign_a_spike"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -23827,7 +23988,11 @@
         "tests/test_unsloth_recipe.py::test_stand_in_non_finite_loss_is_read_at_the_backward_of_its_update",
         "tests/test_unsloth_recipe.py::test_stand_in_optimized_path_is_shown_by_what_ran_in_every_microbatch",
         "tests/test_unsloth_recipe.py::test_stand_in_trace_whose_patch_was_taken_out_is_rejected_though_its_losses_agree",
-        "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused"
+        "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused",
+        "tests/test_passes.py::test_a_prepared_accelerator_and_a_plain_loop_record_the_same_32_forwards",
+        "tests/test_unsloth_recipe.py::test_qualification_requires_dispatch_and_exact_group_and_rng_identity",
+        "tests/test_integrity.py::test_running_accelerator_and_plain_loop_agree_on_all_five_measurements",
+        "tests/test_capture_numerical_health.py::test_accelerator_clipping_preserves_training_alarms_and_recovers_from_observer_errors"
       ]
     },
     {
@@ -24270,7 +24435,8 @@
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-skip]",
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-text]",
         "tests/test_framework_harnesses.py::test_batch_continuity_on_two_cpu_ranks[trl-skip]",
-        "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]"
+        "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]",
+        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys"
       ]
     },
     {
@@ -25070,7 +25236,14 @@
         "tests/test_seeded_failures.py::test_with_bfloat16_weights_the_capture_sees_the_freeze_whatever_the_incident_says",
         "tests/test_seeded_failures.py::test_with_bfloat16_weights_the_incident_names_the_seeded_parameter",
         "tests/test_seeded_failures.py::test_x100_is_not_reported_before_it_has_lasted_three_steps",
-        "tests/test_seeded_failures.py::test_x100_on_one_small_parameter_is_reported_although_the_total_does_not_move"
+        "tests/test_seeded_failures.py::test_x100_on_one_small_parameter_is_reported_although_the_total_does_not_move",
+        "tests/test_inkling_routers.py::test_auto_experts_follow_the_actual_low_rank_factor_packing",
+        "tests/test_inkling_routers.py::test_changed_router_output_keeps_only_proved_measurements[absent_logits]",
+        "tests/test_inkling_routers.py::test_changed_router_output_keeps_only_proved_measurements[changed_shape]",
+        "tests/test_inkling_routers.py::test_changed_router_output_keeps_only_proved_measurements[explicit]",
+        "tests/test_inkling_routers.py::test_default_explicit_spec_uses_returned_ids_and_rejects_a_dispatch_label",
+        "tests/test_inkling_routers.py::test_non_host_geometry_is_refused_without_reading_a_tensor",
+        "tests/test_inkling_routers.py::test_trainer_discovers_wrapped_requests_like_an_explicit_plain_loop"
       ]
     },
     {
@@ -26316,7 +26489,9 @@
         "tests/test_mcp_measurements_projection_reader.py::test_routing_matrix_tiles_keep_fields_and_masks_together_and_reject_other_matrices",
         "tests/test_mcp_live_store.py::test_live_measurements_calculations_and_status_use_only_the_configured_reader",
         "tests/test_mcp_calculations_reader.py::test_work_forecast_binds_remaining_work_and_assumptions_to_the_sample",
-        "tests/test_mcp_measurements_capture_reader.py::test_restore_requires_explicit_ownership_and_intact_history"
+        "tests/test_mcp_measurements_capture_reader.py::test_restore_requires_explicit_ownership_and_intact_history",
+        "tests/test_mcp_measurements_store.py::test_exact_diagnostics_are_readable_from_capture_and_store_without_disclosing_unknown_fields",
+        "tests/test_mcp_measurements_store.py::test_diagnostic_inputs_preserve_optimizer_coordinates_and_only_public_aggregates"
       ]
     },
     {
@@ -26509,7 +26684,11 @@
         "tests/test_unsloth_recipe.py::test_stand_in_non_finite_loss_is_read_at_the_backward_of_its_update",
         "tests/test_unsloth_recipe.py::test_stand_in_optimized_path_is_shown_by_what_ran_in_every_microbatch",
         "tests/test_unsloth_recipe.py::test_stand_in_trace_whose_patch_was_taken_out_is_rejected_though_its_losses_agree",
-        "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused"
+        "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused",
+        "tests/test_passes.py::test_a_prepared_accelerator_and_a_plain_loop_record_the_same_32_forwards",
+        "tests/test_unsloth_recipe.py::test_qualification_requires_dispatch_and_exact_group_and_rng_identity",
+        "tests/test_integrity.py::test_running_accelerator_and_plain_loop_agree_on_all_five_measurements",
+        "tests/test_capture_numerical_health.py::test_accelerator_clipping_preserves_training_alarms_and_recovers_from_observer_errors"
       ]
     },
     {
@@ -26914,7 +27093,8 @@
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-skip]",
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-text]",
         "tests/test_framework_harnesses.py::test_batch_continuity_on_two_cpu_ranks[trl-skip]",
-        "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]"
+        "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]",
+        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys"
       ]
     },
     {
@@ -27467,7 +27647,14 @@
         "tests/test_seeded_failures.py::test_with_bfloat16_weights_the_capture_sees_the_freeze_whatever_the_incident_says",
         "tests/test_seeded_failures.py::test_with_bfloat16_weights_the_incident_names_the_seeded_parameter",
         "tests/test_seeded_failures.py::test_x100_is_not_reported_before_it_has_lasted_three_steps",
-        "tests/test_seeded_failures.py::test_x100_on_one_small_parameter_is_reported_although_the_total_does_not_move"
+        "tests/test_seeded_failures.py::test_x100_on_one_small_parameter_is_reported_although_the_total_does_not_move",
+        "tests/test_inkling_routers.py::test_auto_experts_follow_the_actual_low_rank_factor_packing",
+        "tests/test_inkling_routers.py::test_changed_router_output_keeps_only_proved_measurements[absent_logits]",
+        "tests/test_inkling_routers.py::test_changed_router_output_keeps_only_proved_measurements[changed_shape]",
+        "tests/test_inkling_routers.py::test_changed_router_output_keeps_only_proved_measurements[explicit]",
+        "tests/test_inkling_routers.py::test_default_explicit_spec_uses_returned_ids_and_rejects_a_dispatch_label",
+        "tests/test_inkling_routers.py::test_non_host_geometry_is_refused_without_reading_a_tensor",
+        "tests/test_inkling_routers.py::test_trainer_discovers_wrapped_requests_like_an_explicit_plain_loop"
       ]
     },
     {
@@ -28713,7 +28900,9 @@
         "tests/test_mcp_measurements_projection_reader.py::test_routing_matrix_tiles_keep_fields_and_masks_together_and_reject_other_matrices",
         "tests/test_mcp_live_store.py::test_live_measurements_calculations_and_status_use_only_the_configured_reader",
         "tests/test_mcp_calculations_reader.py::test_work_forecast_binds_remaining_work_and_assumptions_to_the_sample",
-        "tests/test_mcp_measurements_capture_reader.py::test_restore_requires_explicit_ownership_and_intact_history"
+        "tests/test_mcp_measurements_capture_reader.py::test_restore_requires_explicit_ownership_and_intact_history",
+        "tests/test_mcp_measurements_store.py::test_exact_diagnostics_are_readable_from_capture_and_store_without_disclosing_unknown_fields",
+        "tests/test_mcp_measurements_store.py::test_diagnostic_inputs_preserve_optimizer_coordinates_and_only_public_aggregates"
       ]
     },
     {
@@ -28873,7 +29062,8 @@
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-skip]",
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-text]",
         "tests/test_framework_harnesses.py::test_batch_continuity_on_two_cpu_ranks[trl-skip]",
-        "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]"
+        "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]",
+        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys"
       ]
     },
     {
@@ -30515,7 +30705,9 @@
         "tests/test_mcp_measurements_projection_reader.py::test_routing_matrix_tiles_keep_fields_and_masks_together_and_reject_other_matrices",
         "tests/test_mcp_live_store.py::test_live_measurements_calculations_and_status_use_only_the_configured_reader",
         "tests/test_mcp_calculations_reader.py::test_work_forecast_binds_remaining_work_and_assumptions_to_the_sample",
-        "tests/test_mcp_measurements_capture_reader.py::test_restore_requires_explicit_ownership_and_intact_history"
+        "tests/test_mcp_measurements_capture_reader.py::test_restore_requires_explicit_ownership_and_intact_history",
+        "tests/test_mcp_measurements_store.py::test_exact_diagnostics_are_readable_from_capture_and_store_without_disclosing_unknown_fields",
+        "tests/test_mcp_measurements_store.py::test_diagnostic_inputs_preserve_optimizer_coordinates_and_only_public_aggregates"
       ]
     },
     {
@@ -30714,7 +30906,11 @@
         "tests/test_unsloth_recipe.py::test_stand_in_non_finite_loss_is_read_at_the_backward_of_its_update",
         "tests/test_unsloth_recipe.py::test_stand_in_optimized_path_is_shown_by_what_ran_in_every_microbatch",
         "tests/test_unsloth_recipe.py::test_stand_in_trace_whose_patch_was_taken_out_is_rejected_though_its_losses_agree",
-        "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused"
+        "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused",
+        "tests/test_passes.py::test_a_prepared_accelerator_and_a_plain_loop_record_the_same_32_forwards",
+        "tests/test_unsloth_recipe.py::test_qualification_requires_dispatch_and_exact_group_and_rng_identity",
+        "tests/test_integrity.py::test_running_accelerator_and_plain_loop_agree_on_all_five_measurements",
+        "tests/test_capture_numerical_health.py::test_accelerator_clipping_preserves_training_alarms_and_recovers_from_observer_errors"
       ]
     },
     {
@@ -31011,7 +31207,8 @@
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-skip]",
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-text]",
         "tests/test_framework_harnesses.py::test_batch_continuity_on_two_cpu_ranks[trl-skip]",
-        "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]"
+        "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]",
+        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys"
       ]
     },
     {
@@ -31356,7 +31553,14 @@
         "tests/test_seeded_failures.py::test_with_bfloat16_weights_the_capture_sees_the_freeze_whatever_the_incident_says",
         "tests/test_seeded_failures.py::test_with_bfloat16_weights_the_incident_names_the_seeded_parameter",
         "tests/test_seeded_failures.py::test_x100_is_not_reported_before_it_has_lasted_three_steps",
-        "tests/test_seeded_failures.py::test_x100_on_one_small_parameter_is_reported_although_the_total_does_not_move"
+        "tests/test_seeded_failures.py::test_x100_on_one_small_parameter_is_reported_although_the_total_does_not_move",
+        "tests/test_inkling_routers.py::test_auto_experts_follow_the_actual_low_rank_factor_packing",
+        "tests/test_inkling_routers.py::test_changed_router_output_keeps_only_proved_measurements[absent_logits]",
+        "tests/test_inkling_routers.py::test_changed_router_output_keeps_only_proved_measurements[changed_shape]",
+        "tests/test_inkling_routers.py::test_changed_router_output_keeps_only_proved_measurements[explicit]",
+        "tests/test_inkling_routers.py::test_default_explicit_spec_uses_returned_ids_and_rejects_a_dispatch_label",
+        "tests/test_inkling_routers.py::test_non_host_geometry_is_refused_without_reading_a_tensor",
+        "tests/test_inkling_routers.py::test_trainer_discovers_wrapped_requests_like_an_explicit_plain_loop"
       ]
     },
     {
@@ -31584,7 +31788,9 @@
         "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows",
         "tests/test_parameter_intent.py::test_peft_refusals_keep_the_known_row_parameter",
         "tests/test_parameter_intent.py::test_peft_rows_require_consistent_embedding_dimensions",
-        "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights"
+        "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights",
+        "tests/test_training_context.py::test_parameter_peers_follow_actual_adapter_scaling_without_rewriting_prior_updates",
+        "tests/test_training_context.py::test_an_alarm_while_reading_host_factor_scales_reaches_the_optimizer_caller"
       ]
     },
     {
@@ -31597,7 +31803,9 @@
         "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows",
         "tests/test_parameter_intent.py::test_peft_refusals_keep_the_known_row_parameter",
         "tests/test_parameter_intent.py::test_peft_rows_require_consistent_embedding_dimensions",
-        "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights"
+        "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights",
+        "tests/test_training_context.py::test_parameter_peers_follow_actual_adapter_scaling_without_rewriting_prior_updates",
+        "tests/test_training_context.py::test_an_alarm_while_reading_host_factor_scales_reaches_the_optimizer_caller"
       ]
     },
     {
@@ -31610,7 +31818,9 @@
         "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows",
         "tests/test_parameter_intent.py::test_peft_refusals_keep_the_known_row_parameter",
         "tests/test_parameter_intent.py::test_peft_rows_require_consistent_embedding_dimensions",
-        "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights"
+        "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights",
+        "tests/test_training_context.py::test_parameter_peers_follow_actual_adapter_scaling_without_rewriting_prior_updates",
+        "tests/test_training_context.py::test_an_alarm_while_reading_host_factor_scales_reaches_the_optimizer_caller"
       ]
     },
     {
@@ -32231,6 +32441,94 @@
         "tests/test_qat_prepared.py::test_the_digest_sees_a_value_a_switch_and_a_zero_point[torchao]",
         "tests/test_qat_prepared.py::test_the_state_holds_each_quantizer_switch_and_parameters_and_the_optimizer[torchao]",
         "tests/test_qat_prepared.py::test_two_fresh_processes_from_one_saved_state_end_equal_with_capture_off_and_on[torchao]"
+      ]
+    },
+    {
+      "cell": "cpu-3.11-2.6",
+      "status": "setup skipped",
+      "reason": "could not import 'trl': No module named 'trl'",
+      "ids": [
+        "tests/test_unsloth_monitor.py::test_actual_short_window_overflow_and_filtered_loss_are_distinct",
+        "tests/test_unsloth_monitor.py::test_import_order_needs_a_positive_warning_and_patches_do_not_prove_dispatch",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[missing]",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[packed]",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[padding_free]",
+        "tests/test_unsloth_monitor.py::test_monitor_owns_only_one_registration_even_when_interrupted",
+        "tests/test_unsloth_monitor.py::test_offline_example_records_real_attempts_without_loading_unsloth",
+        "tests/test_unsloth_monitor.py::test_only_completed_sft_saves_restore_progress_and_rollback",
+        "tests/test_unsloth_monitor.py::test_partial_attachment_and_external_replacement_preserve_training",
+        "tests/test_unsloth_monitor.py::test_same_named_alternate_writer_cannot_publish_progress",
+        "tests/test_unsloth_monitor.py::test_save_reader_never_changes_async_eligibility",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[attach]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[begin]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[close]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]"
+      ]
+    },
+    {
+      "cell": "cpu-3.14-2.16",
+      "status": "setup skipped",
+      "reason": "could not import 'trl': No module named 'trl'",
+      "ids": [
+        "tests/test_unsloth_monitor.py::test_actual_short_window_overflow_and_filtered_loss_are_distinct",
+        "tests/test_unsloth_monitor.py::test_import_order_needs_a_positive_warning_and_patches_do_not_prove_dispatch",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[missing]",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[packed]",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[padding_free]",
+        "tests/test_unsloth_monitor.py::test_monitor_owns_only_one_registration_even_when_interrupted",
+        "tests/test_unsloth_monitor.py::test_offline_example_records_real_attempts_without_loading_unsloth",
+        "tests/test_unsloth_monitor.py::test_only_completed_sft_saves_restore_progress_and_rollback",
+        "tests/test_unsloth_monitor.py::test_partial_attachment_and_external_replacement_preserve_training",
+        "tests/test_unsloth_monitor.py::test_same_named_alternate_writer_cannot_publish_progress",
+        "tests/test_unsloth_monitor.py::test_save_reader_never_changes_async_eligibility",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[attach]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[begin]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[close]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]"
+      ]
+    },
+    {
+      "cell": "extras",
+      "status": "setup skipped",
+      "reason": "could not import 'trl': No module named 'trl'",
+      "ids": [
+        "tests/test_unsloth_monitor.py::test_actual_short_window_overflow_and_filtered_loss_are_distinct",
+        "tests/test_unsloth_monitor.py::test_import_order_needs_a_positive_warning_and_patches_do_not_prove_dispatch",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[missing]",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[packed]",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[padding_free]",
+        "tests/test_unsloth_monitor.py::test_monitor_owns_only_one_registration_even_when_interrupted",
+        "tests/test_unsloth_monitor.py::test_offline_example_records_real_attempts_without_loading_unsloth",
+        "tests/test_unsloth_monitor.py::test_only_completed_sft_saves_restore_progress_and_rollback",
+        "tests/test_unsloth_monitor.py::test_partial_attachment_and_external_replacement_preserve_training",
+        "tests/test_unsloth_monitor.py::test_same_named_alternate_writer_cannot_publish_progress",
+        "tests/test_unsloth_monitor.py::test_save_reader_never_changes_async_eligibility",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[attach]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[begin]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[close]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]"
+      ]
+    },
+    {
+      "cell": "server",
+      "status": "setup skipped",
+      "reason": "could not import 'trl': No module named 'trl'",
+      "ids": [
+        "tests/test_unsloth_monitor.py::test_actual_short_window_overflow_and_filtered_loss_are_distinct",
+        "tests/test_unsloth_monitor.py::test_import_order_needs_a_positive_warning_and_patches_do_not_prove_dispatch",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[missing]",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[packed]",
+        "tests/test_unsloth_monitor.py::test_independent_lengths_preserve_boundaries_examples_and_supervision[padding_free]",
+        "tests/test_unsloth_monitor.py::test_monitor_owns_only_one_registration_even_when_interrupted",
+        "tests/test_unsloth_monitor.py::test_offline_example_records_real_attempts_without_loading_unsloth",
+        "tests/test_unsloth_monitor.py::test_only_completed_sft_saves_restore_progress_and_rollback",
+        "tests/test_unsloth_monitor.py::test_partial_attachment_and_external_replacement_preserve_training",
+        "tests/test_unsloth_monitor.py::test_same_named_alternate_writer_cannot_publish_progress",
+        "tests/test_unsloth_monitor.py::test_save_reader_never_changes_async_eligibility",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[attach]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[begin]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[close]",
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]"
       ]
     }
   ]

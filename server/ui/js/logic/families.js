@@ -182,7 +182,7 @@ export function familyDetail(item, data, batch, report) {
       note = "The curve shows wait time in seconds. Consumer wait does not identify a slow worker.";
       break;
     default:
-      return distributedDetail(item, data) ?? relatedDetail(item, data) ?? modelDetail(item, data);
+      return distributedDetail(item, data) ?? relatedDetail(item, data) ?? modelDetail(item, data, report);
   }
   const rank = item.rank;
   return { heading, facts, note, links: runLocator(run) && rank != null && rankLocator(rank)

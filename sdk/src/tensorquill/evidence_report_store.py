@@ -328,11 +328,11 @@ def _selected_rules(folder, folders, status, *, memory=None, grace=0, selected=N
     return _store_rules(folders, looks, status, memory=memory)
 
 
-def _judgment_records(source, rank, status, attempt_order=None):
+def _judgment_records(source, rank, status, attempt_order=None, *, score_gaps=None):
     """A direct judgment uses one listing of each report and its order for rows, guidance and comparison."""
     folder = _ev_records._rank_folder(source, rank)
     if folder is None:
-        return _ev_records._ordered_records(source, rank), status, None
+        return _ev_records._ordered_records(source, rank, scalars=True, score_gaps=score_gaps), status, None
     folder = _ev_records._store_directory(folder)
     number = _ev_records.rank_number(folder.name)
     for attempt in range(2):
@@ -341,7 +341,7 @@ def _judgment_records(source, rank, status, attempt_order=None):
             raise _ev_report._Refused(f"cannot recompute rank {number}: {_ORDER_UNREADABLE}")
         look = rules["current"][number]
         try:
-            records = _ev_records._ordered_records(source, rank, look["selection"])
+            records = _ev_records._ordered_records(source, rank, look["selection"], scalars=True, score_gaps=score_gaps)
             return records, rules["comparison"], look
         except _ev_records._SelectionChanged as error:
             if attempt:
@@ -371,9 +371,10 @@ def _recompute_rank(rank: int, folder: Path, look) -> dict[str, Any]:
     parts in the order the judge reads them), so that each incident is named in the attempt the judge named it in."""
     from . import evidence_report_runs as _ev_report_runs
 
-    every = _ev_records._ordered_records(folder, rank, look["selection"], scalars=True)
+    gaps = []
+    every = _ev_records._ordered_records(folder, rank, look["selection"], scalars=True, score_gaps=gaps)
     training, _ = _ev_records.set_apart_scalars(every)
-    evidence, judge = _ev_report._judged(training, rank=rank, path=None, end=None, run_manifest=None)
+    evidence, judge = _ev_report._judged(every, rank=rank, path=None, end=None, run_manifest=None, score_gap=bool(gaps))
     return {"evidence": evidence, "parts": _ev_report_runs._rank_parts(rank, every, training, judge, 0),
             "records": training}
 

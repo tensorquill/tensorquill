@@ -1350,6 +1350,9 @@ def _summary(evidence: Mapping[str, Any], under: Callable[[Mapping[str, Any]], l
     left_out = _ev_records.lines_left_out_line(evidence)
     if left_out:
         notes.append(left_out)
+    from . import evidence_diagnostics as _ev_diagnostics
+
+    notes.extend(_ev_diagnostics.lines(evidence))
     if not lines:
         return _joined(["No incidents detected.", *notes])
     if evidence.get("layer_count"):
@@ -1559,6 +1562,9 @@ def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = 
     activation = _ev_all_ranks._activation_line(evidence)
     if activation:
         lines.append(activation)
+    from . import evidence_diagnostics as _ev_diagnostics
+
+    lines += _ev_diagnostics.lines(evidence)
     lines += _ev_whole.whole_lines(evidence)
     checked = _ev_all_ranks.all_ranks_checked_line(evidence)
     if checked:

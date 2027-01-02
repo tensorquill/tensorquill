@@ -74,7 +74,7 @@ def test_e2_a_resumed_rank_of_a_local_run_of_several_ranks_ends_where_its_resolv
 
 def fake_parts(monkeypatch, by_folder_rank: dict[tuple[str, int], list[dict] | Exception]) -> None:
     """Provide every attempt at the shared part reader, before the caller resolves or filters the rows."""
-    def read(path, rank, selection=None, *, scalars=False):
+    def read(path, rank, selection=None, *, scalars=False, score_gaps=None):
         found = by_folder_rank[(path.name, rank)]
         if isinstance(found, Exception):
             raise found
@@ -124,11 +124,10 @@ def test_cli08_a_rank_that_fails_only_when_part_4_reads_it_does_not_end_part_4_f
     })
     real = evidence_records._ordered_records
 
-    def flaky(source, rank, selection=None, *, scalars=False):
-        # Part 4's read is the one with the scalar-only records (`scalars=True`); opening the run
-        # reads every attempt without them. (Wave AO: part 4 now reads every attempt too, to take
-        # the stream's attempt order before resolving, BUG-20.)
-        if scalars and rank == 1 and Path(source).name == "after":
+    def flaky(source, rank, selection=None, *, scalars=False, score_gaps=None):
+        # Opening a run tolerates scalar gaps so it can preserve training.
+        # Divergence requires a full reading of the scalar stream.
+        if scalars and score_gaps is None and rank == 1 and Path(source).name == "after":
             raise OSError("the part went away")
         return real(source, rank, selection, scalars=scalars)
 

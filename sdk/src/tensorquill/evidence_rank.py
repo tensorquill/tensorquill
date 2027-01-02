@@ -210,6 +210,22 @@ class RankJudge:
         self._runs: set[Any] = set()
         self._scalar_runs: dict[Any, set[Any]] = {}
         self._started = False
+        self._evaluations = None
+        self._has_scores = False
+        self._pending_scores = {}
+
+    def _evaluation_rows(self, records):
+        """Save receipts can predate the first imported score by an entire attempt."""
+        for record in records:
+            if "evaluation" not in record and "measurements" not in record and "columns_not_read" not in record:
+                continue
+            if self._evaluations is None:
+                from .evaluation import _Evaluations
+
+                self._evaluations = _Evaluations()
+            if "evaluation" in record or is_scalar_record(record) and _ev_records._score_input(record):
+                self._has_scores = True
+            self._evaluations.feed(record)
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> str:
         """Judges `records`, the next records of the rank in the order they were written: "ok", or
@@ -329,6 +345,27 @@ class RankJudge:
             training = [r for r in training if r.get("rank", 0) == self.rank]
             scalar_only = [r for r in scalar_only if r.get("rank", 0) == self.rank]
         ranks.update(int(r.get("rank", 0)) for r in training)
+        if ranks or self.rank is not None:
+            selected = self.rank if self.rank is not None else next(iter(ranks))
+            if self._pending_scores:
+                self._evaluations, self._has_scores = self._pending_scores.get(selected, (None, False))
+                self._pending_scores.clear()
+            self._evaluation_rows(r for r in scalar_only if r.get("rank", 0) == selected)
+        else:
+            # Until training selects a rank, preserve both the scalar-only view and
+            # each possible owner's bounded score state. Never retain a caller's rows.
+            self._evaluation_rows(scalar_only)
+            for record in scalar_only:
+                if "evaluation" not in record and "columns_not_read" not in record:
+                    continue
+                from .evaluation import _Evaluations
+
+                owner = record.get("rank", 0)
+                pending, seen = self._pending_scores.get(owner, (None, False))
+                if pending is None:
+                    pending = _Evaluations()
+                pending.feed(record)
+                self._pending_scores[owner] = pending, seen or _ev_records._score_input(record)
         for record in scalar_only:
             self._scalar_runs.setdefault(record.get("rank", 0), set()).add(_ev_records.run_of(record))
         runs.update(_ev_records.run_of(r) for r in training)
@@ -448,6 +485,9 @@ class RankJudge:
         self.max_step = 0
         self.newest_ts: float | None = None
         self.has_scalars = False
+        self._diagnostics = {}
+        self._training_summary = None
+        self._numerical_health = None
         self.step_attempts: dict[Any, None] = {}
         self._attempt_steps: list[tuple[int, Any]] = []
 
@@ -662,6 +702,7 @@ class RankJudge:
 
     def _feed_arrival(self, records: list[dict[str, Any]]) -> None:
         """Feeds the states that read every attempt the records in the order they were written."""
+        self._evaluation_rows(records)
         self.superseded.feed(records)
         self.unread_rows.feed(records)
         self.repeated.feed(records)
@@ -674,6 +715,18 @@ class RankJudge:
         records = self.moe.inputs.feed(records)
         self.count += len(records)
         for record in records:
+            if "numerical_context" in record and self._numerical_health is None:
+                from . import evidence_health as _ev_health
+
+                self._numerical_health = _ev_health.NumericalHealth()
+            if "diagnostic_context" in record and self._training_summary is None:
+                from . import evidence_training as _ev_training
+
+                self._training_summary = _ev_training.TrainingDiagnostics()
+            if "passes" in record or "expert_parameters" in record or "integrity" in record:
+                from . import evidence_diagnostics as _ev_diagnostics
+
+                _ev_diagnostics.observe(self._diagnostics, record)
             self.max_step = max(self.max_step, int(record["step"]))
             stamp = _ev_system._number(record.get("ts"))
             if stamp is not None and (self.newest_ts is None or stamp > self.newest_ts):
@@ -718,10 +771,14 @@ class RankJudge:
         self.stamps.feed(records)
         made = self.moe.feed(records)
         self.starved.feed(made)
+        if self._training_summary is not None:
+            self._training_summary.feed(records, made)
         self.starved_firsts.feed(made)
         self.starts.feed(made)
         self.grad.feed(records)
         self.activation.feed(records)
+        if self._numerical_health is not None:
+            self._numerical_health.feed(records, self.activation.found.get("activation_spike"), self.repeated.seen)
         self.non_finite.feed(records)
         self.weighting.feed(records)
         self.batch.feed(records)
@@ -898,6 +955,9 @@ class RankJudge:
                 not_checked.append({**copy.deepcopy(entry), "compared": counts["numbers"]})
         not_checked.extend(copy.deepcopy(list(self.weighting.omissions.values())))
         not_checked.extend(unread_entries)
+        for name, history in self._diagnostics.items():
+            if history.gaps and name != "integrity":
+                not_checked.append({"check": name, "reason": ", ".join(sorted(history.gaps))})
         if conflicts:
             counts["moe"] = self.moe.longest
         counts["token_entropy"] = self.entropy.judged
@@ -1113,6 +1173,8 @@ def _build_evidence(
     records_file: str | Path | _ReassignedFile | None = None,
     attempt_order: Mapping[tuple[str, Any], list[Any]] | None = None,
     below_precision: str = _ev_weights.BELOW_PRECISION_SHOWN,
+    score_gap: bool = False,
+    score_cut: bool = False,
     identity_checked: bool = False,
     judge: "RankJudge | None" = None,
     unread_from: Mapping[str, Any] | None = None,
@@ -1151,7 +1213,9 @@ def _build_evidence(
     elif not whole:
         from . import evidence_report_store as _ev_store
 
-        own, status, _ = _ev_store._judgment_records(Path(source), rank, status, attempt_order)
+        gaps = []
+        own, status, _ = _ev_store._judgment_records(Path(source), rank, status, attempt_order, score_gaps=gaps)
+        score_gap = bool(gaps)
         left_out = 0
     elif rank is not None:
         everything, left_out = _ev_records._load_counted(source, None, checked=identity_checked, scalars=True)
@@ -1181,6 +1245,7 @@ def _build_evidence(
         else:
             judge = RankJudge(**options)
             judge._take(every_attempt)
+        judge._evaluation_rows(r for r in scalar_only if not ranks or r.get("rank", 0) == ranks[0])
     owner = (judge.run_id or "") if judge._started else _ev_records.run_of(scalar_only[0]) if scalar_only else None
     if run_end is not None:
         run_end = dict(_rank_marker(run_end, owner, ranks[0] if ranks else rank))
@@ -1280,6 +1345,11 @@ def _build_evidence(
         **({"superseded_rows": late} if (late := parts["superseded"]) else {}),
         **({"weight_trends": trends} if trends else {}),
         **parts["measurements"],
+        **({"training_diagnostics": judge._training_summary.result()} if judge._training_summary is not None else {}),
+        **({"numerical_health": judge._numerical_health.result()} if judge._numerical_health is not None else {}),
+        **{name: history.result() for name, history in judge._diagnostics.items()},
+        **({"retention": judge._evaluations.result(incomplete=bool(score_gap or score_cut or left_out))} if judge._has_scores else
+           {"retention": {"observations": [], "omissions": ["incomplete_history"]}} if score_gap else {}),
         **({"head_trends": head_trends} if head_trends else {}),
         **({"memory": memory} if memory else {}),
         **({"flight_recorder": recorder_summary} if recorder_summary else {}),

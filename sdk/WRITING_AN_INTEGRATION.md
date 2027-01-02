@@ -60,6 +60,14 @@ The moments, and the call for each:
 
 Where the framework keeps something elsewhere than PyTorch does (a gradient in its own buffer, routers TensorQuill does not know, its own checkpoint layout), write a reader and pass it to `init` using `tensor_readers=`, `gradient_readers=`, `router_readers=`, `checkpoint_readers=`, `attention_readers=`, `update_readers=` or `dataset_readers=`. A reader holds what is particular to the library; the integration only makes the calls.
 
+### Reused modules, expert weights and saved scores
+
+Forward [pass selection](SHARED_PASSES.md) at setup. Call the root model once per training forward and let module hooks observe each block invocation. Checkpoint replay and diagnostic calls must stay out of those counts. Only declare a fused bypass when a separate observed module proves it. A missing projection call alone has several possible causes.
+
+For [expert measurements](EXPERT_PARAMETERS.md), preserve explicit router and weight mappings. Verify the local expert order independently of token counts. Let the session observe the real optimizer call. A manual step alone cannot establish a before-and-after weight change. Compare the plain and integrated rows by rank, attempt, step and expert ID, including a skipped update.
+
+For [saved evaluations](EVALUATIONS.md), keep the save event and its completion receipt separate. Parse summaries outside the training loop. Offer each score with `session.record_evaluation` outside compiled code. Only supply a mapping when you know which save the evaluator used. Test a late score after rollback against the plain loop, including the case where the step repeats and the save is unknown.
+
 ## An integration
 
 Here `Trainer` stands for your framework: it owns the loop and calls its hooks. The integration is the `TensorQuillHooks` class. `fresh()` stands for building the model, optimizer and data again from the same seed.

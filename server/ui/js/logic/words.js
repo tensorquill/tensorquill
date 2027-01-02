@@ -143,6 +143,12 @@ function safeIdentifier(value) {
   return true;
 }
 
+// A capture name identifies a module or domain, never a field whose contents will be displayed.
+/** @param {string} value */
+export function captureName(value) {
+  return !privatePath(value) && safeIdentifier(value) && value.split("/").every(safeIdentifier);
+}
+
 // Report text may contain punctuation that is not part of a series selector.
 /** @param {string} value */
 export function privateReportLabel(value) {

@@ -169,6 +169,7 @@ def _train(kind, capture=True, bypass_at=None, skip=None, plant=None, updates=3,
     frozen weight `touch` is changed once training is over; the capture watches the modules `watch`."""
     _needs("accelerate")
     from accelerate import Accelerator
+    from accelerate.utils import GradientAccumulationPlugin
 
     from tensorquill.integrations.accelerator import watch_accelerator
 
@@ -181,7 +182,9 @@ def _train(kind, capture=True, bypass_at=None, skip=None, plant=None, updates=3,
     model.model.skip = skip
     frozen = {k: p.detach().clone() for k, p in model.named_parameters() if not p.requires_grad}
     start = {k: p.detach().clone() for k, p in model.named_parameters() if p.requires_grad}
-    accelerator = Accelerator(cpu=True, gradient_accumulation_steps=accumulation)
+    # These batches come from a list. A loader left open by another fit never ends their window.
+    plugin = GradientAccumulationPlugin(num_steps=accumulation, sync_with_dataloader=False)
+    accelerator = Accelerator(cpu=True, gradient_accumulation_plugin=plugin)
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-2, weight_decay=0.0)
     gradients, params = [], dict(model.named_parameters())
     if hold is not None:
@@ -472,3 +475,15 @@ def test_the_driver_saves_the_recipe_model_and_its_widened_twin(tmp_path):
     wide = AutoConfig.from_pretrained(tmp_path / "wide")
     assert (wide.hidden_size, wide.intermediate_size, wide.num_attention_heads, wide.head_dim) == (256, 512, 4, 64)
     assert (tmp_path / "wide" / "tokenizer.json").exists()
+
+
+def test_qualification_requires_dispatch_and_exact_group_and_rng_identity():
+    off, again, on = _three()
+    for run in (off, again, on):
+        run.update(rng=[12, 7], waits={"cudaStreamSynchronize": 4}, breaks=0, recompiles=0)
+    check_trace(off, again, on, EXPECTED)
+    for change, reason in ((dict(graphs=[]), "active"), (dict(steps=[0, 1, 1, 1, 2, 2]), "groups"),
+                           (dict(rng=[7, 12]), "rng"), (dict(waits={"cudaStreamSynchronize": 5}), "waits"),
+                           (dict(breaks=1), "breaks"), (dict(recompiles=1), "recompiles")):
+        with pytest.raises(AssertionError, match="^" + reason):
+            check_trace(off, again, dict(on, **change), EXPECTED)

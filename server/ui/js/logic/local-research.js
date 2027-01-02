@@ -435,6 +435,7 @@ function validateResearch(doc) {
   /** @type {ResearchRow<"save">[]} */
   const prefixes = [];
   let projected = entries(doc) + 1; // The reader adds match, normalized scores and results.
+  if (doc.basis.payload.capture) projected -= entries(doc.basis.payload.capture) + 1;
   const scoreSize = identity.length + 1;
   const counts = new Map(doc.scope.map((n) => [n, 0]));
   for (const row of list(doc.payload)) {
@@ -475,6 +476,7 @@ function validateResearch(doc) {
       if (d.baseline) projected += scoreSize - Object.keys(d.baseline).length;
     } else if (family === "comparison") {
       comparison(d, doc, rank, step);
+      if (d.peer?.payload.capture) projected -= entries(d.peer.payload.capture) + 1;
       row.deltas = d.points.map(({ a, b }) =>
         a === null || b === null || typeof a === "string" || typeof b === "string" ? null : scoreDifference(a, b));
       row.outcome = d.state;

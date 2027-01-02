@@ -29,6 +29,7 @@ _FIELDS = frozenset("""
     training_loss_requested grad_norms weight_norms update_rms replica_spread replica_spread_scope moe
     moe_source moe_top_k moe_left_out moe_unassigned layers_not_read weights_not_read grads_not_read update_not_read
     moe_refused token_entropy_refused layers moe_stats token_entropy step_skipped data checkpoint
+    passes expert_parameters evaluation integrity numerical_context
     resume_position weights_unchanged weights_unchanged_16bit weight_dtypes loss_weighting step_skipped_part
     step_skipped_not_read step_skipped_by step_skipped_from scaler_applied batch_plan batch_units phase
     frozen_weights replica system clipping probe

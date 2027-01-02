@@ -102,7 +102,7 @@ export type LocalReport = LocalEnvelope & {
   risk?: never;
   basis?: never;
   coverage: ReportCoverage;
-  payload: { findings: LocalFinding[]; total: number };
+  payload: { findings: LocalFinding[]; total: number; capture?: import("./capture").Capture[] };
   omissions: { findings: number; unsupported: number; narrowed: number; source_limitations: number; not_read: number };
 };
 

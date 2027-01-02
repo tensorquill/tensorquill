@@ -658,6 +658,7 @@ def _main() -> None:
     looked = _ev_status.read_status_once(beside)
     ended = read_end_marker(args.input) if whole_file else looked
     current, stored_look = looked, None
+    score_gaps = []
     from . import compare as _compare
     from .runs_find import RunLookupError
 
@@ -668,7 +669,7 @@ def _main() -> None:
             from . import evidence_report as _ev_report, evidence_report_store as _ev_store
 
             try:
-                every, current, stored_look = _ev_store._judgment_records(args.input, rank, looked)
+                every, current, stored_look = _ev_store._judgment_records(args.input, rank, looked, score_gaps=score_gaps)
             except _ev_report._Refused as error:
                 parser.error(str(error))
             left_out = 0
@@ -718,7 +719,7 @@ def _main() -> None:
         parser.error(f"{args.input} names no rank and nothing of rank {rank} was read from it: nothing is written for a "
                      "rank it is not known to have")
     evidence = _ev_rank._build_evidence(
-        every, None, rank=rank, **args.thresholds, watchdog=current if current is not None else {} if beside else None,
+        every, None, rank=rank, score_gap=bool(score_gaps), score_cut=bool(left_out), **args.thresholds, watchdog=current if current is not None else {} if beside else None,
         flight_recorder=args.flight_recorder, flight_recorder_prefix=args.flight_recorder_prefix,
         traincheck=args.traincheck, run_manifest=args.input, records_file=records_file,
         end=ended if whole_file else _ev_batch.ended_entry(ended, judged or 0) or _ev_batch.STILL_OPEN,

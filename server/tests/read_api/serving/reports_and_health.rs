@@ -55,6 +55,34 @@ async fn behind_is_written_only_when_the_report_is_behind() {
         get("/v1/runs/an-run/ranks/0/report").await.1,
         r#"{"attempt":1,"behind":"kept","last_step":9}"#
     );
+    let path = "/v1/runs/an-run/ranks/0/report";
+    report(r#"{"attempt":1,"last_step":9,"scalar_parts":0,"retention":{"observations":[{"delta":-3}]}}"#);
+    let current: Value = serde_json::from_str(&get(path).await.1).unwrap();
+    assert_eq!(current["retention"]["observations"][0]["delta"], -3);
+    put(
+        store.dir.path(),
+        "runs/an-run/rank=0/attempt=1/scalars-00000000-00000000.parquet",
+        "",
+    );
+    let expired: Value = serde_json::from_str(&get(path).await.1).unwrap();
+    let missing = json!({"observations":[],"omissions":["incomplete_history"]});
+    assert_eq!(expired["retention"], missing);
+    assert_eq!(expired["evaluation_gap"], true);
+    assert!(expired.get("behind").is_none());
+    report(
+        r#"{"attempt":1,"last_step":4,"behind":false,"scalar_parts":0,"evaluation_gap":false,"ret\u0065ntion":{"delta":-3,"details":["{","}"]}}"#,
+    );
+    let both: Value = serde_json::from_str(&get(path).await.1).unwrap();
+    assert_eq!(both["retention"], missing);
+    assert_eq!(
+        (both["evaluation_gap"].as_bool(), both["behind"].as_bool()),
+        (Some(true), Some(true))
+    );
+    report(
+        r#"{"attempt":1,"last_step":9,"scalar_parts":1,"evaluation_gap":true,"retention":{"observations":[{"linked":false}]}}"#,
+    );
+    let updated: Value = serde_json::from_str(&get(path).await.1).unwrap();
+    assert_eq!(updated["retention"]["observations"][0]["linked"], false);
 }
 
 // --- Lane AN-2, round six: the fourth review of the read API. Each test was run failing on the round-five join

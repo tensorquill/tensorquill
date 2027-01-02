@@ -22,6 +22,7 @@ import torch
 from accelerate import Accelerator
 
 from ..capture import Session
+from ..capture_phases import from_signal_handler
 from ..capture_options import RestoredProgress
 from ._progress import read_progress, save_progress
 from ..disabled import DisabledSession
@@ -321,7 +322,9 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
                         observed, norm_type=order, limit=limit, algorithm="norm" if ordinary else "custom",
                         source="accelerate" if ordinary else None, source_version=accelerate.__version__)
                     markers.append((marker, trainers.get(session), step))
-            except Exception:
+            except Exception as error:
+                if from_signal_handler(error):
+                    raise
                 continue
 
     def observed(params):
@@ -363,7 +366,9 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
                         and type(order) in (int, float) and order == 2
                         and type(limit) in (int, float) and limit == trainer._trainer_limit):
                     trainer._trainer_clip_step = step
-            except Exception:
+            except Exception as error:
+                if from_signal_handler(error):
+                    raise
                 continue
         _restore_if_unused()
 

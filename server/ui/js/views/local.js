@@ -8,6 +8,7 @@ import { alignedReading, evaluationGroups, selectAligned } from "../logic/evalua
 import { resourceRates } from "../logic/resource-rates.js";
 import { localFiles } from "../local.js";
 import { suppliedDetails } from "../logic/distributed-detail.js";
+import { captureModel, localCaptures, runCaptures } from "../logic/capture.js";
 import { localPanel, shareView } from "../logic/local.js";
 
 /**
@@ -94,6 +95,62 @@ export function table({ title, columns, rows, histograms }, open, controls) {
   };
   return h("details", { open, id: scope && scope + "-list" }, h("summary", scope ? { id: scope + "-list-toggle" } : undefined, title), histograms?.length ? exponentPlots(histograms) : null, scroll,
     rows.length > pageSize ? h("div", { class: "local-actions" }, prev, range, next) : null);
+}
+
+/** @typedef {ReturnType<typeof runCaptures>[number]} CaptureSource */
+/** @typedef {{ state: import("../logic/capture.js").Selection; pages: Map<string, TableControls> }} CaptureState */
+/** @type {WeakMap<HTMLElement, CaptureState>} */
+const selections = new WeakMap();
+
+/** @param {CaptureSource} data @param {HTMLElement} [target] @param {Set<string | null>} [expanded] */
+export function capturePanel({ family, title, context, reports, preflight }, target, expanded) {
+  const scope = (target ? "run-" : "file-") + family;
+  const previous = /** @type {HTMLDetailsElement | null} */ (target?.querySelector("#" + scope) ?? null);
+  /** @type {CaptureState} */
+  const selection = previous && selections.get(previous) || { state: {}, pages: new Map() };
+  const { state, pages } = selection;
+  const body = h("div");
+  const outer = h("details", { class: "capture-panel", id: scope, "data-fold": scope,
+    open: previous?.open ?? expanded?.has(scope) },
+    h("summary", { id: scope + "-toggle" }, title, h("span", { class: "soft small" }, context)), body);
+  selections.set(outer, selection);
+  function paint(focus = "") {
+    const model = captureModel(family, reports, state, preflight);
+    const controls = model.choices.map(({ key, label, selected, options, keys }, index) => {
+      const id = scope + "-" + key;
+      const select = h("select", { id },
+        selected < 0 && h("option", { selected: true, disabled: true }, "Unavailable"),
+        options.map((text, i) => h("option", { selected: i === selected }, text)));
+      on(select, "change", () => {
+        state[key] = keys[select.selectedIndex - (selected < 0 ? 1 : 0)];
+        for (const next of model.choices.slice(index + 1)) delete state[next.key];
+        if (key !== "forward" && key !== "sort") pages.clear();
+        else for (const page of pages.values()) page.page = 0;
+        paint(id);
+      });
+      return h("label", null, label, select);
+    });
+    const exact = h("input", { id: scope + "-exact", type: "checkbox", checked: model.exact });
+    on(exact, "change", () => {
+      state.exact = exact.checked;
+      paint(exact.id);
+    });
+    const tables = model.tables.map((data, i) => {
+      const key = scope + "-table-" + i;
+      const control = pages.get(key) ?? { scope: key };
+      pages.set(key, control);
+      const result = table(data, control.open ?? i < model.opened, control);
+      on(result, "toggle", () => { control.open = result.open; });
+      return result;
+    });
+    const facts = h("ul", { class: "local-facts" }, model.facts.map(text => h("li", null, text)));
+    body.replaceChildren(h("div", { class: "capture-choices" }, controls.length ? controls : facts,
+      tables.length ? h("label", null, exact, "Exact values") : null), ...controls.length ? [facts] : [], ...tables);
+    if (focus) /** @type {HTMLElement | null} */ (body.querySelector("#" + focus))?.focus({ preventScroll: true });
+  }
+  on(outer, "toggle", () => { if (outer.open && !body.childElementCount) paint(); });
+  if (outer.open) paint();
+  return outer;
 }
 
 /** @import { Alignment, AlignedAction, AlignedSelection } from "../logic/evaluation-tables.js" */
@@ -379,6 +436,7 @@ export function localEvidence(run) {
       const subject = selected;
       const audits = trainingAudits(subject);
       evidence.append(h("ul", { class: "local-facts" }, model.facts.map((fact) => h("li", null, fact))));
+      evidence.append(...localCaptures(subject).map(data => capturePanel(data)));
       if (supplied) evidence.append(supplied.element);
       evaluations = evaluationPanel(subject);
       if (evaluations) {

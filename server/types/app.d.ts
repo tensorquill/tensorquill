@@ -62,6 +62,7 @@ export interface RunData extends RunBase {
   pending: boolean;
   judged: number | null;
   reports: Report[];
+  earlierRetention?: { rank: number; at: number; retention: import("./capture").Retention }[];
   reading: Reading;
   attempts: RankAttempts[];
   attemptsReading: Omit<Reading, "earlier">;

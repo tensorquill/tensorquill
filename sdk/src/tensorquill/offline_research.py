@@ -567,7 +567,7 @@ def _encode(doc):
 
 
 def _read(data):
-    doc = _local._load(data)
+    doc = _local._load(data, capture=True)
     _keys(doc, "source_version schema_version source_kind generated_at_utc provenance identity scope "
           "coverage basis payload")
     _require(_int(doc["source_version"]) == _int(doc["schema_version"]) == 1
@@ -575,7 +575,7 @@ def _read(data):
     _utc(doc["generated_at_utc"])
     _local._validate(doc["basis"])
     _observations(doc)
-    _local._load(_encode(dict(doc, match="historical")))
+    _local._load(_encode(dict(doc, match="historical")), capture=True)
     return doc
 
 
@@ -586,7 +586,7 @@ def export_research(source: bytes, *, report: bytes, occurrence: _local.Occurren
     """Attach normalized user-supplied records to their original sealed report."""
     basis = _local.export_summary(report, occurrence=occurrence)
     try:
-        doc = _local._load(source)
+        doc = _local._load(source, capture=True)
         _keys(doc, "source_version generated_at_utc identity scope coverage payload")
         data = _encode(dict(doc, schema_version=1, source_kind="research", provenance="user_supplied",
                             basis=json.loads(basis)))
@@ -625,7 +625,7 @@ def scope_research(data: bytes, *, ranks: tuple[int, ...]) -> bytes:
     """Retain records for a subset of ranks. Coverage still describes the original input."""
     try:
         _read(data)
-        doc = _local._load(data)
+        doc = _local._load(data, capture=True)
         doc["basis"] = json.loads(_local.scope_summary(_encode(doc["basis"]), ranks=ranks))
         doc["scope"] = doc["basis"]["scope"]
         keep = set(doc["scope"])

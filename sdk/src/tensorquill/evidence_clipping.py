@@ -250,6 +250,10 @@ def _application(record):
     """A partial report covers the reported set. It does not identify the optimizers that ran."""
     skipped = record.get("step_skipped")
     unknown = "unknown", None, None, None
+    if "diagnostic_context" in record and "step_skipped" not in record:
+        from . import capture_context
+
+        return capture_context.observed_application(record), None, None, None
     if type(skipped) is not bool:
         return unknown
     if not skipped:

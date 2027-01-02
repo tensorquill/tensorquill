@@ -96,7 +96,7 @@ from . import runs_not_stored as _runs_not_stored
 from . import runs_ranks as _runs_ranks
 from . import runs_rows as _runs_rows
 from .jsontext import loads as _json_loads
-from .identity import MalformedRecordError
+from .identity import MalformedRecordError, is_scalar_record
 from .evidence_records import _PartNotRead
 from . import evidence_records as _ev_records
 from .evidence_rank import judged_rank, rank_conflict
@@ -272,7 +272,7 @@ def _last_step(records: list[dict[str, Any]]) -> int | None:
     the highest step of every attempt was taken, and a run that ended at 199 read as 299)."""
     from .evidence_records import resolve_attempts
 
-    steps = [r["step"] for r in resolve_attempts([r for r in records if _is_step(r.get("step"))])]
+    steps = [r["step"] for r in resolve_attempts([r for r in records if not is_scalar_record(r) and _is_step(r.get("step"))])]
     return max(steps) if steps else None
 
 
@@ -366,7 +366,6 @@ def _local_sources(run, files, held_out, *, receipt=None, setup=None):
 
 def _open_local(run: dict[str, Any], rank: int | None, *, rows_read=None, setup=None) -> dict[str, Any]:
     from . import evidence_rank as _ev_rank
-    from .evidence_records import is_scalar_record
     from .evidence_status import capture_stopped_in
 
     files: Mapping[int, Path] = run.get("files") or {}
@@ -437,7 +436,8 @@ def _open_local(run: dict[str, Any], rank: int | None, *, rows_read=None, setup=
         order_said = read["order"]
     ended = _rank_marker(ended, run.get("record_id", run["run_id"]), picked)
     records = [r for r in own if not is_scalar_record(r)]
-    evidence = _ev_rank._build_evidence(records, None, run_manifest=run.get("manifest") or {},
+    scoped = [r for r in own if not is_scalar_record(r) or "evaluation" in r]
+    evidence = _ev_rank._build_evidence(scoped, None, score_cut=bool(torn), run_manifest=run.get("manifest") or {},
                                         records_file=_ev_rank._folder_file(run, key), end=ended)
     stop = capture_stopped_in(None, [picked], {picked: ended}).get(picked)
     if rows_read is not None:
@@ -477,7 +477,6 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fil
     `_local_sources`, including their ends and scalar-only rows. Keep `held_out` ranks out of judgment.
     `rows_read` receives each eligible rank's training rows and end. A supplied `judge_rank` gets the
     same complete history for the report's timeline and judges just its training rows."""
-    from .evidence_records import is_scalar_record
     from .identity import MAX_EXPECTED_RANKS
     from .evidence_status import RUN_STATES
     from . import evidence_rank as _ev_rank
@@ -549,7 +548,7 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fil
             if read["new_in"]:
                 orders_said[number] = read["order"]
         own = by_rank[number] = [r for r in every if not is_scalar_record(r)]
-        judged = (_ev_rank._build_evidence(own, None, run_manifest=run.get("manifest") or {}, end=end)
+        judged = (_ev_rank._build_evidence(every, None, score_cut=bool(cut), run_manifest=run.get("manifest") or {}, end=end)
                   if judge_rank is None else judge_rank(own, rank=number, path=Path(path), end=end,
                                                         run_manifest=run.get("manifest") or {}, recorded=every, cut=cut))
         per_rank[number] = {**judged, "last_step": _last_step(own), "run_end": end}
@@ -642,7 +641,8 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows
         applied = applied_thresholds(look["report"]) if isinstance(look.get("report"), Mapping) else {}
         end = _ev_batch.ended_entry(looked, picked) or _ev_batch.STILL_OPEN
         try:
-            records = _ev_records._ordered_records(folder, picked, look["selection"])
+            gaps = []
+            records = _ev_records._ordered_records(folder, picked, look["selection"], scalars=True, score_gaps=gaps)
         except _ev_records._SelectionChanged as error:
             return _unread_store_rank(run, folder, folders, picked, looked, str(error), refused=True)
         except _PartNotRead as error:
@@ -653,12 +653,12 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows
         except (OSError, ValueError, ImportError) as error:
             return _unread_store_rank(run, folder, folders, picked, looked,
                                       f"{look['state']}: {look['reason']}; its parts could not be read here ({error})")
-        if not records:
+        if not any(not is_scalar_record(r) for r in records):
             return _unread_store_rank(run, folder, folders, picked, looked,
                                       f"{look['state']}: {look['reason']}; its parts hold no record")
         stale = _ev_status._stale_rank_comparison(looked, _ev_status._detection(look, "python", picked))
         current = _ev_status._without_comparison(looked) if stale else looked
-        evidence = _ev_rank._build_evidence(records, None, watchdog=current if current is not None else {},
+        evidence = _ev_rank._build_evidence(records, None, score_gap=bool(gaps), watchdog=current if current is not None else {},
                                    run_manifest=run.get("manifest") or {}, end=end, **applied)
         last = _last_step(records)
         judged = ("the Python detectors, here, on the stored parts, with "
@@ -732,7 +732,7 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
     from . import evidence_report_store as _ev_store
     from .evidence_all_ranks import _combine_rank_evidence
     from .evidence_thresholds import applied_thresholds
-    from .evidence_rank import build_evidence
+    from . import evidence_rank as _ev_rank
     from . import evidence_records as _ev_records
 
     if looked is None:
@@ -770,7 +770,8 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
                 continue
             applied = applied_thresholds(look["report"]) if isinstance(look.get("report"), Mapping) else {}
             try:
-                records = _ev_records._ordered_records(folder, number, look["selection"])
+                gaps = []
+                records = _ev_records._ordered_records(folder, number, look["selection"], scalars=True, score_gaps=gaps)
             except _PartNotRead as error:
                 unknown[number] = not_read[number] = (f"{look['state']}: {look['reason']}; its parts could not be read "
                                                       f"here ({error})")
@@ -781,10 +782,10 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
                 unknown[number] = not_read[number] = (f"{look['state']}: {look['reason']}; its parts could not be read "
                                                       f"here ({error})")
                 continue
-            if not records:
+            if not any(not is_scalar_record(r) for r in records):
                 unknown[number] = not_read[number] = f"{look['state']}: {look['reason']}; its parts hold no record"
                 continue
-            per_rank[number] = {**build_evidence(records, watchdog=looked["comparison"] if status is not None else {},
+            per_rank[number] = {**_ev_rank._build_evidence(records, None, score_gap=bool(gaps), watchdog=looked["comparison"] if status is not None else {},
                                                  run_manifest=run.get("manifest") or {}, **applied),
                                 "last_step": _last_step(records)}
             judged_here.append(number)
@@ -2030,6 +2031,8 @@ def compare_runs(*runs: str | Path, source: str | Path | None = None, project: s
             "has_manifest": isinstance(run.get("manifest"), Mapping),
             "run_state": (run["evidence"].get("run_state") or {}).get("state"),
             "last_step": run["last_step"],
+            **{key: run["evidence"][key] for name in ("passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health")
+               for key in (name, name + "_by_rank") if read_parts and key in run["evidence"]},
             "incidents": len([i for i in run["evidence"].get("incidents") or () if isinstance(i, Mapping)]),
             "rank_count": (len(run["read_from"]["ranks"]) if run["read_from"].get("ranks")
                            and not run["read_from"].get("ranks_not_counted") else None),
@@ -2141,6 +2144,9 @@ def summary_text(result: Mapping[str, Any]) -> str:
             + f"{run['incidents']} incident{'s' if run['incidents'] != 1 else ''}; {rank}{of} from {read['path']}"
             + (" (a line that is not whole was left out: the run may still be going)" if read.get("unfinished_lines_left_out") else "")
         )
+        from . import evidence_diagnostics as _ev_diagnostics
+
+        lines.extend(f"      {line}" for line in _ev_diagnostics.lines({**run, "rank": read.get("rank")}))
         if run.get("dropped_rows"):
             lines.append(f"      {run['label']}: {_runs_not_stored._dropped_text(run['dropped_rows'])}")
         if run.get("refused_batches"):

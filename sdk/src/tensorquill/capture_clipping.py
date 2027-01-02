@@ -8,6 +8,7 @@ from typing import Any
 
 import torch
 
+from .capture_stats import _from_signal_handler
 from .readers import _CLIP_SOURCES
 
 
@@ -23,8 +24,9 @@ def _number(value: Any) -> float | None:
             return None
         try:
             return float(value)
-        except (OverflowError, ValueError):
-            pass
+        except (OverflowError, ValueError) as error:
+            if _from_signal_handler(error):
+                raise
     return None
 
 
@@ -61,7 +63,9 @@ def _snapshot(value: Any, *, boolean: bool = False) -> Any:
         if hasattr(torch.Tensor, "has_names") and scalar.has_names():
             scalar = scalar.rename(None)
         return _Snapshot(scalar.reshape(()).clone(), stream)
-    except Exception:
+    except Exception as error:
+        if _from_signal_handler(error):
+            raise
         return None
 
 
@@ -201,8 +205,9 @@ class ClipDetails:
         call.facts["algorithm"] = "norm" if known else "custom"
         try:
             call.facts = self._inputs(call, parameters, index, known, limit, norm_type, streamed)
-        except Exception:
-            pass  # the entry is already counted and can still be marked completed or failed
+        except Exception as error:
+            if _from_signal_handler(error):
+                raise
         return call
 
     @staticmethod

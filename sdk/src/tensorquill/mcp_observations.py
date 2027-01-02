@@ -30,8 +30,7 @@ def label(name, *, capture=False):
 
 def private_name(name):
     """Use the same secret-key and measurement-boundary rules for every label."""
-    return (manifest._secret_key(name) or bool(measurements._PRIVATE.search(name.replace(".", "_")))
-            or manifest.sanitize_text(name) != name)
+    return measurements._private_name(name)
 
 
 def opaque(name, *, capture=False):

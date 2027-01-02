@@ -368,7 +368,8 @@ def _selected_look(folder, folders, status, memory, look, waiting, grace, server
     waiting = waiting and previous is not None and not _ev_thresholds._thresholds_moved(look, previous["report"])
     selected = look
     if waiting:
-        selected = {**look, "state": "current", "report": previous["report"], "revision": previous["revision"],
+        cached = _ev_status._checked_retention(previous["report"], look.get("scalar_count"))
+        selected = {**look, "state": "current", "report": cached, "revision": previous["revision"],
                     "found_by": previous["found_by"]}
     elif look.get("matches_training"):
         # The stored comparison uses the judge's thresholds, even when this reader requests others.
@@ -602,7 +603,7 @@ def watch(
                         if report_look is not None:
                             break
                         try:
-                            parts = _ev_records._parquet_parts(source, picked_rank, selection=stored["selection"])
+                            parts = _ev_records._parquet_parts(source, picked_rank, scalars=True, selection=stored["selection"])
                             break
                         except _ev_records._SelectionChanged:
                             comparison_memory.clear()
@@ -629,6 +630,7 @@ def watch(
                          (report_look or {}).get("state") in (_ev_status.EARLIER_ATTEMPT, "other_thresholds"))
             if report_look is not None:
                 report = report_look["report"]
+                grace_key += (report.get("evaluation_gap"), report.get("scalar_parts"))
                 seen = (
                     "server",
                     report_look["state"],
@@ -638,6 +640,8 @@ def watch(
                     report.get("steps"),
                     report.get("rebuilds"),
                     report_look.get("revision"),
+                    report.get("evaluation_gap"),
+                    report.get("scalar_parts"),
                     stamp,
                     other_stamp,
                 )
@@ -705,8 +709,9 @@ def watch(
                     observed = _Incremental()
                 manifest = (selection.manifest or {}) if isinstance(selection, _FolderRank) else source
                 evidence = _ev_rank._build_evidence(
-                    tail.records if judge is None else [], observed if judge is None else None, identity_checked=True,
-                    judge=judge, defer_writers=True,
+                    [*tail.records, *(r for r in tail.scalars if _ev_records._score_input(r))] if judge is None else [],
+                    observed if judge is None else None, identity_checked=True,
+                    judge=judge, score_gap=tail.score_gap, score_cut=bool(tail.left_out), defer_writers=True,
                     **{"run_manifest": manifest, "records_file": source, **build_options, **here,
                        **({"watchdog": current if current is not None else {}} if status_file else {})},
                     unread_from=_ev_checks._unread_entry(refused) if refused is not None else None, end=ended,
@@ -996,9 +1001,9 @@ def _watched_records(source, trigger, receipt):
         return _ev_all_ranks._records_view(source, receipt=receipt), None
     observations = {}
 
-    def judge_rank(own, *, rank, run_manifest, end, **_):
+    def judge_rank(own, *, rank, run_manifest, end, recorded, **_):
         observed = _Incremental()
-        result = _ev_rank._build_evidence(own, observed, run_manifest=run_manifest, end=end)
+        result = _ev_rank._build_evidence(recorded, observed, run_manifest=run_manifest, end=end)
         observations[rank] = trigger._observe_rank(result, local=observed.current, records=own)
         return result
 
@@ -1097,6 +1102,7 @@ class _Incremental:
         self.tail: Any = None
         self.restarts = 0
         self.consumed = 0
+        self.scores_through = 0
         self.path: tuple[str, Any] = ("full", "first look")
         self.texts: list[str] = []
         self.current: _ev_rank.RankJudge | None = None
@@ -1150,6 +1156,10 @@ class _Incremental:
             self.texts = []
             self.current.feed(records)
             self.path = ("full", why)
+        start = self.scores_through if why is None else 0
+        self.current._evaluation_rows(row for row in tail.scalars[start:] if _ev_records._score_input(row)
+                                      and (not self.current._ranks or row.get("rank", 0) in self.current._ranks))
+        self.scores_through = len(tail.scalars)
         self.key, self.records = key, []
         self.tail, self.restarts, self.consumed = tail, tail.restarts, len(records)
         return self.current

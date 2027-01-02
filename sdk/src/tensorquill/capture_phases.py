@@ -202,3 +202,6 @@ def _from_signal_handler(error: Exception) -> bool:
     except Exception:
         pass
     return False
+
+
+from_signal_handler = _from_signal_handler

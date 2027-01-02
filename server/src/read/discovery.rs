@@ -13,6 +13,7 @@ pub(crate) const DISCOVERY_WORK: usize = (64 + 128 + 64 + 256 + 128 + 8) * 1024 
 
 pub(super) mod capture;
 mod device;
+mod diagnostics;
 mod index;
 mod inventory;
 mod projection;

@@ -504,11 +504,13 @@ def read_server_report(
     through = None
     if isinstance(report, dict) and type(report.get("attempt")) is int and type(report.get("last_step")) is int:
         through = (report["attempt"], report["last_step"])
+    scalar_counts = []
     stored, _, unknown, count, total = _ev_records._training_parts(
-        folder, order, through, setup_parts=_setup_parts if _ev_records.rank_number(folder.name) == 0 else None)
+        folder, order, through, scalar_counts=scalar_counts, setup_parts=_setup_parts if _ev_records.rank_number(folder.name) == 0 else None)
 
     if _setup_parts is not None:
         _setup_parts["order_unreadable"] = unreadable
+        _setup_parts["scalar_count"] = scalar_counts[0] if scalar_counts else None
         if unknown:
             _setup_parts["unknown_parts"] = True
         _setup_parts["selection"] = _ev_records._Selection(folder, (order, attempt_order, unreadable), total)
@@ -543,6 +545,15 @@ def read_server_report(
         for i in report["incidents"] if _not_read_shape(i) is None
     ]
     _read_checks(report)
+    from . import evidence_diagnostics as _ev_diagnostics
+
+    for name in _ev_diagnostics.FAMILIES:
+        if name in report and not _ev_diagnostics.checked_block(name, report[name], report.get("rank")):
+            del report[name]
+            existing = report.get("not_checked")
+            report["not_checked"] = [*(existing if isinstance(existing, list) else ()),
+                                     {"check": name, "reason": "unreadable"}]
+    report = _checked_retention(report, scalar_counts[0] if scalar_counts else None)
     if not_read:
         listed = report.get("not_checked")
         rank, attempt = _ev_records.rank_number(folder.name), _ev_records._whole_attempt(report["attempt"])
@@ -591,6 +602,15 @@ def read_server_report(
                       f" attempt {stored[0]}", report)
     return result("unusable", f"the server's report reaches {where}, past the stored step {stored[1]} of"
                   f" attempt {stored[0]}", report)
+
+
+def _checked_retention(report, scalar_count):
+    """A late score can dispute a comparison even during grace for forward training progress."""
+    if "retention" not in report or (type(report.get("scalar_parts")) is int and report["scalar_parts"] == scalar_count):
+        return report
+    result = dict(report, retention={"observations": [], "omissions": ["incomplete_history"]}, evaluation_gap=True)
+    result.pop("scalar_parts", None)
+    return result
 
 
 def _changed_parts(look: Mapping[str, Any]) -> bool:
@@ -775,6 +795,8 @@ def _report_evidence(
         **({"resume_config": dict(config)} if isinstance(config := report.get("resume_config"), Mapping) else {}),
         **({"head_trends": dict(heads)} if isinstance(heads := report.get("head_trends"), Mapping) and heads else {}),
         **({"moe_source": dict(source)} if isinstance(source := report.get("moe_source"), Mapping) and source else {}),
+        **{name: dict(block) for name in ("passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health")
+           if isinstance(block := report.get(name), Mapping) and block},
         **({"slices": dict(sliced)} if isinstance(sliced := report.get("slices"), Mapping) and sliced else {}),
         **{name: dict(block) for name in _ev_trends.MEASUREMENT_BLOCKS if isinstance(block := report.get(name), Mapping) and block},
         **({"flight_recorder": recorder_summary} if recorder_summary else {}),

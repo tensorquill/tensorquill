@@ -31,6 +31,7 @@ from typing import Any, Callable, Sequence
 import torch
 from torch import nn
 
+from . import capture_phases
 from .readers._routers import INDICES, LINEAR, MAP_OR_INDICES, _post_logit_problem, _shipped
 from .router_registry import qualified, _original_class, _display_label
 from .capture_stats import (
@@ -651,6 +652,7 @@ def _router_hook(
     traced: _Traced | None = None,
     custom: bool = False,
     tensor_readers=None,
+    pass_target=None,
 ) -> Callable[..., None]:
     """The forward hook that adds a router's chosen experts to `counts`. Nothing in it raises
     into training: what cannot be counted refuses the router for the session (`problems`,
@@ -686,6 +688,8 @@ def _router_hook(
             found.append((why(), fix))
 
     def count(args: Any, output: Any) -> None:
+        if pass_target is not None:
+            pass_target.observe()
         logits = None
         if isinstance(output, torch.Tensor) and _compiled_subclass(output):
             wrong = _unusable(output, counts.device, "its output's first floating-point tensor")
@@ -881,6 +885,8 @@ def _router_hook(
             _add_compiled(counts, hits)
         else:
             counts.add_(hits)
+        if pass_target is not None:
+            pass_target.routing(args, hits)
 
     def hook(module: nn.Module, args: Any, output: Any) -> None:
         if torch.compiler.is_compiling():
@@ -901,6 +907,8 @@ def _router_hook(
         try:
             count(args, output)
         except Exception as error:  # noqa: BLE001, F841 the lambda below reads it, and refuse calls that lambda at once
+            if capture_phases._from_signal_handler(error):
+                raise
             refuse(lambda: f"counting its output raised {type(error).__name__}")  # noqa: F821 refuse calls this lambda at once, inside the except
 
     hook.traced = traced  # type: ignore[attr-defined]
@@ -976,6 +984,8 @@ def _check_router(name: Any, spec: Any) -> None:
 
 def _prepare_routers(model: nn.Module, routers: dict[str, Router]) -> dict[str, str]:
     """Bind live correction vectors. Reject known unobservable choices before installing hooks."""
+    from .readers._routers import _explicit_selector
+
     refused = {}
     if not routers:
         return refused
@@ -997,6 +1007,8 @@ def _prepare_routers(model: nn.Module, routers: dict[str, Router]) -> dict[str, 
             if len(candidates) != 1 or not _bias_valid(getattr(candidates[0], spec.bias_attr), spec.n_experts):
                 raise ValueError(f"routers[{name!r}]: bias_attr must identify one floating vector of length n_experts")
             routers[name] = _BoundRouter(**vars(spec), owner=weakref.ref(candidates[0]))
+        if selected := _explicit_selector(cls, gate, spec):
+            spec = routers[name] = Router(spec.n_experts, spec.top_k, **selected)
         problem = _post_logit_problem(cls, gate, owners, spec)
         if problem:
             refused[name] = problem
@@ -1027,8 +1039,9 @@ def _auto_routers(found: Any) -> dict[str, Router]:
         selected = _PositionLogits(layout.logits) if layout and layout.logits is not None else None
         logits = dict.fromkeys(by_ids, selected)
     raw = _PositionLogits(layout._raw) if getattr(layout, "_raw", None) is not None else None
+    selector = getattr(found, "_selectors", {})
     return {
-        name: (_ReturnedChoices if form == MAP_OR_INDICES else Router)(
+        name: Router(n, k, **selector[name]) if name in selector else (_ReturnedChoices if form == MAP_OR_INDICES else Router)(
             n,
             k,
             indices=indices if form == INDICES else None,

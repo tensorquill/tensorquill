@@ -108,6 +108,7 @@ class Resolution:
     routers: dict[str, tuple[int, int, str]] = field(default_factory=dict)
     refused: dict[str, str] = field(default_factory=dict)
     missing: set[str] = field(default_factory=set)
+    _selectors: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False, compare=False)
     _slots: tuple[tuple[int, int], ...] = field(default=(), init=False, repr=False, compare=False)
     _matches: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
     _families: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)

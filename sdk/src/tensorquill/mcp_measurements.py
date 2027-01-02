@@ -19,6 +19,7 @@ _PROJECTION = {"id", "rank", "descriptor", "mode", "resolution", "history", "req
 _OVERVIEW = {"requested_buckets", "effective_buckets", "support_gap"}
 _TILE = {"total_experts", "expert_from", "expert_to"}
 _EXACT_ONLY = {("training", "boundary"), ("system", "device_snapshot"), ("router", "moe_source")}
+_EXACT_ONLY.update(("diagnostic", name) for name in ("passes", "expert_parameters", "evaluation", "integrity", "numerical_context"))
 _NO_OVERVIEW = _EXACT_ONLY | {("training", "weights_unchanged")}
 
 
@@ -203,6 +204,21 @@ def _samples(query, page, values, following):
                 or value["status"] == "available" and not {"precision", "value"} <= value.keys()
                 or any(occurrence[k] != str(args[k]) for k in occurrence.keys() & args.keys())):
             raise ValueError
+        if page["descriptor"]["family"] == "diagnostic" and value["status"] == "available":
+            from . import evidence_diagnostics as _ev_diagnostics
+
+            name = page["descriptor"]["name"]
+            try:
+                valid = ((name == "evaluation") == (value["seq"] is not None)
+                         and _ev_diagnostics.checked_measurement(name, value["value"], int(value["step"])))
+            except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
+                valid = False
+            if not valid:
+                value.clear()
+                value.update(occurrence, status="unreadable", reason="invalid")
+                page["complete"] = False
+                if point:
+                    page["status"] = "unreadable"
         if cells is not None:
             if value["status"] == "available":
                 data, mask = value["value"], value.get("mask")

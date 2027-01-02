@@ -24,6 +24,7 @@ from .. import environment, router_registry as _router_registry
 from .accelerator import Watch, watch_accelerator
 from ._progress import read_progress, save_progress
 from ..capture_options import RestoredProgress
+from ..readers import inkling
 from ..capture import Session, close_at_exit, init
 from ..data import (
     batch_token_stats,
@@ -118,6 +119,8 @@ class TensorQuillCallback(TrainerCallback):
     or `probe=`.
     """
 
+    _batch_reader: Callable | None = None
+
     def __init__(
         self,
         *,
@@ -211,9 +214,13 @@ class TensorQuillCallback(TrainerCallback):
         kwargs.setdefault("data_wait", True)
         if self.metrics:
             kwargs.setdefault("mirror_scalars", False)
-        if ("routers" not in kwargs and model is not None and environment.capture_on(kwargs.get("enabled"))
-                and _router_registry.is_registered(model, router_readers=kwargs.get("router_readers"))):
-            kwargs["routers"] = "auto"
+        if "routers" not in kwargs and model is not None and environment.capture_on(kwargs.get("enabled")):
+            if _router_registry.is_registered(model, router_readers=kwargs.get("router_readers")):
+                kwargs["routers"] = "auto"
+            elif kwargs.get("router_readers") is None and inkling.has_router(model):
+                kwargs["routers"] = "auto"
+                if environment.capture_mode(kwargs.get("capture")) is None:
+                    kwargs["capture"] = "full"
         self._training, self._trainer = frame, trainer
         try:
             base = getattr(self._trainer, "model", model)
@@ -274,6 +281,7 @@ class TensorQuillCallback(TrainerCallback):
                 skip_batches=skip_batches,
                 reply_endings=self.reply_endings,
                 batch_plan=kwargs.get("batch_plan") is not None,
+                batch_reader=self._batch_reader,
             )
         if self._trainer is not None:
             try:
@@ -493,6 +501,12 @@ class TensorQuillCallback(TrainerCallback):
             return
         self.session.set_phase("checkpoint" if self._requested(control, "should_save") else "train")
 
+    def _save_dispatch(self, writer: Any, trainer: Any) -> Any:
+        return writer.f_back
+
+    def _confirmed_save(self) -> None:
+        """An integration can report a verified writer separately from the checkpoint contents."""
+
     def _watch_saves(self, trainer: Any, state: Any, session: Session) -> None:
         # The state writer knows the trial directory. Only the matching on_save proves the
         # rest of the checkpoint succeeded. Never keep the writer's frame or its tensors.
@@ -506,7 +520,7 @@ class TensorQuillCallback(TrainerCallback):
                 writer = caller = None
                 try:
                     writer = sys._getframe(1)
-                    caller = writer.f_back
+                    caller = self._save_dispatch(writer, trainer)
                     if (writer.f_code.co_name == "_save_checkpoint" and writer.f_locals.get("self") is trainer
                             and caller is not None and caller.f_code.co_name == "_maybe_log_save_evaluate"
                             and caller.f_locals.get("self") is trainer):
@@ -541,6 +555,7 @@ class TensorQuillCallback(TrainerCallback):
                 frame, trainer, _given, _resume = _training_frame(self)
                 if (frame[0] == saved[0] and trainer is self._trainer and state is saved[1]
                         and _global_step(state) == saved[2]):
+                    self._confirmed_save()
                     if not getattr(args, "save_only_model", False):
                         save_progress(saved[3], saved[4], "trainer_state.json", "optimizer.pt")
                     self.session.checkpoint_files(saved[3], event="save", record_folder=self.record_folder, **_config_given(
@@ -1003,7 +1018,9 @@ class _TrainerBatchWatch:
         skip_batches: int = 0,
         reply_endings: Any = None,
         batch_plan: bool = False,
+        batch_reader: Callable | None = None,
     ) -> None:
+        self._batch_reader = batch_reader
         self._session = session
         self._trainer = trainer
         self._reply_endings = reply_endings
@@ -1257,7 +1274,7 @@ class _TrainerBatchWatch:
                 inputs,
                 shift_labels=self._shift_labels,
                 ignore_index=self._ignore_index,
-                pad_token_id=self._pad_token_id,
+                pad_token_id=self._pad_token_id if self._batch_reader is None else None,
                 defer_device=True,
             )
         reply = (reply_endings_for(inputs, self._reply_endings, pad_token_id=self._pad_token_id)
@@ -1268,6 +1285,11 @@ class _TrainerBatchWatch:
             # place in the pass.
             end = (self._ran_out or None) if paired and not self._pending else False
             note, seen = self._pass.data, {"inputs": inputs, "batch_units": {"pass_end": end}}
+        if self._batch_reader is not None:
+            stats, examples, packed = self._batch_reader(self._trainer, inputs, stats)
+            seen.setdefault("batch_units", {})["examples"] = examples
+            if packed is not None:
+                seen.update(batch=inputs, packed=packed, shift_labels=self._shift_labels, ignore_index=self._ignore_index)
         note(
             indices,
             epoch=epoch,

@@ -66,6 +66,7 @@ class _Block:
     moe_source: Mapping[str, Mapping[str, str]] | None = None
     layers_not_read: Mapping[str, str] | None = None
     entropy: torch.Tensor | None = None
+    passes: torch.Tensor | None = None
     scalar_records: list[dict[str, Any]] | None = None
     measurements: Any = None
 

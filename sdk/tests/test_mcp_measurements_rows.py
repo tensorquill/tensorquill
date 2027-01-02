@@ -236,3 +236,18 @@ def test_an_empty_unavailable_tail_preserves_earlier_rows_and_gaps(has_rows, emp
     assert set(answer["coverage"]["reasons"]) == {"unreadable", "unavailable"}
     check_replay(answer, call(**request))
     assert len(sent) == empty_pages + 3
+
+
+def test_a_damaged_diagnostic_in_a_saved_page_does_not_hide_verified_neighbors():
+    descriptor = DESCRIPTOR | dict(name="integrity", kind="summary", family="diagnostic", attachment="training")
+    raw = dict(sequence=[], padding=[dict(microbatch=0, convention="binary", padded=1, visible=0)],
+               mode=dict(eligible=1, unexpected=0, first=None), schedule=[], adam=[],
+               not_checked=dict(sequence="missing", schedule="missing", adam="unsupported"))
+    good = SAMPLE | dict(value=raw, seq=None, ordinal=None)
+    bad = good | dict(value=dict(raw, padding=[dict(raw["padding"][0], visible=2)]))
+    call, _ = session(catalog(descriptor), point(good, bad, good, mode="rows", descriptor=descriptor))
+    result = call(**read_call(call(), "get_measurement", ID, mode="rows", rank=0, **RANGE))
+    first, rejected, last = [item["payload"] for item in result["items"]]
+    assert first == good == last
+    assert rejected["status"] == "unreadable" and "value" not in rejected
+    assert result["coverage"]["status"] == "partial"

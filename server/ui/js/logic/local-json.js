@@ -15,7 +15,7 @@ export function localJSON(bytes) {
   const encoder = new TextEncoder();
   const white = /[ \r\n\t]*/y;
   const token = /"(?:[^"\\]|\\.){0,24576}"|-?(?:0|[1-9]\d{0,127})(?:\.\d{1,128})?(?:[eE][+-]?\d{1,128})?|true|false|null/y;
-  let entries = 0;
+  let entries = 0, captureEntries = 0;
   let at = 0;
   function next() {
     white.lastIndex = at;
@@ -39,11 +39,23 @@ export function localJSON(bytes) {
     }
     return value;
   }
+  /** @param {string} section @param {string} key */
+  function child(section, key) {
+    if (section === "root" && (key === "summary" || key === "basis")) return "report";
+    if ((section === "root" || section === "report") && key === "payload") return "payload";
+    if (section === "payload" && key === "capture") return "capture";
+    if (section === "row" && key === "data") return "data";
+    if (section === "data" && key === "peer") return "peer";
+    if (section === "peer" && key === "payload") return "peerPayload";
+    if (section === "peerPayload" && key === "capture") return "peerCapture";
+    return "";
+  }
   /** @param {number} depth @returns {unknown} */
-  function read(depth) {
+  function read(depth, section = "root") {
+    const capture = section === "capture" || section === "peerCapture";
     const first = next();
     if (first !== "[" && first !== "{") return scalar();
-    requireValid(depth <= 16);
+    requireValid(depth <= 16 || depth === 17 && section === "peerCapture");
     const array = first === "[";
     const close = array ? "]" : "}";
     /** @type {unknown[] | Record<string, unknown>} */
@@ -51,14 +63,18 @@ export function localJSON(bytes) {
     at++;
     if (next() !== close) {
       for (;;) {
-        requireValid(++entries <= 10000);
-        if (Array.isArray(result)) result.push(read(depth + 1));
-        else {
+        if (Array.isArray(result)) {
+          requireValid(capture ? ++captureEntries <= 262144 : ++entries <= 10000);
+          result.push(read(depth + 1, capture ? section : section === "payload" ? "row" : ""));
+        } else {
           requireValid(next() === '"');
           const key = scalar();
           requireValid(typeof key === "string" && !Object.hasOwn(result, key) && next() === ":");
+          const nextSection = capture ? section : child(section, key);
+          const detail = nextSection === "capture" || nextSection === "peerCapture";
+          requireValid(detail ? ++captureEntries <= 262144 : ++entries <= 10000);
           at++;
-          result[key] = read(depth + 1);
+          result[key] = read(depth + 1, nextSection);
         }
         if (next() === close) break;
         requireValid(text[at++] === ",");
@@ -75,6 +91,12 @@ export function localJSON(bytes) {
 /** @param {unknown} object @param {string} required @returns {asserts object} */
 export function keys(object, required, optional = "") {
   requireValid(object && Object.getPrototypeOf(object) === null);
+  checkFields(object, required, optional);
+}
+
+/** @param {object} object @param {string} required */
+export function checkFields(object, required, optional = "") {
+  requireValid(object && typeof object === "object" && !Array.isArray(object) && !(object instanceof Number));
   const fields = required ? required.split(" ") : [];
   const extra = optional.split(" ");
   requireValid(fields.every((key) => Object.hasOwn(object, key)) &&

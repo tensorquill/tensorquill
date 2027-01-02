@@ -568,7 +568,7 @@ def report_from_evidence(
         "head_trends": dict(evidence["head_trends"]) if evidence.get("head_trends") else None,
         "incidents": incidents,
     }
-    for key in ("moe_source", "slices", *_ev_trends.MEASUREMENT_BLOCKS, "skipped_updates", "checkpoint_tensors",
+    for key in ("passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health", "moe_source", "slices", *_ev_trends.MEASUREMENT_BLOCKS, "skipped_updates", "checkpoint_tensors",
                 "resume_config", "microbatches", "resume_position", "training_loss", "loss_weighting", "batch_plan"):
         if isinstance(evidence.get(key), Mapping) and evidence[key]:
             report[key] = dict(evidence[key])
@@ -1417,13 +1417,18 @@ class _Rank:
     that names a step not judged yet, given one more look for its part (`Judge._reported_at_end`). `held` passes
     evidence from `Judge.report` to the sender. Between looks it holds only accepted evidence with its report marks."""
 
-    __slots__ = ("judge", "cross", "read", "rebuilds", "pending", "skipped", "skipped_at", "bad", "waits_at",
+    __slots__ = ("judge", "cross", "read", "scalar_parts", "scalar_count", "score_parts", "scores_read", "score_gap", "rebuilds", "pending", "skipped", "skipped_at", "bad", "waits_at",
                  "waits_end", "matched_total_only", "end", "end_seen", "held")
 
     def __init__(self) -> None:
         self.judge: _ev_rank.RankJudge | None = None
         self.cross: RankCross | None = None
         self.read: set[str] = set()
+        self.scalar_parts: set[str] = set()
+        self.scalar_count = 0
+        self.score_parts: set[str] = set()
+        self.scores_read: set[str] = set()
+        self.score_gap = False
         self.rebuilds = 0
         self.pending = False
         self.skipped: set[str] | None = None
@@ -1439,6 +1444,7 @@ class _Rank:
     def drop(self) -> None:
         """Forget what was judged: the rank is judged again from its first part at the next look."""
         self.judge, self.cross, self.read, self.held = None, None, set(), None
+        self.scores_read.clear()
 
 
 def _batch_plan_waits(replica: Any) -> bool:
@@ -1581,7 +1587,12 @@ def _read_records(part: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _part_listing(folder: Path, rank: int) -> set[str]:
+def _score_rows(part: Path, rank: int) -> list[dict[str, Any]]:
+    return [r for r in _read_records(part) if r.get("rank", 0) == rank and is_scalar_record(r)
+            and _ev_records._score_input(r)]
+
+
+def _part_listing(folder: Path, rank: int, scalars: set[str] | None = None) -> set[str]:
     """The names, relative to the rank's folder and joined by `/`, of the parts `evidence._parquet_parts(folder, rank)`
     lists, unordered: every entry named `part-*.parquet` in the folder and in every folder under it, not entering a
     link to a folder, nor a `rank=<n>` folder of another rank directly under it. Each folder is listed once with
@@ -1592,7 +1603,13 @@ def _part_listing(folder: Path, rank: int) -> set[str]:
     Before Dec 11, 2026 each look ordered every part of every rank, finished or not, reading each rank's
     `attempts.json`: an idle look over 200 finished runs of 2 ranks and 3 parts each took 140 ms, and over 20 runs of
     2 ranks and 1,000 parts each 2.6 s, over the 2 s between looks (Apple M1 Pro, Python 3.12.3)."""
-    return set(_ev_records._part_names(folder, rank))
+    training = set()
+    for name in _ev_records._part_names(folder, rank, scalars=scalars is not None):
+        if scalars is not None and name.rsplit("/", 1)[-1].startswith("scalars-"):
+            scalars.add(name)
+        else:
+            training.add(name)
+    return training
 
 
 def _in_part_order(folder: Path, found: list[tuple[Path, str]]) -> list[tuple[Path, str]]:
@@ -1880,13 +1897,42 @@ class Judge:
             asked = {name: value for name, value in self.options.items() if value is not None}
             if self.looks == 0:
                 look = _ev_status.read_server_report(folder, **asked)
-        names = _part_listing(folder, rank)
+        scalars: set[str] = set()
+        names = _part_listing(folder, rank, scalars)
+        if not names and state.judge is None:
+            state.cross = state.cross or RankCross(rank)
+            return False
+        # Only a restart that can reuse a published report needs a preliminary
+        # scan. Otherwise read each new scalar part once, after any rebuild.
+        reuse = look is not None and look["state"] == "current" or state.skipped is not None
+        new_scores = False
+        if reuse:
+            unread = bool(state.score_parts - scalars)
+            for name in sorted(scalars - state.scalar_parts):
+                try:
+                    rows = _score_rows(folder / name, rank)
+                except (OSError, ValueError):
+                    unread = True
+                    continue
+                state.scalar_parts.add(name)
+                if rows:
+                    state.score_parts.add(name)
+                    new_scores = True
+            # A released rank retains the assessment, not the score rows.
+            # Retry gaps, rebuilding training only for a changed report.
+            new_scores |= unread != state.score_gap or (
+                len(scalars) != state.scalar_count and (bool(state.score_parts) or unread)
+            )
         # A legacy report can still be read. Recover missing attribution once from the original rows, and judge them
         # again once where a judge of another revision made the report.
         if (look is not None and look["state"] == "current"
                 and type(revision := look["report"].get("judge_revision")) is int
                 and revision == _report_revision(look["report"])
-                and look["report"].get("training_parts") == len(names)):
+                and look["report"].get("training_parts") == len(names)
+                and scalars <= state.scalar_parts and state.score_parts <= scalars
+                and look["report"].get("evaluation_parts", 0) == len(state.score_parts)
+                and not look["report"].get("evaluation_gap")):
+            state.scalar_count = len(scalars)
             state.skipped, state.skipped_at = set(names), tuple(look["stored"])
             state.waits_end = _ev_batch.waits_for_end(look["report"], verify_total=True)
             if state.waits_end:
@@ -1897,11 +1943,8 @@ class Judge:
             del state.bad[name]
         if state.waits_at is not None and state.waits_at not in names:
             state.waits_at = None
-        if not names and state.judge is None:
-            state.cross = state.cross or RankCross(rank)
-            return False
         if state.skipped is not None:
-            if names <= state.skipped:
+            if names <= state.skipped and not new_scores:
                 return False
             state.skipped = state.skipped_at = None
             state.cross, state.read = None, set()
@@ -1914,8 +1957,29 @@ class Judge:
             fed = self._forward(run, rank, folder, state, new)
             if fed:
                 state.pending, state.end = True, None
-        if state.pending and state.judge is not None:
-            self._report(run, rank, folder, state)
+        if state.judge is not None:
+            unread = bool(state.score_parts - scalars)
+            changed = state.scalar_count != len(scalars)
+            state.scalar_count = len(scalars)
+            for name in sorted((scalars - state.scalar_parts) | (state.score_parts - state.scores_read)):
+                try:
+                    rows = _score_rows(folder / name, rank)
+                except (OSError, ValueError):
+                    unread = True
+                    continue
+                state.scalar_parts.add(name)
+                if rows:
+                    state.score_parts.add(name)
+                    state.judge._evaluation_rows(rows)
+                    state.scores_read.add(name)
+                    state.pending = True
+            if changed and (state.score_parts or unread):
+                state.pending = True
+            if state.score_gap != unread:
+                state.score_gap = unread
+                state.pending = True
+            if state.pending:
+                self._report(run, rank, folder, state)
         return fed
 
     def _waits(self, state: _Rank, part: Path, name: str) -> bool:
@@ -2053,11 +2117,19 @@ class Judge:
         if judge is None or newest is None or not getattr(judge, "count", 0):
             return None
         state.held = judge.evidence() if state.end is None else judge._evidence(state.end)
+        if state.score_gap:
+            state.held["retention"] = (judge._evaluations.result(incomplete=True) if judge._has_scores else
+                                       {"observations": [], "omissions": ["incomplete_history"]})
         dated = _with_attempts({**state.held, "incidents": [dict(i) if isinstance(i, dict) else i
                                                             for i in state.held.get("incidents") or ()]},
                                getattr(judge, "_attempt_steps", ()))
         made = report_from_evidence(dated, attempt=newest[0], last_step=newest[1], steps=judge.count,
                                     rebuilds=state.rebuilds, training_parts=len(state.read), moe_flagged=judge.moe_flagged())
+        if state.scores_read or state.score_gap:
+            made["evaluation_parts"] = len(state.scores_read)
+            made["scalar_parts"] = state.scalar_count
+        if state.score_gap:
+            made["evaluation_gap"] = True
         checks = {item.get("check") for item in made["not_checked"]}
         made["not_checked"].extend(dict(item) for item in _SERVER_NOT_CHECKED if item["check"] not in checks)
         return made

@@ -79,11 +79,11 @@ def _defaults() -> tuple[Entry, ...]:
     return _ENTRIES
 
 
-_MODULE_FAMILIES = ("TorchTitan", "Megatron-LM")
+_MODULE_FAMILIES = ("TorchTitan", "Megatron-LM", "Inkling-2")
 
 
 def _module_routers(model, found, qualified):
-    from . import torchtitan, megatron
+    from . import torchtitan, megatron, inkling
 
     matches = []
     for name, module in model.named_modules():
@@ -91,6 +91,8 @@ def _module_routers(model, found, qualified):
         if cls in torchtitan.ROUTERS:
             family, form, key = _MODULE_FAMILIES[0], INDICES, "top_k"
             found._slots = torchtitan.ID_SLOTS
+        elif cls in inkling.ROUTERS:
+            family, form, key = _MODULE_FAMILIES[2], INDICES, "top_k"
         elif cls == megatron.TOP_K_ROUTER:
             family, form, key = _MODULE_FAMILIES[1], MAP_OR_INDICES, "topk"
         else:
@@ -102,6 +104,12 @@ def _module_routers(model, found, qualified):
             k = _int(module, key, 1, "the router")
             if k > n:
                 raise ValueError
+            if cls in inkling.ROUTERS:
+                selected = inkling._selector(module, cls, n, k)
+                if selected is None:
+                    found.refused[name] = "expected a Transformers 5.27.1 sigmoid router with matching weights and bias"
+                    continue
+                found._selectors[name] = selected
             found.routers[name] = n, k, form
         except Exception:
             found.refused[name] = "its expert count or top-k cannot be verified"
@@ -110,11 +118,16 @@ def _module_routers(model, found, qualified):
 
 
 def _post_logit_problem(cls, gate, owners, spec):
-    from . import torchtitan, megatron
+    from . import torchtitan, megatron, inkling
     from ..router_registry import qualified, _original_class
 
     from .huggingface import _unsafe_gate
 
+    if cls in inkling.ROUTERS:
+        if spec.point == "dispatched":
+            return "this router runs before dispatch. Use counts= on a verified dispatcher return"
+        if spec.indices is None and spec.counts is None:
+            return "selection uses live routing bias. Use routers='auto' or read the selected IDs with indices="
     problem = _unsafe_gate(cls, spec)
     if problem:
         return problem
@@ -132,4 +145,19 @@ def _post_logit_problem(cls, gate, owners, spec):
         if owner in torchtitan.ROUTERS and parent._modules.get("gate") is gate:
             return ("the parent selects experts after this gate, possibly with live bias or grouping. "
                     "Read the parent router with indices= returning output[1], including padding")
+    return None
+
+
+def _explicit_selector(cls, gate, spec):
+    from . import inkling
+
+    if (cls in inkling.ROUTERS and spec.indices is None and spec.counts is None and spec.logits is None
+            and spec.point != "dispatched" and spec.bias_attr is None and spec.n_groups is None):
+        try:
+            selected = inkling._selector(gate, cls, spec.n_experts, spec.top_k)
+            if selected and spec.point is not None:
+                selected["point"] = spec.point
+            return selected
+        except Exception:
+            return None
     return None

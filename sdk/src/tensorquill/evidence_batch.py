@@ -169,6 +169,10 @@ def unit_total(groups: Iterable[Mapping[str, Any]], unit: str) -> int | None:
 def outcome(record: Mapping[str, Any]) -> str:
     """What became of an attempted update: `applied` only where the record says it was not skipped."""
     said = record.get("step_skipped")
+    if "diagnostic_context" in record and "step_skipped" not in record:
+        from . import capture_context
+
+        return capture_context.observed_application(record)
     if type(said) is not bool or record.get("step_skipped_not_read") is not None:
         return "unknown"
     if not said:

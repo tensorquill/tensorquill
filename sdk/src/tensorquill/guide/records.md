@@ -33,3 +33,15 @@ For a run in a server's store the `watchdog` block of `get_all_ranks_status` may
 - For a local `.jsonl` file, `run_end` says whether its session closed it: any state but `closed` means the run is not known to have finished (still running, killed or never closed look the same).
 - **A session closed by an exception.** `closed_by_exception` in the `watchdog` block of `get_all_ranks_status` (`sessions`, `exceptions`, `rank_ranges`), and the summary's line on the run's end, name ranks whose training raised. Such a rank reads `finished` and its run can read `healthy`: say that the run ended on that exception, never that it finished cleanly.
 - `lines_left_out` in a series counts lines of the capture that were not whole JSON records, torn by a killed process or still being written. The steps after them were read; the step on a torn line was not.
+
+## Passes, expert parameters and evaluations
+
+For exact recorded values use `list_measurements` with `q="diagnostic"` and the listed `get_measurement` call. A `passes` row retains original training forwards, a rank's `expert_parameters` row keeps local slice ownership, and an `evaluation` row has its own sequence. Preserve occurrence coordinates when a step repeats. A score never establishes that training reached its evaluated step.
+
+Use `list_outputs` and follow a listed `get_output` call for the rank's derived detail. Pass and expert histories keep at most 16 recent rows and 1 MiB each. Gaps can precede the visible rows. Compare only identified passes and matched populations. Routing distance describes changes in load shares. It cannot tell which tokens switched experts. Parameter IDs start at zero. Starvation flags start at one. Confirm optimizer timing and actual update coverage before interpreting zero movement.
+
+In `retention`, give the selected save and baseline, direction and unit. Keep unlinked, conflicting or incomplete scores separate. A change alone cannot establish forgetting. In `training_diagnostics`, report the comparison group and peer median, uninterrupted eligible flags and the observed interval. An unknown gap cannot show recovery. Keep skipped attempts and clipping denominators separate. These measurements add no incident kinds.
+
+For `integrity`, identify the rank, attempt, step and microbatch or optimizer group. Compare only the declared sequence unit and stage, verified padding and mask convention, intended training mode, scheduler advances and observed Adam coefficients. Look at earlier rows even when the latest check agrees. History retains at most 16 rows or 1 MiB per rank.
+
+For `numerical_health`, check the gradient timing, comparable tensor count, expert population, peak dtype and disjoint loss intervals. Equal norms do not prove unchanged weights. A peak at a dtype limit does not establish clipping. Read `not_checked` and omissions before comparing. The underlying `numerical_context` measurements record declarations and observed coverage.

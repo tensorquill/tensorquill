@@ -438,3 +438,17 @@ def test_an_optimizer_that_steps_before_the_lead_is_taken_for_the_step_before():
     # Its updates at steps 2 and 3 are on the records of steps 1 and 2.
     both = ["4.bias", "4.weight"]
     assert [sorted(last & set(r["update_rms"])) for r in sink.records] == [[], both, both, []]
+
+
+def test_another_sessions_optimizer_cannot_cancel_the_weight_check_owed_after_overflow():
+    model, peer = _two_layers(), _two_layers()
+    optimizer = torch.optim.SGD(model.parameters(), lr=.01)
+    other = torch.optim.SGD(peer.parameters(), lr=.01)
+    scaler = torch.amp.GradScaler("cpu")
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, scaler=scaler, every=1, weights=2, layers=(),
+                          diagnostics={"numerical_health": {}}):
+        with tensorquill.init(peer, sink=tensorquill.MemorySink(), layers=()):
+            _scaled_steps(model, optimizer, scaler, 3, overflow=(1,), other=lambda i: other.step() if i == 1 else None)
+    assert [r["step_skipped"] for r in sink.records] == [False, True, False]
+    assert ["weight_norms" in r for r in sink.records] == [False, False, True]

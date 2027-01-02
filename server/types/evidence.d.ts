@@ -1,3 +1,4 @@
+import type { Capture } from "./capture";
 import type { Rank, StatusRank } from "./api";
 
 /** The guidance reader checks the wire shape recursively before showing any part. */
@@ -256,9 +257,8 @@ export interface LossWeighting {
   } | null;
 }
 
-export interface Report extends ReportFacts {
+export interface Report extends ReportFacts, Capture {
   run_id?: string;
-  rank: number;
   incidents: Incident[];
   checked?: string[];
   kind_checks?: Record<string, KindCheck>;

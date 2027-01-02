@@ -9,7 +9,8 @@ import { displayIncident } from "../logic/register.js";
 import { batchDisclosure, confirmedRows, incidentNorm, observationNotes, overviewFrame, overviewSignature, overviewVerdict } from "../logic/overview-report.js";
 import { enterOverview, leaveOverview, recentCharts, recentView, refreshReadings, reportView } from "./overview.js";
 import { serviceHealth, serviceSignature } from "../logic/service-health.js";
-import { table } from "./local.js";
+import { declaredPreflight, runCaptures } from "../logic/capture.js";
+import { capturePanel, table } from "./local.js";
 import { detectorIds, detectorOverview, registerView } from "./register.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
@@ -139,7 +140,7 @@ export async function render(target, route, ctx, again) {
   let data;
   try {
     data = await loadRun(route.run, { attempts: true, current: ctx.current, signal: ctx.signal,
-      selectedRank: ctx.inspect?.current().pin?.rank });
+      retention: route.view === "curves", selectedRank: ctx.inspect?.current().pin?.rank });
   } catch (error) {
     if (ctx.current() && !again) failed(target, "Run " + route.run + " could not be read.", error);
     ctx.failedRead(error);
@@ -373,6 +374,8 @@ export function signature(data, view) {
   const { status } = data;
   return [data.runId, data.summary.run_id, data.listed?.run_id, data.summary.state, data.progress, data.noSteps, data.first, data.last, data.storedRank, data.judged, data.incidents.map(incidentSignature),
     data.old, data.summary.world_size, data.summary.ranks_omitted,
+    view === "model" && declaredPreflight(data),
+    view === "curves" && data.earlierRetention,
     view === "run" && [serviceSignature(data), overviewSignature(data)],
     status && [status.run_id, status.summary, status.run_state, status.world_size, status.server_running, status.abandoned,
       status.missing_ranks, status.missing_ranks_omitted, status.cross_rank_unread, status.replica, status.ranks_compared, status.duplicate_batches,
@@ -380,6 +383,7 @@ export function signature(data, view) {
         rank.liveness_reason, captureSignature(rank.capture_stopped), rank.attempt_without_steps, rank.ended])],
     data.reports.map(report => report && [report.run_id, report.rank, report.attempt, report.last_step, report.training_parts,
       report.steps, report.rebuilds, report.judge_revision, report.behind, report.history_changed, report.batch_plan,
+      view === "model" && [report.passes, report.expert_parameters, report.training_diagnostics, report.integrity, report.numerical_health], view === "curves" && report.retention,
       report.loss_weighting, report.training_loss, report.checked, report.kind_checks, report.thresholds, report.not_checked,
       Array.isArray(report.incidents) ? report.incidents.map(incidentSignature) : report.incidents]),
     data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, captureSignature(rank.entry?.capture_stopped),
@@ -438,6 +442,9 @@ function build(target, data, route, live, known, expanded, catalog, model, train
   const ribbon = data.progress !== null ? h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })) : null;
   if (ribbon && !checkpoints) out.push(ribbon);
+  if (route.view === "model" || route.view === "curves") {
+    out.push(...runCaptures(data, route.view, known.stale).map(source => capturePanel(source, target, expanded)));
+  }
   if (model) out.push(model.parameters.controls, model.parameters.element, model.probes.element, model.experts.element);
   if (trainingView) out.push(trainingView.element);
   if (checkpoints) out.push(checkpoints);

@@ -573,7 +573,7 @@ def _project_history(data, source, summary):
 
 
 def _read(data):
-    doc = _offline._load(data)
+    doc = _offline._load(data, capture=True)
     try:
         summary = doc["summary"]
         _offline._validate(summary)
@@ -637,9 +637,9 @@ def export_operations(report: bytes, *, occurrence: _offline.Occurrence, observa
     of medians is level within the range of the control repeats. A combined
     trial measures elapsed time directly, including concurrent collectors.
     """
-    summary = _offline._load(_offline.export_summary(report, occurrence=occurrence))
+    summary = _offline._load(_offline.export_summary(report, occurrence=occurrence), capture=True)
     try:
-        source = _offline._load(report)
+        source = _offline._load(report, capture=True)
         known = {item["index"] for item in summary["payload"]["findings"]}
         omitted = [{"index": item["index"], "kind": item["kind"], "step": _offline._decimal(item["step"]),
                     "members": item["guidance"]["location"]["ranks"]}
@@ -681,7 +681,7 @@ def scope_operations(data: bytes, *, ranks: tuple[int, ...]) -> bytes:
     doc, _ = _read(data)
     smaller = _offline.scope_summary(_offline._encode(doc["summary"]), ranks=ranks)
     if len(ranks) < len(doc["scope"]):
-        doc["summary"] = _offline._load(smaller)
+        doc["summary"] = _offline._load(smaller, capture=True)
         doc["scope"] = doc["summary"]["scope"]
         doc["risk"] = {"state": "narrowed"}
         doc["omitted"] = []

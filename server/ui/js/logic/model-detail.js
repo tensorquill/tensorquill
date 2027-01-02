@@ -4,6 +4,7 @@
 /** @typedef {Entity & {value?:number, recent?:number, heads?:number, baseline_probes?:number, step?:number}} Hit */
 /** @import { CatalogPage, Descriptor, RecordDescriptor, SamplePage, TilePage } from "../../../types/measurements" */
 /** @typedef {{entity:string, rank:number, attempt:string, step:number, family:"layer"|"probe"|"router", heads?:number, stat?:string, expert?:number, history?:boolean}} ModelChoice */
+import { checkCapture } from "./capture-checks.js";
 import { isIncidentStep } from "./incidents.js";
 import { probeEvidence, probePanel, probeDescriptor } from "./probes.js";
 import { expertSource, expertValues } from "./experts.js";
@@ -30,8 +31,22 @@ function numbers(experts) {
     ? experts.join(", ") : Array.isArray(experts) && !experts.length ? "None" : "Unavailable";
 }
 
-/** @param {Finding} item @param {RunData} data */
-export function modelDetail(item, data) {
+/** @param {Finding} item @param {Report | undefined} report @param {string | null} name */
+function spikePeak({ rank, attempt, step }, report, name) {
+  if (!name || !isIncidentStep(rank) || !isIncidentStep(attempt) || !isIncidentStep(step)) return;
+  if (report?.rank !== rank || !report.numerical_health) return;
+  try {
+    checkCapture(report, "numerical_health");
+  } catch {
+    return;
+  }
+  const peaks = report.numerical_health.peaks.filter(p => p.spike && p.module === name &&
+    p.attempt === String(attempt) && p.step === String(step));
+  return peaks.length === 1 ? peaks[0] : undefined;
+}
+
+/** @param {Finding} item @param {RunData} data @param {Report} [report] */
+export function modelDetail(item, data, report) {
   const { kind } = item;
   /** @type {[string,string][]} */
   const facts = [];
@@ -45,6 +60,8 @@ export function modelDetail(item, data) {
     facts.push(["Module", safeName(hit?.module) ?? "Unavailable"]);
     if (!dead && !probe) facts.push(["Statistic", hit?.stat === "abs_max/std" ? hit.stat : safeName(hit?.stat) ?? "Unavailable"]);
     facts.push([measure, value(probe || spike ? hit?.value : hit?.recent)], ["Baseline", value(hit?.baseline)]);
+    const peak = spike && report?.run_id === data.runId && spikePeak(item, report, safeName(hit?.module));
+    if (peak) facts.push(["Absolute peak", peak.peak + " · " + peak.dtype + (peak.at_limit ? " at limit" : " below limit")]);
     if (probe) facts.push(["Heads with a finite entropy share", value(hit?.heads)], ["Baseline probes", value(hit?.baseline_probes)],
       ["Confirmed at step", value(item.confirmed_step)], ["Affected probes", value(item.affected_probes)]);
     else facts.push(["Affected steps", value(item.affected_steps)]);

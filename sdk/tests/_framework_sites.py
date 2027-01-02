@@ -5,6 +5,23 @@ the enclosing condition. Keep framework vocabulary independent of these selectio
 """
 
 ALLOWED = [
+    ('Delegate factor identity and scaling to the named reader before training.', [
+        ('capture_context.py', 'prepare', 'from .readers import peft', 1),
+        ('capture_context.py', 'prepare', 'factors, bind = (options["factors"], None) if explicit else peft._factor_groups(model, parameters)', 1),
+    ]),
+    ('Preserve existing source and skip markers when counting observed optimizer returns.', [
+        ('capture_context.py', 'observed_application', 'if any(key in row for key in ("step_skipped", "step_skipped_by", "step_skipped_from", "step_skipped_part", "step_skipped_not_read", "scaler_applied", "capture_stopped")):', 1),
+    ]),
+    ('Protect capture writes during tracing and checkpoint replay.', [
+        ('capture.py', 'Session.record_evaluation', 'if _is_dynamo_compiling():', 1),
+        ('capture_passes.py', '_append', 'if torch._C._current_graph_task_id() != -1:', 1),
+        ('capture_passes.py', '_write', '@torch.compiler.allow_in_graph', 1),
+        ('capture_passes.py', '_write', 'version = buffer._version', 1),
+        ('capture_passes.py', '_marker.mark', 'if torch.compiler.is_compiling():', 1),
+        ('capture_passes.py', 'PassCapture.install', 'handles.append(module.register_forward_pre_hook(_marker(self.buffer, phase, begin)))', 1),
+        ('capture_passes.py', 'PassCapture.install', 'handles.append(module.register_forward_hook(_marker(self.buffer, phase, end)))', 1),
+        ('capture_passes.py', 'PassCapture.install', 'handles.append(proof.register_forward_hook(_marker(self.buffer, phase, _BASE + 3 * i + _BYPASS)))', 1),
+    ]),
     ('Attention requires a complete local view. Tensor conversions must preserve shard ownership and avoid tracing callbacks.', [
         ('probe_attention.py', '_values', 'if type(x) is DTensor:', 1),
         ('probe_attention.py', '_values', '_check(all(p.is_replicate() for p in x.placements), "incomplete attention input")', 1),
@@ -193,6 +210,7 @@ ALLOWED = [
         ('capture_step.py', '_install_scaler_watch', 'scaler.update = update', 1),
     ]),
     ('Native AMP verdict. step_skipped and grad_scale.', [
+        ('capture_step.py', '_StepAccount.before_optimizer_step', 'if self.commit_on_update and id(optimizer) in getattr(self.scaler, "_per_optimizer_states", {}):', 1),
         ('capture_step.py', '_StepAccount.scaler_before_update', 'return self.stepped or any( state.get("found_inf_per_device") for state in getattr(scaler, "_per_optimizer_states", {}).values() )', 1),
         ('capture_step.py', '_StepAccount.record_scaler', 'scale = getattr(scaler, "_scale", None)', 1),
         ('capture_step.py', '_StepAccount.record_scaler', 'states = scaler._per_optimizer_states', 1),
@@ -562,6 +580,10 @@ ALLOWED = [
         ('invariants.py', 'read_traincheck', 'violations.append( { "display_name": name[:LABEL], "relation_type": entry.get("relation_type"), "first_step": first, "last_step": _step(entry.get("last_step")), "occurrences": _step(entry.get("occurrences")), } )', 1),
         ('invariants.py', '_lists_every_violation', 'listed, count = incident.get("violations"), incident.get("distinct_invariants_violated")', 1),
     ]),
+    ('Check the original training forward and the optimizer groups that will consume the declared rates.', [
+        ('capture_integrity.py', 'Integrity.forward', 'if (_compiling() or torch._C._current_graph_task_id() != -1 or not _active(session)):', 1),
+        ('capture_integrity.py', 'Integrity.before', 'groups = optimizer.param_groups', 1),
+    ]),
     ('Private compiler buffer marking. Avoid per-block specialization.', [
         ('capture_stats.py', '_mark_static', 'torch._dynamo.mark_static_address(buf, guard=False)', 1),
     ]),
@@ -674,7 +696,7 @@ ALLOWED = [
     ]),
     ('Install the two permanent statistic hooks before tracing.', [
         ('capture.py', 'Session._install', 'self._handles.append(module.register_forward_hook(hook))', 1),
-        ('capture.py', 'Session._install', 'self._handles.append(modules[name].register_forward_hook( _router_hook( self._counts[name], spec, self._router_problems[name], self._evaluating, self._held_forwards[len(plan.selected) + i], self._entropy.get(name), self._router_traced[name], custom=self._router_family is not None, tensor_readers=self._tensor_readers, ) ))', 1),
+        ('capture.py', 'Session._install', 'self._handles.append(modules[name].register_forward_hook( _router_hook( self._counts[name], spec, self._router_problems[name], self._evaluating, self._held_forwards[len(plan.selected) + i], self._entropy.get(name), self._router_traced[name], custom=self._router_family is not None, tensor_readers=self._tensor_readers, pass_target=targets.get((name, True)), ) ))', 1),
     ]),
     ('Identify the owner, replaced weights and overlap before attributing a write.', [
         ('capture.py', 'Session._owns', 'groups = optimizer.param_groups', 1),
@@ -698,7 +720,7 @@ ALLOWED = [
         ('capture_options.py', '_group_across_ranks', 'dist = sys.modules.get("torch.distributed")', 1),
     ]),
     ('Keep only an enabled scaler in the session plan, independently of validating ends_step.', [
-        ('capture_options.py', '_plan_session', 'return _Plan( grad_every=grad_every, weight_every=weight_every, probe_fn=probe_fn, probe_off=probe_off, params=params, replicas=replicas, selected=selected, routers=planned_routers, router_refused=router_refused, probe_blocks=probe_blocks, head=head, scaler=scaler if scaler is not None and scaler.is_enabled() else None, mirror_scalars=mirror_scalars, auto=auto, entropy_routers=tuple(name for name in planned_routers if token_entropy and name not in entropy_refused), entropy_refused=entropy_refused, update_table=update_table, probe_ranks=probe_ranks, attention_readers=tuple(readers), tensor_readers=plan_tensors(model, tensor_readers), gradient_readers=plan_gradients(model, gradient_readers), dataset_readers=_DatasetReaders(dataset_readers), checkpoint_readers=_CheckpointReaders(checkpoint_readers, model), )', 1),
+        ('capture_options.py', '_plan_session', 'return _Plan( grad_every=grad_every, weight_every=weight_every, probe_fn=probe_fn, probe_off=probe_off, params=params, replicas=replicas, passes=plan_passes(passes, modules, selected, planned_routers), selected=selected, routers=planned_routers, router_refused=router_refused, probe_blocks=probe_blocks, head=head, scaler=scaler if scaler is not None and scaler.is_enabled() else None, mirror_scalars=mirror_scalars, auto=auto, entropy_routers=tuple(name for name in planned_routers if token_entropy and name not in entropy_refused), entropy_refused=entropy_refused, update_table=update_table, probe_ranks=probe_ranks, attention_readers=tuple(readers), tensor_readers=plan_tensors(model, tensor_readers), gradient_readers=plan_gradients(model, gradient_readers), dataset_readers=_DatasetReaders(dataset_readers), checkpoint_readers=_CheckpointReaders(checkpoint_readers, model), )', 1),
     ]),
     ('Classify trainable weights missing from optimizer ownership.', [
         ('capture_options.py', '_ownership', 'held = {id(p) for optimizer in holding for group in optimizer.param_groups for p in group["params"]}', 1),

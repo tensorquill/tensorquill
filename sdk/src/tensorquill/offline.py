@@ -81,7 +81,7 @@ _MAX_BYTES = 8 * 1024 * 1024
 _TOKEN = re.compile(r'"(?:[^"\\]|\\.){0,24576}"|[\[\]{},:]|[ \t\r\n]+|[^\s"\[\]{},:]{1,128}')
 
 
-def _budget(text):
+def _budget(text, limit=_MAX_ENTRIES, depth=16):
     stack = []
     cursor = entries = tokens = 0
     while cursor < len(text):
@@ -94,10 +94,10 @@ def _budget(text):
         tokens += 1
         if head == ":" or (stack and stack[-1] == "[" and head not in "],"):
             entries += 1
-        _require(entries <= _MAX_ENTRIES and tokens <= 5 * _MAX_ENTRIES + 2)
+        _require(entries <= limit and tokens <= 5 * limit + 2)
         if head in "[{":
             stack.append(head)
-            _require(len(stack) <= 16)
+            _require(len(stack) <= depth)
         elif head in "]}":
             _require(stack and stack.pop() == ({"}": "{", "]": "["}[head]))
         elif head == '"':
@@ -111,14 +111,57 @@ def _number(token):
     return value
 
 
-def _load(data, *, watchdog=False):
+def _capture_budget(doc):
+    """A second, fixed allowance only for validated per-call and per-slice arrays."""
+    other = doc.copy()
+    capture = []
+    for section in ("learning_and_numerics", "checkpoints_and_evaluations"):
+        if isinstance(doc.get(section), dict) and isinstance(doc[section].get("carried"), dict):
+            fields = doc[section]["carried"].copy()
+            for name in ("passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health"):
+                for key in (name, name + "_by_rank"):
+                    if key in fields:
+                        capture.append(fields.pop(key))
+            other[section] = {**doc[section], "carried": fields}
+
+    def summary(value):
+        if not isinstance(value, dict) or not isinstance(value.get("payload"), dict) or "capture" not in value["payload"]:
+            return value
+        value = {**value, "payload": value["payload"].copy()}
+        capture.append(value["payload"].pop("capture"))
+        return value
+
+    other = summary(other)
+    for key in ("summary", "basis"):
+        if key in other:
+            other[key] = summary(other[key])
+    peers = False
+    if isinstance(doc.get("payload"), list) and (doc.get("source_kind") == "research" or "source_version" in doc):
+        other["payload"] = list(doc["payload"])
+        for i, row in enumerate(doc["payload"]):
+            if isinstance(row, dict) and row.get("family") == "comparison" and isinstance(row.get("data"), dict):
+                data = row["data"]
+                if "peer" in data:
+                    peers = True
+                    other["payload"][i] = {**row, "data": {**data, "peer": summary(data["peer"])}}
+    # Only peer summaries add a seventeenth level. Recheck everything
+    # outside those summaries at its ordinary nesting depth.
+    ordinary = {**doc, "payload": other["payload"]} if peers else doc
+    _budget(json.dumps(ordinary, separators=(",", ":")), _MAX_ENTRIES + 262144)
+    _budget(json.dumps(other, separators=(",", ":")))
+    _budget(json.dumps(capture, separators=(",", ":")), 262144)
+
+
+def _load(data, *, watchdog=False, capture=False):
     _require(type(data) is bytes and len(data) <= _MAX_BYTES)
     try:
         text = data.decode("utf-8")
-        _budget(text)
+        _budget(text, _MAX_ENTRIES + 262144 if capture else _MAX_ENTRIES, 17 if capture else 16)
         doc = json.loads(text, object_pairs_hook=_ev_report._no_repeats, parse_float=_number,
                          parse_constant=_ev_report._no_constant)
         _require(type(doc) is dict and (watchdog or "scope" in doc))
+        if capture:
+            _capture_budget(doc)
         return doc
     except ValueError:
         raise ValueError("invalid_json") from None
@@ -784,14 +827,86 @@ def _check_details(item, coverage, domain, spans):
     return ""
 
 
+def _check_coordinates(item, spans):
+    def check(attempt, *steps):
+        for step in steps:
+            if step is None:
+                continue
+            n = _long(step)
+            _require(any((attempt is None or span["attempt"] == attempt)
+                         and int(span["first_step"]) <= n <= int(span["last_step"])
+                         and _retained(span, n, None) for span in spans))
+
+    for family in ("passes", "expert_parameters", "integrity"):
+        for row in item.get(family, {}).get("rows", []):
+            check(row["attempt"], row["step"])
+    if training := item.get("training_diagnostics"):
+        if group := training["gradients"]:
+            check(group["attempt"], group["step"])
+        for segment in training["starvation"]["segments"]:
+            check(segment["attempt"], segment["first"], segment["last"], segment["recovery"])
+        if early := training["early"]:
+            check(None, early["first"], early["last"])
+            for trace in (early["loss"], early["gradient"]):
+                for field in ("first", "peak", "latest", "nonfinite"):
+                    if point := trace[field]:
+                        check(point["attempt"], point["step"])
+    if health := item.get("numerical_health"):
+        for family in ("weights", "experts", "peaks"):
+            for row in health[family]:
+                check(row["attempt"], row["step"])
+        for streak in health["streaks"]:
+            check(streak["attempt"], streak["first"], streak["last"])
+        if loss := health["loss"]:
+            for window in (loss["reference"], loss["recent"]):
+                check(loss["attempt"], window["first"], window["last"])
+
+
+def _check_capture(items, scope, spans):
+    from . import evidence_diagnostics as _ev_diagnostics
+
+    _require(type(items) is list and 0 < len(items) <= len(scope))
+    previous = -1
+    for item in items:
+        rank = _rank(item["rank"])
+        _require(rank in scope and rank > previous and len(item) > 1)
+        previous = rank
+        for name in item.keys() - {"rank"}:
+            _require(_ev_diagnostics.checked_block(name, item[name], rank))
+        _check_coordinates(item, spans[rank])
+
+
+def _capture(source):
+    grouped = {}
+    for name in ("passes", "expert_parameters", "retention", "training_diagnostics", "integrity", "numerical_health"):
+        section = "checkpoints_and_evaluations" if name == "retention" else "learning_and_numerics"
+        fields = source[section]["carried"]
+        entries = fields.get(name + "_by_rank", [])
+        if name in fields:
+            _require(not entries)
+            entries = [{"rank": source["scope"]["rank"], name: fields[name]}]
+        for item in entries:
+            rank = _rank(item["rank"])
+            group = grouped.setdefault(rank, {"rank": rank})
+            _require(name not in group)
+            group[name] = item[name]
+    return [grouped[n] for n in sorted(grouped)]
+
+
 def _check_findings(doc, windows, scope):
-    _keys(doc["payload"], "findings total")
+    payload = doc["payload"]
+    if "capture" in payload:
+        _keys(payload, "findings total capture")
+    else:
+        _keys(payload, "findings total")
     _keys(doc["omissions"], "findings source_limitations not_read unsupported narrowed")
     earlier = _history(doc["coverage"], windows, doc["source_kind"])
     _require(_int(doc["omissions"]["not_read"]) <= _int(doc["omissions"]["source_limitations"]))
     spans = {n: [row] for n, row in windows.items()}
     for (n, _), span in earlier.items():
         spans[n].append(span)
+    if "capture" in payload:
+        _check_capture(payload["capture"], scope, spans)
     findings, total = doc["payload"]["findings"], _int(doc["payload"]["total"])
     omitted = _int(doc["omissions"]["findings"])
     _require(type(findings) is list and len(findings) + omitted == total)
@@ -862,7 +977,7 @@ def _validate(doc):
 
 
 def _read(data):
-    doc = _load(data)
+    doc = _load(data, capture=True)
     try:
         _validate(doc)
     except (KeyError, TypeError, ValueError):
@@ -1305,7 +1420,7 @@ def export_summary(report: bytes, *, occurrence: Occurrence, origins: tuple[File
     information file results remain separate observations.
     """
     identity = _identity(occurrence)
-    source = _load(report)
+    source = _load(report, capture=True)
     try:
         earlier, inventory = _verify_source(source, occurrence)
         coverage = _coverage(source, earlier)
@@ -1330,6 +1445,8 @@ def export_summary(report: bytes, *, occurrence: Occurrence, origins: tuple[File
                "identity": identity, "provenance": "user_supplied",
                "scope": source["scope"]["ranks_covered"], "omissions": omissions,
                "coverage": coverage, "payload": {"findings": findings, "total": total}}
+        if capture := _capture(source):
+            doc["payload"]["capture"] = capture
     except (KeyError, TypeError, ValueError, AttributeError):
         raise ValueError("invalid_report") from None
     return _encode(doc)
@@ -1549,6 +1666,9 @@ def scope_summary(data: bytes, *, ranks: tuple[int, ...]) -> bytes:
             if item["in_scope"]:
                 kept.append(item)
         doc["payload"]["findings"] = kept
+        capture = [item for item in doc["payload"].pop("capture", []) if item["rank"] in keep]
+        if capture:
+            doc["payload"]["capture"] = capture
         doc["omissions"]["findings"] += len(findings) - len(kept)
         doc["omissions"]["narrowed"] += len(findings) - len(kept)
     return _encode(doc)

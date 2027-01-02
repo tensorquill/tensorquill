@@ -447,6 +447,8 @@ def _attempt_timeline(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any
         key = (run_of(record), record.get("rank", 0), record.get("attempt", 0))
         step = int(record["step"])
         if is_scalar_record(record):
+            if "evaluation" in record and not record.get("scalars"):
+                continue
             scalars.append({"attempt": key[2], "step": step, "seq": record.get("seq"),
                             "names": sorted(map(str, scalars_of)) if isinstance(scalars_of := record.get("scalars"),
                                                                                 Mapping) else [],
@@ -756,10 +758,32 @@ class _Selection(NamedTuple):
             raise _SelectionChanged(f"{self.folder}: the training parts or attempt order changed while reading parts")
 
 
-def _ordered_records(path: Path, rank: int | None, selection=None, *, scalars: bool = False) -> list[dict[str, Any]]:
-    """Read checked parts only when they agree with the selection that dated the report."""
-    return [r for part in _parquet_parts(path, rank, scalars=scalars, selection=selection) for r in _checked_part(part)
-            if (rank is None or r.get("rank", 0) == rank) and (scalars or not is_scalar_record(r))]
+def _ordered_records(path: Path, rank: int | None, selection=None, *, scalars: bool = False,
+                     score_gaps: list[Path] | None = None) -> list[dict[str, Any]]:
+    """Only a judgment that separately reports score gaps can survive a lost scalar part."""
+    rows = []
+    for part in _parquet_parts(path, rank, scalars=scalars, selection=selection):
+        try:
+            checked = _checked_part(part)
+        except (OSError, MalformedRecordError):
+            if score_gaps is None or not part.name.startswith("scalars-"):
+                raise
+            score_gaps.append(part)
+            continue
+        rows.extend(r for r in checked if (rank is None or r.get("rank", 0) == rank)
+                    and (scalars or not is_scalar_record(r)))
+    return rows
+
+
+def _score_input(row):
+    if "evaluation" in row:
+        return True
+    if "columns_not_read" not in row:
+        return False
+    from .flight_rows import ColumnsNotRead
+
+    unread = row["columns_not_read"]
+    return isinstance(unread, ColumnsNotRead) and "extra_json" in unread
 
 
 def _part_object(name: str) -> bool:
@@ -1126,6 +1150,7 @@ class _Tail:
         self._head = b""
         self._last = b""
         self.left_out = 0
+        self.score_gap = False
         self._refusal: MalformedRecordError | None = None
         self.restarts = 0
         self._lines = 0
@@ -1144,6 +1169,7 @@ class _Tail:
         self._file_stamp = None
         self._head = self._last = b""
         self.left_out = 0
+        self.score_gap = False
         self._lines = 0
         self._refusal = None
         self._digest = hashlib.sha256()
@@ -1304,9 +1330,10 @@ class _Tail:
         new: list[dict[str, Any]] = []
         restarted = False
         started = _sink._read_clock_ns()
+        old = self.score_gap, self.left_out
         if self.source.is_dir():
             if parts is None:
-                parts = _parquet_parts(self.source, self.rank)
+                parts = _parquet_parts(self.source, self.rank, scalars=True)
             # Insertion order is the order already judged, even if no part was added or replaced.
             if parts[:len(self._stats)] != list(self._stats) or any(
                     self._stat(part) != stat for part, stat in self._stats.items()):
@@ -1317,9 +1344,14 @@ class _Tail:
                     stat = self._stat(part)
                     try:
                         new.extend(_checked_part(part))
-                    except MalformedRecordError as error:
-                        self._refusal = error
-                        break
+                    except (MalformedRecordError, OSError) as error:
+                        if part.name.startswith("scalars-"):
+                            self.score_gap = True
+                        elif isinstance(error, MalformedRecordError):
+                            self._refusal = error
+                            break
+                        else:
+                            raise
                     self._stats[part] = stat if stat is not None else (-1, -1, -1)
         elif self.source.exists() and is_gzip_records(self.source):
             if self._jsonl_changed():
@@ -1367,7 +1399,7 @@ class _Tail:
         refused, self._refusal = self._refusal, None
         if refused is not None:
             raise refused
-        return trained or restarted
+        return trained or restarted or old != (self.score_gap, self.left_out)
 
     def _append(self, rows: list[dict[str, Any]]) -> bool:
         if self.expected_run is not None and (why := _other_run(rows, self.expected_run, self.source)):
@@ -1378,7 +1410,7 @@ class _Tail:
             self.attempts_read.setdefault(_whole_attempt(record.get("attempt", 0)) or 0, None)
         self.records.extend(training)
         self.scalars.extend(scalar_only)
-        return bool(training)
+        return bool(training) or any(_score_input(row) for row in scalar_only)
 
     def newest_attempt(self) -> int | None:
         """`evidence_status.newest_attempt` of `records`, kept as they are read: the attempt that first
@@ -1482,7 +1514,7 @@ def _newest_part(folder: Path) -> tuple[tuple[int, int] | None, Path | None, int
 
 def _training_parts(
     folder: Path, order: list[int] | None, through: tuple[int, int] | None = None,
-    *, setup_parts: dict[str, bool] | None = None,
+    *, setup_parts: dict[str, bool] | None = None, scalar_counts: list[int] | None = None,
 ) -> tuple[tuple[int, int] | None, Path | None, int, int | None, int | None]:
     """The newest part, count through a judgment and full training membership in one scan. Include any part starting at or before
     the judged tip in the stored attempt order. An incomplete listing cannot prove coverage.
@@ -1492,7 +1524,7 @@ def _training_parts(
     newest_key: tuple[tuple[int, int], int] | None = None
     newest_path: str | None = None
     unknown = 0
-    count = total = directories = 0
+    count = total = directories = scalar_total = 0
     complete = True
     pending = [(str(folder), 0, "")]
     while pending:
@@ -1513,6 +1545,7 @@ def _training_parts(
                         setup_parts["setup_unlisted"] = True
                 if _part_object(name):
                     if name.startswith("scalars-"):
+                        scalar_total += 1
                         continue
                     if _directory_entry(entry):
                         directories += 1
@@ -1534,6 +1567,8 @@ def _training_parts(
                     continue
                 if entry.is_dir(follow_symlinks=False):
                     pending.append((entry.path, depth + 1, name))
+    if complete and scalar_counts is not None:
+        scalar_counts.append(scalar_total)
     # A named directory invalidates the report, but its name still belongs to the selection
     # so the row reader can refuse it at its position without reading inside it.
     return (newest, Path(newest_path) if newest_path is not None else None, unknown + directories,
