@@ -184,7 +184,6 @@ ALLOWED = [
     ]),
     ('Find real step caller. Skip compiler frames.', [
         ('capture_step.py', '_DYNAMO_DIR', '_DYNAMO_DIR = str(Path(torch._dynamo.__file__).parent)', 1),
-        ('capture_step.py', '_caller_frame', 'while frame is not None and frame.f_code.co_filename.startswith(_DYNAMO_DIR):', 1),
     ]),
     ('AMP lifecycle and wrapper ownership. End step at update.', [
         ('capture_step.py', '_scaler_watch', 'watch = getattr(vars(scaler).get("update"), "_tensorquill_watch", None)', 1),
@@ -594,9 +593,8 @@ ALLOWED = [
     ]),
     ('Torch global hook interface. Automatic step boundaries and ownership.', [
         ('capture.py', '<module>', 'from torch.optim.optimizer import ( register_optimizer_step_post_hook, register_optimizer_step_pre_hook, )', 1),
-        ('capture.py', 'Session._install', 'for register, hook in ( (register_optimizer_step_pre_hook, torch.compiler.disable(self._step_account.before_optimizer_step)), (register_optimizer_step_post_hook, torch.compiler.disable(self._step_account.after_optimizer_step)), ):', 1),
-        ('capture.py', 'Session._install', 'if register is register_optimizer_step_pre_hook:', 1),
-        ('capture.py', 'Session._install', 'handle = register_optimizer_step_pre_hook(_eager_only(torch.compiler.disable(self._learn_owner)))', 1),
+        ('capture.py', '_OptimizerSubscription.__init__', 'hooks.pre = register_optimizer_step_pre_hook(_noop_hook)', 1),
+        ('capture.py', '_OptimizerSubscription.__init__', 'hooks.post = register_optimizer_step_post_hook(_noop_hook)', 1),
     ]),
     ('Dynamo scalar capture mode. Defer or guard compiled scalar calls.', [
         ('capture.py', '_is_dynamo_compiling', '_is_dynamo_compiling = torch.compiler.is_dynamo_compiling', 1),

@@ -122,10 +122,38 @@ _NAMED_OPTIMIZER = "torch.distributed.optim.named_optimizer"
 _INITIALISERS = {(_CHECKPOINT_STATE, "_init_optim_state"), (_NAMED_OPTIMIZER, "init_state")}
 
 
+class _OptimizerHooks:
+    """One PyTorch hook pair, observing an immutable snapshot per iteration."""
+
+    subscribers: tuple[Any, ...] = ()
+
+    def before(self, optimizer, args, kwargs):
+        changed = None
+        for subscriber in self.subscribers:
+            session = subscriber.session
+            if session is None:
+                continue
+            if session.auto_step:
+                result = session._step_account.before_optimizer_step(optimizer, args, kwargs)
+                if result is not None:
+                    args, kwargs = changed = result
+            else:
+                session._learn_owner(optimizer, args, kwargs)
+        return changed
+
+    def after(self, optimizer, args, kwargs):
+        for subscriber in self.subscribers:
+            session = subscriber.session
+            if session is not None and session.auto_step and session._step_account.step_depth:
+                session._step_account.after_optimizer_step(optimizer, args, kwargs)
+
+
 def _caller_frame(depth: int) -> Any:
-    """The frame `depth` levels above the caller, not counting `torch.compiler.disable`'s own."""
+    """The caller's frame, skipping compiler and shared optimizer dispatch wrappers."""
     frame = sys._getframe(depth + 1)
-    while frame is not None and frame.f_code.co_filename.startswith(_DYNAMO_DIR):
+    while frame is not None and (frame.f_code.co_filename.startswith(_DYNAMO_DIR)
+                                 or frame.f_code is _OptimizerHooks.before.__code__
+                                 or frame.f_code is _OptimizerHooks.after.__code__):
         frame = frame.f_back
     return frame
 

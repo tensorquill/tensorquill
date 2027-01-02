@@ -195,6 +195,7 @@ from .capture_step import (
     _SKIPPED_OPTIMIZERS,
     _ScalerWatch,
     _StepAccount,
+    _OptimizerHooks,
     _caller_frame,
     _closure_reader,
     _skipped_by,
@@ -517,6 +518,8 @@ def _renew_scalars_locks() -> None:
     another thread of the parent held at the fork would stay taken in the child, where that thread does not exist:
     every log there waited the lock's bound, and a log under "eval" or close() waited for the hand-over's lock for
     ever."""
+    global _optimizer_lock
+    _optimizer_lock = threading.RLock()
     for session in list(_scalar_sessions):
         try:
             session._new_scalars_locks()
@@ -1961,21 +1964,9 @@ class Session:
 
             mirror.watch(self)
             undo.append(lambda: mirror.unwatch(self))
-        if auto_step:
-            for register, hook in (
-                (register_optimizer_step_pre_hook, torch.compiler.disable(self._step_account.before_optimizer_step)),
-                (register_optimizer_step_post_hook, torch.compiler.disable(self._step_account.after_optimizer_step)),
-            ):
-                handle = register(hook)
-                if register is register_optimizer_step_pre_hook:
-                    _PRE_HOOK_IDS.add(handle.id)
-                self._optimizer_handles.append(handle)
-                undo.append(handle.remove)
-        else:
-            handle = register_optimizer_step_pre_hook(_eager_only(torch.compiler.disable(self._learn_owner)))
-            _PRE_HOOK_IDS.add(handle.id)
-            self._optimizer_handles.append(handle)
-            undo.append(handle.remove)
+        handle = _OptimizerSubscription(self)
+        self._optimizer_handles.append(handle)
+        undo.append(handle.remove)
         if data_wait:
             self.watch_loaders()
             undo.append(lambda: datawait.unwatch(self))
@@ -2084,8 +2075,7 @@ class Session:
             if ours is None or hooks is None:
                 return True
             keys = list(hooks)
-            later = keys[keys.index(ours) + 1:] if ours in keys else keys
-            return any(key not in _PRE_HOOK_IDS for key in later)
+            return not keys or keys[-1] != ours
         except Exception:  # noqa: BLE001
             return True
 
@@ -6849,14 +6839,9 @@ class Session:
             pass
 
     def _silence_optimizer_hooks(self) -> None:
-        """Replace hooks in place. Removing a key while PyTorch iterates the hooks breaks optimizer.step()."""
-        for handle in self._optimizer_handles if not self._probe_ranks else ():
-            try:
-                hooks = handle.hooks_dict_ref()
-                if hooks is not None and handle.id in hooks:
-                    hooks[handle.id] = _noop_hook
-            except Exception:  # noqa: BLE001
-                pass
+        if not self._probe_ranks:
+            for handle in self._optimizer_handles:
+                handle.silence()
 
     def _close_after_step(self, exception: BaseException | None, seconds: float | None) -> None:
         """Finish a joined caller's close without making the optimizer wait for the writer."""
@@ -7833,7 +7818,72 @@ def _buffers_device(params: Sequence[torch.Tensor]) -> torch.device:
     return next((p.device for p in params if p.device.type != "meta"), torch.device("cpu"))
 
 
-_PRE_HOOK_IDS: set[int] = set()
+_optimizer_lock = threading.RLock()
+_optimizer_hooks = _OptimizerHooks()
+
+
+class _OptimizerSubscription:
+    """Keep PyTorch's live hook dictionaries stable across overlapping sessions.
+
+    PyTorch iterates those dictionaries directly. One pair occupies the first
+    subscriber's position until the last leaves. A later external hook thus
+    follows all subscribers, also for the gradient give-back check. Installing
+    the first pair and removing the last still require that outside optimizers
+    are not already iterating the global hooks.
+    """
+
+    def __init__(self, session):
+        self.session = session
+        hooks = _optimizer_hooks
+        with _optimizer_lock:
+            if not hooks.subscribers:
+                hooks.before_hook = torch.compiler.disable(hooks.before)
+                hooks.manual_hook = _eager_only(hooks.before_hook)
+                hooks.after_hook = torch.compiler.disable(hooks.after)
+                hooks.pre = register_optimizer_step_pre_hook(_noop_hook)
+                try:
+                    hooks.post = register_optimizer_step_post_hook(_noop_hook)
+                except BaseException:
+                    hooks.pre.remove()
+                    raise
+            self.id = hooks.pre.id
+            hooks.subscribers += (self,)
+            self._refresh()
+
+    @staticmethod
+    def _refresh():
+        hooks = _optimizer_hooks
+        live = [session for s in hooks.subscribers if (session := s.session) is not None]
+        auto = any(s.auto_step for s in live)
+        before = hooks.before_hook if auto else hooks.manual_hook if live else _noop_hook
+        after = hooks.after_hook if auto else _noop_hook
+        for handle, callback in ((hooks.pre, before), (hooks.post, after)):
+            registered = handle.hooks_dict_ref()
+            if registered is not None and handle.id in registered:
+                registered[handle.id] = callback
+
+    def silence(self):
+        """Stop may run within an optimizer step. Never wait for a concurrent setup or teardown."""
+        self.session = None
+        if _optimizer_lock.acquire(blocking=False):
+            try:
+                if self in _optimizer_hooks.subscribers:
+                    self._refresh()
+            finally:
+                _optimizer_lock.release()
+
+    def remove(self):
+        hooks = _optimizer_hooks
+        with _optimizer_lock:
+            if self not in hooks.subscribers:
+                return
+            self.session = None
+            hooks.subscribers = tuple(s for s in hooks.subscribers if s is not self)
+            if hooks.subscribers:
+                self._refresh()
+            else:
+                hooks.pre.remove()
+                hooks.post.remove()
 
 
 def _torch_step(cls: type) -> bool:

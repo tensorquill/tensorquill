@@ -908,3 +908,76 @@ def test_an_init_that_fails_between_a_probe_blocks_two_hooks_takes_the_first_off
     del block.register_forward_hook
     assert pre_hooks_on == [1, 2]  # the layer hook went on; the probe's pre-hook was on when its hook was refused
     assert _hook_tables(model) == mine
+
+
+@pytest.mark.parametrize("phase", ["pre", "post"])
+@pytest.mark.parametrize("opening", [True, False], ids=["start-peer", "close-peer"])
+def test_overlapping_sessions_do_not_interrupt_an_optimizer_hook_iteration(phase, opening):
+    """PyTorch walks live hook dictionaries. Starting or retiring a peer cannot resize either one."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from torch.optim import optimizer as hooks
+
+    paused, release = threading.Event(), threading.Event()
+    current, peer = nn.Linear(1, 1, bias=False), nn.Linear(1, 1, bias=False)
+    first = torch.optim.SGD(current.parameters(), lr=.5)
+    second = torch.optim.SGD(peer.parameters(), lr=.25)
+    order = []
+
+    def pause(optimizer, args, kwargs):
+        if optimizer is first:
+            order.append(phase)
+            paused.set()
+            assert release.wait(10)
+
+    def installed():
+        return tuple(hooks._global_optimizer_pre_hooks), tuple(hooks._global_optimizer_post_hooks)
+
+    baseline = installed()
+    register = hooks.register_optimizer_step_pre_hook if phase == "pre" else hooks.register_optimizer_step_post_hook
+    handle = register(pause)
+    try:
+        with _open(current) as active, ThreadPoolExecutor(max_workers=1) as worker:
+            other = None if opening else _open(peer)
+            try:
+                before = current.weight.detach().clone()
+                current(torch.tensor([[2.]])).sum().backward()
+                task = worker.submit(first.step)
+                try:
+                    assert paused.wait(10)
+                    if opening:
+                        other = _open(peer)
+                    peer(torch.tensor([[3.]])).sum().backward()
+                    second.step()
+                    if not opening:
+                        other.close()
+                finally:
+                    release.set()
+                task.result(timeout=10)
+            finally:
+                if other is not None:
+                    other.close()
+        assert order == [phase]
+        assert torch.equal(current.weight, before - 1)
+        assert [row["grad_norm"] for row in _steps(active)] == [2.]
+        assert [row["grad_norm"] for row in _steps(other)] == [3.]
+    finally:
+        handle.remove()
+    assert installed() == baseline
+
+
+def test_a_failed_writer_leaves_other_optimizer_subscribers_active():
+    from test_capture_sink_failure import _stopped_by_a_failing_sink
+
+    failing, healthy = nn.Linear(4, 4), nn.Linear(1, 1)
+    optimizer = torch.optim.SGD(healthy.parameters(), lr=.1)
+    with _open(healthy) as live:
+        with pytest.warns(RuntimeWarning, match="disk gone"):
+            stopped = _stopped_by_a_failing_sink(failing, torch.optim.SGD(failing.parameters(), lr=.1))
+        try:
+            healthy(torch.ones(1, 1)).sum().backward()
+            optimizer.step()
+        finally:
+            stopped.close()
+        optimizer.step()
+    assert [row["step"] for row in _steps(live)] == [0, 1]
