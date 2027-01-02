@@ -62,6 +62,9 @@ def _worker(out: Path):
             )
             dist.barrier()
             with session:
+                # Compare every step under the same launch, even if the background store read is slow.
+                launch = session._start_launch_read()
+                assert launch.done.wait(10) and launch.launch is not None
                 if train:
                     optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
                 for step in range(16):
