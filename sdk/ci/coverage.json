@@ -24460,7 +24460,8 @@
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-text]",
         "tests/test_framework_harnesses.py::test_batch_continuity_on_two_cpu_ranks[trl-skip]",
         "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]",
-        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys"
+        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys",
+        "tests/test_unsloth_monitor.py::test_flattened_recipe_has_only_complete_seven_token_documents"
       ]
     },
     {
@@ -27119,7 +27120,8 @@
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-text]",
         "tests/test_framework_harnesses.py::test_batch_continuity_on_two_cpu_ranks[trl-skip]",
         "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]",
-        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys"
+        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys",
+        "tests/test_unsloth_monitor.py::test_flattened_recipe_has_only_complete_seven_token_documents"
       ]
     },
     {
@@ -29089,7 +29091,8 @@
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-text]",
         "tests/test_framework_harnesses.py::test_batch_continuity_on_two_cpu_ranks[trl-skip]",
         "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]",
-        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys"
+        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys",
+        "tests/test_unsloth_monitor.py::test_flattened_recipe_has_only_complete_seven_token_documents"
       ]
     },
     {
@@ -31235,7 +31238,8 @@
         "tests/test_framework_harnesses.py::test_batch_continuity_across_a_resume[trl-overlap-text]",
         "tests/test_framework_harnesses.py::test_batch_continuity_on_two_cpu_ranks[trl-skip]",
         "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[trl-packages3]",
-        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys"
+        "tests/test_integrity.py::test_real_collator_observes_only_the_padded_eos_and_never_infers_packed_keys",
+        "tests/test_unsloth_monitor.py::test_flattened_recipe_has_only_complete_seven_token_documents"
       ]
     },
     {
@@ -32489,8 +32493,7 @@
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[attach]",
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[begin]",
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[close]",
-        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]",
-        "tests/test_unsloth_monitor.py::test_flattened_recipe_has_only_complete_seven_token_documents"
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]"
       ]
     },
     {
@@ -32512,8 +32515,7 @@
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[attach]",
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[begin]",
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[close]",
-        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]",
-        "tests/test_unsloth_monitor.py::test_flattened_recipe_has_only_complete_seven_token_documents"
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]"
       ]
     },
     {
@@ -32535,8 +32537,7 @@
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[attach]",
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[begin]",
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[close]",
-        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]",
-        "tests/test_unsloth_monitor.py::test_flattened_recipe_has_only_complete_seven_token_documents"
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]"
       ]
     },
     {
@@ -32558,8 +32559,7 @@
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[attach]",
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[begin]",
         "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[close]",
-        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]",
-        "tests/test_unsloth_monitor.py::test_flattened_recipe_has_only_complete_seven_token_documents"
+        "tests/test_unsloth_monitor.py::test_job_timeout_escapes_the_monitor_and_allows_reattachment[remove]"
       ]
     }
   ]
